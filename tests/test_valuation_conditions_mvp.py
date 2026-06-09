@@ -227,6 +227,21 @@ class TestHandlerYesNoParsing:
         assert resp.needs_input is True
         assert resp.input_prompt == ROYALTIES_QUESTION
 
+    def test_assists_bulgarian_yes_with_value_returns_bulgarian_royalties_prompt(self) -> None:
+        """'да, 5000 EUR' should be affirmative and keep the next question localized."""
+
+        handler = _make_handler()
+        session = _make_session()
+        session.language = "bg"
+        session.item.language = "bg"
+
+        resp = handler._handle_assists_check(session, "да, 5000 EUR")
+
+        assert session.conversation_context.assists_applies is True
+        assert session.conversation_context.assists_value == Decimal("5000")
+        assert "Има ли роялти" in (resp.input_prompt or "")
+        assert "Are there any royalties" not in (resp.input_prompt or "")
+
     def test_assists_yes_compound_lowercase(self) -> None:
         """'yes 3500 eur' with lowercase and no comma."""
         handler = _make_handler()
@@ -246,6 +261,19 @@ class TestHandlerYesNoParsing:
 
         assert session.conversation_context.assists_applies is False
         assert session.conversation_context.assists_value == Decimal("0")
+
+    def test_initial_assists_question_uses_bulgarian_language(self) -> None:
+        """Starting the condition checkpoint should respect Bulgarian sessions."""
+
+        handler = _make_handler()
+        session = _make_session()
+        session.language = "bg"
+        session.item.language = "bg"
+
+        resp = handler._ask_assists_check(session)
+
+        assert "Предоставил ли е купувачът" in (resp.input_prompt or "")
+        assert "Did the buyer provide" not in (resp.input_prompt or "")
 
     def test_royalties_yes_with_value(self) -> None:
         """'yes, 1200 EUR' should be detected as affirmative for royalties."""

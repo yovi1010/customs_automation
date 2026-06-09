@@ -4023,8 +4023,6 @@ def ClassificationState(data, include_header: bool = True):
         if confidence_label in {"MEDIUM", "LOW"}
         else _render_classification_warning_panel(c)
     )
-    source_meta = _render_classification_source_meta(data, c)
-
     # Accordions (BTI + ECJ)
     bti_accordions = []
     ecj_accordions = []
@@ -4316,7 +4314,6 @@ def ClassificationState(data, include_header: bool = True):
             confidence_pill,
             # Description text — Ticket 9: own block, aligns to container left edge
             P(desc, cls="vibe-taric-description"),
-            source_meta,
             classification_warning_panel,
             # Collapsible: Classification Reasoning
             CollapsibleSection(t("results.classification_reasoning"), "sec-reasoning", reasoning_body)

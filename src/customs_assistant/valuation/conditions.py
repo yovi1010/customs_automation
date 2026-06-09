@@ -43,3 +43,77 @@ RELATED_PARTY_QUESTION = (
     "If the price **was** influenced, Method A (Transaction Value) will be "
     "blocked and the system will fall through to Method B/C/D/E."
 )
+
+ASSISTS_QUESTION_BG = (
+    "Предоставил ли е купувачът материали, инструменти, матрици, форми или "
+    "подобни assists на продавача безплатно или на намалена цена за използване "
+    "при производството на внасяните стоки? (МКС чл. 71(1)(b)(ii))\n\n"
+    "Ако да, посочете и общата стойност на тези assists в EUR."
+)
+
+ROYALTIES_QUESTION_BG = (
+    "Има ли роялти или лицензионни такси, свързани с внасяните стоки, които "
+    "купувачът трябва да плати пряко или косвено като условие за продажбата? "
+    "(МКС чл. 71(1)(c))\n\n"
+    "Бележка: Добавят се само роялти, които са условие за продажбата. Роялти, "
+    "платени за право на препродажба в ЕС, не са облагаеми."
+)
+
+RELATED_PARTY_QUESTION_BG = (
+    "Свързани лица ли са купувачът и продавачът (напр. дружество майка/дъщерно "
+    "дружество, обща собственост, припокриване на управители или директори)? "
+    "(МКС чл. 70(3)(a))\n\n"
+    "Ако **да**, посочете и дали цената **не е повлияна** от тази връзка, например "
+    "чрез изследване за трансферно ценообразуване, условия на независими страни "
+    "или потвърждение, че цената отразява нормални пазарни условия.\n\n"
+    "Ако цената **е** повлияна, Метод A (договорна стойност) ще бъде блокиран "
+    "и системата ще премине към Метод B/C/D/E."
+)
+
+
+def assists_question(language: str | None = None) -> str:
+    """Return the assists checkpoint question in the requested language.
+
+    Args:
+        language: Optional UI language code.
+
+    Returns:
+        Localized assists question.
+
+    Raises:
+        None.
+    """
+
+    return ASSISTS_QUESTION_BG if (language or "").lower() == "bg" else ASSISTS_QUESTION
+
+
+def royalties_question(language: str | None = None) -> str:
+    """Return the royalties checkpoint question in the requested language.
+
+    Args:
+        language: Optional UI language code.
+
+    Returns:
+        Localized royalties question.
+
+    Raises:
+        None.
+    """
+
+    return ROYALTIES_QUESTION_BG if (language or "").lower() == "bg" else ROYALTIES_QUESTION
+
+
+def related_party_question(language: str | None = None) -> str:
+    """Return the related-party checkpoint question in the requested language.
+
+    Args:
+        language: Optional UI language code.
+
+    Returns:
+        Localized related-party question.
+
+    Raises:
+        None.
+    """
+
+    return RELATED_PARTY_QUESTION_BG if (language or "").lower() == "bg" else RELATED_PARTY_QUESTION

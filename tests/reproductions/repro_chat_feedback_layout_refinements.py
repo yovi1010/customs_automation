@@ -290,8 +290,8 @@ def test_alternative_rejection_copy_is_humanized_for_bulgarian_chat() -> None:
     assert "specificity score" not in html
 
 
-def test_classification_sources_render_inline_metadata() -> None:
-    """Chat source counts should render as muted metadata, not an accordion."""
+def test_classification_sources_do_not_render_inline_metadata() -> None:
+    """Chat source counts should not render as inline metadata."""
     set_lang("bg")
     html = to_xml(
         ClassificationState(
@@ -314,8 +314,8 @@ def test_classification_sources_render_inline_metadata() -> None:
         )
     )
 
-    assert "vibe-source-meta" in html
-    assert "Източници: 1 ОТИ, 1 TARIC" in html
+    assert "vibe-source-meta" not in html
+    assert "Източници:" not in html
     assert "Източници и решения" not in html
     assert "Виж пълните правни източници" not in html
     assert "source-citation-card" not in html

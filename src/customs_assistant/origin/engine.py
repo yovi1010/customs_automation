@@ -103,6 +103,12 @@ def _has_country_signal(text: str) -> bool:
     return len(meaningful) >= 1
 
 
+def _is_bg(language: str | None) -> bool:
+    """Return whether the requested output language is Bulgarian."""
+
+    return (language or "").strip().lower() == "bg"
+
+
 def _manufacturing_operations_from_request(request: OriginRequest) -> list[str]:
     """Return manufacturing-operation snippets from request evidence.
 
@@ -2221,7 +2227,11 @@ class OriginEngine:
                 status="requires_more_info",
                 trade_direction="import",
                 next_field="partner_country",
-                next_question="Which country are the goods originating from?",
+                next_question=(
+                    "От коя държава са стоките?"
+                    if _is_bg(request.language)
+                    else "Which country are the goods originating from?"
+                ),
                 explanation="Partner country (origin) is required to determine the applicable agreement.",
             )
 
@@ -2266,8 +2276,15 @@ class OriginEngine:
                 agreement=agreement_name,
                 next_field="proof_of_origin_available",
                 next_question=(
-                    f"Accepted proofs under {agreement_name}: {proofs_list}. "
-                    "Do you hold any of these?"
+                    (
+                        f"Приети доказателства по {agreement_name}: {proofs_list}. "
+                        "Разполагате ли с някое от тях?"
+                    )
+                    if _is_bg(request.language)
+                    else (
+                        f"Accepted proofs under {agreement_name}: {proofs_list}. "
+                        "Do you hold any of these?"
+                    )
                 ),
                 accepted_proofs=accepted_proofs,
                 warnings=self._dedupe_warnings(warnings),
@@ -2285,9 +2302,17 @@ class OriginEngine:
                     agreement=agreement_name,
                     next_field="direct_transport",
                     next_question=(
-                        f"Did the goods travel directly from {request.partner_country} to the EU? "
-                        "Direct transport (or transhipment without entering customs) is required "
-                        "for preferential origin to apply."
+                        (
+                            f"Пътуваха ли стоките директно от {request.partner_country} до ЕС? "
+                            "Директният транспорт или транзитът без въвеждане в свободно "
+                            "обращение е необходим за прилагане на преференциален произход."
+                        )
+                        if _is_bg(request.language)
+                        else (
+                            f"Did the goods travel directly from {request.partner_country} to the EU? "
+                            "Direct transport (or transhipment without entering customs) is required "
+                            "for preferential origin to apply."
+                        )
                     ),
                     accepted_proofs=accepted_proofs,
                     warnings=self._dedupe_warnings(warnings),
@@ -2325,8 +2350,15 @@ class OriginEngine:
                             else "origin_evidence"
                         ),
                         next_question=(
-                            "Provide the missing origin evidence before claiming "
-                            f"preferential treatment under {agreement_name}."
+                            (
+                                "Предоставете липсващото доказателство за произход, преди "
+                                f"да претендирате преференциално третиране по {agreement_name}."
+                            )
+                            if _is_bg(request.language)
+                            else (
+                                "Provide the missing origin evidence before claiming "
+                                f"preferential treatment under {agreement_name}."
+                            )
                         ),
                         accepted_proofs=accepted_proofs,
                         warnings=self._dedupe_warnings(
@@ -2376,8 +2408,15 @@ class OriginEngine:
                 agreement=agreement_name,
                 next_field="direct_transport_or_non_manipulation",
                 next_question=(
-                    "Provide non-manipulation evidence for the transit route, "
-                    "such as a single transport document or customs-control certificate."
+                    (
+                        "Предоставете доказателство за неманипулация за транзитния маршрут, "
+                        "например единен транспортен документ или удостоверение за митнически контрол."
+                    )
+                    if _is_bg(request.language)
+                    else (
+                        "Provide non-manipulation evidence for the transit route, "
+                        "such as a single transport document or customs-control certificate."
+                    )
                 ),
                 accepted_proofs=accepted_proofs,
                 warnings=self._dedupe_warnings([*warnings, transport_warning]),
@@ -2400,9 +2439,18 @@ class OriginEngine:
                 agreement=agreement_name,
                 next_field="consult_if_no_proof",
                 next_question=(
-                    "No proof of origin is available. Standard (MFN) rates will apply unless "
-                    "an alternative arrangement can be found. Would you like to explore options "
-                    "(e.g., retrospective proof, supplier declaration)?"
+                    (
+                        "Няма налично доказателство за произход. Стандартните (МНО) ставки "
+                        "ще се прилагат, освен ако не намерим алтернативна възможност. "
+                        "Искате ли да проучим опции, например последващо доказателство "
+                        "или декларация от доставчик?"
+                    )
+                    if _is_bg(request.language)
+                    else (
+                        "No proof of origin is available. Standard (MFN) rates will apply unless "
+                        "an alternative arrangement can be found. Would you like to explore options "
+                        "(e.g., retrospective proof, supplier declaration)?"
+                    )
                 ),
                 accepted_proofs=accepted_proofs,
                 warnings=self._dedupe_warnings(warnings),
@@ -2495,7 +2543,11 @@ class OriginEngine:
                 status="requires_more_info",
                 trade_direction="export",
                 next_field="partner_country",
-                next_question="Which country are the goods being exported to?",
+                next_question=(
+                    "За коя държава или пазар се изнасят стоките?"
+                    if _is_bg(request.language)
+                    else "Which country are the goods being exported to?"
+                ),
                 explanation="Destination country is required to determine the applicable agreement.",
             )
 
@@ -2575,7 +2627,11 @@ class OriginEngine:
                 trade_direction="export",
                 agreement=agreement_name,
                 next_field=next_field,
-                next_question=self._build_next_question(next_field, agreement_name),
+                next_question=self._build_next_question(
+                    next_field,
+                    agreement_name,
+                    request.language,
+                ),
                 accepted_proofs=accepted_proofs,
                 origin_result=origin_result,
                 warnings=all_warnings,
@@ -2610,9 +2666,17 @@ class OriginEngine:
                 agreement=agreement_name,
                 next_field="proof_of_origin_available",
                 next_question=(
-                    f"Product-specific rules are met under {agreement_name}. "
-                    f"Do you have proof of origin available to claim preferential treatment?"
-                    f"{proofs_hint}"
+                    (
+                        f"Продуктово-специфичните правила са изпълнени по {agreement_name}. "
+                        "Разполагате ли с доказателство за произход, за да претендирате "
+                        f"преференциално третиране?{proofs_hint}"
+                    )
+                    if _is_bg(request.language)
+                    else (
+                        f"Product-specific rules are met under {agreement_name}. "
+                        f"Do you have proof of origin available to claim preferential treatment?"
+                        f"{proofs_hint}"
+                    )
                 ),
                 accepted_proofs=accepted_proofs,
                 origin_result=origin_result,
@@ -2690,8 +2754,33 @@ class OriginEngine:
         # Default to manufacturing_description
         return "manufacturing_description"
 
-    def _build_next_question(self, next_field: str, agreement_name: str) -> str:
+    def _build_next_question(
+        self,
+        next_field: str,
+        agreement_name: str,
+        language: str | None = None,
+    ) -> str:
         """Build a human-readable question for the next required field."""
+        if _is_bg(language):
+            questions = {
+                "bom_provided": (
+                    "Предоставете списък на материалите (BOM) с произход и стойност "
+                    "за всички компоненти и материали, използвани в производството."
+                ),
+                "manufacturing_description": (
+                    "Опишете производствените или преработвателните стъпки, приложени "
+                    f"върху продукта за износ по {agreement_name}."
+                ),
+                "input_hs_codes": (
+                    "Предоставете HS кодовете на всички непроизходящи входящи "
+                    "материали или компоненти, използвани в производството."
+                ),
+                "exw_price": "Предоставете EXW стойността на готовия продукт в EUR.",
+            }
+            return questions.get(
+                next_field, "Предоставете допълнителната информация, необходима за произхода."
+            )
+
         questions = {
             "bom_provided": (
                 "Please provide the bill of materials (BOM) with origin and value breakdown "

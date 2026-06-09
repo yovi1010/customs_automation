@@ -180,7 +180,10 @@ class OriginService:
                 preference_eligible = None
                 result.status = "requires_more_info"
                 result.next_field = result.next_field or required_evidence[0] if required_evidence else result.next_field
-                result.next_question = result.next_question or self._next_question(required_evidence)
+                result.next_question = result.next_question or self._next_question(
+                    required_evidence,
+                    request.language,
+                )
         elif result.status in {"non_preferential", "no_agreement", "conditions_not_met"}:
             finality = "final"
             preference_eligible = False
@@ -401,21 +404,39 @@ class OriginService:
         request: OriginRequest,
         required_evidence: list[str],
     ) -> str:
+        is_bg = (request.language or "").lower() == "bg"
         if self._proof_type_is_rex_only(request.proof_of_origin_type):
+            if is_bg:
+                return (
+                    "REX е разрешение или идентификатор на износител, не самостоятелно "
+                    "доказателство за произход. Разполагате ли и с изявление за произход "
+                    "или декларация за произход за стоките?"
+                )
             return (
                 "REX is an exporter authorization or identifier, not proof of origin by itself. "
                 "Do you also have the statement on origin or origin declaration for the goods?"
             )
         if "proof_of_origin_type" in required_evidence or "proof_or_licence_present" in required_evidence:
+            if is_bg:
+                return (
+                    "Какво доказателство за произход имате за преференциалната претенция, "
+                    "например изявление за произход, декларация за произход, сертификат "
+                    "EUR.1/EUR-MED или знание на вносителя?"
+                )
             return (
                 "Which proof basis do you have for the preference claim, for example a statement "
                 "on origin, origin declaration, EUR.1/EUR-MED certificate, or importer's knowledge?"
             )
         if "direct_transport_or_non_manipulation" in required_evidence:
+            if is_bg:
+                return (
+                    "Пътуваха ли стоките директно, или имате доказателство за неманипулация "
+                    "за евентуален транзит?"
+                )
             return (
                 "Did the goods travel directly, or do you have non-manipulation evidence for any transit?"
             )
-        return self._next_question(required_evidence)
+        return self._next_question(required_evidence, request.language)
 
     def _preferential_blockers(
         self,
@@ -572,15 +593,32 @@ class OriginService:
 
         return has_confirmed_transport_or_non_manipulation_evidence(request)
 
-    def _next_question(self, required_evidence: list[str]) -> str | None:
+    def _next_question(
+        self,
+        required_evidence: list[str],
+        language: str | None = None,
+    ) -> str | None:
+        is_bg = (language or "").lower() == "bg"
         if "direct_transport_or_non_manipulation" in required_evidence:
+            if is_bg:
+                return (
+                    "Предоставете доказателство за директен транспорт или неманипулация, "
+                    "преди да претендирате преференциално третиране."
+                )
             return (
                 "Provide direct-transport evidence or non-manipulation evidence "
                 "before claiming preferential treatment."
             )
         if "proof_of_origin_type" in required_evidence:
+            if is_bg:
+                return "Посочете вида доказателство за произход, прието от избраното споразумение."
             return "Provide the proof of origin type accepted by the selected agreement."
         if "proof_of_origin_available" in required_evidence:
+            if is_bg:
+                return (
+                    "Предоставете валидно доказателство за произход, преди да претендирате "
+                    "преференциално третиране."
+                )
             return "Provide valid proof of origin before claiming preferential treatment."
         return None
 

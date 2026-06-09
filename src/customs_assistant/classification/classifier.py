@@ -2941,6 +2941,11 @@ Output ONLY a JSON list of strings, e.g.:
                 "clarification_question",
                 localized_message("classification.clarification_default", language),
             )
+            if self._generated_question_ignores_language(clarification_q, language):
+                clarification_q = localized_message(
+                    "classification.clarification_default",
+                    language,
+                )
             clarification_reason = data.get("clarification_reason", "")
             confidence_note = (
                 f"⚠️ Clarification needed: {clarification_q} ({clarification_reason})" if best_guess else clarification_q
@@ -3020,6 +3025,31 @@ Output ONLY a JSON list of strings, e.g.:
                 "additional_code_count": len(additional_codes),
             },
         )
+
+    @staticmethod
+    def _generated_question_ignores_language(
+        question: object,
+        language: str | None,
+    ) -> bool:
+        """Return whether an LLM clarification question ignores Bulgarian mode."""
+
+        if (language or "").strip().lower() != "bg":
+            return False
+        text = str(question or "").strip()
+        if not text or re.search(r"[А-Яа-я]", text):
+            return False
+        lowered = text.casefold()
+        markers = (
+            "please ",
+            "what ",
+            "which ",
+            "do you ",
+            "could you ",
+            "is the ",
+            "are the ",
+            "provide ",
+        )
+        return "?" in text or any(marker in lowered for marker in markers)
 
     @staticmethod
     def _close_resource(resource: object, *, log: bool) -> None:

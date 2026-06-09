@@ -95,7 +95,7 @@ def test_bulgarian_classification_sections_are_ordered_after_confidence(monkeypa
     ]
     positions = [html.index(label) for label in section_labels]
     assert positions == sorted(positions)
-    assert "Източници: 1 ОТИ, 1 TARIC" in html
+    assert "Източници:" not in html
     assert "Източници и решения" not in html
 
     assert "Дървен материал и изделия от дървен материал; дървени въглища" in html

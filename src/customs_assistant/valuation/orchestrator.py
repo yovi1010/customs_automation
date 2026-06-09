@@ -577,7 +577,14 @@ class ValuationOrchestrator:
         )
 
         try:
-            return await self.llm_provider.generate(prompt, temperature=0.0)
+            question = await self.llm_provider.generate(prompt, temperature=0.0)
+            if self._generated_question_ignores_language(question, language):
+                missing = ", ".join(
+                    self._friendly_missing_field(field, language)
+                    for field in analysis.missing_fields
+                )
+                return f"Моля, предоставете следната липсваща информация: {missing}"
+            return question
         except Exception as e:
             logger.error(f"Clarification generation failed: {e}")
             missing = ", ".join(
@@ -613,6 +620,31 @@ class ValuationOrchestrator:
                 return label
         cleaned = re.sub(r"\b(?:REQUIRES_MORE_INFO|BLOCKED)\s*:\s*", "", text, flags=re.IGNORECASE)
         return cleaned.replace("_", " ").strip()
+
+    @staticmethod
+    def _generated_question_ignores_language(
+        question: object,
+        language: str | None,
+    ) -> bool:
+        """Return whether an LLM-generated valuation prompt ignored Bulgarian mode."""
+
+        if (language or "").strip().lower() != "bg":
+            return False
+        text = str(question or "").strip()
+        if not text or re.search(r"[А-Яа-я]", text):
+            return False
+        lowered = text.casefold()
+        markers = (
+            "please ",
+            "what ",
+            "which ",
+            "do you ",
+            "could you ",
+            "provide ",
+            "invoice",
+            "customs value",
+        )
+        return "?" in text or any(marker in lowered for marker in markers)
 
     async def collect_missing_data(
         self,

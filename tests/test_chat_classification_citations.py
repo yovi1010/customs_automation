@@ -65,7 +65,7 @@ def test_classification_state_renders_sources_and_regulatory_exposures() -> None
     assert "quota exposure" in html
     assert "restriction/licence exposure" in html
     assert "manufacturer-specific review is required" in html
-    assert "sources: 2 taric, 1 ecj precedent" in html
+    assert "sources:" not in html
     assert "sources &amp; decisions" not in html
     assert "view full legal sources" not in html
     assert "ecj classification precedent" in html
@@ -113,7 +113,7 @@ def test_classification_sources_label_pre_classification_as_candidate_search() -
         set_lang("bg")
     html = html.lower()
 
-    assert "sources: 1 bti, 1 taric, 1 preliminary lookup" in html
+    assert "sources:" not in html
     assert "view full legal sources" not in html
     assert "9608200000" in html
     assert "96082000000" not in html

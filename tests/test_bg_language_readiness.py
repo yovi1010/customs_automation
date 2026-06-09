@@ -28,6 +28,7 @@ from customs_assistant.core.models import (
     InvoiceAnalysis,
     Item,
     OriginRequest,
+    OriginFlowResult,
     RevisionIntent,
     SessionStage,
     SessionState,
@@ -189,6 +190,24 @@ def test_classifier_json_clarification_default_uses_bulgarian() -> None:
     assert "Please provide" not in (result.clarification_question or "")
 
 
+def test_classifier_replaces_english_json_clarification_in_bulgarian_mode() -> None:
+    """Provider-returned English clarification questions should not leak into Bulgarian."""
+
+    result = _classifier()._parse_response(
+        json.dumps(
+            {
+                "needs_clarification": True,
+                "clarification_question": "What is the specific material composition?",
+            }
+        ),
+        language="bg",
+    )
+
+    assert result.needs_clarification
+    assert "детайли" in (result.clarification_question or "").lower()
+    assert "What is" not in (result.clarification_question or "")
+
+
 @pytest.mark.asyncio
 async def test_classifier_regulatory_warning_lookup_receives_bulgarian_language() -> None:
     """Classification enrichment should pass item.language into TARIC warnings."""
@@ -316,6 +335,31 @@ def test_origin_evidence_checklist_uses_bulgarian_labels_and_prompts() -> None:
     assert "Предоставете пълен BOM" in prompts[OriginEvidenceField.BOM_COMPONENTS]
     assert "PSR за промяна на тарифна позиция" in labels
     assert "Change of tariff heading PSR" not in labels
+
+
+def test_origin_missing_evidence_prompt_uses_bulgarian() -> None:
+    """Origin evidence blockers should ask follow-up questions in Bulgarian."""
+
+    handler = _conversation_handler().origin_conversation
+    session = SessionState(session_id="bg-origin-evidence", language="bg")
+    result = OriginFlowResult(
+        status="requires_more_info",
+        trade_direction="import",
+        agreement="EU-Japan Economic Partnership Agreement",
+        next_field="statement_on_origin",
+        next_question=(
+            "Provide the missing origin evidence before claiming preferential "
+            "treatment under EU-Japan Economic Partnership Agreement."
+        ),
+    )
+
+    response = handler._handle_requires_more_info(session, result)
+
+    assert response.needs_input
+    assert "Предоставете" in (response.input_prompt or "")
+    assert "изявление за произход" in (response.input_prompt or "").lower()
+    assert "Provide the missing origin evidence" not in (response.input_prompt or "")
+    assert response.pending_question_summary == "Предоставете изявление за произход."
 
 
 def test_batch_low_confidence_clarification_uses_bulgarian() -> None:
@@ -487,6 +531,48 @@ async def test_valuation_exception_fallbacks_use_bulgarian() -> None:
 
     assessment = await orchestrator.assess_relationship_justification("Свързани дружества", language="bg")
     assert assessment["reasoning"] == "Оценката е неуспешна поради грешка. Приема се свързаност като предпазна мярка."
+
+
+@pytest.mark.asyncio
+async def test_valuation_english_llm_clarification_is_replaced_in_bulgarian_mode() -> None:
+    """Valuation clarification questions should not leak English in Bulgarian sessions."""
+
+    analysis = InvoiceAnalysis(
+        confidence=ConfidenceLevel.LOW,
+        missing_fields=["invoice_value", "currency"],
+    )
+    valuation_service = MagicMock()
+    valuation_service.analyze_invoice = AsyncMock(return_value=analysis)
+    valuation_service.generate_clarification_question = AsyncMock(
+        return_value="Please provide the invoice value and currency."
+    )
+    handler = ConversationHandler(
+        classifier=MagicMock(),
+        ecj_search=MagicMock(),
+        origin_engine=MagicMock(),
+        valuation_orchestrator=MagicMock(),
+        context_extractor=MagicMock(),
+        response_formatter=MagicMock(),
+        valuation_service=valuation_service,
+    )
+    session = SessionState(
+        session_id="bg-valuation-question",
+        language="bg",
+        stage=SessionStage.VALUATION,
+        item=Item(
+            description="Дървена маса",
+            taric_code="9403601000",
+            country_of_origin="CN",
+            language="bg",
+        ),
+    )
+
+    response = await handler.handle_valuation(session, "Фактура без стойност")
+
+    assert "Каква е общата стойност по фактурата?" in response.message
+    assert "Каква е валутата на фактурата?" in response.message
+    assert "Please provide" not in response.message
+    assert response.input_prompt == response.message
 
 
 @pytest.mark.asyncio

@@ -108,7 +108,7 @@ def test_source_citation_card_labels_llm_inferred_evidence() -> None:
 
 
 def test_chat_states_render_standard_source_cards() -> None:
-    """Origin and valuation use cards; classification starts with a source summary."""
+    """Origin and valuation use cards; classification omits source summary chrome."""
     classification_html = to_xml(
         ClassificationState(
             {
@@ -193,7 +193,7 @@ def test_chat_states_render_standard_source_cards() -> None:
     ).lower()
 
     assert "source-citation-card" not in classification_html
-    assert "sources: 1 taric, 1 citation" in classification_html
+    assert "sources:" not in classification_html
     assert "view full legal sources" not in classification_html
 
     assert "source-citation-card" in origin_html

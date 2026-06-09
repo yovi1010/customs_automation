@@ -76,6 +76,58 @@ _ORIGIN_LABELS_BG: dict[str, str] = {
     "supplier_declaration": "Декларация от доставчик",
 }
 
+
+def _is_bulgarian(language: str | None) -> bool:
+    """Return whether the UI language is Bulgarian."""
+
+    return normalize_language_code(language) == "bg"
+
+
+def _contains_cyrillic(text: str) -> bool:
+    """Return whether text contains Cyrillic characters."""
+
+    return bool(re.search(r"[А-Яа-я]", text))
+
+
+def _looks_like_english_question(text: str) -> bool:
+    """Return whether prompt text appears to be an English user-facing question."""
+
+    normalized = str(text or "").strip().casefold()
+    if not normalized or _contains_cyrillic(normalized):
+        return False
+    english_markers = (
+        "please ",
+        "provide ",
+        "what ",
+        "which ",
+        "do you ",
+        "did the ",
+        "are there ",
+        "should i ",
+        "could you ",
+        "i still need",
+        "country of origin",
+        "proof of origin",
+        "preferential treatment",
+        "customs value",
+    )
+    return "?" in normalized or any(marker in normalized for marker in english_markers)
+
+
+def _ensure_question_language(
+    text: str | None,
+    language: str | None,
+    fallback: str,
+) -> str:
+    """Return fallback copy when a generated question ignores Bulgarian mode."""
+
+    candidate = str(text or "").strip()
+    if not candidate:
+        return fallback
+    if _is_bulgarian(language) and _looks_like_english_question(candidate):
+        return fallback
+    return candidate
+
 CLASSIFICATION_CORRECTION_MARKERS: tuple[str, ...] = (
     "actually",
     "correction",
@@ -731,7 +783,11 @@ class OriginConversationHandler:
                         session.origin_substage or OriginSubStage.ASK_TARGET_MARKET,
                         session.language,
                     ),
-                    pending_question_summary="Choose the next origin step.",
+                    pending_question_summary=(
+                        "Изберете следващата стъпка за произход."
+                        if _is_bulgarian(session.language)
+                        else "Choose the next origin step."
+                    ),
                     suggested_actions=self._origin_retry_or_no_more_actions(session),
                     origin_assumptions=self._origin_assumption_lines(session),
                 )
@@ -790,7 +846,11 @@ class OriginConversationHandler:
                     session.origin_substage or OriginSubStage.ASK_TARGET_MARKET,
                     session.language,
                 ),
-                pending_question_summary="Choose the next origin step.",
+                pending_question_summary=(
+                    "Изберете следващата стъпка за произход."
+                    if _is_bulgarian(session.language)
+                    else "Choose the next origin step."
+                ),
                 suggested_actions=self._origin_retry_or_no_more_actions(session),
             )
 
@@ -2558,21 +2618,71 @@ class OriginConversationHandler:
                 return self._offer_non_preferential_resolution(session)
             session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
             prompt = self._build_direct_transport_question(session, result)
-        elif next_field == "origin_evidence":
+        elif next_field in {
+            "origin_evidence",
+            "statement_on_origin",
+            "origin_declaration",
+            "proof_or_licence_present",
+        }:
             session.origin_substage = OriginSubStage.ASK_BOM
-            prompt = result.next_question or (
-                "Provide the missing origin evidence before claiming preferential treatment."
+            prompt = self._build_origin_evidence_question(
+                result,
+                session.language,
+                next_field,
             )
         else:
             # Default to BOM if unknown
             session.origin_substage = OriginSubStage.ASK_BOM
-            prompt = result.next_question or "Please provide additional information."
+            prompt = self._localized_origin_more_info_prompt(result, session.language)
 
         return self._origin_input_response(
             session,
             prompt,
             next_field=next_field,
         )
+
+    def _build_origin_evidence_question(
+        self,
+        result: OriginFlowResult,
+        language: str | None,
+        next_field: str | None,
+    ) -> str:
+        """Return a localized Origin evidence prompt for the current blocker."""
+
+        if not _is_bulgarian(language):
+            return result.next_question or (
+                "Provide the missing origin evidence before claiming preferential treatment."
+            )
+
+        agreement = result.agreement or "избраното споразумение"
+        if next_field in {"statement_on_origin", "origin_declaration"}:
+            return (
+                f"Предоставете валидно {_ORIGIN_LABELS_BG.get(next_field, 'доказателство за произход')} "
+                f"за стоките, преди да претендирате преференциално третиране по {agreement}."
+            )
+        if next_field in {"proof_or_licence_present", "proof_of_origin_type"}:
+            return (
+                f"Посочете формалното доказателство за произход за претенцията по {agreement}, "
+                "например изявление за произход, декларация за произход, сертификат EUR.1/EUR-MED "
+                "или знание на вносителя."
+            )
+        return (
+            f"Предоставете липсващото доказателство за произход, преди да претендирате "
+            f"преференциално третиране по {agreement}."
+        )
+
+    def _localized_origin_more_info_prompt(
+        self,
+        result: OriginFlowResult,
+        language: str | None,
+    ) -> str:
+        """Return a localized fallback for unknown Origin input blockers."""
+
+        if not _is_bulgarian(language):
+            return result.next_question or "Please provide additional information."
+        if result.next_question and not _looks_like_english_question(result.next_question):
+            return result.next_question
+        return "Предоставете липсващата информация за произход, за да продължим оценката."
 
     def _origin_input_response(
         self,
@@ -2649,6 +2759,9 @@ class OriginConversationHandler:
             return self._origin_direct_transport_actions(session)
         if next_field in {
             "origin_evidence",
+            "statement_on_origin",
+            "origin_declaration",
+            "proof_or_licence_present",
             "manufacturing_description",
             "bom_provided",
             "input_hs_codes",
@@ -2670,6 +2783,10 @@ class OriginConversationHandler:
                 "bom_provided": "Предоставете BOM и произход на компонентите.",
                 "input_hs_codes": "Посочете HS кодове на непроизходящите материали.",
                 "proof_of_origin_available": "Потвърдете наличното доказателство за произход.",
+                "proof_of_origin_type": "Посочете вида доказателство за произход.",
+                "proof_or_licence_present": "Посочете формалното доказателство за произход.",
+                "statement_on_origin": "Предоставете изявление за произход.",
+                "origin_declaration": "Предоставете декларация за произход.",
                 "consult_if_no_proof": "Потвърдете дали да се търсят алтернативи.",
                 "direct_transport": "Потвърдете директен транспорт или неманипулация.",
                 "direct_transport_or_non_manipulation": (
@@ -2684,6 +2801,10 @@ class OriginConversationHandler:
                 "bom_provided": "Provide BOM and component origin details.",
                 "input_hs_codes": "Provide HS codes for non-originating inputs.",
                 "proof_of_origin_available": "Confirm proof of origin availability.",
+                "proof_of_origin_type": "Confirm the proof of origin type.",
+                "proof_or_licence_present": "Confirm the formal proof of origin basis.",
+                "statement_on_origin": "Provide the statement on origin.",
+                "origin_declaration": "Provide the origin declaration.",
                 "consult_if_no_proof": "Confirm whether to explore alternatives.",
                 "direct_transport": "Confirm direct transport or non-manipulation.",
                 "direct_transport_or_non_manipulation": (
@@ -2725,7 +2846,12 @@ class OriginConversationHandler:
                 "I still need to know whether a valid proof of origin is available, "
                 "or you can upload the proof document."
             )
-        if next_field == "origin_evidence":
+        if next_field in {
+            "origin_evidence",
+            "statement_on_origin",
+            "origin_declaration",
+            "proof_or_licence_present",
+        }:
             if language == "bg":
                 return (
                     f"{prompt}\n\n"
@@ -2763,7 +2889,12 @@ class OriginConversationHandler:
             return prompt
         if next_field == "proof_of_origin_available":
             return prompt
-        if next_field == "origin_evidence":
+        if next_field in {
+            "origin_evidence",
+            "statement_on_origin",
+            "origin_declaration",
+            "proof_or_licence_present",
+        }:
             if "supplier declaration" in normalized_prompt and "transport" in normalized_prompt:
                 return prompt
             if language == "bg":
@@ -4240,11 +4371,20 @@ class ConversationHandler:
             description_changed=True,
         )
         if result.needs_clarification:
+            clarification_question = _ensure_question_language(
+                result.clarification_question,
+                session.language,
+                localized_message(
+                    "classification.clarification_default",
+                    session.language,
+                ),
+            )
+            result.clarification_question = clarification_question
             return AssistantResponse(
                 stage=SessionStage.CLASSIFICATION,
-                message=result.clarification_question,
+                message=clarification_question,
                 needs_input=True,
-                input_prompt=result.clarification_question,
+                input_prompt=clarification_question,
                 classification_turn_intent=turn_intent,
             )
 
@@ -4423,7 +4563,7 @@ class ConversationHandler:
 
         val_input: ValuationInput = session.pending_transfer_pricing_input
 
-        if msg in ("yes", "y"):
+        if self._parse_valuation_confirmation(msg) is True:
             val_input.relationship_justified = True
             if normalize_language_code(session.language) == "bg":
                 val_input.warnings.append(
@@ -4465,7 +4605,7 @@ class ConversationHandler:
         msg = message.lower().strip()
 
         # Use startswith to handle compound responses like "yes, 5000 EUR"
-        applies = msg.startswith(("yes", "y"))
+        applies = self._parse_valuation_confirmation(msg) is True
 
         ctx.assists_applies = applies
 
@@ -4478,7 +4618,9 @@ class ConversationHandler:
             ctx.assists_value = Decimal("0")
 
         session.valuation_substage = ValuationSubStage.ASK_ROYALTIES_CHECK
-        from customs_assistant.valuation.conditions import ROYALTIES_QUESTION
+        from customs_assistant.valuation.conditions import royalties_question
+
+        question = royalties_question(session.language)
 
         return AssistantResponse(
             stage=SessionStage.VALUATION,
@@ -4487,7 +4629,7 @@ class ConversationHandler:
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
             needs_input=True,
-            input_prompt=ROYALTIES_QUESTION,
+            input_prompt=question,
         )
 
     def _handle_royalties_check(
@@ -4497,7 +4639,7 @@ class ConversationHandler:
         ctx = session.conversation_context
         msg = message.lower().strip()
 
-        applies = msg.startswith(("yes", "y"))
+        applies = self._parse_valuation_confirmation(msg) is True
 
         ctx.royalties_applies = applies
 
@@ -4510,7 +4652,9 @@ class ConversationHandler:
             ctx.royalties_value = Decimal("0")
 
         session.valuation_substage = ValuationSubStage.ASK_RELATED_PARTY_CHECK
-        from customs_assistant.valuation.conditions import RELATED_PARTY_QUESTION
+        from customs_assistant.valuation.conditions import related_party_question
+
+        question = related_party_question(session.language)
 
         return AssistantResponse(
             stage=SessionStage.VALUATION,
@@ -4519,7 +4663,7 @@ class ConversationHandler:
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
             needs_input=True,
-            input_prompt=RELATED_PARTY_QUESTION,
+            input_prompt=question,
         )
 
     async def _handle_related_party_check(
@@ -4534,7 +4678,7 @@ class ConversationHandler:
         ctx = session.conversation_context
         msg = message.lower().strip()
 
-        is_related = msg.startswith(("yes", "y"))
+        is_related = self._parse_valuation_confirmation(msg) is True
         ctx.related_party = is_related
 
         if is_related:
@@ -5005,9 +5149,10 @@ class ConversationHandler:
 
     def _ask_assists_check(self, session: SessionState) -> AssistantResponse:
         """MVP-207: Start the three-condition valuation check (assists, royalties, related party)."""
-        from customs_assistant.valuation.conditions import ASSISTS_QUESTION
+        from customs_assistant.valuation.conditions import assists_question
 
         session.valuation_substage = ValuationSubStage.ASK_ASSISTS_CHECK
+        question = assists_question(session.language)
         return AssistantResponse(
             stage=SessionStage.VALUATION,
             message="",
@@ -5015,7 +5160,7 @@ class ConversationHandler:
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
             needs_input=True,
-            input_prompt=ASSISTS_QUESTION,
+            input_prompt=question,
         )
 
     def _ask_for_origin(self, session: SessionState) -> AssistantResponse:
@@ -5201,6 +5346,67 @@ class ConversationHandler:
                 output.append("")
             output.extend(explanatory_lines)
         return "\n".join(output).strip() or question
+
+    def _localized_valuation_clarification_questions(
+        self,
+        question: str,
+        analysis: InvoiceAnalysis,
+        session: SessionState,
+        *,
+        include_origin_question: bool,
+    ) -> str:
+        """Return Valuation clarification questions in the session language."""
+
+        formatted = self._format_valuation_clarification_questions(
+            question,
+            session,
+            include_origin_question=include_origin_question,
+        )
+        if not _is_bulgarian(session.language) or not _looks_like_english_question(formatted):
+            return formatted
+
+        questions = [
+            self._valuation_missing_field_question(field, session.language)
+            for field in analysis.missing_fields
+        ]
+        questions = [question for question in dict.fromkeys(questions) if question]
+        if include_origin_question:
+            questions.append("Коя е държавата на произход на стоките? (напр. Китай, САЩ)")
+        if not questions:
+            questions.append("Моля, предоставете липсващите данни за митническата стойност.")
+        return "\n".join(f"{idx}. {line}" for idx, line in enumerate(questions, 1))
+
+    def _valuation_missing_field_question(
+        self,
+        field: str,
+        language: str,
+    ) -> str:
+        """Return a deterministic question for one Valuation missing field."""
+
+        lowered = str(field or "").casefold()
+        if not _is_bulgarian(language):
+            cleaned = self._clean_valuation_internal_text(str(field or ""))
+            return f"Please provide {cleaned or 'the missing valuation data'}."
+        if "incoterm_named_place" in lowered or "named place" in lowered:
+            return "Кое е мястото или пристанището, посочено към Incoterm?"
+        if "country_of_origin" in lowered or "country of origin" in lowered:
+            return "Коя е държавата на произход на стоките?"
+        if "invoice_date" in lowered or "invoice date" in lowered:
+            return "Коя е датата на фактурата?"
+        if (
+            "invoice_value" in lowered
+            or "base_price" in lowered
+            or "total invoice value" in lowered
+            or "invoice value" in lowered
+        ):
+            return "Каква е общата стойност по фактурата?"
+        if "currency" in lowered:
+            return "Каква е валутата на фактурата?"
+        if "freight" in lowered or "transport" in lowered:
+            return "Каква е стойността на транспорта до границата на ЕС?"
+        if "insurance" in lowered:
+            return "Каква е стойността на застраховката?"
+        return "Моля, предоставете липсващите данни за митническата стойност."
 
     async def _handle_valuation_origin_country_confirmation(
         self,
@@ -5928,8 +6134,9 @@ class ConversationHandler:
             context_summary=context_summary,
             language=session.language,
         )
-        question = self._format_valuation_clarification_questions(
+        question = self._localized_valuation_clarification_questions(
             question,
+            analysis,
             session,
             include_origin_question=not bool(session.item.country_of_origin),
         )
@@ -6610,8 +6817,9 @@ class ConversationHandler:
                 )
             )
 
-            question = self._format_valuation_clarification_questions(
+            question = self._localized_valuation_clarification_questions(
                 question,
+                analysis,
                 session,
                 include_origin_question=not bool(session.item.country_of_origin),
             )
