@@ -3225,6 +3225,10 @@ class InvoiceAnalysis(BaseModel):
     """LLM analysis of invoice data."""
 
     base_price: float | None = None
+    net_goods_value: float | None = None
+    tax_vat_amount: float | None = None
+    invoice_total_payable: float | None = None
+    invoice_total_includes_tax: bool | None = None
     currency: str | None = None
     invoice_date: str | None = None
     quantity: float | None = None

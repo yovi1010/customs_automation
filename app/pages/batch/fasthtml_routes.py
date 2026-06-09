@@ -5349,6 +5349,8 @@ def _schema_field_fact(bundle: DocumentBundle, key: str) -> DeclarationFact | No
             return facts.countries.dispatch_country
         case "invoice.goods_value":
             return facts.invoice.goods_value
+        case "invoice.tax_amount":
+            return facts.invoice.tax_amount
         case "invoice.total_amount":
             return facts.invoice.total_amount
         case "reference.transport_reference":

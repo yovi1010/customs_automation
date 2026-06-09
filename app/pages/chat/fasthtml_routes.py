@@ -3542,13 +3542,27 @@ def _draft_valuation_rows(invoice_analysis, valuation):
             return
         rows.append((label_bg if is_bg else label_en, text, state))
 
+    total_includes_tax = analysis.get("invoice_total_includes_tax") is True
     add_row(
-        "Commercial Value",
-        "Търговска стойност",
+        "Net Commercial Value (excl. VAT/tax)" if total_includes_tax else "Commercial Value",
+        "Нетна търговска стойност (без ДДС)" if total_includes_tax else "Търговска стойност",
         _format_valuation_draft_amount(analysis.get("base_price"), currency)
         if analysis.get("base_price") is not None
         else "",
     )
+    if analysis.get("tax_vat_amount") is not None:
+        add_row(
+            "VAT / Tax",
+            "ДДС / данък",
+            _format_valuation_draft_amount(analysis.get("tax_vat_amount"), currency),
+            "deduction",
+        )
+    if analysis.get("invoice_total_payable") is not None:
+        add_row(
+            "Invoice Total Payable",
+            "Сума за плащане по фактура",
+            _format_valuation_draft_amount(analysis.get("invoice_total_payable"), currency),
+        )
     add_row("Currency", "Валута", currency)
     add_row("Invoice Date", "Дата на фактура", analysis.get("invoice_date"))
 

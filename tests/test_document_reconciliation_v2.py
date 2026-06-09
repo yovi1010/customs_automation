@@ -323,6 +323,7 @@ def test_reconciler_extracts_bulgarian_factura_table_rows_and_totals():
         Демо Архив поинт
         <table><tr><th>№</th><th>Код</th><th>Наименование</th><th>МЕ</th><th>Кол-во</th><th>Цена</th><th>Стойност</th><th>ДДС %</th><th>Стойност ДДС</th><th>Обща стойност</th></tr><tr><td>1</td><td>001</td><td>Артикул 1</td><td>бр</td><td>4.00</td><td>650.00</td><td>2340.00</td><td>20.00</td><td>468.00</td><td>2808.00</td></tr><tr><td>2</td><td>004</td><td>Артикул 4</td><td>бр</td><td>1.00</td><td>120.00</td><td>120.00</td><td>20.00</td><td>24.00</td><td>144.00</td></tr></table>
         Стойност на сделката: 2460.00
+        ДДС: 492.00
         Сума за плащане: 2952.00
         словом: две хиляди деветстотин петдесет и два лева
         """,
@@ -335,6 +336,8 @@ def test_reconciler_extracts_bulgarian_factura_table_rows_and_totals():
     assert bundle.declaration_facts.currencies.transaction_currency.value == "BGN"
     assert bundle.declaration_facts.invoice.goods_value is not None
     assert bundle.declaration_facts.invoice.goods_value.value == "2460.00 BGN"
+    assert bundle.declaration_facts.invoice.tax_amount is not None
+    assert bundle.declaration_facts.invoice.tax_amount.value == "492.00 BGN"
     assert bundle.declaration_facts.invoice.total_amount is not None
     assert bundle.declaration_facts.invoice.total_amount.value == "2952.00 BGN"
     assert len(bundle.goods_candidates) == 2

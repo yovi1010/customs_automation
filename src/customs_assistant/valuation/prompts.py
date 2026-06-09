@@ -33,7 +33,11 @@ Strict guardrails:
 - If the commercial invoice includes a line item or charge for transportation, freight, shipping, carriage, or delivery costs but no Incoterm is explicitly stated, return "incoterm": "CPT".
 
 Extract the following fields:
-1. **Total Invoice Value** (base_price): The total amount to be paid.
+1. **Customs Transaction/Goods Value** (base_price): The VAT-exclusive price actually paid or payable for the goods. If the invoice shows both a net/taxable base and a tax-inclusive amount payable, use the net/taxable base as base_price, not the VAT-inclusive payable total.
+1a. **Net Goods Value** (net_goods_value): The VAT-exclusive goods/transaction value when visible.
+1b. **VAT/Tax Amount** (tax_vat_amount): VAT, sales tax, or similar tax shown on the invoice when visible.
+1c. **Invoice Total Payable** (invoice_total_payable): The final amount payable including VAT/tax when visible.
+1d. **Invoice Total Includes Tax** (invoice_total_includes_tax): true when the total payable includes VAT/tax, false when explicitly tax-free, null when unclear.
 2. **Currency**: The currency code (e.g., EUR, USD, GBP).
 3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
 4. **Incoterm**: The delivery term (e.g., CIF, FOB, EXW, DDP).
@@ -59,6 +63,10 @@ Extract the following fields:
 Return the output in the following JSON format:
 {{
     "base_price": number or null,
+    "net_goods_value": number or null,
+    "tax_vat_amount": number or null,
+    "invoice_total_payable": number or null,
+    "invoice_total_includes_tax": boolean or null,
     "currency": "string" or null,
     "invoice_date": "YYYY-MM-DD" or null,
     "incoterm": "string" or null,
@@ -148,6 +156,7 @@ Strict guardrails:
 
 Your task is to extract the following fields from the user's response if present:
 - Base Price (Total Invoice Value)
+- Incoterm Named Place (the port/city/place named with the Incoterm)
 - Currency
 - Invoice Date
 - Incoterm
@@ -166,6 +175,7 @@ Return the data in this JSON format:
     "currency": "string" or null,
     "invoice_date": "YYYY-MM-DD" or null,
     "incoterm": "string" or null,
+    "incoterm_named_place": "string" or null,
     "quantity": number or null,
     "unit": "string" or null,
     "detected_additions": {{

@@ -102,12 +102,27 @@ class InvoiceFactExtractorMixin:
             line,
             group_aliases(language_codes, "total_labels"),
         )
+        is_tax = bool(re.search(r"\b(?:vat|tax|ддс)\b", line, flags=re.IGNORECASE))
         if is_goods_value and bundle.invoice.goods_value is None:
             bundle.invoice.goods_value = self._make_declaration_fact(
                 key="invoice.goods_value",
                 category=DeclarationFactCategory.INVOICE,
                 value=amount_text,
                 label="Goods value",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("invoice_amount"),
+                material=True,
+                requires_confirmation=True,
+            )
+        if is_tax and bundle.invoice.tax_amount is None and not is_goods_value:
+            bundle.invoice.tax_amount = self._make_declaration_fact(
+                key="invoice.tax_amount",
+                category=DeclarationFactCategory.INVOICE,
+                value=amount_text,
+                label="Tax / VAT amount",
                 filename=filename,
                 source_type=source_type,
                 line=line,

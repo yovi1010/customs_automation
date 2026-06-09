@@ -116,3 +116,68 @@ async def test_collect_missing_data_overwrites_fields(orchestrator, mock_llm_pro
 
     assert result.currency == "EUR"
     assert result.base_price == Decimal("1000")
+
+
+@pytest.mark.asyncio
+async def test_collect_missing_data_extracts_incoterm_named_place(orchestrator, mock_llm_provider):
+    """User-supplied Incoterm place should populate canonical valuation input."""
+
+    initial_analysis = InvoiceAnalysis(
+        base_price=1000.0,
+        currency="EUR",
+        confidence=ConfidenceLevel.MEDIUM,
+        invoice_date="2024-01-15",
+        incoterm="CIF",
+        missing_fields=["incoterm_named_place"],
+    )
+    mock_llm_provider.generate_json.return_value = {
+        "incoterm_named_place": "Burgas",
+    }
+
+    result = await orchestrator.collect_missing_data(initial_analysis, "Burgas")
+
+    assert result.incoterm == "CIF"
+    assert result.incoterm_named_place == "Burgas"
+
+
+@pytest.mark.asyncio
+async def test_analyze_invoice_prefers_vat_exclusive_value(orchestrator, mock_llm_provider):
+    """VAT-inclusive payable totals must not become the customs base."""
+
+    mock_llm_provider.generate_json.return_value = {
+        "base_price": 3312.0,
+        "net_goods_value": 2760.0,
+        "tax_vat_amount": 552.0,
+        "invoice_total_payable": 3312.0,
+        "invoice_total_includes_tax": True,
+        "currency": "BGN",
+        "invoice_date": "2017-02-26",
+        "missing_fields": [],
+    }
+
+    analysis = await orchestrator.analyze_invoice("Сума за плащане 3312.00, ДДС 552.00")
+
+    assert analysis.base_price == 2760.0
+    assert analysis.net_goods_value == 2760.0
+    assert analysis.tax_vat_amount == 552.0
+    assert analysis.invoice_total_payable == 3312.0
+    assert analysis.invoice_total_includes_tax is True
+
+
+@pytest.mark.asyncio
+async def test_analyze_invoice_blocks_tax_inclusive_total_without_net(orchestrator, mock_llm_provider):
+    """Total-only VAT-inclusive extraction should require net value review."""
+
+    mock_llm_provider.generate_json.return_value = {
+        "base_price": 3312.0,
+        "invoice_total_payable": 3312.0,
+        "invoice_total_includes_tax": True,
+        "currency": "BGN",
+        "invoice_date": "2017-02-26",
+        "missing_fields": [],
+    }
+
+    analysis = await orchestrator.analyze_invoice("Сума за плащане 3312.00 с ДДС")
+
+    assert analysis.base_price is None
+    assert "VAT-exclusive invoice value" in analysis.missing_fields
