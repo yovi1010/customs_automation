@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ItemStatus, ProcessedLineItem
+from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ItemStatus, ProcessedLineItem, SupportingDocContext
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.models import RegulatoryWarning, ValuationResult
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
@@ -182,6 +182,27 @@ async def test_batch_valuation_final_preference_zeroes_missing_duty_rate():
     assert result.customs_value == 1000.0
     assert result.duty_rate == 0.0
     assert result.duty_amount == 0.0
+
+
+@pytest.mark.asyncio
+async def test_batch_valuation_defaults_missing_incoterm_to_cpt_for_transport_cost():
+    """Batch valuation assumes CPT when invoice transport cost exists without Incoterm."""
+
+    orchestrator = _make_orchestrator("Method A")
+    valuator = BatchValuator(orchestrator)
+    item = _make_item(incoterm=None)
+    job = BatchJob(
+        job_id="test",
+        trade_direction="import",
+        invoice_date=date(2026, 5, 26),
+        supporting_context=SupportingDocContext(freight_total="EUR 80.00"),
+    )
+
+    await valuator.valuate_item(item, job=job)
+
+    val_input = orchestrator.calculate.call_args.args[0]
+    assert val_input.incoterm == "CPT"
+    assert val_input.freight_to_eu_border == Decimal("80.00")
 
 
 @pytest.mark.asyncio

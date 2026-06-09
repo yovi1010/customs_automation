@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.core.models import (
     Additions,
@@ -27,6 +27,7 @@ FREIGHT_ADDITION_KEYS: set[str] = {
     "transport",
     "transport_cost",
 }
+TRANSPORT_COST_DEFAULT_INCOTERM = "CPT"
 
 MONTH_NAME_ALIASES: dict[str, int] = {
     "jan": 1,
@@ -209,6 +210,45 @@ class ValuationCanonicalFacts(BaseModel):
     ddp_duty_rate: Decimal | None = Field(default=None, ge=0, le=100)
     requires_human_review: bool = False
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def default_missing_incoterm_for_invoice_transport(self) -> "ValuationCanonicalFacts":
+        """Infer CPT when invoice-level transport costs exist without an Incoterm.
+
+        Args:
+            None.
+
+        Returns:
+            Canonical valuation facts with a compliance defaulted Incoterm.
+
+        Raises:
+            None.
+        """
+
+        if self.incoterm:
+            return self
+        if self._has_invoice_transport_cost():
+            self.incoterm = TRANSPORT_COST_DEFAULT_INCOTERM
+        return self
+
+    def _has_invoice_transport_cost(self) -> bool:
+        """Return whether valuation facts include a transportation cost.
+
+        Args:
+            None.
+
+        Returns:
+            True when a transport/freight amount is present.
+
+        Raises:
+            None.
+        """
+
+        if self.freight_to_eu_border is not None:
+            return True
+        if self.freight_internal_eu is not None:
+            return True
+        return False
 
     @classmethod
     def from_invoice_analysis(cls, analysis: InvoiceAnalysis) -> "ValuationCanonicalFacts":

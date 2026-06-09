@@ -46,6 +46,51 @@ def test_valuation_fact_builder_maps_invoice_analysis_to_canonical_input() -> No
     assert val_input.source_provenance[0].source_type == "llm_extraction"
 
 
+def test_valuation_fact_builder_defaults_cpt_when_transport_cost_present_without_incoterm() -> None:
+    """Invoice transport charges without an explicit Incoterm are treated as CPT."""
+
+    analysis = InvoiceAnalysis(
+        base_price=2500.0,
+        currency="EUR",
+        invoice_date="2026-05-31",
+        detected_additions={"transport_to_border": 125.5},
+        incoterm=None,
+        confidence=ConfidenceLevel.HIGH,
+    )
+
+    val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
+
+    assert val_input.incoterm == "CPT"
+    assert val_input.freight_to_eu_border == Decimal("125.5")
+
+
+def test_valuation_fact_builder_preserves_explicit_incoterm_when_transport_cost_present() -> None:
+    """Explicit Incoterms take precedence over the transportation-cost default."""
+
+    facts = ValuationCanonicalFacts(
+        base_price=Decimal("2500"),
+        currency="EUR",
+        invoice_date=date(2026, 5, 31),
+        incoterm="FOB",
+        freight_to_eu_border=Decimal("125.5"),
+    )
+
+    assert facts.to_input().incoterm == "FOB"
+
+
+def test_valuation_fact_builder_does_not_default_cpt_for_precomputed_additions() -> None:
+    """Shipment-level addition buckets do not imply an invoice Incoterm."""
+
+    facts = ValuationCanonicalFacts(
+        base_price=Decimal("2500"),
+        currency="EUR",
+        invoice_date=date(2026, 5, 31),
+    )
+    facts.additions.transport_to_border = Decimal("125.5")
+
+    assert facts.to_input().incoterm is None
+
+
 def test_valuation_fact_builder_rejects_missing_structural_fields() -> None:
     """Structural valuation facts must be present before canonical input exists."""
 

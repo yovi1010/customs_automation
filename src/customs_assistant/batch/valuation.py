@@ -117,6 +117,7 @@ Return a JSON object with these fields (use null if not found):
 }}
 
 Language instruction: {language_instruction}
+If the commercial invoice includes a line item or charge for transportation, freight, shipping, carriage, or delivery costs but no Incoterm is explicitly stated, return "CPT" in incoterm_mentioned.
 JSON ONLY. No markdown."""
 
         try:

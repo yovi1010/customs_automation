@@ -30,6 +30,7 @@ Strict guardrails:
 - If the invoice text does not provide a specific invoice value, return "base_price": null and add "Total Invoice Value" to missing_fields. You MUST NOT invent or use sample invoice values.
 - If the invoice text does not provide freight or insurance costs, return 0 only when the text explicitly confirms the cost is zero or included; otherwise list the missing cost in missing_fields. You MUST NOT invent freight or insurance amounts.
 - If the invoice text does not provide a country of origin or manufacturing location, do not assume one. The assistant must ask the user where the goods were manufactured before duty calculations rely on origin.
+- If the commercial invoice includes a line item or charge for transportation, freight, shipping, carriage, or delivery costs but no Incoterm is explicitly stated, return "incoterm": "CPT".
 
 Extract the following fields:
 1. **Total Invoice Value** (base_price): The total amount to be paid.
