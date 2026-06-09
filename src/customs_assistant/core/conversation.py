@@ -799,11 +799,13 @@ class OriginConversationHandler:
     def _origin_retry_or_no_more_actions(
         self,
         session: SessionState,
+        *,
+        include_ignore: bool = False,
     ) -> list[SuggestedAction]:
         """Return quick replies after an origin evidence dead end."""
 
         if session.language == "bg":
-            return [
+            actions = [
                 SuggestedAction(
                     id="try_another_upload",
                     label="Качете друг документ",
@@ -817,8 +819,18 @@ class OriginConversationHandler:
                     message="Нямам повече информация",
                 ),
             ]
+            if include_ignore:
+                actions.append(
+                    SuggestedAction(
+                        id="ignore_origin_evidence",
+                        label="Игнорирай доказателство",
+                        target_tab="origin",
+                        message="игнорирай доказателство",
+                    )
+                )
+            return actions
 
-        return [
+        actions = [
             SuggestedAction(
                 id="try_another_upload",
                 label="Try another upload",
@@ -832,6 +844,16 @@ class OriginConversationHandler:
                 message="I do not have more information",
             ),
         ]
+        if include_ignore:
+            actions.append(
+                SuggestedAction(
+                    id="ignore_origin_evidence",
+                    label="Ignore evidence",
+                    target_tab="origin",
+                    message="ignore evidence",
+                )
+            )
+        return actions
 
     def _origin_evidence_apply_ignore_actions(
         self,
@@ -1353,7 +1375,10 @@ class OriginConversationHandler:
                 input_prompt = "Apply or ignore the uploaded origin evidence?"
                 pending_summary = "Review uploaded origin evidence."
         else:
-            suggested_actions = self._origin_retry_or_no_more_actions(session)
+            suggested_actions = self._origin_retry_or_no_more_actions(
+                session,
+                include_ignore=True,
+            )
             if session.language == "bg":
                 message = (
                     "## Доказателството за произход не е разпознато\n\n"
@@ -2374,8 +2399,7 @@ class OriginConversationHandler:
                 session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
                 return self._origin_input_response(
                     session,
-                    result.next_question
-                    or "Did the goods travel directly from the partner country to the EU?",
+                    self._build_direct_transport_question(session, result),
                     next_field="direct_transport",
                 )
 
@@ -2533,7 +2557,7 @@ class OriginConversationHandler:
             ):
                 return self._offer_non_preferential_resolution(session)
             session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
-            prompt = result.next_question or "Did the goods travel directly from the partner country to the EU?"
+            prompt = self._build_direct_transport_question(session, result)
         elif next_field == "origin_evidence":
             session.origin_substage = OriginSubStage.ASK_BOM
             prompt = result.next_question or (
@@ -2899,6 +2923,45 @@ class OriginConversationHandler:
             return "Няма налично доказателство за произход. Стандартните (МНО) ставки ще се прилагат, освен ако не може да се намери алтернативна възможност.\n\n**Бихте ли искали да проучим опции (напр. задна дата доказателство, декларация от доставчик)?**"
         return "No proof of origin is available. Standard (MFN) rates will apply unless an alternative arrangement can be found.\n\n**Would you like to explore options (e.g., retrospective proof, supplier declaration)?**"
 
+    def _build_direct_transport_question(
+        self,
+        session: SessionState,
+        result: OriginFlowResult,
+    ) -> str:
+        """Build a localized direct-transport question.
+
+        Args:
+            session: Current session state with language and route context.
+            result: Origin flow result that may carry an engine-generated prompt.
+
+        Returns:
+            Localized direct-transport prompt for the chat UI.
+
+        Raises:
+            None.
+        """
+
+        partner = (
+            session.conversation_context.source_country
+            or session.conversation_context.target_market
+            or (
+                "държавата партньор"
+                if session.language == "bg"
+                else "the partner country"
+            )
+        )
+        if session.language == "bg":
+            return (
+                f"Пътуваха ли стоките директно от {partner} до ЕС? "
+                "Директният транспорт или транзитът без въвеждане в свободно "
+                "обращение е необходим за прилагане на преференциален произход."
+            )
+        return (
+            result.next_question
+            or f"Did the goods travel directly from {partner} to the EU? Direct transport "
+            "or transit under customs control is required for preferential origin to apply."
+        )
+
     def _build_manufacturing_question(
         self, result: OriginFlowResult, language: str
     ) -> str:
@@ -2959,10 +3022,7 @@ class OriginConversationHandler:
         session.stage = SessionStage.VALUATION
         session.valuation_substage = ValuationSubStage.ASK_VALUE
 
-        if session.language == "bg":
-            prompt = "Нека изчислим митническата стойност и митата.\n\n**Каква е стойността на фактурата и валутата?**\n\n_Например: '5000 EUR' или '$12,500'_\n\n_Напишете 'skip', за да приключите без оценка._"
-        else:
-            prompt = "Now let's calculate the customs value and duties.\n\n**What is the invoice value and currency?**\n\n_For example: '5000 EUR' or '$12,500'_\n\n_Type 'skip' to finish without valuation._"
+        prompt = ConversationHandler._valuation_value_prompt(session.language)
 
         return AssistantResponse(
             stage=SessionStage.VALUATION,
@@ -4959,7 +5019,54 @@ class ConversationHandler:
         )
 
     def _ask_for_origin(self, session: SessionState) -> AssistantResponse:
-        msg = "I need to know the **Country of Origin** to calculate duties correctly. Please specify it (e.g. China, UK)."
+        candidate = self._valuation_origin_country_candidate(session)
+        if candidate:
+            session.valuation_substage = ValuationSubStage.ASK_ORIGIN_COUNTRY_CONFIRM
+            if session.language == "bg":
+                msg = (
+                    "В оценката за произход вече имаме държава на произход "
+                    f"**{candidate}**.\n\n"
+                    "Да я използвам ли за изчисляване на митническата стойност и митата?"
+                )
+            else:
+                msg = (
+                    "From the Origin assessment, I have **"
+                    f"{candidate}** as the country of origin.\n\n"
+                    "Should I use that for the valuation and duty calculation?"
+                )
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=msg,
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=msg,
+                suggested_actions=self._valuation_origin_country_actions(
+                    session,
+                    candidate,
+                ),
+            )
+
+        return self._ask_for_origin_country_from_scratch(session)
+
+    def _ask_for_origin_country_from_scratch(
+        self,
+        session: SessionState,
+    ) -> AssistantResponse:
+        """Ask for country of origin when no Origin-module candidate exists."""
+
+        session.valuation_substage = None
+        if session.language == "bg":
+            msg = (
+                "Трябва ми **държавата на произход**, за да изчисля митата коректно. "
+                "Моля, посочете я (напр. Китай, Обединено кралство)."
+            )
+        else:
+            msg = (
+                "I need to know the **Country of Origin** to calculate duties correctly. "
+                "Please specify it (e.g. China, UK)."
+            )
         return AssistantResponse(
             stage=SessionStage.VALUATION,
             message=msg,
@@ -4968,6 +5075,148 @@ class ConversationHandler:
             origin=session.origin,
             needs_input=True,
             input_prompt=msg,
+        )
+
+    def _valuation_origin_country_candidate(
+        self,
+        session: SessionState,
+    ) -> str | None:
+        """Return the best known Origin country candidate for Valuation reuse."""
+
+        ctx = session.conversation_context
+        candidates = [
+            ctx.source_country,
+            ctx.target_market,
+        ]
+        if session.origin is not None and session.origin.non_preferential_result is not None:
+            non_pref = session.origin.non_preferential_result
+            candidates.extend(
+                [
+                    non_pref.origin_country_name,
+                    non_pref.origin_country,
+                ]
+            )
+        for candidate in candidates:
+            country = str(candidate or "").strip(" \t\r\n'\".,;:")
+            if country and country.casefold() != "undetermined":
+                return country
+        return None
+
+    def _valuation_origin_country_actions(
+        self,
+        session: SessionState,
+        country: str,
+    ) -> list[SuggestedAction]:
+        """Return quick replies for confirming Origin-country reuse in Valuation."""
+
+        if session.language == "bg":
+            return [
+                SuggestedAction(
+                    id="valuation_confirm_origin_country",
+                    label=f"Да, използвай {country}",
+                    target_tab="valuation",
+                    message=f"Да, използвай {country}",
+                ),
+                SuggestedAction(
+                    id="valuation_change_origin_country",
+                    label="Не, друга държава",
+                    target_tab="valuation",
+                    message="Не, друга държава",
+                ),
+            ]
+        return [
+            SuggestedAction(
+                id="valuation_confirm_origin_country",
+                label=f"Yes, use {country}",
+                target_tab="valuation",
+                message=f"Yes, use {country}",
+            ),
+            SuggestedAction(
+                id="valuation_change_origin_country",
+                label="No, another country",
+                target_tab="valuation",
+                message="No, another country",
+            ),
+        ]
+
+    async def _handle_valuation_origin_country_confirmation(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> AssistantResponse:
+        """Handle confirmation of the Origin-country candidate for Valuation.
+
+        Args:
+            session: Current Valuation chat session.
+            message: User confirmation or rejection text.
+
+        Returns:
+            Next Valuation response.
+
+        Raises:
+            None.
+        """
+
+        candidate = self._valuation_origin_country_candidate(session)
+        normalized = _normalize_turn_text(message)
+        if self._parse_valuation_confirmation(normalized) is True and candidate:
+            if session.item is None:
+                self._ensure_valuation_item(session)
+            if session.item is not None:
+                session.item.country_of_origin = candidate
+            session.conversation_context.source_country = candidate
+            session.valuation_substage = None
+            if session.invoice_analysis is not None:
+                return await self._run_valuation_calculation(session)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message="",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=self._valuation_value_prompt(session.language),
+            )
+
+        if self._parse_valuation_confirmation(normalized) is False:
+            return self._ask_for_origin_country_from_scratch(session)
+
+        if self._apply_valuation_country_hint(session, message):
+            session.valuation_substage = None
+            if session.invoice_analysis is not None:
+                return await self._run_valuation_calculation(session)
+
+        return self._ask_for_origin(session)
+
+    def _parse_valuation_confirmation(self, normalized: str) -> bool | None:
+        """Parse a compact Valuation yes/no confirmation."""
+
+        if re.search(r"\b(?:no|n|false|different|another|not this|change)\b", normalized):
+            return False
+        if re.search(r"\b(?:не|друга|различна|смени)\b", normalized):
+            return False
+        if re.search(r"\b(?:yes|y|true|use|confirm|correct|ok|okay)\b", normalized):
+            return True
+        if re.search(r"\b(?:да|използвай|потвърждавам|правилно)\b", normalized):
+            return True
+        return None
+
+    @staticmethod
+    def _valuation_value_prompt(language: str) -> str:
+        """Return the initial Valuation value prompt."""
+
+        if language == "bg":
+            return (
+                "Нека изчислим митническата стойност и митата.\n\n"
+                "**Каква е стойността на фактурата и валутата?**\n\n"
+                "_Например: '5000 EUR' или '$12,500'_\n\n"
+                "_Напишете 'skip', за да приключите без оценка._"
+            )
+        return (
+            "Now let's calculate the customs value and duties.\n\n"
+            "**What is the invoice value and currency?**\n\n"
+            "_For example: '5000 EUR' or '$12,500'_\n\n"
+            "_Type 'skip' to finish without valuation._"
         )
 
     def _ensure_valuation_item(self, session: SessionState) -> None:
@@ -6242,6 +6491,12 @@ class ConversationHandler:
 
         if current_substage == ValuationSubStage.ASK_TRANSFER_PRICING:
             return await self._handle_transfer_pricing_substage(session, message)
+
+        if current_substage == ValuationSubStage.ASK_ORIGIN_COUNTRY_CONFIRM:
+            return await self._handle_valuation_origin_country_confirmation(
+                session,
+                message,
+            )
 
         # MVP-207: Valuation condition substages
         if current_substage == ValuationSubStage.ASK_ASSISTS_CHECK:
