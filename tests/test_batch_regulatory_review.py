@@ -13,6 +13,7 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, SRC_DIR)
 
+from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
 from customs_assistant.batch.models import (
     BatchJob,
@@ -175,6 +176,7 @@ def test_detail_panel_shows_only_required_regulatory_fields():
 
 
 def test_review_rows_guard_approval_checkbox_until_required_fields_are_complete():
+    set_lang("en")
     item = _quota_item()
     item.classification_candidate_confirmed = True
     rows = _build_review_rows("job-rows", [item])
@@ -189,7 +191,7 @@ def test_review_rows_guard_approval_checkbox_until_required_fields_are_complete(
     rows = _build_review_rows("job-rows", [item])
     row_html = to_xml(rows[0])
 
-    assert "Review complete" in row_html
+    assert "Regulatory review complete" in row_html
     assert "disabled" not in row_html
 
 

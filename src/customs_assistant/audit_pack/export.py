@@ -366,7 +366,16 @@ def _markdown(
                 f"## Line {summary.line_number}: {summary.description}",
                 f"- Selected HS/TARIC code: {format_taric_display(summary.selected_taric_code) or 'missing'}",
                 "- Candidate alternatives and rejection reasons:",
-                *(_bullet_list(summary.alternative_rejections, indent=True) or ["  - None surfaced"]),
+                *(
+                    _bullet_list(
+                        tuple(
+                            _format_taric_prefixed_text(rejection)
+                            for rejection in summary.alternative_rejections
+                        ),
+                        indent=True,
+                    )
+                    or ["  - None surfaced"]
+                ),
                 "- Origin result and evidence checklist:",
                 *(_bullet_list(summary.origin_summary, indent=True) or ["  - Not assessed"]),
                 "- Valuation cascade and calculations:",
@@ -419,6 +428,14 @@ def _pdf_bytes(markdown: str) -> bytes:
 def _bullet_list(values: tuple[str, ...], *, indent: bool = False) -> list[str]:
     prefix = "  - " if indent else "- "
     return [f"{prefix}{value}" for value in values if value]
+
+
+def _format_taric_prefixed_text(value: str) -> str:
+    code, separator, remainder = value.partition(":")
+    if not separator:
+        return value
+    display_code = format_taric_display(code) or code
+    return f"{display_code}{separator}{remainder}"
 
 
 def _dedupe(values: list[str] | tuple[str, ...]) -> list[str]:

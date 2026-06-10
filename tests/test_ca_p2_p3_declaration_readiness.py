@@ -154,8 +154,10 @@ def test_audit_pack_export_includes_lineage_and_not_ready_declaration_draft() ->
     assert export.pdf_bytes.startswith(b"%PDF")
     assert export.filing_readiness is DeclarationReadinessStatus.NOT_READY_FOR_FILING
     assert export.declaration_draft is not None
-    assert "7208512000" in export.markdown
-    assert "7208529900" in export.markdown
+    assert "7208.51.20.00" in export.markdown
+    assert "7208.52.99.00" in export.markdown
+    assert "7208512000" in export.json_text
+    assert "7208529900" in export.json_text
     assert "mill certificate page 2 line 14" in export.markdown
     assert "invoice.pdf:p1:l10" in export.markdown
     assert "CBAM candidate" in export.markdown
