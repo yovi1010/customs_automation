@@ -21,9 +21,14 @@ from customs_assistant.declaration.models import (
     DeclarationValue,
     GoodsLineDraft,
 )
+from customs_assistant.core.display import format_taric_display
 from customs_assistant.valuation.models import ProvisionalValuation  # noqa: TC001
 
 AUDIT_PACK_EXPORT_SCHEMA_VERSION = "CA-P2-036.audit_pack_export.v1"
+AUDIT_PACK_RESPONSIBILITY_NOTICE = (
+    "Audit export is a reviewer workpaper, not a customs filing. "
+    "Human declarant or customs broker review remains required before submission."
+)
 
 
 class AuditPackLineSummary(BaseModel):
@@ -69,6 +74,7 @@ class AuditPackExport(BaseModel):
         unresolved_warnings: Batch-level unresolved warnings and blockers.
         corpus_versions: TARIC/agreement/model corpus versions surfaced by lines.
         markdown: Reviewer-facing Markdown audit pack.
+        responsibility_notice: Human responsibility notice included in exports.
         json_text: Machine-readable JSON export.
         pdf_bytes: PDF audit pack bytes.
     """
@@ -83,6 +89,7 @@ class AuditPackExport(BaseModel):
     unresolved_warnings: tuple[str, ...] = Field(default_factory=tuple)
     corpus_versions: tuple[str, ...] = Field(default_factory=tuple)
     markdown: str
+    responsibility_notice: str = AUDIT_PACK_RESPONSIBILITY_NOTICE
     json_text: str
     pdf_bytes: bytes
 
@@ -341,6 +348,7 @@ def _markdown(
         f"Generated: {generated_at.isoformat()}",
         f"Export target: {export_target}",
         f"Filing readiness: {filing_readiness.value}",
+        f"Responsibility: {AUDIT_PACK_RESPONSIBILITY_NOTICE}",
         "",
         "## Unresolved Warnings",
         *(_bullet_list(unresolved_warnings) or ["- None"]),
@@ -356,7 +364,7 @@ def _markdown(
             [
                 "",
                 f"## Line {summary.line_number}: {summary.description}",
-                f"- Selected HS/TARIC code: {summary.selected_taric_code or 'missing'}",
+                f"- Selected HS/TARIC code: {format_taric_display(summary.selected_taric_code) or 'missing'}",
                 "- Candidate alternatives and rejection reasons:",
                 *(_bullet_list(summary.alternative_rejections, indent=True) or ["  - None surfaced"]),
                 "- Origin result and evidence checklist:",

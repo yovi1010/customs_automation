@@ -2,6 +2,7 @@ from pathlib import Path
 
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.shared.citations import SourceCitationCard, render_source_citation_card
 from app.pages.shared.design_system import (
     render_design_panel,
@@ -10,6 +11,7 @@ from app.pages.shared.design_system import (
     render_review_control,
     render_risk_badge,
 )
+from app.pages.chat.fasthtml_routes import FinalityCueRow
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
@@ -92,6 +94,18 @@ def test_shared_components_render_reusable_design_classes() -> None:
     assert "ca-risk-badge--warning" in html
     assert "ca-risk-badge--danger" in html
     assert "ca-review-control--primary" in html
+
+
+def test_contextual_finality_cues_use_design_system_badges() -> None:
+    """Compact AI/reviewer cues should reuse tokenized risk badge classes."""
+
+    set_lang("en")
+    html = to_xml(FinalityCueRow())
+
+    assert "vibe-finality-cues" in html
+    assert "ca-risk-badge--info" in html
+    assert "ca-risk-badge--warning" in html
+    assert "AI draft" in html
 
 
 def test_shared_flush_accordion_preserves_vibe_compatibility_classes() -> None:
