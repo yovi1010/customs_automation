@@ -3117,16 +3117,20 @@ button.vibe-collapsible-header {
 
 .vibe-draft-missing-title {
     color: #854D0E !important;
-    font-size: 12px !important;
-    font-weight: 700 !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
     margin-bottom: 8px !important;
-    text-transform: uppercase !important;
+    text-transform: none !important;
 }
 
 .vibe-draft-missing-list {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 8px !important;
+    color: #854D0E !important;
+    display: block !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+    list-style: disc !important;
+    margin: 8px 0 0 18px !important;
+    padding: 0 !important;
 }
 
 .vibe-draft-missing-chip {
@@ -3237,6 +3241,14 @@ button.vibe-collapsible-header {
     justify-content: space-between !important;
     margin-top: 24px !important;
     padding: 16px !important;
+}
+
+.vibe-duty-summary-muted {
+    color: #64748B !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    line-height: 1.5 !important;
+    margin-top: 24px !important;
 }
 
 .vibe-section-header {

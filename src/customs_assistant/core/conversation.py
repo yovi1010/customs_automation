@@ -1778,13 +1778,20 @@ class OriginConversationHandler:
             ("eur med", "eur_med"),
             ("eur 1", "eur1"),
             ("eur1", "eur1"),
-            ("rex", "rex"),
             ("statement on origin", "statement_on_origin"),
+            ("изявление за произход", "statement_on_origin"),
             ("origin declaration", "origin_declaration"),
+            ("declaration of origin", "origin_declaration"),
+            ("декларация за произход", "origin_declaration"),
             ("invoice declaration", "statement_on_invoice"),
+            ("декларация върху фактура", "statement_on_invoice"),
             ("a tr", "atr"),
             ("atr", "atr"),
             ("form a", "form_a"),
+            ("формуляр a", "form_a"),
+            ("знание на вносителя", "importers_knowledge"),
+            ("importer knowledge", "importers_knowledge"),
+            ("rex", "rex"),
         )
         for marker, proof_type in proof_aliases:
             if marker in normalized:
@@ -2683,11 +2690,17 @@ class OriginConversationHandler:
             session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
             prompt = self._build_direct_transport_question(session, result)
         elif next_field in {
-            "origin_evidence",
             "statement_on_origin",
             "origin_declaration",
             "proof_or_licence_present",
         }:
+            session.origin_substage = OriginSubStage.ASK_PROOF
+            prompt = self._build_origin_evidence_question(
+                result,
+                session.language,
+                next_field,
+            )
+        elif next_field == "origin_evidence":
             session.origin_substage = OriginSubStage.ASK_BOM
             prompt = self._build_origin_evidence_question(
                 result,
@@ -5233,15 +5246,17 @@ class ConversationHandler:
             session.valuation_substage = ValuationSubStage.ASK_ORIGIN_COUNTRY_CONFIRM
             if session.language == "bg":
                 msg = (
-                    "В оценката за произход вече имаме държава на произход "
-                    f"**{candidate}**.\n\n"
-                    "Да я използвам ли за изчисляване на митническата стойност и митата?"
+                    "В анализа за произход предоставихте информация, че "
+                    f"**{candidate}** е държавата на произход.\n\n"
+                    "Моля, потвърдете дали да използвам тази държава за "
+                    "митническата стойност и митата."
                 )
             else:
                 msg = (
-                    "From the Origin assessment, I have **"
-                    f"{candidate}** as the country of origin.\n\n"
-                    "Should I use that for the valuation and duty calculation?"
+                    "In the Origin analysis, you provided information indicating that "
+                    f"**{candidate}** is the country of origin.\n\n"
+                    "Please confirm whether I should use this country for customs value "
+                    "and duty calculation."
                 )
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
@@ -5253,7 +5268,6 @@ class ConversationHandler:
                 input_prompt=msg,
                 suggested_actions=self._valuation_origin_country_actions(
                     session,
-                    candidate,
                 ),
             )
 
@@ -5314,7 +5328,6 @@ class ConversationHandler:
     def _valuation_origin_country_actions(
         self,
         session: SessionState,
-        country: str,
     ) -> list[SuggestedAction]:
         """Return quick replies for confirming Origin-country reuse in Valuation."""
 
@@ -5322,29 +5335,29 @@ class ConversationHandler:
             return [
                 SuggestedAction(
                     id="valuation_confirm_origin_country",
-                    label=f"Да, използвай {country}",
+                    label="Потвърди",
                     target_tab="valuation",
-                    message=f"Да, използвай {country}",
+                    message="Потвърди",
                 ),
                 SuggestedAction(
                     id="valuation_change_origin_country",
-                    label="Не, друга държава",
+                    label="Друга държава",
                     target_tab="valuation",
-                    message="Не, друга държава",
+                    message="Друга държава",
                 ),
             ]
         return [
             SuggestedAction(
                 id="valuation_confirm_origin_country",
-                label=f"Yes, use {country}",
+                label="Confirm",
                 target_tab="valuation",
-                message=f"Yes, use {country}",
+                message="Confirm",
             ),
             SuggestedAction(
                 id="valuation_change_origin_country",
-                label="No, another country",
+                label="Other country",
                 target_tab="valuation",
-                message="No, another country",
+                message="Other country",
             ),
         ]
 
@@ -5535,7 +5548,7 @@ class ConversationHandler:
             return False
         if re.search(r"\b(?:yes|y|true|use|confirm|correct|ok|okay)\b", normalized):
             return True
-        if re.search(r"\b(?:да|използвай|потвърждавам|правилно)\b", normalized):
+        if re.search(r"\b(?:да|използвай|потвърждавам|потвърди|правилно)\b", normalized):
             return True
         return None
 
@@ -6505,7 +6518,7 @@ class ConversationHandler:
             return False
         match = re.search(
             (
-                r"\b(?:country of origin|origin country|coo|държава на произход|страна на произход)"
+                r"\b(?:country of origin|origin country|coo|държава на произход|държавата на произход|страна на произход|страната на произход)"
                 r"\s+(?:is|е|=|:)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)(?=$|[.;]|\s+\d+\.)"
             ),
             message,
@@ -6515,7 +6528,7 @@ class ConversationHandler:
             match = re.search(
                 (
                     r"\b([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)\s+(?:is|е)\s+"
-                    r"(?:the\s+)?(?:country of origin|origin country|държава на произход|страна на произход)"
+                    r"(?:the\s+)?(?:country of origin|origin country|държава на произход|държавата на произход|страна на произход|страната на произход)"
                     r"(?=$|[.;,]|\s+\d+\.)"
                 ),
                 message,
@@ -6770,7 +6783,11 @@ class ConversationHandler:
         """Return a normalized Incoterm named place, or None for non-place text."""
 
         cleaned = re.sub(
-            r"\b(?:country of origin|origin country|invoice date|incoterm|currency)\b.*$",
+            (
+                r"\b(?:country of origin|origin country|държава на произход|"
+                r"държавата на произход|страна на произход|страната на произход|"
+                r"invoice date|incoterm|currency)\b.*$"
+            ),
             "",
             value,
             flags=re.IGNORECASE,

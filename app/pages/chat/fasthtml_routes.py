@@ -392,7 +392,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "duty_amount_pending": "Размер на митото: не е наличен без митническа ставка",
     "duty_expression": "Израз на митото",
     "duty_rate": "Митническа ставка",
-    "duty_rate_pending": "Митническа ставка: не е налична",
+    "duty_rate_pending": "Митническа ставка: В очакване на данни",
     "ecb_reference_rate_where_available": "Референтен курс на ЕЦБ, когато е наличен",
     "ecj_ruling": "Решение на СЕС",
     "ecj_rulings": "Решения на СЕС",
@@ -620,6 +620,15 @@ def _clean_panel_place(value: object) -> str:
     text = _present_text(value)
     if not text or _looks_conversational_panel_value(text):
         return ""
+    if re.search(
+        (
+            r"\b(?:country of origin|origin country|държава на произход|"
+            r"държавата на произход|страна на произход|страната на произход)\b"
+        ),
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return ""
     return text
 
 
@@ -752,15 +761,25 @@ def SuggestedActionChips(data):
         target_tab = action.get("target_tab", "classification")
         if not label or not message:
             continue
+        action_id = str(action.get("id") or "").strip().lower()
+        opens_upload = action_id in {
+            "try_another_upload",
+            "valuation_upload_more",
+            "valuation_upload_correct",
+        } and str(target_tab) in {"origin", "valuation"}
         chips.append(
             Button(
                 label,
                 type="button",
                 cls="vibe-suggested-action",
                 onclick=(
-                    "vibeSendSuggestedAction("
-                    f"{json.dumps(str(message))}, {json.dumps(str(target_tab))}"
-                    ")"
+                    f"vibeOpenUploadForTab({json.dumps(str(target_tab))})"
+                    if opens_upload
+                    else (
+                        "vibeSendSuggestedAction("
+                        f"{json.dumps(str(message))}, {json.dumps(str(target_tab))}"
+                        ")"
+                    )
                 ),
             )
         )
@@ -1793,8 +1812,8 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
         f"var b=document.getElementById('{content_id}');"
         f"var i=this.querySelector('i');"
         "var item=this.closest('.vibe-collapsible-section');"
-        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');if(item)item.classList.add('is-open');}}"
-        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');if(item)item.classList.remove('is-open');}}"
+        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');this.setAttribute('aria-expanded','true');b.setAttribute('aria-hidden','false');if(item)item.classList.add('is-open');}}"
+        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');this.setAttribute('aria-expanded','false');b.setAttribute('aria-hidden','true');if(item)item.classList.remove('is-open');}}"
     )
     state_cls = " is-open" if initially_open else ""
     return Div(
@@ -1804,8 +1823,16 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
             type="button",
             onclick=toggle_js,
             cls="vibe-collapsible-header",
+            aria_controls=content_id,
+            aria_expanded="true" if initially_open else "false",
         ),
-        Div(content, id=content_id, style=body_style, cls="vibe-collapsible-content"),
+        Div(
+            content,
+            id=content_id,
+            style=body_style,
+            cls="vibe-collapsible-content",
+            aria_hidden="false" if initially_open else "true",
+        ),
         cls=f"vibe-collapsible-section{state_cls}",
     )
 
@@ -3519,6 +3546,9 @@ def _render_valuation_cascade_review(valuation):
     incoterm = _as_dict(review.get("incoterm")) or {}
     related_party = _as_dict(review.get("related_party")) or {}
     active_manual_method = _active_manual_method_code(review)
+    finality = _present_text(v.get("finality")).lower()
+    method_text = _present_text(v.get("valuation_method")).casefold()
+    is_pending = finality in {"requires_input", "blocked", "requires_review"} or method_text == "requires more information"
     visible_adjustments = [
         item for item in additions + deductions if item.get("status") in {"present", "missing", "needs_review"}
     ]
@@ -3676,7 +3706,7 @@ def _render_valuation_cascade_review(valuation):
             ),
             style="border:1px solid #E2E8F0; border-radius:8px; background:#FFFFFF;",
         ),
-        initially_open=True,
+        initially_open=not is_pending,
     )
 
 
@@ -3857,6 +3887,28 @@ def _localized_valuation_text(value: object) -> str:
     text = _present_text(value)
     if not text or get_lang() != "bg":
         return text
+    lowered = text.casefold()
+    if "country_of_origin" in lowered or "country of origin" in lowered:
+        if "method b" in lowered or "identical" in lowered:
+            return (
+                "Необходима е държава на произход, преди да се търсят идентични "
+                "стоки от същата държава по чл. 74(2) МКС."
+            )
+        if "method c" in lowered or "similar" in lowered:
+            return (
+                "Необходима е държава на произход, преди да се търсят сходни "
+                "стоки от същата държава по чл. 74(2) МКС."
+            )
+        return "Необходима е държава на произход за изчисляване на митото."
+    if "article 70 transaction value did not produce the selected result" in lowered:
+        return "Стойността на сделката по чл. 70 не е избраният приложим резултат."
+    if "article 70 transaction value blocked" in lowered:
+        return "Стойността на сделката по чл. 70 е блокирана, защото цената между свързани лица не е обоснована."
+    if "no suitable identical-goods value" in lowered:
+        return "Не е избрана подходяща стойност за идентични стоки."
+    if "no suitable similar-goods value" in lowered:
+        return "Не е избрана подходяща стойност за сходни стоки."
+    text = re.sub(r"\b(?:REQUIRES_MORE_INFO|BLOCKED)\s*:\s*", "", text, flags=re.IGNORECASE)
     replacements = {
         "Method A - Transaction Value": "Метод A - стойност на сделката",
         "Transaction Value": "стойност на сделката",
@@ -4139,9 +4191,9 @@ def _render_draft_valuation_card(data, valuation):
             cls="vibe-draft-ledger",
         ),
         Div(
-            Div("Липсва" if is_bg else "Missing", cls="vibe-draft-missing-title"),
-            Div(
-                *[Span(field, cls="vibe-draft-missing-chip") for field in missing_fields[:6]],
+            Span("Липсващи данни:" if is_bg else "Missing data:", cls="vibe-draft-missing-title"),
+            Ul(
+                *[Li(field) for field in missing_fields[:6]],
                 cls="vibe-draft-missing-list",
             ),
             cls="vibe-draft-missing",
@@ -4948,32 +5000,37 @@ def ValuationState(data, include_header: bool = True):
     cascade_review = _render_valuation_cascade_review(v)
     duty_rate = _format_valuation_rate(v.get("duty_rate"))
     duty_amount = _format_valuation_amount(v.get("duty_amount"), fallback="")
-
-    return Div(
-        PanelHeader("valuation") if include_header else None,
-        Div(
-            FinalityCueRow(),
-            evidence_card,
-            draft_card,
+    show_method_card = valuation_method.casefold() not in {
+        "n/a",
+        "requires more information",
+        "нужна е още информация",
+    }
+    valuation_cards = []
+    if show_method_card:
+        valuation_cards.append(
             Div(
-                Div(
-                    Div(t("panel.valuation_method_label"), cls="vibe-valuation-label"),
-                    Div(valuation_method, cls="vibe-valuation-value"),
-                    cls="vibe-valuation-card",
-                ),
-                Div(
-                    Div(customs_value_label, cls="vibe-valuation-label"),
-                    Div(
-                        customs_value_text,
-                        cls=customs_value_cls,
-                    ),
-                    cls="vibe-valuation-card",
-                ),
-                cls="vibe-valuation-grid",
+                Div(t("panel.valuation_method_label"), cls="vibe-valuation-label"),
+                Div(valuation_method, cls="vibe-valuation-value"),
+                cls="vibe-valuation-card",
+            )
+        )
+    valuation_cards.append(
+        Div(
+            Div(customs_value_label, cls="vibe-valuation-label"),
+            Div(
+                customs_value_text,
+                cls=customs_value_cls,
             ),
-            pending_panel,
-            Hr(),
-            cascade_review,
+            cls="vibe-valuation-card",
+        )
+    )
+    show_audit_trail = (
+        bool(steps)
+        and not requires_input
+        and not _valuation_has_zero_value(v.get("customs_value"))
+    )
+    audit_trail = (
+        Div(
             H6(
                 t("panel.audit_trail"),
                 cls="font-semibold text-slate-800 mb-3",
@@ -5009,41 +5066,56 @@ def ValuationState(data, include_header: bool = True):
                     cls="table table-sm vibe-valuation-table",
                 ),
                 cls="vibe-audit-trail-table-wrap",
-            )
-            if steps
-            else P(
-                _ui_text("no_calculation_steps", "No calculation steps recorded."),
-                cls="text-muted small italic",
             ),
+        )
+        if show_audit_trail
+        else None
+    )
+    duty_summary = (
+        Div(
+            Div(
+                f"{_ui_text('duty_rate', 'Duty Rate')}: {duty_rate}",
+                cls="text-sm font-semibold text-slate-700",
+            ),
+            Div(
+                (
+                    f"{_ui_text('estimated_duty', 'Estimated Duty')}: {duty_amount}"
+                    if duty_amount
+                    else _ui_text(
+                        "duty_amount_pending",
+                        "Duty Amount: Pending - Duty Rate Unavailable",
+                    )
+                ),
+                cls="text-sm font-bold text-green-800"
+                if duty_amount
+                else "text-sm font-bold text-amber-700",
+            ),
+            cls="vibe-duty-summary-box",
+        )
+        if duty_rate
+        else Div(
+            _ui_text(
+                "duty_rate_pending",
+                "Duty Rate: Awaiting data",
+            ),
+            cls="vibe-duty-summary-muted",
+        )
+    )
+
+    return Div(
+        PanelHeader("valuation") if include_header else None,
+        Div(
+            FinalityCueRow(),
+            evidence_card,
+            draft_card,
+            Div(*valuation_cards, cls="vibe-valuation-grid"),
+            pending_panel,
+            Hr(),
+            cascade_review,
+            audit_trail,
             source_panel,
             regulatory_summary,
-            Div(
-                Div(
-                    (
-                        f"{_ui_text('duty_rate', 'Duty Rate')}: {duty_rate}"
-                        if duty_rate
-                        else _ui_text(
-                            "duty_rate_pending",
-                            "Duty Rate: Pending - Duty Rate Unavailable",
-                        )
-                    ),
-                    cls="text-sm font-semibold text-slate-700",
-                ),
-                Div(
-                    (
-                        f"{_ui_text('estimated_duty', 'Estimated Duty')}: {duty_amount}"
-                        if duty_amount
-                        else _ui_text(
-                            "duty_amount_pending",
-                            "Duty Amount: Pending - Duty Rate Unavailable",
-                        )
-                    ),
-                    cls="text-sm font-bold text-green-800"
-                    if duty_amount
-                    else "text-sm font-bold text-amber-700",
-                ),
-                cls="vibe-duty-summary-box",
-            ),
+            duty_summary,
             regulatory_section,
             FeedbackWidget(
                 decision_id=decision_id,
@@ -5512,6 +5584,16 @@ def render_chat_page(session_id: str = ""):
                     vibeAutosizeInput();
                 }
                 vibeSendMessage();
+            }
+
+            function vibeOpenUploadForTab(tab) {
+                if (window._vibeMessageInFlight) return;
+                var targetTab = tab || 'valuation';
+                vibeSwitchResultTab(targetTab);
+                var fileInput = document.getElementById('chat-file-input');
+                if (fileInput) {
+                    window.setTimeout(function() { fileInput.click(); }, 0);
+                }
             }
 
             // ---- Auto-scroll ----
