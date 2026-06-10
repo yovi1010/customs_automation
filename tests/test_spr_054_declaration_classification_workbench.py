@@ -125,6 +125,7 @@ async def test_workbench_blocks_clarification_low_confidence_and_source_mismatch
             description="Portable automatic data-processing machines",
             confidence=ConfidenceLevel.LOW,
             confidence_reasoning="Battery composition and function are unclear.",
+            missing_classification_attributes=["battery chemistry", "principal function"],
             reasoning="Best guess only; additional product details are needed.",
             legal_notes_used=[],
             needs_clarification=True,
@@ -144,6 +145,10 @@ async def test_workbench_blocks_clarification_low_confidence_and_source_mismatch
         "low_confidence_review",
         "source_code_mismatch",
     } <= {action.action_id for action in workbench.review_actions}
+    assert workbench.missing_classification_attributes == [
+        "battery chemistry",
+        "principal function",
+    ]
     assert not workbench.can_advance_to_taric_enrichment
 
 

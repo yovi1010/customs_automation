@@ -414,6 +414,7 @@ class ProcessedLineItem(BaseModel):
     taric_description: str | None = None
     classification_reasoning: str | None = None
     confidence_reasoning: str | None = None  # Why this confidence level was chosen
+    missing_classification_attributes: list[str] = Field(default_factory=list)
     classification_confidence: ConfidenceLevel | None = None
     legal_notes: list[str] = Field(default_factory=list)
     alternatives: list[Alternative] = Field(default_factory=list)
@@ -445,6 +446,9 @@ class ProcessedLineItem(BaseModel):
     origin_review_required: bool = False  # True when missing origin evidence blocks determination
     origin_evidence: list[str] = Field(default_factory=list)
     origin_citations: list[str] = Field(default_factory=list)
+    origin_proof_risk_acknowledged: bool = False
+    origin_proof_risk_acknowledged_at: datetime | None = None
+    origin_proof_risk_note: str | None = None
     origin_decision_id: str | None = None
     origin_model_provider: str | None = None
     origin_model_id: str | None = None

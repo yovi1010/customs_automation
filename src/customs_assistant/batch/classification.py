@@ -330,6 +330,9 @@ class BatchClassifier:
         item.taric_description = cl_result.description
         item.classification_reasoning = cl_result.reasoning
         item.confidence_reasoning = cl_result.confidence_reasoning
+        item.missing_classification_attributes = list(
+            cl_result.missing_classification_attributes
+        )
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives

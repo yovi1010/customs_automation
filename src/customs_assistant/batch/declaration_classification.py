@@ -123,6 +123,7 @@ class DeclarationClassificationWorkbench(BaseModel):
         candidates: Ranked candidate TARIC codes.
         confidence: Classifier confidence.
         confidence_reasoning: Why the confidence level was assigned.
+        missing_classification_attributes: Specific product facts missing or ambiguous for confidence.
         gir_reasoning: GIR/legal reasoning returned by the classifier.
         legal_notes: Legal notes used by the classifier.
         bti_references: BTI references surfaced for review.
@@ -143,6 +144,7 @@ class DeclarationClassificationWorkbench(BaseModel):
     candidates: list[DeclarationClassificationCandidate] = Field(default_factory=list)
     confidence: ConfidenceLevel = ConfidenceLevel.LOW
     confidence_reasoning: str | None = None
+    missing_classification_attributes: list[str] = Field(default_factory=list)
     gir_reasoning: str = ""
     legal_notes: list[str] = Field(default_factory=list)
     bti_references: list[str] = Field(default_factory=list)
@@ -244,6 +246,7 @@ def build_declaration_classification_workbench(
         candidates=candidates,
         confidence=result.confidence,
         confidence_reasoning=result.confidence_reasoning,
+        missing_classification_attributes=list(result.missing_classification_attributes),
         gir_reasoning=result.reasoning,
         legal_notes=list(result.legal_notes_used),
         bti_references=_bti_references(result),

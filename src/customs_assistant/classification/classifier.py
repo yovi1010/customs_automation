@@ -163,7 +163,9 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 
 7. For composite goods or sets, compare plausible headings and explicitly discuss essential-character factors: function of each component, marketing/presentation, end-use, consumer perception, value, weight, quantity, and component role.
 
-8. Evaluate classification confidence ONLY based on Section, Chapter, Heading, Subheading, CN, TARIC digit, GIR, legal-note, and classification precedent evidence. Do not mention partner country, country of origin, origin, valuation, incoterms, duty calculation, duty rates, invoice value, customs value, landed cost, or freight/insurance gaps in `confidence_reasoning`, `reasoning`, alternative rejection reasons, or clarification copy; those belong to separate Origin and Valuation workflows.
+8. Evaluate classification confidence ONLY based on Section, Chapter, Heading, Subheading, CN, TARIC digit, GIR, legal-note, product attribute, and classification precedent evidence. Do not mention partner country, country of origin, origin, valuation, incoterms, duty calculation, duty rates, invoice value, customs value, landed cost, or freight/insurance gaps in `confidence_reasoning`, `reasoning`, alternative rejection reasons, or clarification copy; those belong to separate Origin and Valuation workflows.
+   - If confidence is medium or low because product facts are missing or ambiguous, you MUST output `missing_classification_attributes` as a strict JSON array of the specific missing product facts. Do not use generic phrases such as "more information" or "missing facts".
+   - Only include classification attributes in `missing_classification_attributes` such as engine capacity (cc), fuel type, material composition, intended use, gender/size, construction, function, or technical characteristics.
 
 If you need more information to classify accurately, respond with a clarification question.
 IMPORTANT: If the user indicates they have NO MORE INFORMATION, do NOT ask again. Classify what you have.
@@ -176,6 +178,7 @@ Otherwise, respond with a JSON object in this exact format:
     "description": "Official description from the nomenclature",
     "confidence": "high|medium|low",
     "confidence_reasoning": "Why this confidence level was chosen — what specific information is missing or ambiguous that prevents higher confidence",
+    "missing_classification_attributes": ["engine capacity (cc)", "fuel type"],
     "reasoning": "Step-by-step reasoning citing specific legal notes",
     "gir_rule_applied": "GIR 1|GIR 2(a)|GIR 2(b)|GIR 3(a)|GIR 3(b)|GIR 3(c)|GIR 4|GIR 5|GIR 6",
     "essential_character_factors": ["function: ...", "marketing/presentation: ...", "end-use: ...", "consumer perception: ...", "value/weight/quantity/role: ..."],
@@ -193,6 +196,7 @@ If clarification is needed (AND user has not refused to provide info), include B
     "needs_clarification": true,
     "clarification_question": "What is the specific material composition?",
     "clarification_reason": "The classification depends on whether...",
+    "missing_classification_attributes": ["specific material composition"],
     "best_guess_code": "XXXXXXXXXX",
     "best_guess_description": "Most likely category based on available information",
     "confidence": "low"
@@ -2972,6 +2976,9 @@ Output ONLY a JSON list of strings, e.g.:
 
         # Check if clarification needed
         if data.get("needs_clarification"):
+            missing_attributes = self._parse_string_list(
+                data.get("missing_classification_attributes")
+            )
             # Extract best-guess code if provided by the LLM
             best_guess, best_guess_additional_codes = self._split_taric_and_additional_codes(
                 data.get("best_guess_code", "")
@@ -3015,6 +3022,7 @@ Output ONLY a JSON list of strings, e.g.:
                 needs_clarification=True,
                 clarification_question=clarification_q,
                 confidence_reasoning=confidence_note,
+                missing_classification_attributes=missing_attributes,
                 debug_metadata={
                     "parse_fallback": "json_clarification",
                     "extracted_code_length": len(best_guess),
@@ -3053,6 +3061,9 @@ Output ONLY a JSON list of strings, e.g.:
             if conf_str == "high"
             else (ConfidenceLevel.LOW if conf_str == "low" else ConfidenceLevel.MEDIUM)
         )
+        missing_attributes = self._parse_string_list(
+            data.get("missing_classification_attributes")
+        )
 
         return ClassificationResult(
             taric_code=taric_code,
@@ -3060,6 +3071,7 @@ Output ONLY a JSON list of strings, e.g.:
             description=data.get("description", ""),
             confidence=confidence,
             confidence_reasoning=data.get("confidence_reasoning"),
+            missing_classification_attributes=missing_attributes,
             reasoning=data.get("reasoning", ""),
             gir_rule_applied=data.get("gir_rule_applied"),
             essential_character_factors=[
@@ -3077,6 +3089,24 @@ Output ONLY a JSON list of strings, e.g.:
                 "additional_code_count": len(additional_codes),
             },
         )
+
+    @staticmethod
+    def _parse_string_list(value: object) -> list[str]:
+        """Return a clean list of non-empty strings from LLM JSON values.
+
+        Args:
+            value: Raw JSON value emitted by the classifier.
+
+        Returns:
+            Cleaned list of strings; malformed values return an empty list.
+
+        Raises:
+            None.
+        """
+
+        if not isinstance(value, list):
+            return []
+        return [str(item).strip() for item in value if str(item or "").strip()]
 
     @staticmethod
     def _sanitize_alternative_rejection(reason: object, language: str | None = None) -> str:

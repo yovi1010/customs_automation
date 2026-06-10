@@ -1215,6 +1215,10 @@ class ClassificationResult(BaseModel):
     description: str = Field(..., description="Official code description")
     confidence: ConfidenceLevel
     confidence_reasoning: str | None = Field(default=None, description="Why this confidence level was chosen")
+    missing_classification_attributes: list[str] = Field(
+        default_factory=list,
+        description="Specific product facts missing or ambiguous for classification confidence",
+    )
     reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
     alternatives: list[Alternative] = Field(default_factory=list)
     legal_notes_used: list[str] = Field(default_factory=list)
