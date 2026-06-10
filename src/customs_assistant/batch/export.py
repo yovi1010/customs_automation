@@ -20,6 +20,7 @@ from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
     ProcessedLineItem,
 )
+from customs_assistant.core.display import format_taric_display
 
 
 def _get_confidence(item: ProcessedLineItem) -> str:
@@ -161,7 +162,8 @@ def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
         rows.append({
             "Line Number": item.line_number,
             "Description": item.description,
-            "TARIC Code": item.taric_code or "",
+            "TARIC Code": format_taric_display(item.taric_code),
+            "TARIC Code Raw": item.taric_code or "",
             "TARIC Description": item.taric_description or "",
             "Confidence": _get_confidence(item),
             "Origin Country": item.origin_country or "",
@@ -186,7 +188,8 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
         rows.append({
             "Line Number": item.line_number,
             "Description": item.description,
-            "TARIC Code": item.taric_code or "",
+            "TARIC Code": format_taric_display(item.taric_code),
+            "TARIC Code Raw": item.taric_code or "",
             "Confidence": _get_confidence(item),
             "Origin Country": item.origin_country or "",
             "Origin Flow Status": item.origin_flow_status or "",
@@ -276,14 +279,14 @@ _DATE_COLUMNS = {
 }
 
 _ITEMS_HEADER_ORDER = [
-    "Line Number", "Description", "TARIC Code", "TARIC Description",
+    "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "TARIC Description",
     "Confidence", "Origin Country", "Preference Eligible", "Agreement",
     "Invoice Value", "Currency", "Duty Rate (%)", "Duty Amount", "Customs Value",
     "Legal Notes", "Required Documents", "Status", "Error Message",
 ]
 
 _AUDIT_HEADER_ORDER = [
-    "Line Number", "Description", "TARIC Code", "Confidence",
+    "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "Confidence",
     "Origin Country", "Origin Flow Status", "Preference Eligible", "Agreement",
     "Origin Rule", "Origin Review Required", "Origin Evidence", "Origin Citations",
     "Valuation Method", "Valuation Confidence",

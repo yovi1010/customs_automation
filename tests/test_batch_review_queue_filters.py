@@ -191,4 +191,4 @@ def test_review_focus_summary_counts_reviewed_rows_as_ready() -> None:
     )
 
     assert "Need Review 0" in html
-    assert "Ready 1" in html
+    assert "Ready for reviewer verification 1" in html

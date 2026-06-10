@@ -15,7 +15,8 @@ from app.pages.shared.citations import (
     coerce_source_citation,
     render_source_citation_card,
 )
-from app.pages.shared.design_system import render_flush_accordion
+from app.pages.shared.design_system import render_flush_accordion, render_risk_badge
+from customs_assistant.core.display import format_taric_display
 from customs_assistant.core.localization import taric_web_language
 
 ECJ_DISPLAY_MIN_SCORE = 0.8
@@ -94,27 +95,8 @@ def format_taric_code(value: object) -> str:
     Raises:
         None.
     """
-    if value is None:
-        return ""
-    text = str(value).strip()
-    if not text or re.search(r"[A-Za-z]", text):
-        return text
 
-    digits = "".join(ch for ch in text if ch.isdigit())
-    if len(digits) < 4:
-        return text
-
-    suffix = text[text.find("*") :] if "*" in text else ""
-    groups: list[str] = [digits[:4]]
-    if len(digits) >= 6:
-        groups.append(digits[4:6])
-    if len(digits) >= 8:
-        groups.append(digits[6:8])
-    if len(digits) >= 10:
-        groups.append(digits[8:10])
-    if len(digits) > 10:
-        groups.append(digits[10:])
-    return ".".join(group for group in groups if group) + suffix
+    return format_taric_display(value)
 
 
 def _normalized_bti_code_digits(value: object) -> str:
@@ -1214,6 +1196,29 @@ def ResultsPanelHeader(tab: str) -> object:
         ExportButton(),
         cls="vibe-result-header",
     )
+
+
+def FinalityCueRow(*, reviewed: bool = False, needs_reviewer: bool = True) -> object:
+    """Render compact AI/reviewer finality cues for decision result panels.
+
+    Args:
+        reviewed: Whether a reviewer has explicitly reviewed the result.
+        needs_reviewer: Whether reviewer confirmation is still required.
+
+    Returns:
+        FastHTML row with low-noise status chips.
+
+    Raises:
+        None.
+    """
+
+    if reviewed:
+        chips = [render_risk_badge(t("banner.reviewed_badge"), "success")]
+    else:
+        chips = [render_risk_badge(t("banner.ai_draft_badge"), "info")]
+        if needs_reviewer:
+            chips.append(render_risk_badge(t("banner.needs_reviewer_confirmation"), "warning"))
+    return Div(*chips, cls="vibe-finality-cues")
 
 
 def EmptyState(tab: str) -> object:
@@ -4603,6 +4608,7 @@ def ClassificationState(data, include_header: bool = True):
     return Div(
         PanelHeader("classification") if include_header else None,
         Div(
+            FinalityCueRow(),
             # TARIC code card
             Div(
                 Div(
@@ -4850,6 +4856,7 @@ def OriginState(data, include_header: bool = True):
     return Div(
         PanelHeader("origin") if include_header else None,
         Div(
+            FinalityCueRow(),
             Div(Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"), cls="mb-4"),
             _OriginPanelSummary(o, status, qual_text),
             *banners,
@@ -4945,6 +4952,7 @@ def ValuationState(data, include_header: bool = True):
     return Div(
         PanelHeader("valuation") if include_header else None,
         Div(
+            FinalityCueRow(),
             evidence_card,
             draft_card,
             Div(
@@ -5126,7 +5134,7 @@ def render_chat_page(session_id: str = ""):
                             cls="vibe-input-action",
                             onclick="document.getElementById('chat-file-input').click()",
                             type="button",
-                            title="Attach evidence",
+                            title=t("chat.attach_evidence"),
                         ),
                         # Active tab tracker (hidden — submitted with each message)
                         Input(
@@ -5179,12 +5187,12 @@ def render_chat_page(session_id: str = ""):
         ),
         Button(
             I(cls="bi bi-file-earmark-text"),
-            Span("View Results"),
+            Span(t("chat.view_results")),
             id="mobile-results-trigger",
             cls="vibe-mobile-results-trigger",
             type="button",
             onclick="vibeOpenResultsSheet()",
-            aria_label="View results",
+            aria_label=t("chat.view_results"),
             hidden=True,
         ),
         Div(

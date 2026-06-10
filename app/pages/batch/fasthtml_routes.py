@@ -46,6 +46,7 @@ from customs_assistant.batch.review_queue import (
 )
 from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
+from customs_assistant.core.display import format_taric_display, normalize_taric_digits
 from customs_assistant.core.models import TaricAdditionalCode, TaricMeasureRisk
 
 
@@ -489,7 +490,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
     return Div(
         Div(
             Div(
-                "UCC Article 70-74 cascade",
+                t("batch.valuation_cascade_title"),
                 style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase; margin-bottom:8px;",
             ),
             *[_render_valuation_method_row(method) for method in methods],
@@ -497,7 +498,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
         ),
         Div(
             Div(
-                Div("Currency rate", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
+                Div(t("batch.currency_rate"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
                 _review_status_badge(currency_rate.get("status")),
                 Div(
                     _review_value_text(currency_rate.get("note")),
@@ -506,7 +507,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                 style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
             ),
             Div(
-                Div("Incoterm logic", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
+                Div(t("batch.incoterm_logic"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
                 Div(
                     _review_value_text(incoterm.get("logic")),
                     style="font-size:12px; color:#334155; margin-top:4px;",
@@ -514,7 +515,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                 style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
             ),
             Div(
-                Div("Related-party check", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
+                Div(t("batch.related_party_check"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
                 _review_status_badge(related_party.get("status")),
                 Div(
                     _review_value_text(related_party.get("note")),
@@ -525,7 +526,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
             style="display:grid; grid-template-columns:1fr; gap:8px; margin-bottom:12px;",
         ),
         Div(
-            Div("Additions and deductions", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase; margin-bottom:8px;"),
+            Div(t("batch.additions_deductions"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase; margin-bottom:8px;"),
             *[
                 Div(
                     Span(str(item.get("label")), style="font-size:13px; color:#334155;"),
@@ -543,7 +544,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
         if visible_adjustments
         else None,
         Div(
-            Div("Manual Method D/E/F inputs", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase; margin-bottom:8px;"),
+            Div(t("batch.manual_methods_inputs"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase; margin-bottom:8px;"),
             *[
                 Div(
                     Div(
@@ -862,8 +863,8 @@ def _regulatory_review_status(item_data: dict[str, object]) -> str:
     if not required:
         return ""
     if _missing_regulatory_review_fields_for_data(item_data):
-        return "Review required"
-    return "Review complete"
+        return t("batch.evidence_status_review_required")
+    return t("batch.regulatory_review_complete")
 
 
 def get_session_batch_files(session_id: str):
@@ -1924,7 +1925,7 @@ def _classification_inline_taric_editor(
     """Render inline TARIC editing beside the primary classification code."""
 
     value = "" if taric_code == "N/A" else taric_code
-    display_value = value or "—"
+    display_value = format_taric_display(value) if value else "—"
     editor_id = f"taric-inline-editor-{job_id}-{idx}"
     input_id = f"taric-inline-input-{job_id}-{idx}"
     save_button_id = f"save-override-{job_id}-{idx}"
@@ -2352,10 +2353,12 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
         )
     if is_processing_item:
         approval_missing = t("batch.workflow_processing")
+    raw_taric_code = d.get("taric_code", "")
     return {
         "select": bool(d.get("approved", False)) and not is_processing_item,
         "description": d.get("description", ""),
-        "taric_code": d.get("taric_code", ""),
+        "taric_code": format_taric_display(raw_taric_code),
+        "taric_code_raw": raw_taric_code,
         "clarification": "Resolved"
         if d.get("resolution_status") == "resolved"
         else (d.get("clarification") or d.get("clarification_needed") or ""),
@@ -3068,22 +3071,25 @@ def ItemDetailPanel(
     else:
         conf = str(conf).lower()
 
-    taric_code = str(d.get("taric_code") or "N/A")
+    raw_taric_code = str(d.get("taric_code") or "").strip()
+    taric_code = raw_taric_code or "N/A"
+    taric_display = format_taric_display(raw_taric_code) if raw_taric_code else "N/A"
     taric_desc = str(d.get("description") or "")
     hierarchy_items = []
 
-    if taric_code and len(taric_code) >= 10:
-        chapter = taric_code[:2]
-        heading = taric_code[:4]
-        subheading = taric_code[:6]
-        cn_code = taric_code[:8]
+    clean_taric_code = normalize_taric_digits(raw_taric_code)
+    if clean_taric_code and len(clean_taric_code) >= 10:
+        chapter = clean_taric_code[:2]
+        heading = clean_taric_code[:4]
+        subheading = clean_taric_code[:6]
+        cn_code = clean_taric_code[:8]
 
         hierarchy_items = [
             (t("batch.chapter_label"), chapter, f"{t('batch.chapter_label')} {chapter}"),
             (t("batch.heading_label"), heading, f"{t('batch.heading_label')} {heading}"),
             (t("batch.subheading_label"), subheading, f"{t('batch.subheading_label')} {subheading}"),
             (t("batch.cn_code_label"), cn_code, f"{t('batch.cn_code_label')} {cn_code}"),
-            (t("batch.taric_code_label"), taric_code, f"{t('batch.taric_code_label')} {taric_code}"),
+            (t("batch.taric_code_label"), clean_taric_code, f"{t('batch.taric_code_label')} {taric_display}"),
         ]
 
     needs_clarification = conf in ("low", "medium")
@@ -3104,7 +3110,7 @@ def ItemDetailPanel(
         item_data=d,
     )
     regulatory_warnings = [str(value) for value in d.get("regulatory_warnings", []) if value]
-    taric_measures_url = get_taric_url(taric_code)
+    taric_measures_url = get_taric_url(raw_taric_code)
     regulatory_citation_cards = _render_batch_source_cards(
         d.get("regulatory_citations"),
         default_source_family="taric_official_measures",
@@ -3169,7 +3175,7 @@ def ItemDetailPanel(
         if _review_value_text(origin_country) and _review_value_text(origin_country) != "N/A"
         else "—"
     )
-    taric_decision_display = taric_code if taric_code != "N/A" else "—"
+    taric_decision_display = taric_display if taric_display != "N/A" else "—"
     decision_summary_cells: list[object] = []
     for label_cell, value_cell in [
         _detail_summary_item(t("batch.decision_recommendation"), recommendation_label),
@@ -3218,22 +3224,22 @@ def ItemDetailPanel(
         hier_descs = {}
         try:
             from app.pages.chat.fasthtml_routes import _get_hierarchy_descriptions
-            clean_taric = "".join(filter(str.isdigit, taric_code))
+            clean_taric = clean_taric_code
             hier_descs = _get_hierarchy_descriptions(clean_taric)
         except Exception:
             pass
 
         hierarchy_levels = []
-        if len(taric_code) >= 2:
-            hierarchy_levels.append(_hierarchy_item(f"{t('batch.chapter_label')} {taric_code[:2]}", taric_code[:2], hier_descs.get('chapter'), is_last=False))
-        if len(taric_code) >= 4:
-            hierarchy_levels.append(_hierarchy_item(f"{t('batch.heading_label')} {taric_code[:2]}.{taric_code[2:4]}", taric_code[:4], hier_descs.get('heading'), is_last=False))
-        if len(taric_code) >= 6:
-            hierarchy_levels.append(_hierarchy_item(f"{t('batch.subheading_label')} {taric_code[:4]}.{taric_code[4:6]}", taric_code[:6], hier_descs.get('subheading'), is_last=False))
-        if len(taric_code) >= 8:
-            hierarchy_levels.append(_hierarchy_item(f"{t('batch.cn_code_label')} {taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}", taric_code[:8], taric_desc, is_last=len(taric_code) < 10))
-        if len(taric_code) >= 10:
-            hierarchy_levels.append(_hierarchy_item(f"{t('batch.taric_code_label')} {taric_code}", taric_code, taric_desc, is_last=True))
+        if len(clean_taric_code) >= 2:
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.chapter_label')} {clean_taric_code[:2]}", clean_taric_code[:2], hier_descs.get('chapter'), is_last=False))
+        if len(clean_taric_code) >= 4:
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.heading_label')} {clean_taric_code[:2]}.{clean_taric_code[2:4]}", clean_taric_code[:4], hier_descs.get('heading'), is_last=False))
+        if len(clean_taric_code) >= 6:
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.subheading_label')} {clean_taric_code[:4]}.{clean_taric_code[4:6]}", clean_taric_code[:6], hier_descs.get('subheading'), is_last=False))
+        if len(clean_taric_code) >= 8:
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.cn_code_label')} {clean_taric_code[:4]}.{clean_taric_code[4:6]}.{clean_taric_code[6:8]}", clean_taric_code[:8], taric_desc, is_last=len(clean_taric_code) < 10))
+        if len(clean_taric_code) >= 10:
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.taric_code_label')} {taric_display}", clean_taric_code, taric_desc, is_last=True))
 
         hierarchy_content = Div(
             *hierarchy_levels,
@@ -3596,9 +3602,23 @@ def ItemDetailPanel(
                             workflow_label,
                             cls=f"batch-review-workflow-chip batch-review-workflow-{workflow_key}",
                         ),
+                        render_risk_badge(
+                            t("banner.reviewed_badge")
+                            if is_reviewed or is_approved
+                            else t("banner.ai_draft_badge"),
+                            "success" if is_reviewed or is_approved else "info",
+                            cls="vibe-batch-finality-chip",
+                        ),
+                        render_risk_badge(
+                            t("banner.needs_reviewer_confirmation"),
+                            "warning",
+                            cls="vibe-batch-finality-chip",
+                        )
+                        if not (is_reviewed or is_approved)
+                        else None,
                         cls="vibe-detail-header-status-row",
                     ),
-                    Div(taric_desc or taric_code, cls="vibe-detail-header-description"),
+                    Div(taric_desc or taric_display, cls="vibe-detail-header-description"),
                     cls="vibe-detail-header-copy",
                 ),
                 Button(
@@ -3886,7 +3906,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                         style="max-width: 250px; font-weight: 500;",
                     ),
                     Td(
-                        d.get("taric_code", ""),
+                        format_taric_display(d.get("taric_code", "")),
                         style='font-family: "JetBrains Mono", "SF Mono", monospace; color: #4b5563;',
                     ),
                     clarification_cell,
@@ -4454,9 +4474,16 @@ def ReviewSecondaryActions(job_id: str, include_result_exports: bool = False) ->
     menu_items.extend(
         [
             Li(
+                Span(
+                    I(cls="bi bi-shield-check me-2"),
+                    t("batch.export_workpaper_notice"),
+                    cls="dropdown-item-text batch-review-secondary-note",
+                )
+            ),
+            Li(
                 A(
                     I(cls="bi bi-file-earmark-pdf me-2"),
-                    "Audit pack",
+                    t("batch.audit_pack"),
                     cls="dropdown-item batch-review-secondary-item",
                     href=f"/batch/export/{job_id}/audit-pack",
                     download=True,
@@ -4465,7 +4492,7 @@ def ReviewSecondaryActions(job_id: str, include_result_exports: bool = False) ->
             Li(
                 A(
                     I(cls="bi bi-braces me-2"),
-                    "Audit JSON",
+                    t("batch.audit_json"),
                     cls="dropdown-item batch-review-secondary-item",
                     href=f"/batch/export/{job_id}/audit-pack.json",
                     download=True,
@@ -4494,7 +4521,7 @@ def ReviewSecondaryActions(job_id: str, include_result_exports: bool = False) ->
                         t("results.xml"),
                         cls="dropdown-item batch-review-secondary-item disabled",
                         aria_disabled="true",
-                        title="XML export - Q3 roadmap",
+                        title=t("batch.xml_export_roadmap"),
                     )
                 )
             )
@@ -4506,8 +4533,8 @@ def ReviewSecondaryActions(job_id: str, include_result_exports: bool = False) ->
             cls="batch-review-secondary-menu-btn",
             data_bs_toggle="dropdown",
             aria_expanded="false",
-            aria_label="More review actions",
-            title="More review actions",
+            aria_label=t("batch.more_review_actions"),
+            title=t("batch.more_review_actions"),
         ),
         Ul(
             *menu_items,
@@ -6016,9 +6043,9 @@ def _line_items_grid(goods_rows: list[object], raw_text_has_content: bool) -> ob
         Div(t("batch.line_items"), cls="vibe-doc-evidence-section-title"),
         Div(
             Div(
-                Div("ITEM", cls="vibe-doc-line-header-cell item"),
-                Div("QTY / UNIT", cls="vibe-doc-line-header-cell qty-unit"),
-                Div("TOTAL", cls="vibe-doc-line-header-cell amount total"),
+                Div(t("batch.line_item_header"), cls="vibe-doc-line-header-cell item"),
+                Div(t("batch.qty_unit_header"), cls="vibe-doc-line-header-cell qty-unit"),
+                Div(t("batch.total_header"), cls="vibe-doc-line-header-cell amount total"),
                 cls="vibe-doc-line-grid-header",
             ),
             Div(
@@ -6978,9 +7005,9 @@ def _source_type_label(value: object) -> str:
         "bom": "BOM",
         "catalog_spreadsheet": t("upload.source_catalog"),
         "product_master": t("upload.source_product_master"),
-        "other": t("upload.source_other"),
+        "other": t("upload.type_not_detected"),
     }
-    return labels.get(str(value or "other"), t("upload.source_other"))
+    return labels.get(str(value or "other"), t("upload.type_not_detected"))
 
 
 def _lineage_json_field(row: object, field_name: str) -> str:
@@ -7401,6 +7428,15 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             "workflow_processing": t("batch.workflow_processing"),
             "processing_progress": t("batch.processing_data_progress"),
             "processing_items": t("batch.processing_items"),
+            "manufacturer_label": t("batch.manufacturer_label"),
+            "additional_taric_code_label": t("batch.additional_taric_code_label"),
+            "proof_licence_present_label": t("batch.proof_licence_present_label"),
+            "quota_claim_label": t("batch.quota_claim_label"),
+            "manual_signoff_label": t("batch.manual_signoff_label"),
+            "review_comment_label": t("batch.review_comment_label"),
+            "classification_confirmation_label": t("batch.classification_confirmation_label"),
+            "regulatory_review_required": t("batch.evidence_status_review_required"),
+            "regulatory_review_complete": t("batch.regulatory_review_complete"),
         },
         ensure_ascii=False,
     )
@@ -7418,6 +7454,20 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     let eventSource = null;
     let reconnectAttempts = 0;
     const maxReconnectAttempts = 5;
+
+    function formatTaricDisplay(value) {{
+        const text = String(value || '').trim();
+        if (!text || /[A-Za-z]/.test(text)) return text;
+        const digits = text.replace(/\\D/g, '');
+        if (digits.length < 4) return text;
+        const groups = [digits.slice(0, 4)];
+        if (digits.length >= 6) groups.push(digits.slice(4, 6));
+        if (digits.length >= 8) groups.push(digits.slice(6, 8));
+        if (digits.length >= 10) groups.push(digits.slice(8, 10));
+        if (digits.length > 10) groups.push(digits.slice(10));
+        const suffixIndex = text.indexOf('*');
+        return groups.filter(Boolean).join('.') + (suffixIndex >= 0 ? text.slice(suffixIndex) : '');
+    }}
 
     function regulatoryReviewState(item) {{
         const warnings = item.regulatory_warnings || [];
@@ -7452,16 +7502,16 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         const quotaValue = item.regulatory_quota_claimed ?? item.quota_claim;
         const manualSignoff = item.regulatory_manual_signoff || item.manual_signoff_completed;
         const reviewComment = item.regulatory_review_comment || item.manual_signoff_comment || '';
-        if (addCvd && !manufacturer.trim()) missing.push('Manufacturer');
-        if (addCvd && !additionalCode.trim()) missing.push('Additional TARIC Code');
-        if (proof && proofValue === null) missing.push('Proof/Licence Present');
-        if (proof && proofValue === undefined) missing.push('Proof/Licence Present');
-        if (quota && quotaValue === null) missing.push('Quota Claim');
-        if (quota && quotaValue === undefined) missing.push('Quota Claim');
-        if (!manualSignoff) missing.push('Manual Signoff');
-        if (!reviewComment.trim()) missing.push('Review Comment');
+        if (addCvd && !manufacturer.trim()) missing.push(sseI18n.manufacturer_label);
+        if (addCvd && !additionalCode.trim()) missing.push(sseI18n.additional_taric_code_label);
+        if (proof && proofValue === null) missing.push(sseI18n.proof_licence_present_label);
+        if (proof && proofValue === undefined) missing.push(sseI18n.proof_licence_present_label);
+        if (quota && quotaValue === null) missing.push(sseI18n.quota_claim_label);
+        if (quota && quotaValue === undefined) missing.push(sseI18n.quota_claim_label);
+        if (!manualSignoff) missing.push(sseI18n.manual_signoff_label);
+        if (!reviewComment.trim()) missing.push(sseI18n.review_comment_label);
         return {{
-            status: missing.length ? 'Review required' : 'Review complete',
+            status: missing.length ? sseI18n.regulatory_review_required : sseI18n.regulatory_review_complete,
             blocked: missing.length > 0,
             missing: missing.join(', ')
         }};
@@ -7487,7 +7537,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         }}
         const confidence = String(item.classification_confidence || '').toLowerCase();
         if (confidence === 'low') addIssue('low_confidence', sseI18n.issue_low_confidence);
-        if (classificationConfirmationMissing(item)) addIssue('classification_confirmation', 'Classification candidate confirmation');
+        if (classificationConfirmationMissing(item)) addIssue('classification_confirmation', sseI18n.classification_confirmation_label);
         if (regulatoryState.blocked) addIssue('blocked_regulatory_risk', sseI18n.issue_regulatory_blocked);
         const missingText = (item.missing_information || []).join(' ').toLowerCase();
         if (
@@ -7574,12 +7624,13 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                     const reviewReasons = reviewReasonLabels(item, queueState);
                     const approvalMissing = queueState.approvalStatus === 'processing'
                         ? sseI18n.workflow_processing
-                        : [regulatoryState.missing, classificationBlocked ? 'Classification candidate confirmation' : ''].filter(Boolean).join('; ');
+                        : [regulatoryState.missing, classificationBlocked ? sseI18n.classification_confirmation_label : ''].filter(Boolean).join('; ');
                     // Prepare the row data
                     const rowData = {{
                         select: item.approved || false,
                         description: item.description || '',
-                        taric_code: item.taric_code || '',
+                        taric_code: formatTaricDisplay(item.taric_code || ''),
+                        taric_code_raw: item.taric_code || '',
                         clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
                         classification_confidence: (item.classification_confidence || 'medium').toLowerCase(),
                         regulatory_review: regulatoryState.status,

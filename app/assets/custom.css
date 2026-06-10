@@ -368,6 +368,25 @@ html, body {
     color: var(--ca-neutral-text);
 }
 
+.vibe-finality-cues {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: var(--ca-space-1) !important;
+    margin-bottom: var(--ca-space-2) !important;
+}
+
+.vibe-batch-finality-chip {
+    flex-shrink: 0 !important;
+}
+
+.batch-review-secondary-note {
+    color: var(--ca-text-muted) !important;
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+    max-width: 280px !important;
+    white-space: normal !important;
+}
+
 .source-citation-card--binding_law,
 .source-citation-card--binding_user_bti {
     border-left: 4px solid var(--ca-success-text);

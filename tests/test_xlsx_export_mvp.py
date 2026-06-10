@@ -143,10 +143,12 @@ def test_items_sheet_has_correct_data():
     assert "Invoice Value" in headers
     assert "Duty Rate (%)" in headers
     assert "TARIC Code" in headers
+    assert "TARIC Code Raw" in headers
 
     assert ws.cell(row=2, column=1).value == 1
     assert ws.cell(row=2, column=2).value == "Frozen boneless beef cuts"
-    assert ws.cell(row=2, column=3).value == "02023019"
+    assert ws.cell(row=2, column=3).value == "0202.30.19"
+    assert ws.cell(row=2, column=4).value == "02023019"
 
     assert ws.cell(row=3, column=1).value == 2
     assert ws.cell(row=3, column=2).value == "Cotton T-shirt"

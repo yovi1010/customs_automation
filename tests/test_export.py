@@ -26,5 +26,6 @@ def test_generate_excel():
     df = pd.read_excel(io.BytesIO(excel_bytes))
     assert len(df) == 1
     assert df.iloc[0]["Description"] == "Test Item"
-    assert df.iloc[0]["TARIC Code"] == 12345678  # Pandas might infer int
+    assert df.iloc[0]["TARIC Code"] == "1234.56.78"
+    assert df.iloc[0]["TARIC Code Raw"] == 12345678  # Pandas might infer int
     assert df.iloc[0]["Confidence"] == "high"

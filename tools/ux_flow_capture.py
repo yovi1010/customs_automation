@@ -44,6 +44,18 @@ LOGGER = logging.getLogger("ux_flow_capture")
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_MANIFEST_PATH = ROOT_DIR / "verification" / "ux_flow_manifest.json"
 DEFAULT_OUTPUT_ROOT = ROOT_DIR / "verification" / "ux_captures"
+CHAT_FULL_FLOW = "chat-classification-origin-valuation"
+BATCH_FULL_FLOW = "batch-ocr-review"
+FLOW_ALIASES: dict[str, tuple[str, int]] = {
+    "chat-classification": (CHAT_FULL_FLOW, 1),
+    "chat-origin": (CHAT_FULL_FLOW, 2),
+    "chat-valuation": (CHAT_FULL_FLOW, 3),
+    CHAT_FULL_FLOW: (CHAT_FULL_FLOW, 3),
+    "batch-upload": (BATCH_FULL_FLOW, 1),
+    "batch-ocr": (BATCH_FULL_FLOW, 2),
+    "batch-review": (BATCH_FULL_FLOW, 3),
+    BATCH_FULL_FLOW: (BATCH_FULL_FLOW, 3),
+}
 
 
 def slugify(value: str) -> str:
@@ -164,6 +176,7 @@ class FlowManifest(BaseModel):
     """Typed manifest for repeatable UX flow capture."""
 
     base_url: str
+    language: Literal["en", "bg"] = "en"
     server: ServerConfig = Field(default_factory=ServerConfig)
     output_root: str = str(DEFAULT_OUTPUT_ROOT)
     viewports: list[ViewportSpec]
@@ -187,12 +200,13 @@ class FlowManifest(BaseModel):
 def default_manifest() -> FlowManifest:
     """Return the repo-default capture manifest.
 
-    Returns:
-        Default manifest tailored to this app.
-    """
+        Returns:
+            Default manifest tailored to this app.
+        """
 
     return FlowManifest(
         base_url="http://127.0.0.1:5001",
+        language="en",
         viewports=[
             ViewportSpec(name="desktop", width=1600, height=1400, is_mobile=False),
             ViewportSpec(name="mobile", width=430, height=932, is_mobile=True),
@@ -354,12 +368,15 @@ class FlowCaptureRunner:
         output_dir: Path,
         headless: bool,
         selected_flows: set[str] | None = None,
+        flow_limits: dict[str, int] | None = None,
     ) -> None:
         self._manifest = manifest
         self._output_dir = output_dir
         self._headless = headless
         self._selected_flows = selected_flows or set()
+        self._flow_limits = flow_limits or {}
         self._artifacts: list[CaptureArtifact] = []
+        self._warnings: list[str] = []
 
     async def run(self) -> None:
         """Execute every configured capture flow."""
@@ -410,6 +427,7 @@ class FlowCaptureRunner:
         """
 
         await page.request.post(f"{self._manifest.base_url}/session/clear")
+        await page.request.post(f"{self._manifest.base_url}/i18n/switch/{self._manifest.language}")
         await page.wait_for_timeout(300)
 
     async def _run_chat_scenario(
@@ -447,13 +465,21 @@ class FlowCaptureRunner:
             "chat-classification-result",
             scenario.scroll_targets,
         )
+        if self._flow_limit(scenario.name) <= 1:
+            return
 
-        await self._safe_click(page.locator("#tabs-container .vibe-tab-btn").nth(1))
-        await page.wait_for_function(
-            "() => document.querySelectorAll('#inline-prompt-container button').length >= 1",
-            timeout=30000,
-        )
-        await self._safe_click(page.locator("#inline-prompt-container button").first)
+        await self._switch_chat_tab(page, "origin")
+        try:
+            await page.wait_for_function(
+                "() => document.querySelectorAll('#inline-prompt-container button').length >= 1",
+                timeout=30000,
+            )
+            await self._safe_click(page.locator("#inline-prompt-container button").first)
+        except PlaywrightTimeoutError:
+            LOGGER.warning(
+                "Origin carryover prompt did not appear; submitting manifest origin prompt directly."
+            )
+            await self._send_chat_message(page, scenario.origin_prompt)
         await page.wait_for_selector(".vibe-origin-badge", timeout=120000)
         await page.wait_for_timeout(1200)
         await self._capture_step(
@@ -463,12 +489,19 @@ class FlowCaptureRunner:
             "chat-origin-result",
             scenario.scroll_targets,
         )
+        if self._flow_limit(scenario.name) <= 2:
+            return
 
-        await self._safe_click(page.locator("#tabs-container .vibe-tab-btn").nth(2))
+        await self._switch_chat_tab(page, "valuation")
         await page.wait_for_timeout(1200)
         await self._wait_for_input_enabled(page)
         await self._send_chat_message(page, scenario.valuation_prompt)
-        await page.wait_for_selector(".vibe-valuation-grid", timeout=120000)
+        await self._wait_for_chat_result_surface(
+            page,
+            tab_key="valuation",
+            preferred_selector=".vibe-valuation-grid",
+            timeout=60000,
+        )
         await page.wait_for_timeout(1200)
         await self._capture_step(
             page,
@@ -519,6 +552,58 @@ class FlowCaptureRunner:
         except PlaywrightTimeoutError:
             await locator.evaluate("(element) => element.click()")
 
+    async def _click_if_present(self, locator: Locator, label: str) -> bool:
+        """Click a locator when it exists and record a warning when it does not.
+
+        Args:
+            locator: Playwright locator.
+            label: Human-readable control label for diagnostics.
+
+        Returns:
+            True when the control was clicked; otherwise False.
+        """
+
+        if await locator.count():
+            await self._safe_click(locator.first)
+            return True
+        warning = f"Optional control {label!r} was not present; continuing capture."
+        LOGGER.warning(warning)
+        self._warnings.append(warning)
+        return False
+
+    async def _switch_chat_tab(self, page: Page, tab_key: str) -> None:
+        """Switch the chat result workspace to a named tab.
+
+        Args:
+            page: Current browser page.
+            tab_key: Stable tab key, such as ``origin`` or ``valuation``.
+
+        Raises:
+            PlaywrightTimeoutError: If the active tab input does not update.
+        """
+
+        tab = page.locator(f"#tabs-container .vibe-tab-btn[data-tab-key='{tab_key}']").first
+        if await tab.count():
+            await self._safe_click(tab)
+        else:
+            await page.evaluate(
+                """
+                (tabKey) => {
+                    if (typeof window.vibeSwitchResultTab === 'function') {
+                        window.vibeSwitchResultTab(tabKey);
+                    }
+                    const active = document.querySelector('#active-tab');
+                    if (active) active.value = tabKey;
+                }
+                """,
+                tab_key,
+            )
+        await page.wait_for_function(
+            "(tabKey) => document.querySelector('#active-tab')?.value === tabKey",
+            arg=tab_key,
+            timeout=10000,
+        )
+
     async def _wait_for_input_enabled(self, page: Page) -> None:
         """Wait until the shared chat input becomes editable.
 
@@ -559,6 +644,83 @@ class FlowCaptureRunner:
                 return
         raise PlaywrightTimeoutError(f"Could not find control matching {label!r}")
 
+    async def _wait_for_chat_result_surface(
+        self,
+        page: Page,
+        *,
+        tab_key: str,
+        preferred_selector: str,
+        timeout: int,
+    ) -> None:
+        """Wait for a chat result tab to render useful non-skeleton content.
+
+        Args:
+            page: Current browser page.
+            tab_key: Expected active result tab.
+            preferred_selector: Strong selector for the expected final panel.
+            timeout: Maximum wait in milliseconds.
+
+        Raises:
+            PlaywrightTimeoutError: If no useful panel content appears.
+        """
+
+        deadline = asyncio.get_running_loop().time() + timeout / 1000
+        while asyncio.get_running_loop().time() < deadline:
+            if await page.locator(preferred_selector).count():
+                return
+            panel = page.locator("#result-content").first
+            if await panel.count():
+                active_tab = await page.locator("#active-tab").evaluate(
+                    "(element) => element.value"
+                )
+                panel_tab = await panel.get_attribute("data-panel-tab")
+                has_content = await panel.locator(".vibe-result-inner").count()
+                has_skeleton = await panel.locator(".vibe-skeleton-container").count()
+                if (active_tab == tab_key or panel_tab == tab_key) and has_content and not has_skeleton:
+                    warning = (
+                        f"Preferred selector {preferred_selector!r} did not appear for "
+                        f"{tab_key}, but a non-skeleton result panel rendered."
+                    )
+                    LOGGER.warning(warning)
+                    self._warnings.append(warning)
+                    return
+            await page.wait_for_timeout(500)
+
+        warning = (
+            f"Preferred selector {preferred_selector!r} did not appear for {tab_key} "
+            f"within {timeout} ms; capturing current result panel state."
+        )
+        LOGGER.warning(warning)
+        self._warnings.append(warning)
+
+    async def _wait_for_batch_verification_surface(self, page: Page) -> None:
+        """Wait for the batch OCR verification surface currently used by the app.
+
+        Args:
+            page: Current browser page.
+
+        Raises:
+            PlaywrightTimeoutError: If the required verification container is absent.
+        """
+
+        await page.wait_for_selector("#verification-container", timeout=180000)
+        preferred_selectors = [
+            "#document-evidence-panel",
+            "#verification-split",
+            "#verification-right",
+            ".vibe-doc-evidence-panel",
+        ]
+        for selector in preferred_selectors:
+            if await page.locator(selector).count():
+                return
+
+        warning = (
+            "Batch verification container rendered, but expected OCR evidence selectors "
+            f"were absent: {', '.join(preferred_selectors)}."
+        )
+        LOGGER.warning(warning)
+        self._warnings.append(warning)
+
     async def _run_batch_scenario(
         self,
         page: Page,
@@ -596,10 +758,11 @@ class FlowCaptureRunner:
             "batch-upload-queue",
             scenario.scroll_targets,
         )
+        if self._flow_limit(scenario.name) <= 1:
+            return
 
         await self._safe_click(page.locator("#batch-submit-btn"))
-        await page.wait_for_selector("#verification-container", timeout=180000)
-        await page.wait_for_selector("#ocr-markdown-preview", timeout=180000)
+        await self._wait_for_batch_verification_surface(page)
         await page.wait_for_timeout(1200)
         await self._capture_step(
             page,
@@ -611,10 +774,11 @@ class FlowCaptureRunner:
 
         if len(scenario.upload_files) > 1:
             supporting_label = Path(scenario.upload_files[1]).name
-            tab = page.get_by_text(supporting_label, exact=False)
-            if await tab.count():
-                await tab.first.click()
+            document_select = page.locator("#vibe-verify-document-select")
+            if await document_select.count():
+                await document_select.select_option(index=1)
                 await page.wait_for_timeout(1000)
+                await self._wait_for_batch_verification_surface(page)
                 await self._capture_step(
                     page,
                     flow_slug,
@@ -622,13 +786,38 @@ class FlowCaptureRunner:
                     "batch-ocr-supporting-doc",
                     scenario.scroll_targets,
                 )
-                first_label = Path(scenario.upload_files[0]).name
-                first_tab = page.get_by_text(first_label, exact=False)
-                if await first_tab.count():
-                    await first_tab.first.click()
-                    await page.wait_for_timeout(600)
+                await document_select.select_option(index=0)
+                await page.wait_for_timeout(1000)
+            else:
+                tab = page.get_by_text(supporting_label, exact=False)
+                if await tab.count():
+                    await tab.first.click()
+                    await page.wait_for_timeout(1000)
+                    await self._wait_for_batch_verification_surface(page)
+                    await self._capture_step(
+                        page,
+                        flow_slug,
+                        viewport.name,
+                        "batch-ocr-supporting-doc",
+                        scenario.scroll_targets,
+                    )
+                    first_label = Path(scenario.upload_files[0]).name
+                    first_tab = page.get_by_text(first_label, exact=False)
+                    if await first_tab.count():
+                        await first_tab.first.click()
+                        await page.wait_for_timeout(600)
+                else:
+                    warning = (
+                        f"Supporting document control for {supporting_label!r} was not "
+                        "present; continuing with the active document."
+                    )
+                    LOGGER.warning(warning)
+                    self._warnings.append(warning)
 
-        await self._safe_click(page.locator(".verification-toolbar .seg-btn").nth(1))
+        await self._click_if_present(
+            page.locator(".segmented-control .seg-btn").nth(1),
+            "batch OCR doc-only mode",
+        )
         await page.wait_for_timeout(500)
         await self._capture_step(
             page,
@@ -638,21 +827,32 @@ class FlowCaptureRunner:
             scenario.scroll_targets,
         )
 
-        await self._safe_click(page.locator(".verification-toolbar .seg-btn").nth(2))
-        await page.wait_for_timeout(500)
-        await self._capture_step(
-            page,
-            flow_slug,
-            viewport.name,
-            "batch-ocr-text-only",
-            scenario.scroll_targets,
-        )
+        if await page.locator(".segmented-control .seg-btn").nth(2).count():
+            await self._safe_click(page.locator(".segmented-control .seg-btn").nth(2))
+            await page.wait_for_timeout(500)
+            await self._capture_step(
+                page,
+                flow_slug,
+                viewport.name,
+                "batch-ocr-text-only",
+                scenario.scroll_targets,
+            )
+        else:
+            warning = "Batch OCR text-only mode is not present in the current UI."
+            LOGGER.warning(warning)
+            self._warnings.append(warning)
 
-        await self._safe_click(
-            page.get_by_role("button", name=re.compile(r"formatted|форматиран", re.I))
+        if self._flow_limit(scenario.name) <= 2:
+            return
+
+        await self._click_if_present(
+            page.get_by_role("button", name=re.compile(r"formatted|форматиран", re.I)),
+            "formatted OCR mode",
         )
         await page.wait_for_timeout(500)
-        await self._safe_click(page.locator("button[hx-post='/batch/process/confirmed']"))
+        confirm_button = page.locator("#batch-ocr-confirm-btn")
+        if not await self._click_if_present(confirm_button, "batch OCR confirmation"):
+            await self._safe_click(page.locator("button[hx-post='/batch/process/confirmed']"))
         await self._wait_for_batch_review(page)
         await page.wait_for_timeout(1500)
         await self._capture_step(
@@ -680,6 +880,18 @@ class FlowCaptureRunner:
             page: Current browser page.
         """
 
+        empty_review = page.get_by_text(
+            re.compile(r"No goods line items extracted|No declarable product lines", re.I)
+        )
+        if await empty_review.count():
+            warning = (
+                "Batch review rendered the no-goods empty state; detail panel capture "
+                "was not applicable for this fixture."
+            )
+            LOGGER.warning(warning)
+            self._warnings.append(warning)
+            return
+
         row = page.locator(".ag-center-cols-container .ag-row").first
         try:
             await row.wait_for(timeout=30000)
@@ -699,7 +911,40 @@ class FlowCaptureRunner:
                 )
                 await self._wait_for_detail_panel(page, timeout=10000)
             except PlaywrightTimeoutError:
-                LOGGER.warning("AG Grid detail panel did not open in time.")
+                try:
+                    opened = await page.evaluate(
+                        """
+                        () => {
+                            const api = window.reviewGridApi;
+                            const node = api && typeof api.getDisplayedRowAtIndex === 'function'
+                                ? api.getDisplayedRowAtIndex(0)
+                                : null;
+                            const idx = node && node.data && node.data.idx !== undefined
+                                ? node.data.idx
+                                : 0;
+                            const source = document.documentElement.innerHTML;
+                            const match = source.match(/\\/batch\\/item\\/([^/'"]+)\\/'\\s*\\+\\s*event\\.data\\.idx\\s*\\+\\s*'\\/detail/);
+                            if (!match || !window.htmx || typeof window.htmx.ajax !== 'function') {
+                                return false;
+                            }
+                            window.lastSelectedRowIdx = idx;
+                            window.htmx.ajax(
+                                'GET',
+                                '/batch/item/' + match[1] + '/' + idx + '/detail',
+                                '#detail-panel-container'
+                            );
+                            return true;
+                        }
+                        """
+                    )
+                    if opened:
+                        await self._wait_for_detail_panel(page, timeout=15000)
+                        return
+                except PlaywrightTimeoutError:
+                    pass
+                warning = "AG Grid detail panel did not open in time."
+                LOGGER.warning(warning)
+                self._warnings.append(warning)
 
     async def _wait_for_batch_review(self, page: Page) -> None:
         """Wait for the batch review surface, following progress redirects if needed.
@@ -870,11 +1115,36 @@ class FlowCaptureRunner:
         except PlaywrightError:
             LOGGER.debug("Could not restore scroll position for %s", target.selector)
 
-    def _write_summary(self) -> None:
+    def _flow_limit(self, flow_name: str) -> int:
+        """Return how far a selected flow should execute.
+
+        Args:
+            flow_name: Manifest scenario name.
+
+        Returns:
+            Integer stage limit. Three means the full configured flow.
+        """
+
+        return self._flow_limits.get(flow_name, 3)
+
+    def write_summary(self, *, status: str = "complete", error: str | None = None) -> None:
+        """Write JSON and Markdown capture indexes.
+
+        Args:
+            status: Completion status to store in the summary.
+            error: Optional error message for partial/failed captures.
+        """
+
+        self._write_summary(status=status, error=error)
+
+    def _write_summary(self, *, status: str = "complete", error: str | None = None) -> None:
         """Write JSON and Markdown capture indexes."""
 
         payload = {
             "base_url": self._manifest.base_url,
+            "status": status,
+            "error": error,
+            "warnings": self._warnings,
             "artifact_count": len(self._artifacts),
             "artifacts": [artifact.__dict__ for artifact in self._artifacts],
         }
@@ -887,11 +1157,22 @@ class FlowCaptureRunner:
             "# UX Flow Capture",
             "",
             f"- Base URL: `{self._manifest.base_url}`",
+            f"- Status: `{status}`",
+            f"- Error: `{error}`" if error else "",
+            f"- Warnings: `{len(self._warnings)}`",
             f"- Artifact count: `{len(self._artifacts)}`",
             "",
-            "| Viewport | Flow | Step | Kind | File |",
-            "| --- | --- | --- | --- | --- |",
         ]
+        for warning in self._warnings:
+            lines.append(f"- Warning: {warning}")
+        lines.extend(
+            [
+                "",
+                "| Viewport | Flow | Step | Kind | File |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        lines = [line for line in lines if line != "" or not error]
         for artifact in self._artifacts:
             lines.append(
                 f"| {artifact.viewport} | {artifact.flow} | {artifact.step} | "
@@ -924,7 +1205,11 @@ def parse_args() -> argparse.Namespace:
         "--flow",
         action="append",
         default=[],
-        help="Optional specific flow name to run. Can be provided multiple times.",
+        help=(
+            "Optional flow or flow segment to run. Known segment aliases: "
+            "chat-classification, chat-origin, chat-valuation, batch-upload, "
+            "batch-ocr, batch-review. Can be provided multiple times."
+        ),
     )
     parser.add_argument(
         "--headed",
@@ -966,6 +1251,36 @@ def resolve_manifest(manifest_path: Path) -> FlowManifest:
     return manifest
 
 
+def resolve_selected_flows(flow_args: list[str]) -> tuple[set[str] | None, dict[str, int]]:
+    """Resolve CLI flow aliases into manifest scenario names and stop limits.
+
+    Args:
+        flow_args: Raw ``--flow`` values.
+
+    Returns:
+        A selected scenario-name set and per-scenario stage limits. Empty input
+        returns ``(None, {})`` so the runner executes the full manifest.
+
+    Raises:
+        ValueError: If a flow name is not in the manifest alias contract.
+    """
+
+    if not flow_args:
+        return None, {}
+
+    selected: set[str] = set()
+    limits: dict[str, int] = {}
+    for raw_flow in flow_args:
+        flow = raw_flow.strip()
+        if flow not in FLOW_ALIASES:
+            known = ", ".join(sorted(FLOW_ALIASES))
+            raise ValueError(f"Unknown flow {flow!r}. Known flows: {known}")
+        scenario_name, limit = FLOW_ALIASES[flow]
+        selected.add(scenario_name)
+        limits[scenario_name] = max(limits.get(scenario_name, 0), limit)
+    return selected, limits
+
+
 async def async_main() -> int:
     """Run the CLI entrypoint.
 
@@ -996,22 +1311,46 @@ async def async_main() -> int:
     output_dir = args.output_dir or (Path(manifest.output_root) / timestamp)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    selected_flows = set(args.flow) if args.flow else None
+    try:
+        selected_flows, flow_limits = resolve_selected_flows(args.flow)
+    except ValueError as exc:
+        LOGGER.error("%s", exc)
+        return 2
     runner = FlowCaptureRunner(
         manifest=manifest,
         output_dir=output_dir,
         headless=not args.headed,
         selected_flows=selected_flows,
+        flow_limits=flow_limits,
     )
 
     try:
         async with ServerProcess(manifest):
             await runner.run()
     except (TimeoutError, PlaywrightTimeoutError) as exc:
-        LOGGER.error("Capture run timed out: %s", exc)
+        runner.write_summary(status="timeout", error=str(exc))
+        LOGGER.error(
+            "Capture run timed out after writing partial summary to %s "
+            "(artifacts captured: %s; selected flows: %s): %s",
+            output_dir,
+            len(runner._artifacts),
+            sorted(selected_flows or []),
+            exc,
+        )
         return 1
     except PlaywrightError as exc:
+        runner.write_summary(status="playwright_error", error=str(exc))
         LOGGER.error("Playwright failed: %s", exc)
+        return 1
+    except Exception as exc:
+        runner.write_summary(status="error", error=str(exc))
+        LOGGER.exception(
+            "Capture failed after writing partial summary to %s "
+            "(artifacts captured: %s; selected flows: %s)",
+            output_dir,
+            len(runner._artifacts),
+            sorted(selected_flows or []),
+        )
         return 1
 
     LOGGER.info("Capture artifacts written to %s", output_dir)
