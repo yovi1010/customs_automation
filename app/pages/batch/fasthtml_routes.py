@@ -1,11 +1,12 @@
 import json
 import re
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import cast
 
 from fasthtml.common import *
 
-from app.i18n import t
+from app.i18n import get_lang, t
 from app.pages.shared.citations import (
     coerce_source_citation,
     render_source_citation_card,
@@ -48,6 +49,10 @@ from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
 from customs_assistant.core.display import format_taric_display, normalize_taric_digits
 from customs_assistant.core.models import TaricAdditionalCode, TaricMeasureRisk
+
+_TARIC_NOMENCLATURE_DESCRIPTIONS: dict[str, str] | None = None
+_ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT = 150
+_FILENAME_REF_RE = re.compile(r"^[\w .()\\/-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt)$", re.IGNORECASE)
 
 
 # Bootstrap Helper Components
@@ -226,7 +231,7 @@ _REVIEW_LABEL_TRANSLATION_KEYS: dict[str, str] = {
     "manual signoff": "batch.manual_signoff_label",
     "manufacturer": "batch.manufacturer_label",
     "origin country": "batch.country_of_origin",
-    "origin evidence": "batch.origin_evidence",
+    "origin evidence": "batch.doc_type_proof_of_origin",
     "partner country": "batch.partner_country",
     "proof/licence present": "batch.proof_licence_present_label",
     "quota claim": "batch.quota_claim_label",
@@ -349,6 +354,25 @@ def _render_batch_source_cards(
         *cards,
         style="display:flex; flex-direction:column; gap:8px;",
     )
+
+
+def _is_filename_reference(value: object) -> bool:
+    """Return whether text is only a filename/path reference."""
+
+    text = _review_value_text(value)
+    if not text:
+        return False
+    return bool(_FILENAME_REF_RE.match(text))
+
+
+def _mapping_text(value: dict[str, object], *keys: str) -> str:
+    """Return the first present string value from a mapping."""
+
+    for key in keys:
+        text = _review_value_text(value.get(key))
+        if text:
+            return text
+    return ""
 
 
 
@@ -665,6 +689,171 @@ def _text_value_any(item_data: dict[str, object], *fields: str) -> str:
         if value:
             return value
     return ""
+
+
+def _clean_nomenclature_description(
+    value: object,
+    *,
+    product_description: str = "",
+) -> str:
+    """Return UI-safe nomenclature text, excluding the goods title fallback."""
+
+    text = _humanize_snake_case_display(value).strip().lstrip("- ").rstrip(".")
+    if not text:
+        return ""
+    product = str(product_description or "").strip()
+    if product and text.casefold() == product.casefold():
+        return ""
+    return text
+
+
+def _find_taric_nomenclature_cache() -> Path | None:
+    """Locate the local TARIC nomenclature cache used for UI descriptions."""
+
+    relative_path = (
+        Path("src")
+        / "customs_assistant"
+        / "data"
+        / "taric_cache"
+        / "processed_taric_level_10.json"
+    )
+    cursor = Path(__file__).resolve().parent
+    for _ in range(10):
+        candidate = cursor / relative_path
+        if candidate.exists():
+            return candidate
+        cursor = cursor.parent
+    return None
+
+
+def _taric_nomenclature_descriptions() -> dict[str, str]:
+    """Return cached TARIC/CN descriptions keyed by normalized code."""
+
+    global _TARIC_NOMENCLATURE_DESCRIPTIONS
+    if _TARIC_NOMENCLATURE_DESCRIPTIONS is not None:
+        return _TARIC_NOMENCLATURE_DESCRIPTIONS
+
+    descriptions: dict[str, str] = {}
+    cache_path = _find_taric_nomenclature_cache()
+    if cache_path is None:
+        _TARIC_NOMENCLATURE_DESCRIPTIONS = descriptions
+        return descriptions
+
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        _TARIC_NOMENCLATURE_DESCRIPTIONS = descriptions
+        return descriptions
+
+    if isinstance(payload, list):
+        for raw_record in payload:
+            if not isinstance(raw_record, dict):
+                continue
+            raw_code = str(
+                raw_record.get("short_code") or raw_record.get("code") or ""
+            ).split("_", 1)[0]
+            code = normalize_taric_digits(raw_code)
+            description = _clean_nomenclature_description(
+                raw_record.get("description")
+            )
+            if code and description:
+                descriptions[code] = description
+
+    _TARIC_NOMENCLATURE_DESCRIPTIONS = descriptions
+    return descriptions
+
+
+def _taric_cache_description(code: str) -> str:
+    """Return exact local TARIC/CN cache description for a code."""
+
+    clean_code = normalize_taric_digits(code)
+    if not clean_code:
+        return ""
+    return _taric_nomenclature_descriptions().get(clean_code, "")
+
+
+def _code_matches_hierarchy(candidate_code: object, clean_taric_code: str) -> bool:
+    """Return whether a candidate code describes the selected hierarchy branch."""
+
+    candidate = normalize_taric_digits(candidate_code)
+    if not candidate or not clean_taric_code:
+        return False
+    return (
+        candidate == clean_taric_code
+        or candidate.startswith(clean_taric_code)
+        or clean_taric_code.startswith(candidate)
+        or (
+            len(candidate) >= 8
+            and len(clean_taric_code) >= 8
+            and candidate[:8] == clean_taric_code[:8]
+        )
+    )
+
+
+def _selected_candidate_nomenclature_description(
+    workbench: dict[str, object],
+    clean_taric_code: str,
+    *,
+    product_description: str,
+) -> str:
+    """Return selected candidate nomenclature text when it matches the code."""
+
+    candidates = workbench.get("candidates")
+    if not isinstance(candidates, list):
+        return ""
+    for raw_candidate in candidates:
+        candidate = _item_to_dict(raw_candidate)
+        if not candidate.get("selected"):
+            continue
+        candidate_code = _text_value(candidate, "taric_code") or _text_value(
+            candidate,
+            "code",
+        )
+        if not _code_matches_hierarchy(candidate_code, clean_taric_code):
+            continue
+        description = _clean_nomenclature_description(
+            candidate.get("description"),
+            product_description=product_description,
+        )
+        if description:
+            return description
+    return ""
+
+
+def _classification_nomenclature_description(
+    item_data: dict[str, object],
+    workbench: dict[str, object],
+    clean_taric_code: str,
+    *,
+    level_length: int,
+) -> str:
+    """Return nomenclature text for CN/TARIC hierarchy rows."""
+
+    level_code = clean_taric_code[:level_length]
+    cache_description = _taric_cache_description(level_code)
+    if cache_description:
+        return cache_description
+
+    product_description = _text_value(item_data, "description")
+    for field in (
+        "taric_description",
+        "goods_nomenclature_description",
+        "nomenclature_description",
+        "classification_description",
+        "reviewer_candidate_description",
+    ):
+        description = _clean_nomenclature_description(
+            item_data.get(field),
+            product_description=product_description,
+        )
+        if description:
+            return description
+
+    return _selected_candidate_nomenclature_description(
+        workbench,
+        clean_taric_code,
+        product_description=product_description,
+    )
 
 
 def _optional_bool_from_fields(
@@ -1162,7 +1351,7 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
     agreement_conditions_met = item_data.get("agreement_conditions_met")
     preference_eligible = item_data.get("preference_eligible")
     origin_flow_status = item_data.get("origin_flow_status")
-    origin_reasoning = item_data.get("origin_reasoning")
+    origin_reasoning = _origin_reasoning_display(item_data)
     origin_evidence = _string_list(item_data.get("origin_evidence"))
     annex_warnings = [
         item for item in origin_evidence if "annex 22-01" in item.lower()
@@ -1177,15 +1366,12 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
         for item in origin_evidence
         if item not in annex_warnings and item not in certificate_warnings
     ]
-    origin_citation_cards = _render_batch_source_cards(
-        item_data.get("origin_citations"),
-        default_source_family="origin_treaty",
-        default_title=t("batch.origin_citation"),
-    )
+    origin_source_materials = _render_origin_source_materials(item_data)
     origin_review_payload = _origin_review_payload_from_text(
         item_data.get("clarification") or item_data.get("clarification_needed")
     )
-    missing_information = _display_string_list(item_data.get("missing_information"))
+    missing_information = _origin_missing_information(item_data)
+    origin_proof_missing = _origin_proof_missing_for_data(item_data)
 
     if agreement_conditions_met is True or preference_eligible is True:
         conditions_indicator = Div(
@@ -1205,9 +1391,6 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
             Span(t("table.status_pending"), style="font-size:0.875rem; color:#64748B; font-weight:500;"),
             cls="d-flex align-items-center",
         )
-
-    label_style = "font-size:0.75rem; font-weight:500; color:#64748B; text-transform:uppercase; letter-spacing:0.025em; margin-bottom:0.25rem;"
-    value_style = "font-size:0.875rem; color:#334155; font-weight:400;"
 
     accordion_content = Div(
         _origin_review_card(job_id, idx, origin_review_payload)
@@ -1252,52 +1435,55 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
         if certificate_warnings
         else None,
         Div(
-            Div(t("batch.dispatching_country"), style=label_style),
-            Div(dispatching_country, style=value_style),
-            style="margin-bottom:1rem;",
+            Div(t("batch.dispatching_country"), cls="vibe-origin-field-label"),
+            Div(dispatching_country, cls="vibe-origin-field-value"),
+            cls="vibe-origin-field",
         ),
         Div(
-            Div(t("batch.proof_of_origin_presented"), style=label_style),
-            Div(proof_of_origin, style=value_style),
-            style="margin-bottom:1rem;",
+            Div(t("batch.proof_of_origin_presented"), cls="vibe-origin-field-label"),
+            Div(proof_of_origin, cls="vibe-origin-field-value"),
+            cls="vibe-origin-field",
         ),
         Div(
-            Div(t("batch.agreement_conditions_met"), style=label_style),
+            Div(t("batch.agreement_conditions_met"), cls="vibe-origin-field-label"),
             conditions_indicator,
-            style="margin-bottom:1rem;",
+            cls="vibe-origin-field",
         ),
         Div(
-            Div(t("batch.origin_flow_status"), style=label_style),
-            Div(str(origin_flow_status), style=value_style),
-            style="margin-bottom:1rem;",
+            Div(t("batch.origin_flow_status"), cls="vibe-origin-field-label"),
+            Div(_origin_flow_status_label(origin_flow_status), cls="vibe-origin-field-value"),
+            cls="vibe-origin-field",
         ) if origin_flow_status else None,
         Div(
-            Div(t("batch.origin_reasoning"), style=label_style),
-            Div(str(origin_reasoning), style=value_style),
-            style="margin-bottom:1rem;",
+            Div(t("batch.origin_reasoning"), cls="vibe-origin-field-label"),
+            Div(str(origin_reasoning), cls="vibe-origin-field-value"),
+            cls="vibe-origin-field",
         ) if origin_reasoning else None,
         Div(
-            Div(t("batch.missing_information"), style=label_style),
+            Div(t("batch.missing_information"), cls="vibe-origin-field-label"),
             Ul(
-                *[Li(item, style=value_style) for item in missing_information],
-                style="padding-left:1rem; margin-bottom:0;",
+                *[Li(item) for item in missing_information],
+                cls="vibe-origin-list",
             ),
-            style="margin-bottom:1rem;",
+            _origin_supplemental_upload_panel(job_id, idx),
+            cls="vibe-origin-field",
         ) if missing_information else None,
+        _origin_supplemental_upload_panel(job_id, idx)
+        if origin_proof_missing and not missing_information
+        else None,
         Div(
-            Div(t("batch.origin_evidence_diagnostics"), style=label_style),
+            Div(t("batch.origin_evidence_diagnostics"), cls="vibe-origin-field-label"),
             Ul(
-                *[Li(_humanize_snake_case_display(item), style=value_style) for item in origin_diagnostics],
-                style="padding-left:1rem; margin-bottom:0;",
+                *[Li(_origin_diagnostic_display(item)) for item in origin_diagnostics],
+                cls="vibe-origin-list",
             ),
-            style="margin-bottom:1rem;",
+            cls="vibe-origin-field",
         ) if origin_diagnostics else None,
         Div(
-            Div(t("batch.origin_citations"), style=label_style),
-            origin_citation_cards,
-            style="margin-bottom:0;",
-        ) if origin_citation_cards else None,
-        style="padding:1rem 0;",
+            origin_source_materials,
+            cls="vibe-origin-field",
+        ) if origin_source_materials else None,
+        cls="vibe-origin-assessment-content",
     )
 
     return FlushAccordion(
@@ -1308,15 +1494,116 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
     )
 
 
+def _classification_confidence_state(item_data: dict[str, object]) -> str:
+    """Return the reviewer-facing classification confidence state for UI surfaces."""
+
+    if bool(item_data.get("user_edited")):
+        return "manual"
+    if bool(item_data.get("classification_candidate_confirmed")):
+        return "confirmed"
+    confidence = item_data.get("classification_confidence") or "medium"
+    if hasattr(confidence, "name"):
+        return str(confidence.name).lower()
+    if hasattr(confidence, "value"):
+        return str(confidence.value).lower()
+    return str(confidence or "medium").lower()
+
+
+def _reviewer_confidence_explanation(confidence_key: str) -> dict[str, object]:
+    """Return localized confidence explanation for reviewer-owned classifications."""
+
+    if confidence_key == "manual":
+        return {
+            "display_title": t("batch.action_audit_title"),
+            "source": "reviewer",
+            "calibrated_meaning": t("batch.manual_confidence_meaning"),
+            "explanation": t("batch.manual_confidence_explanation"),
+            "downgrade_reasons": [],
+        }
+    return {
+        "display_title": t("batch.classification_status_title"),
+        "source": "reviewer",
+        "calibrated_meaning": t("batch.confirmed_confidence_meaning"),
+        "explanation": t("batch.confirmed_confidence_explanation"),
+        "downgrade_reasons": [],
+    }
+
+
+def _workbench_with_reviewer_confidence(
+    workbench: dict[str, object],
+    item_data: dict[str, object],
+) -> dict[str, object]:
+    """Overlay reviewer-owned confidence state onto raw workbench data."""
+
+    confidence_key = _classification_confidence_state(item_data)
+    if confidence_key not in {"manual", "confirmed"}:
+        return workbench
+    reviewer_workbench = dict(workbench)
+    reviewer_workbench["confidence"] = confidence_key
+    reviewer_workbench["confidence_explanation"] = _reviewer_confidence_explanation(
+        confidence_key
+    )
+    reviewer_workbench["review_actions"] = []
+    reviewer_workbench["can_advance_to_taric_enrichment"] = True
+    return reviewer_workbench
+
+
+def _classification_missing_attributes(item_data: dict[str, object]) -> list[str]:
+    """Return specific classification facts missing from confidence evidence."""
+
+    raw_workbench = item_data.get("classification_workbench")
+    workbench = _item_to_dict(raw_workbench)
+    confidence_explanation = _item_to_dict(workbench.get("confidence_explanation"))
+    candidate_values = (
+        item_data.get("missing_classification_attributes"),
+        item_data.get("classification_missing_attributes"),
+        workbench.get("missing_classification_attributes"),
+        confidence_explanation.get("missing_classification_attributes"),
+    )
+    for value in candidate_values:
+        attributes = [attribute.strip() for attribute in _string_list(value) if attribute.strip()]
+        if attributes:
+            return list(dict.fromkeys(attributes))
+    return []
+
+
+def _workbench_with_classification_metadata(
+    workbench: dict[str, object],
+    item_data: dict[str, object],
+) -> dict[str, object]:
+    """Overlay reviewer state and structured confidence details onto workbench data."""
+
+    normalized = _workbench_with_reviewer_confidence(workbench, item_data)
+    confidence_key = str(normalized.get("confidence") or "").lower()
+    if confidence_key in {"manual", "confirmed"}:
+        return normalized
+
+    missing_attributes = _classification_missing_attributes(item_data)
+    if not missing_attributes:
+        return normalized
+
+    enriched = dict(normalized)
+    enriched["missing_classification_attributes"] = missing_attributes
+    confidence_explanation = _item_to_dict(enriched.get("confidence_explanation"))
+    if confidence_explanation:
+        confidence_explanation = dict(confidence_explanation)
+        confidence_explanation["missing_classification_attributes"] = missing_attributes
+        enriched["confidence_explanation"] = confidence_explanation
+    return enriched
+
+
 def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, object]:
     """Return declaration classification workbench data for an item."""
 
     raw_workbench = item_data.get("classification_workbench")
     if isinstance(raw_workbench, dict):
-        return raw_workbench
+        return _workbench_with_classification_metadata(raw_workbench, item_data)
     model_dump = getattr(raw_workbench, "model_dump", None)
     if callable(model_dump):
-        return cast("dict[str, object]", model_dump())
+        return _workbench_with_classification_metadata(
+            cast("dict[str, object]", model_dump()),
+            item_data,
+        )
 
     taric_code = _text_value(item_data, "taric_code")
     if not taric_code or taric_code == "N/A":
@@ -1373,11 +1660,9 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
             }
         )
 
-    confidence = item_data.get("classification_confidence") or "medium"
-    if hasattr(confidence, "value"):
-        confidence = confidence.value
+    confidence = _classification_confidence_state(item_data)
     review_actions: list[dict[str, object]] = []
-    if str(confidence).lower() in {"low", "medium"}:
+    if confidence in {"low", "medium"}:
         review_actions.append(
             {
                 "label": t("batch.review_classification_confidence"),
@@ -1388,20 +1673,33 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
                     "classification_reasoning",
                 )
                 or t("batch.confirm_classification_before_approval"),
-                "blocking": str(confidence).lower() == "low",
+                "blocking": confidence == "low",
             }
         )
-    return {
-        "candidates": candidates,
-        "confidence": str(confidence).lower(),
-        "confidence_reasoning": _text_value(item_data, "confidence_reasoning"),
-        "confidence_explanation": build_confidence_explanation(
+    confidence_explanation = (
+        _reviewer_confidence_explanation(confidence)
+        if confidence in {"manual", "confirmed"}
+        else build_confidence_explanation(
             domain="classification",
-            label=str(confidence).lower(),
+            label=confidence,
             explanation=_text_value(item_data, "confidence_reasoning"),
             downgrade_reasons=_classification_confidence_downgrade_reasons(item_data),
             source="mixed",
-        ).model_dump(),
+        ).model_dump()
+    )
+    missing_attributes = (
+        []
+        if confidence in {"manual", "confirmed"}
+        else _classification_missing_attributes(item_data)
+    )
+    if missing_attributes:
+        confidence_explanation["missing_classification_attributes"] = missing_attributes
+    return {
+        "candidates": candidates,
+        "confidence": confidence,
+        "confidence_reasoning": _text_value(item_data, "confidence_reasoning"),
+        "missing_classification_attributes": missing_attributes,
+        "confidence_explanation": confidence_explanation,
         "gir_reasoning": _text_value(item_data, "classification_reasoning"),
         "legal_notes": _string_list(item_data.get("legal_notes")),
         "ecj_references": _ecj_references_from_item_data(item_data),
@@ -1495,6 +1793,396 @@ def _classification_confirmation_blocker_text(item_data: dict[str, object]) -> s
     """Return approval blocker text for missing classification confirmation."""
 
     return t("batch.classification_confirmation_required")
+
+
+def _has_origin_country_value(item_data: dict[str, object]) -> bool:
+    """Return whether the item has a reviewer-usable origin country value."""
+
+    origin_country = _review_value_text(item_data.get("origin_country")).upper()
+    return bool(origin_country and origin_country not in {"N/A", "—", "-"})
+
+
+def _origin_missing_information(item_data: dict[str, object]) -> list[str]:
+    """Return missing-information rows that belong only to Origin."""
+
+    origin_present = _has_origin_country_value(item_data)
+    raw_values = _string_list(
+        item_data.get("origin_missing_information")
+        or item_data.get("missing_information")
+    )
+    valuation_markers = (
+        "customs value",
+        "duty",
+        "freight",
+        "incoterm",
+        "insurance",
+        "invoice value",
+        "landed cost",
+        "митническа ставка",
+        "митническата стойност",
+    )
+    origin_markers = (
+        "certificate",
+        "country of origin",
+        "direct transport",
+        "exporter",
+        "origin",
+        "partner country",
+        "proof",
+        "rex",
+        "statement on origin",
+        "supplier declaration",
+        "доказателство",
+        "държава на произход",
+        "произход",
+    )
+    labels: list[str] = []
+    for value in raw_values:
+        key = _review_label_lookup_key(value)
+        if any(marker in key for marker in valuation_markers):
+            continue
+        if origin_present and any(
+            marker in key
+            for marker in (
+                "country of origin",
+                "origin country",
+                "partner country",
+                "държава на произход",
+            )
+        ):
+            continue
+        if any(marker in key for marker in origin_markers):
+            labels.append(
+                t("batch.doc_type_proof_of_origin")
+                if (
+                    "origin evidence" in key
+                    or "proof of origin" in key
+                    or "statement on origin" in key
+                    or "certificate of origin" in key
+                    or "доказателство" in key
+                )
+                else _humanize_snake_case_display(value)
+            )
+
+    if (
+        item_data.get("requires_proof_review")
+        or item_data.get("origin_review_required")
+        or (
+            _string_list(item_data.get("required_documents"))
+            and not (
+                _string_list(item_data.get("origin_evidence"))
+                or _string_list(item_data.get("origin_citations"))
+            )
+        )
+    ):
+        labels.append(t("batch.doc_type_proof_of_origin"))
+
+    return list(dict.fromkeys(label for label in labels if label))
+
+
+def _origin_proof_missing_for_data(item_data: dict[str, object]) -> bool:
+    """Return whether the line still lacks digital proof of origin."""
+
+    if bool(item_data.get("origin_proof_risk_acknowledged")):
+        return False
+    missing = " ".join(_string_list(item_data.get("missing_information"))).lower()
+    has_proof_marker = any(
+        marker in missing
+        for marker in (
+            "origin evidence",
+            "proof of origin",
+            "statement on origin",
+            "certificate of origin",
+            "доказателство за произход",
+        )
+    )
+    return bool(
+        item_data.get("requires_proof_review")
+        or item_data.get("origin_review_required")
+        or has_proof_marker
+        or (
+            _string_list(item_data.get("required_documents"))
+            and not _string_list(item_data.get("origin_evidence"))
+            and not _string_list(item_data.get("origin_citations"))
+        )
+    )
+
+
+def _origin_reasoning_display(item_data: dict[str, object]) -> str:
+    """Return origin reasoning after removing stale country-required copy."""
+
+    reasoning = _review_value_text(item_data.get("origin_reasoning"))
+    if not reasoning:
+        return ""
+    key = _review_label_lookup_key(reasoning)
+    if _has_origin_country_value(item_data) and (
+        "partner country" in key
+        or "country of origin" in key
+        or "origin country" in key
+    ) and "required" in key:
+        return ""
+    if (
+        "partner country" in key
+        and "required" in key
+        and "agreement" in key
+    ):
+        return t("batch.origin_partner_country_required_reason")
+    return reasoning
+
+
+def _origin_diagnostic_display(value: object) -> str:
+    """Return localized display copy for origin diagnostic evidence."""
+
+    text = _humanize_snake_case_display(value)
+    if not text:
+        return ""
+    key = text.strip().lower()
+    prefix_map = {
+        "claimed origin country:": t("batch.country_of_origin"),
+        "country of dispatch:": t("batch.dispatching_country"),
+        "exporter country:": t("batch.origin_exporter_country"),
+        "direct transport hint:": t("batch.origin_direct_transport_hint"),
+        "bom component:": t("batch.origin_bom_component"),
+    }
+    for prefix, label in prefix_map.items():
+        if key.startswith(prefix):
+            suffix = text[len(prefix) :].strip()
+            return f"{label}: {suffix}" if suffix else label
+    return text
+
+
+def _origin_flow_status_label(value: object) -> str:
+    """Return localized display label for origin flow status."""
+
+    status = _review_label_lookup_key(_review_value_text(value))
+    labels = {
+        "conditions met need proof": t("batch.origin_status_conditions_need_proof"),
+        "proof required": t("batch.origin_status_proof_required"),
+        "review required": t("batch.origin_status_review_required"),
+        "likely qualifies": t("status.likely_qualifies"),
+        "likely does not qualify": t("status.likely_not_qualifies"),
+    }
+    return labels.get(status, _humanize_snake_case_display(value))
+
+
+def _origin_citation_has_specific_excerpt(citation: object) -> bool:
+    """Return whether a citation has a real quoted excerpt, not only a filename."""
+
+    mapping = _item_to_dict(citation)
+    if not mapping:
+        text = _review_value_text(citation)
+        return bool(text and not _is_filename_reference(text) and len(text) > 24)
+    excerpt = _mapping_text(mapping, "excerpt", "text", "rule_text", "summary", "detail")
+    if not excerpt or _is_filename_reference(excerpt):
+        return False
+    anchors = {
+        _mapping_text(mapping, "citation_anchor", "citation", "reference", "document_ref"),
+        _mapping_text(mapping, "title", "label", "source", "document", "name"),
+        _mapping_text(mapping, "official_url_or_path", "path", "document_path", "url_or_path"),
+    }
+    return excerpt not in anchors and len(excerpt) > 12
+
+
+def _origin_document_references(item_data: dict[str, object]) -> list[str]:
+    """Return consolidated origin document references from citations and evidence."""
+
+    refs: list[str] = []
+    for value in [
+        *_object_list(item_data.get("origin_citations")),
+        *_object_list(item_data.get("origin_evidence")),
+    ]:
+        mapping = _item_to_dict(value)
+        candidates = (
+            (
+                _mapping_text(
+                    mapping,
+                    "citation_anchor",
+                    "citation",
+                    "document_ref",
+                    "document",
+                    "filename",
+                    "source",
+                    "path",
+                    "document_path",
+                    "excerpt",
+                ),
+            )
+            if mapping
+            else (_review_value_text(value),)
+        )
+        for candidate in candidates:
+            if _is_filename_reference(candidate):
+                refs.append(Path(candidate).name)
+    return list(dict.fromkeys(refs))
+
+
+def _render_origin_source_materials(item_data: dict[str, object]) -> object | None:
+    """Render useful origin source material without duplicate filename-only cards."""
+
+    document_refs = _origin_document_references(item_data)
+    quote_citations = [
+        citation
+        for citation in _object_list(item_data.get("origin_citations"))
+        if _origin_citation_has_specific_excerpt(citation)
+    ]
+    cards = _render_batch_source_cards(
+        quote_citations,
+        default_source_family="origin_treaty",
+        default_title=t("batch.origin_citation"),
+    )
+    if not document_refs and not cards:
+        return None
+    return Div(
+        Div(
+            Div(t("batch.origin_documents"), cls="vibe-origin-source-title"),
+            Ul(
+                *[
+                    Li(
+                        I(cls="bi bi-paperclip"),
+                        Span(ref),
+                        cls="vibe-origin-document-row",
+                    )
+                    for ref in document_refs
+                ],
+                cls="vibe-origin-document-list",
+            )
+            if document_refs
+            else None,
+            cls="vibe-origin-document-block",
+        )
+        if document_refs
+        else None,
+        Div(
+            Div(t("batch.origin_citations"), cls="vibe-origin-source-title"),
+            cards,
+            cls="vibe-origin-citation-block",
+        )
+        if cards
+        else None,
+        cls="vibe-origin-source-materials",
+    )
+
+
+def _origin_supplemental_upload_panel(
+    job_id: str,
+    idx: int,
+    *,
+    show_all_scope: bool = True,
+) -> object:
+    """Render supplemental origin-proof upload controls for one line."""
+
+    modal_id = f"origin-upload-modal-{job_id}-{idx}"
+    form_id = f"origin-upload-form-{job_id}-{idx}"
+    file_input_id = f"origin-evidence-file-{job_id}-{idx}"
+    file_name_id = f"origin-evidence-file-name-{job_id}-{idx}"
+    submit_id = f"origin-evidence-submit-{job_id}-{idx}"
+    no_file_label = json.dumps(t("batch.no_file_chosen"), ensure_ascii=False)
+    close_script = (
+        f"const modal=document.getElementById('{modal_id}');"
+        "if(modal){modal.hidden=true;modal.classList.remove('is-open');}"
+    )
+    open_script = (
+        f"const modal=document.getElementById('{modal_id}');"
+        "if(modal){modal.hidden=false;modal.classList.add('is-open');}"
+    )
+    return Div(
+        Button(
+            I(cls="bi bi-plus-lg"),
+            t("batch.upload_origin_proof"),
+            type="button",
+            cls="vibe-origin-secondary-action",
+            onclick=open_script,
+        ),
+        Div(
+            Div(cls="vibe-origin-modal-backdrop", onclick=close_script),
+            Div(
+                Div(
+                    H6(t("batch.upload_origin_proof"), cls="vibe-origin-modal-title"),
+                    Button(
+                        I(cls="bi bi-x-lg"),
+                        type="button",
+                        cls="vibe-origin-modal-close",
+                        aria_label=t("btn.cancel"),
+                        onclick=close_script,
+                    ),
+                    cls="vibe-origin-modal-header",
+                ),
+                P(t("batch.origin_upload_scope_prompt"), cls="vibe-origin-modal-copy"),
+                Form(
+                    Div(
+                        Label(
+                            Span(t("batch.choose_file"), cls="vibe-origin-file-button"),
+                            Input(
+                                type="file",
+                                id=file_input_id,
+                                name="origin_evidence_file",
+                                required=True,
+                                cls="vibe-origin-file-input-native",
+                                onchange=(
+                                    f"const label=document.getElementById('{file_name_id}');"
+                                    "if(label){label.textContent=this.files&&this.files[0]"
+                                    f"?this.files[0].name:{no_file_label};}}"
+                                ),
+                            ),
+                            cls="vibe-origin-file-picker",
+                        ),
+                        Span(
+                            t("batch.no_file_chosen"),
+                            id=file_name_id,
+                            cls="vibe-origin-file-name",
+                        ),
+                        cls="vibe-origin-file-control",
+                    ),
+                    Div(
+                        Label(
+                            Input(type="radio", name="scope", value="item", checked=True),
+                            Span(t("batch.origin_upload_scope_item")),
+                            cls="vibe-origin-radio-row",
+                        ),
+                        Label(
+                            Input(type="radio", name="scope", value="all_missing_origin"),
+                            Span(t("batch.origin_upload_scope_all")),
+                            cls="vibe-origin-radio-row",
+                        )
+                        if show_all_scope
+                        else None,
+                        cls="vibe-origin-radio-group",
+                    ),
+                    Div(
+                        Button(
+                            t("btn.cancel"),
+                            type="button",
+                            cls="vibe-batch-action-btn vibe-batch-action-ghost",
+                            onclick=close_script,
+                        ),
+                        Button(
+                            t("batch.attach_origin_proof"),
+                            id=submit_id,
+                            type="submit",
+                            cls="vibe-batch-action-btn vibe-batch-action-outline",
+                            data_batch_loading_button="true",
+                            data_loading_label=t("batch.analyzing_origin_document"),
+                        ),
+                        cls="vibe-origin-modal-actions",
+                    ),
+                    id=form_id,
+                    data_batch_loading_form="true",
+                    hx_post=f"/batch/item/{job_id}/{idx}/origin-evidence",
+                    hx_encoding="multipart/form-data",
+                    hx_target="#detail-panel-container",
+                    hx_swap="outerHTML",
+                ),
+                cls="vibe-origin-modal-card",
+                role="dialog",
+                aria_modal="true",
+                aria_label=t("batch.upload_origin_proof"),
+            ),
+            id=modal_id,
+            cls="vibe-origin-modal",
+            hidden=True,
+        ),
+        cls="vibe-origin-upload-panel",
+    )
 
 
 def _origin_review_payload_from_text(text: object) -> dict[str, object] | None:
@@ -1679,11 +2367,32 @@ def _detail_summary_reason_pills(
 
 
 def _markdown_bold_inline_nodes(value: object) -> list[object]:
-    """Return inline nodes with basic ``**bold**`` markdown rendered."""
+    """Return inline nodes with basic bold and code-like tokens rendered."""
 
     text = _humanize_snake_case_display(value)
     if not text:
         return []
+
+    code_token_re = re.compile(
+        r"\bTARIC\b"
+        r"|\b[a-z]+(?:_[a-z0-9]+)+\b"
+        r"|(?<![\d.])\d{10}(?![\d.])"
+        r"|(?<![\d.])\d{4}(?:\.\d{2}){1,3}(?![\d.])",
+        re.IGNORECASE,
+    )
+
+    def append_text_nodes(raw_text: str, target: list[object]) -> None:
+        cursor = 0
+        for match in code_token_re.finditer(raw_text):
+            if match.start() > cursor:
+                target.append(raw_text[cursor : match.start()])
+            target.append(
+                Span(match.group(0), cls="vibe-confidence-code-token")
+            )
+            cursor = match.end()
+        if cursor < len(raw_text):
+            target.append(raw_text[cursor:])
+
     nodes: list[object] = []
     for part in re.split(r"(\*\*[^*]+\*\*)", text):
         if not part:
@@ -1691,7 +2400,7 @@ def _markdown_bold_inline_nodes(value: object) -> list[object]:
         if part.startswith("**") and part.endswith("**") and len(part) > 4:
             nodes.append(Strong(part[2:-2]))
         else:
-            nodes.append(part)
+            append_text_nodes(part, nodes)
     return nodes
 
 
@@ -1888,15 +2597,23 @@ def _manual_override_form_shell(
     idx: int,
     *,
     currency: object,
+    active_tab: str,
 ) -> object:
     """Return the form target used by domain-scoped override controls."""
 
     form_id = f"item-override-form-{job_id}-{idx}"
+    active_tab_id = f"active-tab-{job_id}-{idx}"
     return Form(
         Input(
             type="hidden",
             name="currency",
             value=_review_value_text(currency).upper(),
+        ),
+        Input(
+            type="hidden",
+            name="active_tab",
+            value=active_tab,
+            id=active_tab_id,
         ),
         id=form_id,
         cls="vibe-detail-override-form-shell",
@@ -2080,18 +2797,37 @@ def _detail_save_override_actions(job_id: str, idx: int) -> object:
     form_id = f"item-override-form-{job_id}-{idx}"
     button_id = f"save-override-{job_id}-{idx}"
     indicator_id = f"detail-panel-loading-{job_id}-{idx}"
+    root_id = f"detail-tabs-{job_id}-{idx}"
     return Button(
-        I(cls="bi bi-save me-1"),
-        t("batch.save_changes"),
+        I(cls="bi bi-floppy me-1"),
+        t("batch.save_changes_short"),
         id=button_id,
         cls="vibe-batch-action-btn vibe-batch-action-outline vibe-save-override-btn",
         hx_post=f"/batch/item/{job_id}/{idx}/override",
         hx_include=f"#{form_id}",
         hx_target="#detail-panel-container",
         hx_indicator=f"#{indicator_id}",
-        hx_disabled_elt="this",
+        hx_disabled_elt=(
+            f"#{root_id} button, #{root_id} input, "
+            f"#{root_id} textarea, #{root_id} select"
+        ),
+        data_idle_label=t("batch.save_changes_short"),
+        data_loading_label=t("batch.recalculating_action_short"),
+        aria_label=t("batch.save_changes"),
         disabled=True,
         title=t("batch.no_changes_made"),
+    )
+
+
+def _detail_save_override_helper(job_id: str, idx: int) -> object:
+    """Render the footer helper explaining save side effects."""
+
+    return Div(
+        t("batch.save_recalculates_notice"),
+        id=f"save-override-helper-{job_id}-{idx}",
+        cls="vibe-save-override-helper",
+        hidden=True,
+        aria_live="polite",
     )
 
 
@@ -2104,6 +2840,7 @@ def _detail_cancel_action() -> object:
         cls="vibe-batch-action-btn vibe-batch-action-ghost",
         hx_get="/batch/item/clear-detail",
         hx_target="#detail-panel-container",
+        aria_label=t("btn.cancel"),
         onclick=(
             "if (window.closeBatchItemDetails) { "
             "window.closeBatchItemDetails(); return false; "
@@ -2120,12 +2857,34 @@ def _detail_approve_action(
     is_approved: bool,
     approval_blocked: bool,
     approval_title: str,
+    origin_risk_ack_required: bool = False,
 ) -> object:
     """Render the persistent item approval action."""
 
+    visible_label = (
+        t("batch.approved_item_short") if is_approved else t("batch.approve_item_short")
+    )
+    full_label = t("batch.approved_item") if is_approved else t("batch.approve_item")
+    if origin_risk_ack_required and not is_approved and not approval_blocked:
+        modal_id = f"origin-risk-modal-{job_id}-{idx}"
+        return Button(
+            I(cls="bi bi-check-all me-1"),
+            t("batch.approve_with_reservations_short"),
+            id=f"approve-item-{job_id}-{idx}",
+            type="button",
+            cls="vibe-batch-action-btn vibe-batch-action-approve",
+            onclick=(
+                f"const modal=document.getElementById('{modal_id}');"
+                "if(modal){modal.hidden=false;modal.classList.add('is-open');}"
+                "return false;"
+            ),
+            title=t("batch.origin_risk_approval_title"),
+            aria_label=t("batch.approve_with_reservations"),
+        )
     return Button(
         I(cls="bi bi-check-all me-1"),
-        t("batch.approved_item") if is_approved else t("batch.approve_item"),
+        visible_label,
+        id=f"approve-item-{job_id}-{idx}",
         cls=(
             "vibe-batch-action-btn "
             f"{'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'}"
@@ -2133,7 +2892,78 @@ def _detail_approve_action(
         hx_post=f"/batch/item/{job_id}/{idx}/approve",
         hx_target="#detail-panel-container",
         disabled=is_approved or approval_blocked,
-        title=approval_title,
+        data_batch_loading_button="true",
+        data_loading_label=t("batch.approving_item"),
+        title=approval_title or full_label,
+        aria_label=full_label,
+    )
+
+
+def _origin_risk_approval_modal(job_id: str, idx: int) -> object:
+    """Render inline approval confirmation for missing digital origin proof."""
+
+    modal_id = f"origin-risk-modal-{job_id}-{idx}"
+    checkbox_id = f"origin-risk-checkbox-{job_id}-{idx}"
+    submit_id = f"origin-risk-submit-{job_id}-{idx}"
+    close_script = (
+        f"const modal=document.getElementById('{modal_id}');"
+        "if(modal){modal.hidden=true;modal.classList.remove('is-open');}"
+    )
+    return Div(
+        Div(
+            Div(
+                H6(t("batch.origin_risk_approval_title"), cls="vibe-origin-modal-title"),
+                Button(
+                    I(cls="bi bi-x-lg"),
+                    type="button",
+                    cls="vibe-origin-modal-close",
+                    aria_label=t("btn.cancel"),
+                    onclick=close_script,
+                ),
+                cls="vibe-origin-modal-header",
+            ),
+            P(t("batch.origin_risk_approval_body"), cls="vibe-origin-modal-copy"),
+            Form(
+                Input(type="hidden", name="active_tab", value="origin"),
+                Label(
+                    Input(
+                        type="checkbox",
+                        id=checkbox_id,
+                        name="origin_risk_accept",
+                        value="true",
+                        required=True,
+                    ),
+                    Span(t("batch.origin_risk_accept_label")),
+                    cls="vibe-origin-risk-checkbox",
+                ),
+                Div(
+                    Button(
+                        t("btn.cancel"),
+                        type="button",
+                        cls="vibe-batch-action-btn vibe-batch-action-ghost",
+                        onclick=close_script,
+                    ),
+                    Button(
+                        t("batch.approve_with_reservations"),
+                        id=submit_id,
+                        type="submit",
+                        cls="vibe-batch-action-btn vibe-batch-action-approve",
+                        data_batch_loading_button="true",
+                        data_loading_label=t("batch.approving_item"),
+                    ),
+                    cls="vibe-origin-modal-actions",
+                ),
+                hx_post=f"/batch/item/{job_id}/{idx}/approve",
+                hx_target="#detail-panel-container",
+                hx_swap="outerHTML",
+            ),
+            cls="vibe-origin-risk-card",
+            role="dialog",
+            aria_label=t("batch.origin_risk_approval_title"),
+        ),
+        id=modal_id,
+        cls="vibe-origin-risk-popover",
+        hidden=True,
     )
 
 
@@ -2184,14 +3014,17 @@ def _detail_tabs_script(job_id: str, idx: int) -> object:
     """Return isolated tab switching behavior for one side-panel instance."""
 
     root_id = f"detail-tabs-{job_id}-{idx}"
+    active_tab_id = f"active-tab-{job_id}-{idx}"
     return Script(f"""
 (function() {{
     const root = document.getElementById('{root_id}');
     if (!root) return;
     const buttons = Array.from(root.querySelectorAll('[data-detail-tab]'));
     const panels = Array.from(root.querySelectorAll('[data-detail-tab-panel]'));
+    const activeInput = document.getElementById('{active_tab_id}');
 
     function activate(tab) {{
+        if (activeInput) activeInput.value = tab;
         buttons.forEach(function(button) {{
             const active = button.dataset.detailTab === tab;
             button.classList.toggle('is-active', active);
@@ -2209,6 +3042,56 @@ def _detail_tabs_script(job_id: str, idx: int) -> object:
             activate(button.dataset.detailTab);
         }});
     }});
+    if (activeInput && activeInput.value) activate(activeInput.value);
+}})();
+""")
+
+
+def _detail_action_feedback_script(job_id: str, idx: int) -> object:
+    """Return loading-state wiring for side-panel action buttons."""
+
+    root_id = f"detail-tabs-{job_id}-{idx}"
+    return Script(f"""
+(function() {{
+    const root = document.getElementById('{root_id}');
+    if (!root) return;
+
+    function setLoading(button) {{
+        if (!button || button.dataset.loadingActive === 'true') return;
+        button.dataset.loadingActive = 'true';
+        button.dataset.originalHtml = button.innerHTML;
+        button.disabled = true;
+        const label = button.dataset.loadingLabel || button.textContent || '';
+        button.innerHTML = '<span class="vibe-button-spinner" aria-hidden="true"></span>' + label;
+    }}
+
+    function restore(button) {{
+        if (!button || button.dataset.loadingActive !== 'true') return;
+        button.innerHTML = button.dataset.originalHtml || button.textContent || '';
+        button.disabled = false;
+        button.dataset.loadingActive = 'false';
+    }}
+
+    root.querySelectorAll('[data-batch-loading-button]').forEach(function(button) {{
+        button.addEventListener('htmx:beforeRequest', function() {{
+            setLoading(button);
+        }});
+        button.addEventListener('htmx:afterRequest', function(event) {{
+            if (event.detail && event.detail.successful) return;
+            restore(button);
+        }});
+    }});
+
+    root.querySelectorAll('[data-batch-loading-form]').forEach(function(form) {{
+        form.addEventListener('htmx:beforeRequest', function() {{
+            const button = form.querySelector('[data-batch-loading-button]');
+            setLoading(button);
+        }});
+        form.addEventListener('htmx:afterRequest', function(event) {{
+            if (event.detail && event.detail.successful) return;
+            restore(form.querySelector('[data-batch-loading-button]'));
+        }});
+    }});
 }})();
 """)
 
@@ -2218,13 +3101,34 @@ def _manual_override_script(job_id: str, idx: int) -> object:
 
     form_id = f"item-override-form-{job_id}-{idx}"
     button_id = f"save-override-{job_id}-{idx}"
-    invalid_taric_message = t("batch.taric_must_be_10_digits")
-    no_changes_title = t("batch.no_changes_made")
-    save_changes_title = t("batch.save_changes")
+    helper_id = f"save-override-helper-{job_id}-{idx}"
+    root_id = f"detail-tabs-{job_id}-{idx}"
+    invalid_taric_message = json.dumps(t("batch.taric_must_be_10_digits"), ensure_ascii=False)
+    no_changes_title = json.dumps(t("batch.no_changes_made"), ensure_ascii=False)
+    save_changes_title = json.dumps(t("batch.save_changes"), ensure_ascii=False)
+    processing_label = json.dumps(t("batch.workflow_processing"), ensure_ascii=False)
+    blocked_label = json.dumps(t("batch.workflow_blocked"), ensure_ascii=False)
+    ready_label = json.dumps(t("batch.workflow_ready"), ensure_ascii=False)
+    timeout_message = json.dumps(t("batch.timeout_retry"), ensure_ascii=False)
+    bulk_prompt_sample = json.dumps(
+        t("batch.origin_bulk_apply_prompt").format(country="CZ", count=3),
+        ensure_ascii=False,
+    )
+    bulk_apply_label = json.dumps(t("batch.apply_to_all"), ensure_ascii=False)
     return Script(f"""
 (function() {{
     const form = document.getElementById('{form_id}');
     const button = document.getElementById('{button_id}');
+    const helper = document.getElementById('{helper_id}');
+    const root = document.getElementById('{root_id}');
+    const processingLabel = {processing_label};
+    const blockedLabel = {blocked_label};
+    const readyLabel = {ready_label};
+    const timeoutMessage = {timeout_message};
+    const bulkPromptSample = {bulk_prompt_sample};
+    const bulkApplyLabel = {bulk_apply_label};
+    let pendingTimeout = null;
+    let previousRowData = null;
     if (!form || !button) return;
     const controls = Array.from(document.querySelectorAll('.vibe-override-input[form="{form_id}"]'));
 
@@ -2236,8 +3140,56 @@ def _manual_override_script(job_id: str, idx: int) -> object:
         if (!input) return true;
         const value = String(input.value || '').trim();
         const valid = (!value && !isDirty(input)) || /^\\d{{10}}$/.test(value);
-        input.setCustomValidity(valid ? '' : '{invalid_taric_message}');
+        input.setCustomValidity(valid ? '' : {invalid_taric_message});
         return valid;
+    }}
+
+    function controlValue(name) {{
+        const control = document.querySelector('[name="' + name + '"][form="{form_id}"]');
+        return control ? String(control.value || '').trim() : '';
+    }}
+
+    function controlByName(name) {{
+        return document.querySelector('[name="' + name + '"][form="{form_id}"]');
+    }}
+
+    function isOriginOnlyChange() {{
+        const origin = controlByName('origin_country');
+        if (!origin || !isDirty(origin) || !String(origin.value || '').trim()) return false;
+        return controls.every(function(input) {{
+            return input.name === 'origin_country' || !isDirty(input);
+        }});
+    }}
+
+    function formatTaricDisplay(value) {{
+        const digits = String(value || '').replace(/\\D/g, '');
+        if (digits.length !== 10) return value || '';
+        return digits.slice(0, 4) + '.' + digits.slice(4, 6) + '.' + digits.slice(6, 8) + '.' + digits.slice(8, 10);
+    }}
+
+    function currentRowData() {{
+        let rowData = null;
+        if (!window.reviewGridApi || typeof window.reviewGridApi.forEachNode !== 'function') return rowData;
+        window.reviewGridApi.forEachNode(function(node) {{
+            if (node && node.data && Number(node.data.idx) === {idx}) {{
+                rowData = Object.assign({{}}, node.data);
+            }}
+        }});
+        return rowData;
+    }}
+
+    function showInlineToast(message) {{
+        const target = document.getElementById('detail-inline-action-bar-{job_id}-{idx}')
+            || document.getElementById('batch-inline-action-bar')
+            || document.body;
+        const toast = document.createElement('div');
+        toast.className = 'vibe-batch-inline-toast is-error';
+        toast.textContent = message;
+        target.innerHTML = '';
+        target.appendChild(toast);
+        setTimeout(function() {{
+            if (toast.parentNode) toast.parentNode.removeChild(toast);
+        }}, 6000);
     }}
 
     function syncSaveOverrideState() {{
@@ -2247,14 +3199,114 @@ def _manual_override_script(job_id: str, idx: int) -> object:
             return input.checkValidity();
         }});
         button.disabled = !(dirty && valid);
-        button.title = button.disabled ? '{no_changes_title}' : '{save_changes_title}';
+        button.title = button.disabled ? {no_changes_title} : {save_changes_title};
+        button.classList.toggle('is-dirty', dirty && valid);
+        if (helper) {{
+            helper.hidden = !dirty;
+        }}
+    }}
+
+    function markRowProcessing() {{
+        if (button.disabled || !window.updateBatchReviewRow) return;
+        previousRowData = currentRowData();
+        const originCountry = controlValue('origin_country');
+        if (isOriginOnlyChange()) {{
+            const base = Object.assign({{}}, previousRowData || {{ idx: {idx} }});
+            const wasProcessing = base.workflow_key === 'processing';
+            const nextWorkflowKey = wasProcessing
+                ? (base.approval_blocked ? 'blocked' : 'ready')
+                : (base.workflow_key || 'ready');
+            const nextWorkflowLabel = wasProcessing
+                ? (base.approval_blocked ? blockedLabel : readyLabel)
+                : (base.workflow_label || readyLabel);
+            window.updateBatchReviewRow(Object.assign(base, {{
+                idx: {idx},
+                origin_country: originCountry || '—',
+                workflow_key: nextWorkflowKey,
+                workflow_label: nextWorkflowLabel,
+                classification_confidence: base.classification_confidence === 'pending'
+                    ? 'medium'
+                    : (base.classification_confidence || 'medium'),
+                approval_missing: wasProcessing ? '' : base.approval_missing,
+                review_issue_labels: wasProcessing ? '' : base.review_issue_labels,
+                review_reason_labels: wasProcessing ? [] : base.review_reason_labels,
+                review_reason_summary: wasProcessing ? '' : base.review_reason_summary
+            }}));
+            return;
+        }}
+        const taricCodeRaw = controlValue('taric_code');
+        window.updateBatchReviewRow({{
+            idx: {idx},
+            taric_code: formatTaricDisplay(taricCodeRaw),
+            taric_code_raw: taricCodeRaw,
+            origin_country: originCountry || '—',
+            duty_amount: null,
+            duty_amount_display: '—',
+            classification_confidence: 'pending',
+            workflow_key: 'processing',
+            workflow_label: processingLabel,
+            approval_blocked: true,
+            approval_missing: processingLabel,
+            review_issue_labels: processingLabel,
+            review_reason_labels: [processingLabel],
+            review_reason_summary: processingLabel
+        }});
+    }}
+
+    function setButtonLoading() {{
+        root && root.classList.add('is-recalculating');
+        button.classList.add('is-recalculating');
+        button.textContent = '';
+        const spinner = document.createElement('span');
+        spinner.className = 'vibe-button-spinner';
+        spinner.setAttribute('aria-hidden', 'true');
+        button.appendChild(spinner);
+        button.appendChild(document.createTextNode(button.dataset.loadingLabel || processingLabel));
+    }}
+
+    function restoreButton() {{
+        root && root.classList.remove('is-recalculating');
+        button.classList.remove('is-recalculating');
+        button.textContent = '';
+        const icon = document.createElement('i');
+        icon.className = 'bi bi-floppy me-1';
+        button.appendChild(icon);
+        button.appendChild(document.createTextNode(button.dataset.idleLabel || {save_changes_title}));
+        syncSaveOverrideState();
+    }}
+
+    function clearPendingTimeout() {{
+        if (pendingTimeout) {{
+            clearTimeout(pendingTimeout);
+            pendingTimeout = null;
+        }}
     }}
 
     controls.forEach(function(input) {{
         input.addEventListener('input', syncSaveOverrideState);
         input.addEventListener('change', syncSaveOverrideState);
     }});
+    button.addEventListener('click', markRowProcessing);
+    button.addEventListener('htmx:beforeRequest', function() {{
+        setButtonLoading();
+        clearPendingTimeout();
+        pendingTimeout = setTimeout(function() {{
+            if (previousRowData && window.updateBatchReviewRow) {{
+                window.updateBatchReviewRow(previousRowData);
+            }}
+            restoreButton();
+            showInlineToast(timeoutMessage);
+            pendingTimeout = null;
+        }}, 15000);
+    }});
+    button.addEventListener('htmx:afterRequest', function(event) {{
+        clearPendingTimeout();
+        if (event.detail && event.detail.successful) return;
+        restoreButton();
+    }});
     syncSaveOverrideState();
+    window.__batchOriginBulkPromptSample = bulkPromptSample;
+    window.__batchOriginBulkApplyLabel = bulkApplyLabel;
 }})();
 """)
 
@@ -2328,16 +3380,13 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
 
     d = _item_to_dict(item)
     queue_row = build_review_queue_rows([d])[0]
-    conf_value = d.get("classification_confidence", "medium")
-    if hasattr(conf_value, "name"):
-        conf = str(conf_value.name).lower()
-    elif hasattr(conf_value, "value"):
-        conf = str(conf_value.value).lower()
+    is_processing_item = _is_processing_item(d)
+    if is_processing_item:
+        conf = "pending"
     else:
-        conf = str(conf_value or "medium").lower()
+        conf = _classification_confidence_state(d)
     missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
     classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
-    is_processing_item = _is_processing_item(d)
     workflow_key, workflow_label = _workflow_state(d, queue_row)
     reason_labels = (
         [t("batch.workflow_processing")]
@@ -2446,13 +3495,100 @@ def _classification_candidate_source_label(source: str) -> str:
     return labels.get(source, _humanize_snake_case_display(source) or t("batch.candidate"))
 
 
+def _classification_candidate_reasoning_text(value: object) -> str:
+    """Return candidate reasoning without leaked workflow labels like ``Used``."""
+
+    text = _humanize_snake_case_display(value)
+    if not text:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    label_leaks = {
+        "used",
+        "употребявани",
+        "използвани",
+        "използвано",
+        "използвана",
+    }
+    while lines and _review_label_lookup_key(lines[0]) in label_leaks:
+        lines.pop(0)
+    return "\n".join(lines)
+
+
 def _classification_confidence_label(value: object) -> str:
     """Return localized confidence copy for the classification workbench pill."""
 
     key = str(value or "medium").lower()
+    reviewer_labels = {
+        "manual": t("batch.manual_entry"),
+        "confirmed": t("batch.confirmed_entry"),
+        "pending": t("batch.workflow_processing"),
+    }
+    if key in reviewer_labels:
+        return reviewer_labels[key]
     if key in {"high", "medium", "low"}:
         return f"{t(f'table.{key}')} {t('lbl.confidence').lower()}"
     return f"{_humanize_snake_case_display(key).upper()} {t('lbl.confidence').lower()}"
+
+
+_CONFIDENCE_COPY_BG: dict[str, str] = {
+    "Evidence is specific, consistent, and sufficient for reviewer confirmation.": (
+        "Доказателствата са конкретни, последователни и достатъчни за потвърждение от експерт."
+    ),
+    "Evidence supports a likely answer, but one or more material facts should be reviewed.": (
+        "Доказателствата подкрепят вероятен отговор, но един или повече съществени факта трябва да бъдат прегледани."
+    ),
+    "Evidence is incomplete, conflicting, or model-dependent; reviewer confirmation is required.": (
+        "Доказателствата са непълни, противоречиви или зависими от модела; необходимо е потвърждение от експерт."
+    ),
+    "The classification is based on the description 'Ford Fusion 2017'. The exact engine displacement is not provided.": (
+        "Класификацията се основава на описанието 'Ford Fusion 2017'. Точният работен обем на двигателя не е посочен."
+    ),
+}
+
+
+def _looks_like_unlocalized_english(text: str) -> bool:
+    """Return whether text appears to be untranslated English copy."""
+
+    if re.search(r"[А-Яа-я]", text):
+        return False
+    return bool(
+        re.search(
+            r"\b(the|evidence|classification|supports|reviewed|based|description|provided|confidence)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _localized_confidence_text(value: object) -> str:
+    """Return localized confidence copy for standardized explanation strings."""
+
+    text = _humanize_snake_case_display(value)
+    if not text or get_lang() != "bg":
+        return text
+    mapped = _CONFIDENCE_COPY_BG.get(text)
+    if mapped:
+        return mapped
+    if _looks_like_unlocalized_english(text):
+        return t("batch.confidence_explanation_review_required")
+    return text
+
+
+def _confidence_source_label(value: object) -> str:
+    """Return localized label for confidence source enums."""
+
+    key = str(value or "mixed").strip().lower().replace("-", "_")
+    labels = {
+        "model": t("batch.confidence_source_model"),
+        "deterministic": t("batch.confidence_source_deterministic"),
+        "mixed": t("batch.confidence_source_mixed"),
+        "reviewer": t("batch.confidence_source_reviewer"),
+        "manual": t("batch.confidence_source_reviewer"),
+        "confirmed": t("batch.confidence_source_reviewer"),
+        "reviewer_confirmed": t("batch.confidence_source_reviewer"),
+        "manual_reviewer": t("batch.confidence_source_reviewer"),
+    }
+    return labels.get(key, _humanize_snake_case_display(key))
 
 
 def _classification_workbench_panel(
@@ -2467,6 +3603,9 @@ def _classification_workbench_panel(
     workbench_bti_refs = _string_list(workbench.get("bti_references"))
     workbench_ecj_refs = _string_list(workbench.get("ecj_references"))
     workbench_legal_notes = _string_list(workbench.get("legal_notes"))
+    reviewer_owned_classification = bool(item_data.get("user_edited")) or str(
+        workbench.get("confidence") or ""
+    ).lower() in {"manual", "manual_reviewer", "reviewer_confirmed"}
     candidates = workbench.get("candidates")
     candidate_cards: list[object] = []
     if isinstance(candidates, list):
@@ -2477,8 +3616,23 @@ def _classification_workbench_panel(
             if not display_code:
                 continue
             selected = bool(candidate.get("selected"))
+            if reviewer_owned_classification and not selected:
+                continue
             source = str(candidate.get("source") or "candidate")
-            reasoning = _humanize_snake_case_display(_text_value(candidate, "reasoning"))
+            reasoning = _classification_candidate_reasoning_text(
+                _text_value(candidate, "reasoning")
+            )
+            reasoning_needs_toggle = (
+                source == "model_alternative"
+                and len(reasoning) > _ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT
+            )
+            reasoning_cls = "vibe-candidate-reason-text"
+            if source == "model_alternative":
+                reasoning_cls = (
+                    "vibe-alt-reason-text is-clamped"
+                    if reasoning_needs_toggle
+                    else "vibe-alt-reason-text"
+                )
             candidate_additional_codes = _additional_codes_from_data(
                 candidate.get("additional_codes")
             )
@@ -2536,13 +3690,10 @@ def _classification_workbench_panel(
                     if candidate_additional_codes
                     else None,
                     Div(
+                        Div(t("batch.applied_logic"), cls="vibe-candidate-reason-label"),
                         P(
                             reasoning,
-                            cls=(
-                                "vibe-alt-reason-text"
-                                if source == "model_alternative"
-                                else "vibe-candidate-reason-text"
-                            ),
+                            cls=reasoning_cls,
                         ),
                         Button(
                             t("batch.show_more"),
@@ -2554,7 +3705,7 @@ def _classification_workbench_panel(
                                 f"this.textContent=expanded ? '{t('batch.show_less')}' : '{t('batch.show_more')}';"
                             ),
                         )
-                        if source == "model_alternative"
+                        if reasoning_needs_toggle
                         else None,
                         cls=(
                             "vibe-alt-reason-wrap"
@@ -2654,27 +3805,48 @@ def _confidence_explanation_panel(explanation: dict[str, object]) -> object | No
     if not explanation:
         return None
     downgrade_reasons = _string_list(explanation.get("downgrade_reasons"))
+    missing_attributes = _string_list(explanation.get("missing_classification_attributes"))
+    display_title = _text_value(explanation, "display_title") or t(
+        "batch.confidence_meaning"
+    )
     return Div(
         Div(
-            Span(t("batch.confidence_meaning"), style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
-            Span(str(explanation.get("source") or "mixed").replace("_", " ").title(), style="font-size:12px; color:#334155;"),
-            style="display:flex; justify-content:space-between; gap:8px;",
+            Span(display_title, style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+            Span(_confidence_source_label(explanation.get("source")), style="font-size:12px; color:#334155;"),
+            cls="vibe-confidence-source-row",
         ),
         P(
             Strong(f"{t('batch.meaning_label')}: "),
-            *_markdown_bold_inline_nodes(explanation.get("calibrated_meaning")),
+            *_markdown_bold_inline_nodes(
+                _localized_confidence_text(explanation.get("calibrated_meaning"))
+            ),
             cls="vibe-confidence-markdown-text",
         ),
         P(
             Strong(f"{t('batch.why_label')}: "),
-            *_markdown_bold_inline_nodes(explanation.get("explanation")),
+            *_markdown_bold_inline_nodes(
+                _localized_confidence_text(explanation.get("explanation"))
+            ),
             cls="vibe-confidence-markdown-text vibe-confidence-markdown-muted",
         )
         if explanation.get("explanation")
         else None,
+        Div(
+            Div(t("batch.missing_classification_attributes"), cls="vibe-confidence-missing-title"),
+            Ul(
+                *[
+                    Li(attribute)
+                    for attribute in missing_attributes
+                ],
+                cls="vibe-confidence-missing-list",
+            ),
+            cls="vibe-confidence-missing-block",
+        )
+        if missing_attributes
+        else None,
         Ul(
             *[
-                Li(_humanize_snake_case_display(reason), style="font-size:12px; color:#334155;")
+                Li(_localized_confidence_text(reason), style="font-size:12px; color:#334155;")
                 for reason in downgrade_reasons
             ],
             style="margin:4px 0 0; padding-left:18px;",
@@ -3051,6 +4223,7 @@ def ItemDetailPanel(
     item,
     show_add_details: bool = False,
     approval_guard_fields: list[RegulatoryReviewField] | None = None,
+    active_tab: str = "classification",
 ) -> object:
     """Inline side panel for batch item details (replaces Bootstrap offcanvas).
 
@@ -3060,16 +4233,13 @@ def ItemDetailPanel(
         item: The item data
         show_add_details: Whether to show the chat input interface
         approval_guard_fields: Missing regulatory fields that blocked approval
+        active_tab: Domain tab that should be visible when the panel renders.
     """
     d = _item_to_dict(item)
+    if active_tab not in {"classification", "origin", "valuation"}:
+        active_tab = "classification"
 
-    conf = d.get("classification_confidence") or "medium"
-    if hasattr(conf, "name"):
-        conf = conf.name.lower()
-    elif hasattr(conf, "value"):
-        conf = conf.value.lower()
-    else:
-        conf = str(conf).lower()
+    conf = _classification_confidence_state(d)
 
     raw_taric_code = str(d.get("taric_code") or "").strip()
     taric_code = raw_taric_code or "N/A"
@@ -3143,6 +4313,7 @@ def ItemDetailPanel(
     missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
     classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
     approval_blocked = bool(missing_regulatory_fields) or classification_confirmation_missing
+    origin_risk_ack_required = _origin_proof_missing_for_data(d) and not approval_blocked
     queue_row = build_review_queue_rows([d])[0]
     workflow_key, workflow_label = _workflow_state(d, queue_row)
     review_reasons = _review_reason_labels(d, queue_row)
@@ -3229,6 +4400,20 @@ def ItemDetailPanel(
         except Exception:
             pass
 
+        hierarchy_workbench = _classification_workbench_data(d)
+        cn_description = _classification_nomenclature_description(
+            d,
+            hierarchy_workbench,
+            clean_taric_code,
+            level_length=8,
+        )
+        taric_nomenclature_description = _classification_nomenclature_description(
+            d,
+            hierarchy_workbench,
+            clean_taric_code,
+            level_length=10,
+        )
+
         hierarchy_levels = []
         if len(clean_taric_code) >= 2:
             hierarchy_levels.append(_hierarchy_item(f"{t('batch.chapter_label')} {clean_taric_code[:2]}", clean_taric_code[:2], hier_descs.get('chapter'), is_last=False))
@@ -3237,9 +4422,9 @@ def ItemDetailPanel(
         if len(clean_taric_code) >= 6:
             hierarchy_levels.append(_hierarchy_item(f"{t('batch.subheading_label')} {clean_taric_code[:4]}.{clean_taric_code[4:6]}", clean_taric_code[:6], hier_descs.get('subheading'), is_last=False))
         if len(clean_taric_code) >= 8:
-            hierarchy_levels.append(_hierarchy_item(f"{t('batch.cn_code_label')} {clean_taric_code[:4]}.{clean_taric_code[4:6]}.{clean_taric_code[6:8]}", clean_taric_code[:8], taric_desc, is_last=len(clean_taric_code) < 10))
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.cn_code_label')} {clean_taric_code[:4]}.{clean_taric_code[4:6]}.{clean_taric_code[6:8]}", clean_taric_code[:8], cn_description, is_last=len(clean_taric_code) < 10))
         if len(clean_taric_code) >= 10:
-            hierarchy_levels.append(_hierarchy_item(f"{t('batch.taric_code_label')} {taric_display}", clean_taric_code, taric_desc, is_last=True))
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.taric_code_label')} {taric_display}", clean_taric_code, taric_nomenclature_description, is_last=True))
 
         hierarchy_content = Div(
             *hierarchy_levels,
@@ -3341,13 +4526,6 @@ def ItemDetailPanel(
         )
     )
     override_form_id = f"item-override-form-{job_id}-{idx}"
-    active_tab = (
-        "valuation"
-        if default_open_section == "valuation"
-        else "origin"
-        if default_open_section == "origin"
-        else "classification"
-    )
     classification_workbench_content = _classification_workbench_panel(d)
 
     classification_summary_card = Div(
@@ -3458,20 +4636,20 @@ def ItemDetailPanel(
             approval_guard_fields=approval_guard_fields,
         ),
         make_flush_accordion(
-            t("batch.classification_workbench"),
-            classification_workbench_content,
-            f"classification-workbench-{job_id}-{idx}",
-            initially_open=True,
-        )
-        if classification_workbench_content
-        else None,
-        make_flush_accordion(
             t("panel.classification_hierarchy"),
             hierarchy_content,
             f"hierarchy-{job_id}-{idx}",
             initially_open=not classification_workbench_content,
         )
         if hierarchy_content
+        else None,
+        make_flush_accordion(
+            t("batch.classification_workbench"),
+            classification_workbench_content,
+            f"classification-workbench-{job_id}-{idx}",
+            initially_open=True,
+        )
+        if classification_workbench_content
         else None,
         Div(
             Div(t("batch.regulatory_measures"), cls="vibe-review-field-label"),
@@ -3502,7 +4680,7 @@ def ItemDetailPanel(
             )
             if taric_measures_url and (regulatory_warnings or measure_risks)
             else None,
-            cls="vibe-detail-domain-card",
+            cls="vibe-detail-domain-card vibe-classification-regulatory-block",
         ),
     ]
 
@@ -3663,6 +4841,7 @@ def ItemDetailPanel(
                     job_id,
                     idx,
                     currency=invoice_currency,
+                    active_tab=active_tab,
                 ),
                 Div(
                     Div(cls="vibe-detail-loading-spinner"),
@@ -3709,8 +4888,15 @@ def ItemDetailPanel(
                 cls="vibe-batch-detail-body",
             ),
             Div(
-                _detail_cancel_action(),
                 Div(
+                    id=f"detail-inline-action-bar-{job_id}-{idx}",
+                    cls="vibe-detail-inline-action-bar-shell",
+                ),
+                _origin_risk_approval_modal(job_id, idx)
+                if origin_risk_ack_required and not is_approved
+                else None,
+                Div(
+                    _detail_cancel_action(),
                     _detail_save_override_actions(job_id, idx),
                     _detail_approve_action(
                         job_id,
@@ -3718,12 +4904,15 @@ def ItemDetailPanel(
                         is_approved=is_approved,
                         approval_blocked=approval_blocked,
                         approval_title=approval_title,
+                        origin_risk_ack_required=origin_risk_ack_required,
                     ),
-                    cls="vibe-detail-footer-actions",
+                    cls="vibe-detail-footer-action-row",
                 ),
+                _detail_save_override_helper(job_id, idx),
                 cls="vibe-batch-detail-action-footer",
             ),
             _manual_override_script(job_id, idx),
+            _detail_action_feedback_script(job_id, idx),
             _detail_tabs_script(job_id, idx),
             id=f"detail-tabs-{job_id}-{idx}",
             cls="vibe-batch-detail-panel",
@@ -3754,14 +4943,19 @@ def ConfidencePill(conf, is_skeleton=False):
     if is_skeleton:
         return Span(cls="skeleton-badge")
     conf_text = conf.lower() if isinstance(conf, str) else "N/A"
+    labels = {
+        "manual": t("batch.manual_entry"),
+        "confirmed": t("batch.confirmed_entry"),
+        "pending": t("batch.workflow_processing"),
+    }
     cls = (
         f"batch-review-confidence batch-review-confidence-{conf_text}"
-        if conf_text in ["high", "medium", "low"]
+        if conf_text in ["high", "medium", "low", "manual", "confirmed", "pending"]
         else "batch-review-confidence"
     )
     return Span(
         Span(cls="batch-review-confidence-dot"),
-        conf_text.capitalize(),
+        labels.get(conf_text, conf_text.capitalize()),
         cls=cls,
     )
 
@@ -3802,11 +4996,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                 )
             )
         else:
-            conf = d.get("classification_confidence", "medium")
-            if hasattr(conf, "name"):
-                conf = conf.name.lower()
-            elif hasattr(conf, "value"):
-                conf = conf.value.lower()
+            conf = _classification_confidence_state(d)
 
             is_approved = d.get("approved", False)
             missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
@@ -4031,7 +5221,6 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     for idx, item in enumerate(items):
         row_data.append(review_grid_row_payload(idx, item))
     row_data_json = json.dumps(row_data)
-    get_row_id = "getRowId: function(params) { return params.data.idx.toString(); }," if is_progressive else ""
     grid_i18n = json.dumps(
         {
             "description": t("table.description").upper(),
@@ -4041,6 +5230,12 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             "origin": t("table.origin").upper(),
             "value": t("table.value").upper(),
             "duty": t("table.duty_amount").upper(),
+            "confidenceHigh": t("table.high"),
+            "confidenceMedium": t("table.medium"),
+            "confidenceLow": t("table.low"),
+            "manualEntry": t("batch.manual_entry"),
+            "confirmedEntry": t("batch.confirmed_entry"),
+            "pending": t("batch.workflow_processing"),
         },
         ensure_ascii=False,
     )
@@ -4232,9 +5427,27 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             filter: false,
             suppressMenu: true,
             cellRenderer: function(params) {{
+                if (isProcessingRow(params)) return skeleton('w-confidence');
                 const conf = (params.value || 'medium').toLowerCase();
-                const label = conf.charAt(0).toUpperCase() + conf.slice(1);
-                return '<span class="batch-review-confidence batch-review-confidence-' + conf + '"><span class="batch-review-confidence-dot"></span>' + escapeHtml(label) + '</span>';
+                const labels = {{
+                    high: i18n.confidenceHigh,
+                    medium: i18n.confidenceMedium,
+                    low: i18n.confidenceLow,
+                    manual: i18n.manualEntry,
+                    confirmed: i18n.confirmedEntry,
+                    pending: i18n.pending
+                }};
+                const confidenceClasses = {{
+                    high: 'batch-review-confidence-high',
+                    medium: 'batch-review-confidence-medium',
+                    low: 'batch-review-confidence-low',
+                    manual: 'batch-review-confidence-manual',
+                    confirmed: 'batch-review-confidence-confirmed',
+                    pending: 'batch-review-confidence-pending'
+                }};
+                const label = labels[conf] || (conf.charAt(0).toUpperCase() + conf.slice(1));
+                const confidenceClass = confidenceClasses[conf] || ('batch-review-confidence-' + conf);
+                return '<span class="batch-review-confidence ' + confidenceClass + '"><span class="batch-review-confidence-dot"></span>' + escapeHtml(label) + '</span>';
             }}
         }},
         {{
@@ -4279,7 +5492,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             suppressMenu: true,
             cellClass: 'cell-numeric font-weight-semibold batch-review-duty-cell',
             cellRenderer: function(params) {{
-                if (isProcessingRow(params) && (!params.value || params.value === '—')) return skeleton('w-money');
+                if (isProcessingRow(params) && (!params.value || params.value === '—')) return skeleton('w-duty');
                 return escapeHtml(params.value || '—');
             }}
         }}
@@ -4316,6 +5529,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             filter: false,
             suppressMenu: true
         }},
+        getRowId: function(params) {{ return params.data.idx.toString(); }},
         enableBrowserTooltips: true,
         tooltipShowDelay: 0,
         tooltipHideDelay: 2000,
@@ -4329,7 +5543,6 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
                 return Boolean(params.data && params.data.workflow_key === 'blocked');
             }}
         }},
-        {get_row_id}
         onRowClicked: function(event) {{
             if (!event.data) return;
             if (window.lastSelectedRowIdx === event.data.idx) {{
@@ -4384,6 +5597,9 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         const rowNode = gridApi.getRowNode(String(rowData.idx));
         if (rowNode) {{
             rowNode.setData(Object.assign({{}}, rowNode.data || {{}}, rowData));
+            if (rowData.approved === true && typeof rowNode.setSelected === 'function') {{
+                rowNode.setSelected(true);
+            }}
             gridApi.flashCells({{ rowNodes: [rowNode] }});
         }} else if (typeof gridApi.applyTransaction === 'function') {{
             gridApi.applyTransaction({{ update: [rowData] }});
@@ -4396,6 +5612,58 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         refreshBatchReviewActiveRow(gridApi);
     }}
     window.updateBatchReviewRow = updateBatchReviewRow;
+
+    function applyBatchReviewRowPayloads(rows) {{
+        if (!Array.isArray(rows)) rows = [rows];
+        if (!window.reviewGridApi) {{
+            window.__pendingBatchReviewRows = (window.__pendingBatchReviewRows || []).concat(rows);
+            return;
+        }}
+        rows.forEach(function(row) {{
+            updateBatchReviewRow(row);
+        }});
+    }}
+    window.applyBatchReviewRowPayloads = applyBatchReviewRowPayloads;
+
+    function flushPendingBatchReviewRows() {{
+        if (!window.reviewGridApi || !Array.isArray(window.__pendingBatchReviewRows)) return;
+        const pendingRows = window.__pendingBatchReviewRows.splice(0);
+        if (pendingRows.length) applyBatchReviewRowPayloads(pendingRows);
+    }}
+    document.addEventListener('batch-review-rows-pending', flushPendingBatchReviewRows);
+
+    function applyBatchReviewPayloadElement() {{
+        const payloadEl = document.getElementById('batch-review-row-payloads');
+        if (!payloadEl) return;
+        const rawPayload = payloadEl.getAttribute('data-rows') || '';
+        if (!rawPayload || rawPayload === window.__lastBatchReviewRowPayloadRaw) return;
+        window.__lastBatchReviewRowPayloadRaw = rawPayload;
+        try {{
+            const rows = JSON.parse(rawPayload);
+            applyBatchReviewRowPayloads(rows);
+        }} catch (error) {{
+            console.warn('Invalid batch review row payload', error);
+        }}
+    }}
+    window.applyBatchReviewPayloadElement = applyBatchReviewPayloadElement;
+    if (window.__batchReviewPayloadObserver) {{
+        window.__batchReviewPayloadObserver.disconnect();
+    }}
+    window.__batchReviewPayloadObserver = new MutationObserver(function() {{
+        applyBatchReviewPayloadElement();
+    }});
+    if (document.body) {{
+        window.__batchReviewPayloadObserver.observe(document.body, {{
+            attributes: true,
+            childList: true,
+            subtree: true,
+        }});
+    }}
+    if (!window.__batchReviewPayloadListenersBound) {{
+        window.__batchReviewPayloadListenersBound = true;
+        document.addEventListener('htmx:oobAfterSwap', applyBatchReviewPayloadElement);
+        document.addEventListener('htmx:afterSwap', applyBatchReviewPayloadElement);
+    }}
 
     function closeBatchItemDetails() {{
         window.lastSelectedRowIdx = null;
@@ -4427,6 +5695,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             new agGrid.Grid(gridDiv, gridOptions);
             window.reviewGridApi = gridOptions.api;
         }}
+        flushPendingBatchReviewRows();
+        applyBatchReviewPayloadElement();
     }}
 }})();
 """
@@ -4544,6 +5814,46 @@ def ReviewSecondaryActions(job_id: str, include_result_exports: bool = False) ->
     )
 
 
+def OriginBulkApplyBanner(job_id: str, idx: int, country: str, count: int) -> object:
+    """Render inline action bar for applying one origin country to other rows."""
+
+    target_id = f"detail-inline-action-bar-{job_id}-{idx}"
+    if not country or count <= 0:
+        return Div(id=target_id, hx_swap_oob="true")
+    return Div(
+        Div(
+            I(cls="bi bi-info-circle"),
+            Span(
+                t("batch.origin_bulk_apply_prompt").format(country=country, count=count),
+                cls="vibe-batch-origin-toast-copy",
+            ),
+            cls="vibe-batch-origin-toast-message",
+        ),
+        Div(
+            Button(
+                t("batch.apply_to_all"),
+                cls="vibe-batch-origin-toast-primary",
+                hx_post=f"/batch/item/{job_id}/{idx}/origin/apply-all",
+                hx_target="#detail-panel-container",
+                hx_swap="outerHTML",
+            ),
+            Button(
+                t("btn.cancel"),
+                type="button",
+                cls="vibe-batch-origin-toast-ghost",
+                onclick=(
+                    "const bar=this.closest('[id^=\"detail-inline-action-bar-\"]');"
+                    "if(bar){bar.innerHTML='';}"
+                ),
+            ),
+            cls="vibe-batch-origin-toast-actions",
+        ),
+        id=target_id,
+        cls="vibe-batch-origin-toast",
+        hx_swap_oob="true",
+    )
+
+
 def NoExtractedGoodsState(job_id: str) -> object:
     """Render the completed-batch state when no declarable goods were found.
 
@@ -4658,6 +5968,8 @@ def ReviewTable(
         Div(
             _build_progress_header(total, processed, is_complete, progress_pct),
             # Header with progress — replaced inline for initial render only
+            Div(id="batch-inline-action-bar", cls="vibe-batch-inline-action-bar-shell"),
+            Div(id="batch-review-row-payloads", hidden=True),
             # Main layout: table + detail panel
             Div(
                 Div(
@@ -7526,6 +8838,13 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         return status === 'pending' || status === 'processing';
     }}
 
+    function classificationConfidenceState(item) {{
+        if (processingItemStatus(item)) return 'pending';
+        if (item.user_edited) return 'manual';
+        if (item.classification_candidate_confirmed) return 'confirmed';
+        return String(item.classification_confidence || 'medium').toLowerCase();
+    }}
+
     function reviewQueueState(item, regulatoryState) {{
         const issues = [];
         const labels = [];
@@ -7535,7 +8854,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 labels.push(label);
             }}
         }}
-        const confidence = String(item.classification_confidence || '').toLowerCase();
+        const confidence = classificationConfidenceState(item);
         if (confidence === 'low') addIssue('low_confidence', sseI18n.issue_low_confidence);
         if (classificationConfirmationMissing(item)) addIssue('classification_confirmation', sseI18n.classification_confirmation_label);
         if (regulatoryState.blocked) addIssue('blocked_regulatory_risk', sseI18n.issue_regulatory_blocked);
@@ -7632,7 +8951,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         taric_code: formatTaricDisplay(item.taric_code || ''),
                         taric_code_raw: item.taric_code || '',
                         clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
-                        classification_confidence: (item.classification_confidence || 'medium').toLowerCase(),
+                        classification_confidence: classificationConfidenceState(item),
                         regulatory_review: regulatoryState.status,
                         approval_blocked: regulatoryState.blocked || classificationBlocked || queueState.approvalStatus === 'processing',
                         approval_missing: approvalMissing,
@@ -7731,8 +9050,10 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
     return Div(
         WorkflowHeader("review"),
+        progress_header,
+        Div(id="batch-inline-action-bar", cls="vibe-batch-inline-action-bar-shell"),
+        Div(id="batch-review-row-payloads", hidden=True),
         Div(
-            progress_header,
             Div(
                 Div(
                     Div(

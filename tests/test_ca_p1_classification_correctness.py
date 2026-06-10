@@ -172,6 +172,10 @@ def test_gir_3b_prompt_snapshot_contains_expanded_factor_language() -> None:
         "why gir 1 did not resolve",
         "gir_rule_applied",
         "essential_character_factors",
+        "missing_classification_attributes",
+        "strict json array",
+        "engine capacity (cc)",
+        "fuel type",
     ]:
         assert phrase in prompt_text
 
@@ -200,6 +204,10 @@ def test_composite_golden_response_carries_gir_3b_factor_analysis(
                 "description": description,
                 "confidence": "medium",
                 "confidence_reasoning": "Composite article requires essential-character review.",
+                "missing_classification_attributes": [
+                    "principal component value",
+                    "principal component weight",
+                ],
                 "reasoning": (
                     "GIR 1 and legal notes were checked but no single heading covers "
                     "the full retail set. GIR 3(b) applies after comparing plausible headings."
@@ -227,5 +235,9 @@ def test_composite_golden_response_carries_gir_3b_factor_analysis(
 
     assert result.gir_rule_applied == "GIR 3(b)"
     assert len(result.essential_character_factors) >= 5
+    assert result.missing_classification_attributes == [
+        "principal component value",
+        "principal component weight",
+    ]
     assert result.alternatives[0].code == rejected
     assert "GIR 1" in result.reasoning

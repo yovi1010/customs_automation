@@ -44,6 +44,7 @@ def test_build_candidate_workbench_compares_top_candidates_with_context() -> Non
         description="Portable automatic data-processing machines",
         confidence=ConfidenceLevel.HIGH,
         confidence_reasoning="Product is described as a complete laptop.",
+        missing_classification_attributes=["screen size", "processor type"],
         reasoning="GIR 1 and GIR 6 direct classification under heading 8471.",
         legal_notes_used=["Chapter 84 Note 5"],
         bti_references=[
@@ -133,6 +134,7 @@ def test_build_candidate_workbench_compares_top_candidates_with_context() -> Non
     assert workbench.candidates[1].duty is not None
     assert workbench.candidates[1].duty.duty_rate == Decimal("0")
     assert workbench.candidates[1].regulatory_exposure.categories == ["quota"]
+    assert workbench.missing_classification_attributes == ["screen size", "processor type"]
     assert workbench.cn_notes == [
         "CNEN 8517: network apparatus excludes ADP machines."
     ]

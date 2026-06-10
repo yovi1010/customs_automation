@@ -59,12 +59,14 @@ from app.pages.batch.fasthtml_routes import (
     OcrLoadingContainer,
     OcrTextPanel,
     OcrVerificationPanel,
+    OriginBulkApplyBanner,
     ProgressiveReviewTable,
     ReviewProgressOob,
     UploadProgressContainer,
     VerifyContextStrip,
     WorkflowHeader,
     _build_review_rows,
+    _origin_proof_missing_for_data,
     _review_grid_money_payload,
     batch_files,
     get_session_batch_files,
@@ -3878,6 +3880,14 @@ def _parse_optional_float(value: str | None) -> float | None:
     return float(parsed) if parsed is not None else None
 
 
+def _same_optional_float(left: float | None, right: float | None) -> bool:
+    """Return whether two optional float values are effectively equal."""
+
+    if left is None or right is None:
+        return left is None and right is None
+    return abs(float(left) - float(right)) < 0.000001
+
+
 def _normalize_iso2(value: str | None) -> str | None:
     """Normalize optional country text to an ISO alpha-2 country code."""
 
@@ -3885,6 +3895,15 @@ def _normalize_iso2(value: str | None) -> str | None:
     if cleaned is None:
         return None
     return normalize_country_code(cleaned)
+
+
+def _batch_detail_active_tab(value: str | None) -> str:
+    """Return a valid batch side-panel tab key."""
+
+    cleaned = _clean_optional_text(value)
+    if cleaned in {"classification", "origin", "valuation"}:
+        return cleaned
+    return "classification"
 
 
 def _parse_optional_date(value: str | None) -> datetime.date | None:
@@ -3924,11 +3943,127 @@ def _recalculate_override_dependencies(item: ProcessedLineItem) -> None:
 def _grid_row_update_script(idx: int, item: ProcessedLineItem) -> object:
     """Return a script that patches the corresponding AG Grid row."""
 
-    payload = json.dumps(review_grid_row_payload(idx, item), ensure_ascii=False)
-    return Script(
-        "if (window.updateBatchReviewRow) "
-        f"window.updateBatchReviewRow({payload});"
+    payload = review_grid_row_payload(idx, item)
+    payload_json = json.dumps(payload, ensure_ascii=False)
+    return Div(
+        _grid_rows_payload_oob([payload]),
+        Script(
+            "(function(row){"
+            "if (window.applyBatchReviewRowPayloads) { "
+            "window.applyBatchReviewRowPayloads([row]); "
+            "} else { "
+            "window.__pendingBatchReviewRows = "
+            "(window.__pendingBatchReviewRows || []).concat([row]); "
+            "document.dispatchEvent(new CustomEvent('batch-review-rows-pending'));"
+            "}"
+            f"}})({payload_json});"
+        ),
     )
+
+
+def _grid_rows_update_script(items: list[tuple[int, ProcessedLineItem]]) -> object:
+    """Return a script that patches multiple AG Grid rows."""
+
+    payloads = [
+        review_grid_row_payload(idx, item)
+        for idx, item in items
+    ]
+    payload_json = json.dumps(payloads, ensure_ascii=False)
+    return Div(
+        _grid_rows_payload_oob(payloads),
+        Script(
+            "(function(rows){"
+            "if (window.applyBatchReviewRowPayloads) { "
+            "window.applyBatchReviewRowPayloads(rows); "
+            "} else { "
+            "window.__pendingBatchReviewRows = "
+            "(window.__pendingBatchReviewRows || []).concat(rows); "
+            "document.dispatchEvent(new CustomEvent('batch-review-rows-pending'));"
+            "}"
+            f"}})({payload_json});"
+        ),
+    )
+
+
+def _grid_rows_payload_oob(rows: list[dict[str, object]]) -> object:
+    """Return an OOB row payload target for AG Grid updates."""
+
+    return Div(
+        id="batch-review-row-payloads",
+        data_rows=json.dumps(rows, ensure_ascii=False),
+        hx_swap_oob="true",
+        hidden=True,
+    )
+
+
+def _close_detail_panel_script() -> object:
+    """Return a script that closes the active batch detail panel."""
+
+    return Script(
+        "if (window.closeBatchItemDetails) { "
+        "window.closeBatchItemDetails(); "
+        "} else { "
+        "const target=document.getElementById('detail-panel-container');"
+        "if(target){target.style.display='none';target.innerHTML='';}"
+        "}"
+    )
+
+
+def _origin_missing_target_indices(
+    items: list[ProcessedLineItem],
+    *,
+    exclude_idx: int | None = None,
+) -> list[int]:
+    """Return item indices that can receive a shared origin/proof update."""
+
+    targets: list[int] = []
+    for index, item in enumerate(items):
+        if exclude_idx is not None and index == exclude_idx:
+            continue
+        data = item.model_dump()
+        if not (item.origin_country or "").strip() or _origin_proof_missing_for_data(data):
+            targets.append(index)
+    return targets
+
+
+def _attach_origin_evidence(
+    item: ProcessedLineItem,
+    *,
+    filename: str,
+    note: str,
+) -> None:
+    """Attach supplemental origin evidence metadata to an item."""
+
+    if filename and filename not in item.origin_citations:
+        item.origin_citations.append(filename)
+    if note and note not in item.origin_evidence:
+        item.origin_evidence.append(note)
+    item.requires_proof_review = False
+    item.origin_review_required = False
+    item.status = ItemStatus.SUCCESS
+
+
+def _clear_origin_country_missing_markers(item: ProcessedLineItem) -> None:
+    """Remove missing-origin-country markers after a reviewer supplies origin."""
+
+    if not (item.origin_country or "").strip():
+        return
+    filtered: list[str] = []
+    for value in item.missing_information:
+        key = value.replace("_", " ").replace("-", " ").strip().lower()
+        if key in {"country of origin", "origin country", "partner country"}:
+            continue
+        if "country of origin" in key and "duty calculation" in key:
+            continue
+        filtered.append(value)
+    item.missing_information = filtered
+    if item.origin_reasoning:
+        reasoning_key = item.origin_reasoning.lower()
+        if (
+            ("partner country" in reasoning_key or "country of origin" in reasoning_key)
+            and "required" in reasoning_key
+        ):
+            item.origin_reasoning = None
 
 
 def _missing_regulatory_labels(item: ProcessedLineItem) -> str:
@@ -3986,7 +4121,7 @@ def post(job_id: str, approve_idx: list[str] | str | None = None):
 
 
 @rt("/batch/item/{job_id}/{idx}/approve")
-def post(job_id: str, idx: int):
+def post(job_id: str, idx: int, origin_risk_accept: str = "", active_tab: str = ""):
     """Approve a single item from its detail panel."""
     from fasthtml.common import Div, Tbody
 
@@ -3994,6 +4129,7 @@ def post(job_id: str, idx: int):
     if not job or idx < 0 or idx >= len(job.items):
         return ""
 
+    detail_tab = _batch_detail_active_tab(active_tab) if active_tab else "classification"
     item = job.items[idx]
     missing_regulatory_fields = item.missing_regulatory_review_fields()
     if missing_regulatory_fields or item.missing_classification_confirmation():
@@ -4009,6 +4145,7 @@ def post(job_id: str, idx: int):
                 idx,
                 item,
                 approval_guard_fields=missing_regulatory_fields,
+                active_tab=detail_tab,
             ),
             Tbody(
                 *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -4017,10 +4154,34 @@ def post(job_id: str, idx: int):
             ),
         )
 
+    if _origin_proof_missing_for_data(item.model_dump()) and str(origin_risk_accept).lower() not in {
+        "1",
+        "true",
+        "on",
+        "yes",
+    }:
+        return Div(
+            ItemDetailPanel(job_id, idx, item, active_tab=detail_tab or "origin"),
+            Script(
+                f"const modal=document.getElementById('origin-risk-modal-{job_id}-{idx}');"
+                "if(modal){modal.hidden=false;modal.classList.add('is-open');}"
+            ),
+        )
+
+    if str(origin_risk_accept).lower() in {"1", "true", "on", "yes"}:
+        item.origin_proof_risk_acknowledged = True
+        item.origin_proof_risk_acknowledged_at = datetime.datetime.now()
+        item.origin_proof_risk_note = (
+            "Reviewer confirmed physical origin documents are held and accepted filing responsibility."
+        )
+
     item.approved = True
+    item.status = ItemStatus.SUCCESS
 
     return Div(
-        ItemDetailPanel(job_id, idx, item),
+        Div(id="detail-panel-container", style="display:none;", hx_swap_oob="true"),
+        _grid_row_update_script(idx, item),
+        _close_detail_panel_script(),
         Tbody(
             *_build_review_rows(job_id, job.items),
             id="review-table-body",
@@ -4040,11 +4201,17 @@ async def post(request, job_id: str, idx: int, session=None):
 
     form = await request.form()
     item = job.items[idx]
+    active_tab = _batch_detail_active_tab(_form_text(form, "active_tab"))
+    original_origin_country = (item.origin_country or "").upper()
+    original_taric_code = item.taric_code or ""
+    original_invoice_value = item.invoice_value
+    original_duty_amount = item.duty_amount
+    original_currency = (item.currency or "").upper()
 
     taric_code = _clean_optional_text(_form_text(form, "taric_code"))
     if taric_code is None or not (taric_code.isdigit() and len(taric_code) == 10):
         return Div(
-            ItemDetailPanel(job_id, idx, item),
+            ItemDetailPanel(job_id, idx, item, active_tab=active_tab),
             Script("alert('TARIC must be exactly 10 digits.');"),
         )
 
@@ -4052,24 +4219,37 @@ async def post(request, job_id: str, idx: int, session=None):
     raw_origin = _clean_optional_text(_form_text(form, "origin_country"))
     if raw_origin and origin_country is None:
         return Div(
-            ItemDetailPanel(job_id, idx, item),
+            ItemDetailPanel(job_id, idx, item, active_tab=active_tab),
             Script("alert('Origin must be a valid ISO alpha-2 country code.');"),
         )
 
-    item.taric_code = taric_code
-    item.invoice_value = _parse_optional_float(_form_text(form, "invoice_value"))
-    item.duty_amount = _parse_optional_float(_form_text(form, "duty_amount"))
+    invoice_value = _parse_optional_float(_form_text(form, "invoice_value"))
+    duty_amount = _parse_optional_float(_form_text(form, "duty_amount"))
     currency = _clean_optional_text(_form_text(form, "currency"))
+    currency_value = currency.upper() if currency else original_currency
+    origin_only_change = (
+        bool(origin_country)
+        and origin_country != original_origin_country
+        and taric_code == original_taric_code
+        and _same_optional_float(invoice_value, original_invoice_value)
+        and _same_optional_float(duty_amount, original_duty_amount)
+        and currency_value == original_currency
+    )
+
+    item.taric_code = taric_code
+    item.invoice_value = invoice_value
+    item.duty_amount = duty_amount
     if currency:
         item.currency = currency.upper()
     item.origin_country = origin_country or ""
+    _clear_origin_country_missing_markers(item)
     item.user_edited = True
     _mark_classification_confirmed(
         item,
         "Reviewer saved manual side-sheet overrides for this declaration line.",
     )
     refresh_origin = getattr(getattr(batch_processor, "classifier", None), "refresh_origin_for_item", None)
-    if callable(refresh_origin):
+    if callable(refresh_origin) and not origin_only_change:
         item = await refresh_origin(
             item,
             job,
@@ -4077,7 +4257,13 @@ async def post(request, job_id: str, idx: int, session=None):
         )
         job.items[idx] = item
     valuate_item = getattr(getattr(batch_processor, "valuator", None), "valuate_item", None)
-    if callable(valuate_item) and item.invoice_value and item.currency and job.invoice_date:
+    if (
+        callable(valuate_item)
+        and not origin_only_change
+        and item.invoice_value
+        and item.currency
+        and job.invoice_date
+    ):
         item = await valuate_item(
             item,
             job=job,
@@ -4086,6 +4272,7 @@ async def post(request, job_id: str, idx: int, session=None):
         job.items[idx] = item
     else:
         _recalculate_override_dependencies(item)
+    item.status = ItemStatus.SUCCESS
 
     logger.info("Saved batch item override for job=%s idx=%s", job_id, idx)
     _emit_manual_correction_analytics(
@@ -4094,9 +4281,124 @@ async def post(request, job_id: str, idx: int, session=None):
         fields=("classification.taric", "valuation.invoice_value", "valuation.duty", "origin.country"),
     )
 
+    other_origin_targets = (
+        _origin_missing_target_indices(job.items, exclude_idx=idx)
+        if origin_country and origin_country != original_origin_country
+        else []
+    )
+
     return Div(
-        ItemDetailPanel(job_id, idx, item),
+        ItemDetailPanel(job_id, idx, item, active_tab=active_tab),
         _grid_row_update_script(idx, item),
+        OriginBulkApplyBanner(job_id, idx, origin_country or "", len(other_origin_targets)),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/origin/apply-all")
+def post(job_id: str, idx: int):
+    """Apply one manually selected origin country to rows still missing origin."""
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx < 0 or idx >= len(job.items):
+        return ""
+
+    source_item = job.items[idx]
+    origin_country = _normalize_iso2(source_item.origin_country or "")
+    if not origin_country:
+        return Div(ItemDetailPanel(job_id, idx, source_item, active_tab="origin"))
+
+    target_indices = _origin_missing_target_indices(job.items, exclude_idx=idx)
+    changed: list[tuple[int, ProcessedLineItem]] = []
+    for target_idx in target_indices:
+        target_item = job.items[target_idx]
+        target_item.origin_country = origin_country
+        target_item.user_edited = True
+        target_item.status = ItemStatus.SUCCESS
+        _clear_origin_country_missing_markers(target_item)
+        changed.append((target_idx, target_item))
+    source_item.status = ItemStatus.SUCCESS
+
+    logger.info(
+        "Applied origin country %s to %s batch rows for job=%s",
+        origin_country,
+        len(changed),
+        job_id,
+    )
+
+    return Div(
+        ItemDetailPanel(job_id, idx, source_item, active_tab="origin"),
+        _grid_rows_update_script([(idx, source_item), *changed]),
+        OriginBulkApplyBanner(job_id, idx, "", 0),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/origin-evidence")
+async def post(request, job_id: str, idx: int):
+    """Attach supplemental origin evidence to one row or all rows missing proof."""
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx < 0 or idx >= len(job.items):
+        return ""
+
+    form = await request.form()
+    upload = form.get("origin_evidence_file")
+    if not isinstance(upload, UploadFile) or not upload.filename:
+        return Div(
+            ItemDetailPanel(job_id, idx, job.items[idx], active_tab="origin"),
+            Script("alert('Select a valid origin evidence file.');"),
+        )
+
+    content = await upload.read()
+    try:
+        validated = validate_upload(upload.filename, content, 0)
+    except UploadValidationError as exc:
+        return Div(
+            ItemDetailPanel(job_id, idx, job.items[idx], active_tab="origin"),
+            Script(f"alert({json.dumps(str(exc), ensure_ascii=False)});"),
+        )
+
+    scope = str(form.get("scope") or "item")
+    target_indices = (
+        _origin_missing_target_indices(job.items)
+        if scope == "all_missing_origin"
+        else [idx]
+    )
+    note = t("batch.supplemental_origin_evidence_attached").format(
+        filename=validated.filename
+    )
+    changed: list[tuple[int, ProcessedLineItem]] = []
+    for target_idx in target_indices:
+        if 0 <= target_idx < len(job.items):
+            target_item = job.items[target_idx]
+            _attach_origin_evidence(
+                target_item,
+                filename=validated.filename,
+                note=note,
+            )
+            changed.append((target_idx, target_item))
+
+    logger.info(
+        "Attached supplemental origin evidence %s to %s batch rows for job=%s",
+        validated.filename,
+        len(changed),
+        job_id,
+    )
+
+    return Div(
+        ItemDetailPanel(job_id, idx, job.items[idx], active_tab="origin"),
+        _grid_rows_update_script(changed),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",

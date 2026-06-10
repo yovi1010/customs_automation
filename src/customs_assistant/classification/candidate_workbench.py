@@ -256,6 +256,7 @@ class ClassificationCandidateWorkbench(BaseModel):
         candidates: Side-by-side candidate comparisons.
         confidence: Primary result confidence.
         confidence_reasoning: Why the primary confidence was assigned.
+        missing_classification_attributes: Specific product facts missing or ambiguous for confidence.
         clarification_required: Whether classification still needs clarification.
         clarification_question: Question to answer before confirmation.
         legal_notes: Legal notes surfaced by the primary result.
@@ -275,6 +276,7 @@ class ClassificationCandidateWorkbench(BaseModel):
     candidates: list[CandidateComparison] = Field(default_factory=list)
     confidence: ConfidenceLevel = ConfidenceLevel.LOW
     confidence_reasoning: str | None = None
+    missing_classification_attributes: list[str] = Field(default_factory=list)
     clarification_required: bool = False
     clarification_question: str | None = None
     legal_notes: list[str] = Field(default_factory=list)
@@ -387,6 +389,7 @@ def build_candidate_workbench(
         candidates=comparisons,
         confidence=result.confidence,
         confidence_reasoning=result.confidence_reasoning,
+        missing_classification_attributes=list(result.missing_classification_attributes),
         clarification_required=result.needs_clarification,
         clarification_question=result.clarification_question,
         legal_notes=list(result.legal_notes_used),
