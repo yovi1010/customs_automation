@@ -256,14 +256,54 @@ _CLASSIFICATION_ECJ_RE = re.compile(r"\bC-\d+/\d+\b", re.IGNORECASE)
 _CLASSIFICATION_BTI_RE = re.compile(r"\b[A-Z]{2}[A-Z0-9]{8,15}\b")
 
 VALUATION_FIELD_TERMS: dict[str, tuple[str, ...]] = {
-    "invoice_value": ("invoice", "value", "price", "total", "amount"),
+    "invoice_value": (
+        "invoice value",
+        "total invoice value",
+        "base price",
+        "invoice",
+        "value",
+        "price",
+        "total",
+        "amount",
+        "стойност по фактурата",
+        "стойност по фактура",
+        "фактурна стойност",
+        "стойност на фактурата",
+        "стойност на фактура",
+        "обща стойност",
+        "сума по фактурата",
+        "сума по фактура",
+    ),
     "currency": ("currency", "eur", "usd", "gbp", "bgn", "chf", "jpy", "cny", "cad", "aud"),
-    "invoice_date": ("invoice date", "date"),
+    "invoice_date": ("invoice date", "date", "дата на фактурата", "дата на фактура"),
     "incoterm": ("incoterm", "exw", "fob", "fca", "fas", "cfr", "cif", "cpt", "cip", "dap", "dpu", "ddp"),
-    "freight": ("freight", "transport", "shipping"),
-    "insurance": ("insurance",),
-    "assists": ("assist", "tooling", "mould", "mold"),
-    "royalties": ("royalty", "royalties", "licence fee", "license fee"),
+    "incoterm_named_place": (
+        "incoterm named place",
+        "named place",
+        "destination port",
+        "destination place",
+        "място по incoterm",
+        "място по инкотерм",
+        "посочено място",
+        "място на доставка",
+        "пристанище на доставка",
+        "местоназначение",
+    ),
+    "country_of_origin": (
+        "country of origin",
+        "origin country",
+        "coo",
+        "държава на произход",
+        "държавата на произход",
+        "страна на произход",
+        "страната на произход",
+        "страна на производство",
+        "държава на производство",
+    ),
+    "freight": ("freight", "transport", "shipping", "carriage", "delivery", "транспорт", "навло", "превоз", "доставка"),
+    "insurance": ("insurance", "застраховка", "застрахователна премия"),
+    "assists": ("assist", "assists", "tooling", "mould", "mold", "инструменти", "матрици", "шаблони", "асисти"),
+    "royalties": ("royalty", "royalties", "licence fee", "license fee", "роялти", "лицензионна такса"),
     "related_party": ("related", "seller", "buyer", "transfer pricing", "arm's length"),
 }
 
@@ -6300,7 +6340,7 @@ class ConversationHandler:
         )
         return AssistantResponse(
             stage=SessionStage.VALUATION,
-            message=question,
+            message=self._valuation_fact_ledger_response(session, question),
             classification=session.classification,
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
@@ -6487,6 +6527,157 @@ class ConversationHandler:
             return "I still need the country of origin for duty calculation. Which country were the goods made in?"
         return f"I still need more valuation data: {self._clean_valuation_internal_text(text)}"
 
+    def _valuation_fact_ledger_response(
+        self,
+        session: SessionState,
+        next_question: str,
+        *,
+        blockers: list[str] | None = None,
+    ) -> str:
+        """Return a compact valuation fact ledger plus the next question."""
+
+        is_bg = _is_bulgarian(session.language)
+        known = self._valuation_known_fact_lines(session)
+        missing = self._valuation_missing_fact_lines(session, blockers or [])
+        blocker_lines = [
+            self._clean_valuation_internal_text(blocker)
+            for blocker in blockers or []
+            if self._clean_valuation_internal_text(blocker)
+        ]
+        blocker_lines = list(dict.fromkeys(blocker_lines))
+        lines: list[str] = []
+        if known:
+            lines.append("**Известни данни:**" if is_bg else "**Known facts:**")
+            lines.extend(f"- {line}" for line in known)
+        if missing:
+            if lines:
+                lines.append("")
+            lines.append("**Липсващи данни:**" if is_bg else "**Missing fields:**")
+            lines.extend(f"- {line}" for line in missing)
+        if blocker_lines:
+            if lines:
+                lines.append("")
+            lines.append("**Блокери:**" if is_bg else "**Blockers:**")
+            lines.extend(f"- {line}" for line in blocker_lines)
+        if next_question.strip():
+            if lines:
+                lines.append("")
+            lines.append("**Следващ въпрос:**" if is_bg else "**Next question:**")
+            lines.append(next_question.strip())
+        return "\n".join(lines).strip() or next_question
+
+    def _valuation_known_fact_lines(self, session: SessionState) -> list[str]:
+        """Return user-facing known valuation fact lines."""
+
+        is_bg = _is_bulgarian(session.language)
+        analysis = session.invoice_analysis
+        lines: list[str] = []
+        if analysis is not None:
+            if analysis.base_price is not None:
+                currency = f" {analysis.currency}" if analysis.currency else ""
+                label = "стойност по фактурата" if is_bg else "invoice value"
+                lines.append(f"{label}: {analysis.base_price}{currency}")
+            elif analysis.currency:
+                label = "валута" if is_bg else "currency"
+                lines.append(f"{label}: {analysis.currency}")
+            if analysis.invoice_date:
+                label = "дата на фактурата" if is_bg else "invoice date"
+                lines.append(f"{label}: {analysis.invoice_date}")
+            if analysis.incoterm:
+                label = "Incoterm"
+                place = f" - {analysis.incoterm_named_place}" if analysis.incoterm_named_place else ""
+                lines.append(f"{label}: {analysis.incoterm}{place}")
+            transport = self._valuation_addition_amount(analysis, ("transport_to_border", "freight_to_eu_border"))
+            if transport is not None:
+                label = "транспорт до границата на ЕС" if is_bg else "freight to the EU border"
+                lines.append(f"{label}: {transport}")
+            insurance = self._valuation_addition_amount(analysis, ("insurance",))
+            if insurance is not None:
+                label = "застраховка" if is_bg else "insurance"
+                lines.append(f"{label}: {insurance}")
+        if session.item is not None and session.item.country_of_origin:
+            label = "държава на произход" if is_bg else "country of origin"
+            lines.append(f"{label}: {session.item.country_of_origin}")
+        return list(dict.fromkeys(lines))
+
+    @staticmethod
+    def _valuation_addition_amount(
+        analysis: InvoiceAnalysis,
+        keys: tuple[str, ...],
+    ) -> float | None:
+        """Return the first known detected addition amount for the keys."""
+
+        for key in keys:
+            value = analysis.detected_additions.get(key)
+            if value is not None:
+                return value
+        return None
+
+    def _valuation_missing_fact_lines(
+        self,
+        session: SessionState,
+        blockers: list[str],
+    ) -> list[str]:
+        """Return cleaned user-facing missing valuation facts."""
+
+        is_bg = _is_bulgarian(session.language)
+        raw_fields: list[str] = []
+        if session.invoice_analysis is not None:
+            raw_fields.extend(session.invoice_analysis.missing_fields)
+        raw_fields.extend(self._valuation_missing_keys_from_blockers(blockers))
+        labels = [
+            self._valuation_missing_field_label(field, session.language)
+            for field in raw_fields
+        ]
+        if not labels and blockers:
+            labels = [
+                "данни за митническата стойност" if is_bg else "valuation data",
+            ]
+        return [label for label in dict.fromkeys(labels) if label]
+
+    def _valuation_missing_keys_from_blockers(self, blockers: list[str]) -> list[str]:
+        """Extract missing-field keys from valuation blocker text."""
+
+        fields: list[str] = []
+        for blocker in blockers:
+            lowered = blocker.casefold()
+            if "incoterm_named_place" in lowered or "named place" in lowered:
+                fields.append("incoterm_named_place")
+            if "country_of_origin" in lowered or "country of origin" in lowered:
+                fields.append("country_of_origin")
+            if "invoice date" in lowered:
+                fields.append("invoice_date")
+            if "invoice value" in lowered or "base price" in lowered:
+                fields.append("invoice_value")
+            if "currency" in lowered:
+                fields.append("currency")
+            if "freight" in lowered or "transport" in lowered:
+                fields.append("freight")
+            if "insurance" in lowered:
+                fields.append("insurance")
+        return fields
+
+    def _valuation_missing_field_label(self, field: str, language: str) -> str:
+        """Return a cleaned missing-field label for the valuation ledger."""
+
+        is_bg = _is_bulgarian(language)
+        lowered = str(field or "").casefold()
+        if "incoterm_named_place" in lowered or "named place" in lowered:
+            return "място/пристанище по Incoterm" if is_bg else "destination port or place"
+        if "country_of_origin" in lowered or "country of origin" in lowered:
+            return "държава на произход" if is_bg else "country of origin"
+        if "invoice_date" in lowered or "invoice date" in lowered:
+            return "дата на фактурата" if is_bg else "invoice date"
+        if "invoice_value" in lowered or "base_price" in lowered or "invoice value" in lowered or "total invoice value" in lowered:
+            return "стойност по фактурата" if is_bg else "invoice value"
+        if "currency" in lowered:
+            return "валута" if is_bg else "currency"
+        if "freight" in lowered or "transport" in lowered:
+            return "транспорт до границата на ЕС" if is_bg else "freight to the EU border"
+        if "insurance" in lowered:
+            return "застраховка" if is_bg else "insurance"
+        return self._clean_valuation_internal_text(str(field or ""))
+
     def _clean_valuation_internal_text(self, text: str) -> str:
         """Remove internal Valuation status codes and field keys from UI text."""
 
@@ -6518,7 +6709,7 @@ class ConversationHandler:
             return False
         match = re.search(
             (
-                r"\b(?:country of origin|origin country|coo|държава на произход|държавата на произход|страна на произход|страната на произход)"
+                r"\b(?:country of origin|origin country|coo|държава на произход|държавата на произход|страна на произход|страната на произход|държава на производство|страна на производство)"
                 r"\s+(?:is|е|=|:)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)(?=$|[.;]|\s+\d+\.)"
             ),
             message,
@@ -6528,7 +6719,7 @@ class ConversationHandler:
             match = re.search(
                 (
                     r"\b([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)\s+(?:is|е)\s+"
-                    r"(?:the\s+)?(?:country of origin|origin country|държава на произход|държавата на произход|страна на произход|страната на произход)"
+                    r"(?:the\s+)?(?:country of origin|origin country|държава на произход|държавата на произход|страна на произход|страната на произход|държава на производство|страна на производство)"
                     r"(?=$|[.;,]|\s+\d+\.)"
                 ),
                 message,
@@ -6687,34 +6878,233 @@ class ConversationHandler:
     def _parse_money_and_currency(self, message: str) -> tuple[float | None, str | None]:
         """Parse invoice amount and currency from a correction turn."""
 
-        upper = message.upper().replace(",", "")
-        currency_aliases = {
+        currency_aliases = self._currency_aliases()
+        candidates = self._money_currency_candidates(message)
+        invoice_terms = self._invoice_value_amount_terms()
+        non_invoice_terms = (
+            *VALUATION_FIELD_TERMS["freight"],
+            *VALUATION_FIELD_TERMS["insurance"],
+            *VALUATION_FIELD_TERMS["assists"],
+            *VALUATION_FIELD_TERMS["royalties"],
+        )
+
+        for amount, raw_currency, start, end in candidates:
+            if self._same_clause_has_terms(message, start, end, invoice_terms):
+                return amount, raw_currency
+
+        if any(
+            self._same_clause_has_terms(message, start, end, non_invoice_terms)
+            for _amount, _currency, start, end in candidates
+        ):
+            return None, self._parse_explicit_invoice_currency(message, currency_aliases)
+
+        if candidates:
+            for amount, raw_currency, _start, _end in candidates:
+                if raw_currency is not None:
+                    return amount, raw_currency
+
+        return None, self._parse_explicit_invoice_currency(message, currency_aliases)
+
+    @staticmethod
+    def _currency_aliases() -> dict[str, str]:
+        """Return currency aliases accepted in deterministic chat parsing."""
+
+        return {
             "EURO": "EUR",
             "EUROS": "EUR",
+            "ЕВРО": "EUR",
             "€": "EUR",
             "DOLLAR": "USD",
             "DOLLARS": "USD",
             "$": "USD",
             "LEV": "BGN",
             "LEVA": "BGN",
+            "ЛЕВ": "BGN",
+            "ЛЕВА": "BGN",
+            "ЛВ": "BGN",
         }
-        currency_pattern = "|".join(CURRENCY_CODES)
-        currency_or_alias_pattern = "|".join(
-            [*CURRENCY_CODES, *[re.escape(alias) for alias in currency_aliases]]
-        )
-        money_match = re.search(
-            rf"(?P<amount>\d+(?:\.\d+)?)\s*(?P<currency>{currency_or_alias_pattern})(?=$|\W)",
-            upper,
-        )
-        amount = float(money_match.group("amount")) if money_match else None
 
+    @staticmethod
+    def _invoice_value_amount_terms() -> tuple[str, ...]:
+        """Return labels specific enough to identify invoice-value amounts."""
+
+        return (
+            "invoice value",
+            "total invoice value",
+            "base price",
+            "goods value",
+            "invoice total",
+            "стойност по фактурата",
+            "стойност по фактура",
+            "фактурна стойност",
+            "стойност на фактурата",
+            "стойност на фактура",
+            "обща стойност",
+            "сума по фактурата",
+            "сума по фактура",
+        )
+
+    def _money_currency_candidates(self, message: str) -> list[tuple[float, str | None, int, int]]:
+        """Return money amount candidates with optional normalized currency."""
+
+        currency_aliases = self._currency_aliases()
+        currency_or_alias_pattern = self._currency_or_alias_pattern(currency_aliases)
+        amount_pattern = self._amount_pattern()
+        candidates: list[tuple[float, str | None, int, int]] = []
+        seen_spans: set[tuple[int, int]] = set()
+
+        patterns = (
+            rf"(?P<amount>{amount_pattern})\s*(?P<currency>{currency_or_alias_pattern})(?=$|\W)",
+            rf"(?P<currency>{currency_or_alias_pattern})\s*(?P<amount>{amount_pattern})(?=$|\W)",
+        )
+        for pattern in patterns:
+            for match in re.finditer(pattern, message, flags=re.IGNORECASE):
+                parsed = self._parse_amount_text(match.group("amount"))
+                if parsed is None:
+                    continue
+                span = (match.start("amount"), match.end("amount"))
+                if span in seen_spans:
+                    continue
+                seen_spans.add(span)
+                candidates.append(
+                    (
+                        parsed,
+                        self._normalize_currency_token(match.group("currency"), currency_aliases),
+                        match.start("amount"),
+                        match.end("amount"),
+                    )
+                )
+
+        if candidates:
+            return sorted(candidates, key=lambda candidate: candidate[2])
+
+        for match in re.finditer(amount_pattern, message, flags=re.IGNORECASE):
+            parsed = self._parse_amount_text(match.group(0))
+            if parsed is None:
+                continue
+            candidates.append((parsed, None, match.start(), match.end()))
+        return candidates
+
+    @staticmethod
+    def _amount_pattern() -> str:
+        """Return the numeric amount regex used by valuation chat parsing."""
+
+        return r"\d{1,3}(?:[\s,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
+
+    @staticmethod
+    def _parse_amount_text(value: str) -> float | None:
+        """Parse a localized amount string into a float."""
+
+        cleaned = value.strip().replace(" ", "")
+        if "," in cleaned and "." not in cleaned:
+            before, after = cleaned.rsplit(",", 1)
+            if 1 <= len(after) <= 2:
+                cleaned = f"{before}.{after}"
+            else:
+                cleaned = cleaned.replace(",", "")
+        else:
+            cleaned = cleaned.replace(",", "")
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _currency_or_alias_pattern(currency_aliases: dict[str, str]) -> str:
+        """Return a regex alternation for ISO currencies and supported aliases."""
+
+        tokens = sorted([*CURRENCY_CODES, *currency_aliases.keys()], key=len, reverse=True)
+        return "|".join(re.escape(token) for token in tokens)
+
+    @staticmethod
+    def _normalize_currency_token(token: str | None, aliases: dict[str, str]) -> str | None:
+        """Normalize a currency token or alias to an ISO code."""
+
+        if token is None:
+            return None
+        normalized = token.strip().upper()
+        return aliases.get(normalized, normalized if normalized in CURRENCY_CODES else None)
+
+    def _parse_explicit_invoice_currency(
+        self,
+        message: str,
+        currency_aliases: dict[str, str],
+    ) -> str | None:
+        """Parse currency only when it is not merely attached to a labelled cost."""
+
+        currency_terms = (
+            "currency",
+            "invoice currency",
+            "валута",
+            "валутата",
+            "валута на фактурата",
+            "валутата на фактурата",
+        )
+        currency_or_alias_pattern = self._currency_or_alias_pattern(currency_aliases)
+        for match in re.finditer(currency_or_alias_pattern, message, flags=re.IGNORECASE):
+            if self._near_terms(message, match.start(), match.end(), currency_terms):
+                return self._normalize_currency_token(match.group(0), currency_aliases)
+
+        upper = message.upper()
+        currency_pattern = "|".join(CURRENCY_CODES)
         negated = set(re.findall(rf"\bNOT\s+({currency_pattern})\b", upper))
         currencies = [
             cur for cur in re.findall(rf"\b({currency_pattern})\b", upper) if cur not in negated
         ]
-        raw_currency = money_match.group("currency") if money_match else (currencies[0] if currencies else None)
-        currency = currency_aliases.get(raw_currency or "", raw_currency)
-        return amount, currency
+        if len(currencies) == 1 and not any(
+            term in _normalize_turn_text(message)
+            for term in (
+                *VALUATION_FIELD_TERMS["freight"],
+                *VALUATION_FIELD_TERMS["insurance"],
+                *VALUATION_FIELD_TERMS["assists"],
+                *VALUATION_FIELD_TERMS["royalties"],
+            )
+        ):
+            return currencies[0]
+        return None
+
+    @staticmethod
+    def _near_terms(
+        message: str,
+        start: int,
+        end: int,
+        terms: tuple[str, ...],
+        *,
+        radius: int = 48,
+    ) -> bool:
+        """Return whether any term occurs near a matched value."""
+
+        window_start = max(start - radius, 0)
+        window_end = min(end + radius, len(message))
+        window = _normalize_turn_text(message[window_start:window_end])
+        return any(term.casefold() in window for term in terms)
+
+    @staticmethod
+    def _same_clause_has_terms(
+        message: str,
+        start: int,
+        end: int,
+        terms: tuple[str, ...],
+    ) -> bool:
+        """Return whether any term occurs in the same clause as a value."""
+
+        for clause_start, clause_end in ConversationHandler._clause_spans(message):
+            if clause_start <= start and end <= clause_end:
+                clause = _normalize_turn_text(message[clause_start:clause_end])
+                return any(term.casefold() in clause for term in terms)
+        return False
+
+    @staticmethod
+    def _clause_spans(message: str) -> list[tuple[int, int]]:
+        """Return spans for punctuation- or conjunction-delimited clauses."""
+
+        spans: list[tuple[int, int]] = []
+        last_end = 0
+        for match in re.finditer(r"[.;\n]+|,\s+(?=[A-Za-zА-Яа-я])|\s+(?:and|и)\s+", message, flags=re.IGNORECASE):
+            spans.append((last_end, match.start()))
+            last_end = match.end()
+        spans.append((last_end, len(message)))
+        return spans
 
     def _parse_invoice_date(self, message: str) -> str | None:
         """Parse an invoice date in common numeric or natural-language forms."""
@@ -6750,7 +7140,7 @@ class ConversationHandler:
         label_patterns = (
             r"(?:i?n?coterm[_\s-]*named[_\s-]*place|named\s+place)",
             r"(?:destination\s+(?:port|place|airport|city)|port\s+of\s+destination)",
-            r"(?:място\s+по\s+incoterm|пристанище\s+на\s+доставка|място\s+на\s+доставка)",
+            r"(?:място\s+по\s+incoterm|място\s+по\s+инкотерм|посочено\s+място|местоназначение|пристанище\s+на\s+доставка|място\s+на\s+доставка)",
         )
         for label in label_patterns:
             match = re.search(
@@ -6786,6 +7176,7 @@ class ConversationHandler:
             (
                 r"\b(?:country of origin|origin country|държава на произход|"
                 r"държавата на произход|страна на произход|страната на произход|"
+                r"държава на производство|страна на производство|"
                 r"invoice date|incoterm|currency)\b.*$"
             ),
             "",
@@ -6816,15 +7207,24 @@ class ConversationHandler:
     ) -> float | None:
         """Parse a monetary amount near one of the given valuation terms."""
 
+        normalized_terms = tuple(term.casefold() for term in terms)
         normalized = _normalize_turn_text(message)
-        if not any(term in normalized for term in terms):
+        if not any(term in normalized for term in normalized_terms):
             return None
-        for match in re.finditer(r"(\d+(?:[.,]\d+)?)", message):
-            start = max(match.start() - 48, 0)
-            end = min(match.end() + 48, len(message))
-            window = _normalize_turn_text(message[start:end])
-            if any(term in window for term in terms):
-                return float(match.group(1).replace(",", ""))
+
+        clauses = re.split(r"[.;\n]+|,\s+(?=[A-Za-zА-Яа-я])|\s+(?:and|и)\s+", message, flags=re.IGNORECASE)
+        for clause in clauses:
+            clause_normalized = _normalize_turn_text(clause)
+            if not any(term in clause_normalized for term in normalized_terms):
+                continue
+            for match in re.finditer(self._amount_pattern(), clause, flags=re.IGNORECASE):
+                parsed = self._parse_amount_text(match.group(0))
+                if parsed is not None:
+                    return parsed
+
+        for amount, _currency, start, end in self._money_currency_candidates(message):
+            if self._near_terms(message, start, end, terms):
+                return amount
         return None
 
     def _parse_related_party(self, message: str) -> bool | None:
@@ -6867,15 +7267,38 @@ class ConversationHandler:
         """Remove missing-field prompts satisfied by corrected valuation facts."""
 
         clear_terms = {
-            "invoice_value": ("total invoice value", "invoice value", "base price"),
+            "invoice_value": (
+                "total invoice value",
+                "invoice value",
+                "base price",
+                "стойност по фактура",
+                "фактурна стойност",
+                "сума по фактура",
+            ),
             "currency": ("currency",),
-            "invoice_date": ("invoice date", "date"),
+            "invoice_date": ("invoice date", "date", "дата на фактура"),
             "incoterm": ("incoterm",),
-            "incoterm_named_place": ("incoterm named place", "named place", "destination port", "destination place"),
-            "country_of_origin": ("country of origin", "origin country"),
+            "incoterm_named_place": (
+                "incoterm named place",
+                "named place",
+                "destination port",
+                "destination place",
+                "място по incoterm",
+                "място по инкотерм",
+                "посочено място",
+                "местоназначение",
+            ),
+            "country_of_origin": (
+                "country of origin",
+                "origin country",
+                "държава на произход",
+                "страна на произход",
+                "държава на производство",
+                "страна на производство",
+            ),
             "commercial_level": ("commercial level", "market level", "sale level", "retail", "wholesale", "distributor", "end user"),
-            "freight": ("freight", "transport"),
-            "insurance": ("insurance",),
+            "freight": ("freight", "transport", "транспорт", "навло", "превоз"),
+            "insurance": ("insurance", "застраховка"),
             "related_party": ("relationship", "related"),
         }
         active_terms = [
@@ -7069,7 +7492,7 @@ class ConversationHandler:
 
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=question,
+                message=self._valuation_fact_ledger_response(session, question),
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -7332,9 +7755,14 @@ class ConversationHandler:
         ]))
         detail_text = "; ".join(details)
         prompt = self._valuation_result_prompt(val_result, session.language, detail_text=detail_text)
+        message = self._valuation_fact_ledger_response(
+            session,
+            prompt,
+            blockers=list(val_result.calculation_blockers),
+        )
         return AssistantResponse(
             stage=SessionStage.VALUATION,
-            message=prompt,
+            message=message,
             classification=session.classification,
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
