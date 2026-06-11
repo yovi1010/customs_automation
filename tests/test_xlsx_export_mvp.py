@@ -7,8 +7,11 @@ from openpyxl import load_workbook
 
 from customs_assistant.batch.export import generate_csv, generate_excel
 from customs_assistant.batch.models import (
+    BatchReviewerOverrideRecord,
     ConfidenceLevel,
     ItemStatus,
+    OriginEvidenceAttachment,
+    OriginProofAcknowledgement,
     ProcessedLineItem,
 )
 from customs_assistant.core.models import (
@@ -69,6 +72,34 @@ def _make_items() -> list[ProcessedLineItem]:
                 "Direct transport hint: Through bill of lading",
             ],
             origin_citations=["Certificate p. 1"],
+            origin_proof_acknowledgement=OriginProofAcknowledgement(
+                acknowledgement_id="ack-origin-1",
+                reviewer_identity="session-1",
+                origin_country="BR",
+            ),
+            origin_evidence_attachments=[
+                OriginEvidenceAttachment(
+                    attachment_id="att-origin-1",
+                    filename="origin-proof.pdf",
+                    sha256="b" * 64,
+                    mime_type="application/pdf",
+                    size_bytes=128,
+                    extraction_status="extracted",
+                    extracted_origin_country="BR",
+                    proof_type="EUR.1",
+                )
+            ],
+            origin_override_records=[
+                BatchReviewerOverrideRecord(
+                    override_id="override-origin-1",
+                    field_path="origin.origin_country",
+                    old_value="",
+                    new_value="BR",
+                    reviewer_identity="session-1",
+                    reason="Reviewer supplied origin.",
+                    recalculation_status="completed",
+                )
+            ],
             missing_information=["direct_transport"],
             regulatory_measure_type_ids=[122],
             regulatory_warnings=["Tariff-rate quota (measure type 122)"],
@@ -175,6 +206,10 @@ def test_audit_sheet_has_lineage_fields():
     assert "Origin Review Required" in headers
     assert "Origin Evidence" in headers
     assert "Origin Citations" in headers
+    assert "Origin Physical Proof Acknowledged" in headers
+    assert "Origin Proof Acknowledgement" in headers
+    assert "Origin Evidence Attachments" in headers
+    assert "Origin Override Records" in headers
     assert "Duty Breakdown" in headers
     assert "Regulatory Warnings" in headers
     assert "Regulatory Measure Risks" in headers
@@ -209,6 +244,10 @@ def test_audit_sheet_has_lineage_fields():
     assert ws.cell(row=2, column=headers.index("Origin Review Required") + 1).value == "Yes"
     assert ws.cell(row=2, column=headers.index("Origin Evidence") + 1).value == "EUR.1 detected; Origin country BR; Direct transport hint: Through bill of lading"
     assert ws.cell(row=2, column=headers.index("Origin Citations") + 1).value == "Certificate p. 1"
+    assert ws.cell(row=2, column=headers.index("Origin Physical Proof Acknowledged") + 1).value == "Yes"
+    assert "physical_proof_acknowledged" in ws.cell(row=2, column=headers.index("Origin Proof Acknowledgement") + 1).value
+    assert "origin-proof.pdf" in ws.cell(row=2, column=headers.index("Origin Evidence Attachments") + 1).value
+    assert "override-origin-1" in ws.cell(row=2, column=headers.index("Origin Override Records") + 1).value
     assert ws.cell(row=2, column=headers.index("Missing Information") + 1).value == "direct_transport"
     assert ws.cell(row=2, column=headers.index("Regulatory Warnings") + 1).value == "Tariff-rate quota (measure type 122)"
     assert "Tariff-rate quota | measure type 122 | quota | quota 09.1234" in ws.cell(row=2, column=headers.index("Regulatory Measure Risks") + 1).value

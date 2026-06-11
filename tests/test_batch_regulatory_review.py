@@ -2,6 +2,10 @@
 
 import os
 import sys
+import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date
 from types import ModuleType
 
 from fastcore.xml import to_xml
@@ -22,12 +26,57 @@ from customs_assistant.batch.models import (
     ProcessedLineItem,
     RegulatoryReviewField,
 )
+from customs_assistant.batch.review_queue import ReviewQueueIssue, build_review_queue_rows
 from customs_assistant.core.models import (
     AdditionalCodeRequirement,
     LicenceOrRestrictionRequirement,
+    OriginEvidenceBundle,
+    OriginEvidenceDraft,
+    PendingOriginEvidence,
     QuotaExposure,
     TaricMeasureRisk,
 )
+from app.uploads import ValidatedUpload
+
+
+class _FakeClassifier:
+    """Async fake for batch origin refresh calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None, str | None]] = []
+
+    async def refresh_origin_for_item(
+        self,
+        item: ProcessedLineItem,
+        job: BatchJob,
+        language: str | None = None,
+    ) -> ProcessedLineItem:
+        self.calls.append((item.origin_country or "", item.taric_code, language))
+        item.origin_flow_status = "review_required"
+        item.origin_reasoning = f"Origin refreshed for {item.origin_country or 'missing'}"
+        return item
+
+
+class _FakeValuator:
+    """Async fake for batch valuation/TARIC enrichment calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None, str | None]] = []
+
+    async def valuate_item(
+        self,
+        item: ProcessedLineItem,
+        job: BatchJob | None = None,
+        language: str | None = None,
+    ) -> ProcessedLineItem:
+        self.calls.append((item.origin_country or "", item.taric_code, language))
+        rate = 4.0 if item.origin_country == "CA" else 8.0
+        item.customs_value = item.invoice_value
+        item.duty_rate = rate
+        item.duty_amount = round(float(item.invoice_value or 0.0) * rate / 100, 2)
+        item.duty_breakdown = f"Recomputed for origin {item.origin_country}"
+        item.status = ItemStatus.SUCCESS
+        return item
 
 
 class _FakeBatchProcessor:
@@ -35,12 +84,41 @@ class _FakeBatchProcessor:
 
     def __init__(self) -> None:
         self.jobs: dict[str, BatchJob] = {}
+        self.classifier = _FakeClassifier()
+        self.valuator = _FakeValuator()
 
     def clear_jobs(self) -> None:
         self.jobs.clear()
+        self.classifier.calls.clear()
+        self.valuator.calls.clear()
 
     def get_job(self, job_id: str) -> BatchJob | None:
         return self.jobs.get(job_id)
+
+
+@contextmanager
+def _app_with_fake_batch_processor() -> Iterator[tuple[object, _FakeBatchProcessor]]:
+    """Import app.main with a fake batch processor for route tests."""
+
+    fake_state = ModuleType("app.state")
+    fake_state.assistant = object()
+    fake_state.batch_processor = _FakeBatchProcessor()
+    previous_main = sys.modules.pop("app.main", None)
+    previous_state = sys.modules.get("app.state")
+    sys.modules["app.state"] = fake_state
+    try:
+        from app.main import app, batch_processor
+
+        batch_processor.clear_jobs()
+        yield app, batch_processor
+    finally:
+        sys.modules.pop("app.main", None)
+        if previous_main is not None:
+            sys.modules["app.main"] = previous_main
+        if previous_state is not None:
+            sys.modules["app.state"] = previous_state
+        else:
+            sys.modules.pop("app.state", None)
 
 
 def _quota_item() -> ProcessedLineItem:
@@ -251,6 +329,7 @@ def test_approval_endpoint_blocks_until_regulatory_review_complete():
 def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
     """Manual side-sheet overrides should update the item and patch AG Grid."""
 
+    set_lang("en")
     fake_state = ModuleType("app.state")
     fake_state.assistant = object()
     fake_state.batch_processor = _FakeBatchProcessor()
@@ -279,6 +358,7 @@ def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
             total_items=1,
             processed_items=1,
             items=[item],
+            invoice_date=date(2026, 1, 15),
         )
         batch_processor.jobs[job.job_id] = job
 
@@ -297,8 +377,13 @@ def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
         assert response.status_code == 200
         assert job.items[0].taric_code == "8703809000"
         assert job.items[0].invoice_value == 2600.5
+        assert job.items[0].duty_rate == 4.0
         assert job.items[0].duty_amount == 104.02
         assert job.items[0].origin_country == "CA"
+        assert [call[:2] for call in batch_processor.classifier.calls] == [("CA", "8703809000")]
+        assert [call[:2] for call in batch_processor.valuator.calls] == [("CA", "8703809000")]
+        assert job.items[0].origin_override_records
+        assert job.items[0].origin_override_records[0].recalculation_status == "completed"
         assert job.items[0].user_edited is True
         assert job.items[0].classification_candidate_confirmed is True
         assert "window.updateBatchReviewRow" in response.text
@@ -311,3 +396,248 @@ def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
             sys.modules["app.state"] = previous_state
         else:
             sys.modules.pop("app.state", None)
+
+
+def test_origin_only_override_recomputes_origin_and_valuation() -> None:
+    """Changing only Origin country should recompute stale duty/TARIC outputs."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        item = ProcessedLineItem(
+            line_number=1,
+            description="Industrial pump",
+            taric_code="8413703000",
+            origin_country="US",
+            invoice_value=1000.0,
+            currency="EUR",
+            duty_rate=12.0,
+            duty_amount=120.0,
+            status=ItemStatus.SUCCESS,
+            classification_candidate_confirmed=True,
+        )
+        job = BatchJob(
+            job_id="origin-only-recompute",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+            invoice_date=date(2026, 2, 1),
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).post(
+            f"/batch/item/{job.job_id}/0/override",
+            data={
+                "taric_code": "8413703000",
+                "invoice_value": "1000.0",
+                "duty_amount": "120.0",
+                "origin_country": "CA",
+                "currency": "EUR",
+            },
+        )
+
+        assert response.status_code == 200
+        assert [call[:2] for call in batch_processor.classifier.calls] == [("CA", "8413703000")]
+        assert [call[:2] for call in batch_processor.valuator.calls] == [("CA", "8413703000")]
+        assert job.items[0].origin_country == "CA"
+        assert job.items[0].duty_rate == 4.0
+        assert job.items[0].duty_amount == 40.0
+        assert job.items[0].origin_override_records[0].old_value == "US"
+        assert job.items[0].origin_override_records[0].new_value == "CA"
+        assert job.items[0].origin_override_records[0].recalculation_status == "completed"
+
+
+def test_apply_all_origin_copies_to_eligible_rows_and_recomputes_each() -> None:
+    """Apply-to-all should copy origin only to target rows and recompute per row."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        source = ProcessedLineItem(
+            line_number=1,
+            description="Source row",
+            taric_code="8413703000",
+            origin_country="CA",
+            invoice_value=1000.0,
+            currency="EUR",
+            status=ItemStatus.SUCCESS,
+        )
+        missing_origin = ProcessedLineItem(
+            line_number=2,
+            description="Missing origin",
+            taric_code="8413703000",
+            origin_country="",
+            invoice_value=2000.0,
+            currency="EUR",
+            missing_information=["country of origin"],
+            status=ItemStatus.SUCCESS,
+        )
+        missing_proof = ProcessedLineItem(
+            line_number=3,
+            description="Missing proof",
+            taric_code="8413703000",
+            origin_country="US",
+            invoice_value=3000.0,
+            currency="EUR",
+            required_documents=["Statement on origin"],
+            requires_proof_review=True,
+            status=ItemStatus.SUCCESS,
+        )
+        untouched = ProcessedLineItem(
+            line_number=4,
+            description="Complete row",
+            taric_code="8413703000",
+            origin_country="JP",
+            invoice_value=4000.0,
+            currency="EUR",
+            origin_evidence=["Statement on origin detected"],
+            status=ItemStatus.SUCCESS,
+        )
+        job = BatchJob(
+            job_id="origin-apply-all",
+            status=JobStatus.COMPLETE,
+            total_items=4,
+            processed_items=4,
+            items=[source, missing_origin, missing_proof, untouched],
+            invoice_date=date(2026, 2, 1),
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).post(f"/batch/item/{job.job_id}/0/origin/apply-all")
+
+        assert response.status_code == 200
+        assert job.items[1].origin_country == "CA"
+        assert job.items[2].origin_country == "CA"
+        assert job.items[3].origin_country == "JP"
+        assert [call[:2] for call in batch_processor.valuator.calls] == [
+            ("CA", "8413703000"),
+            ("CA", "8413703000"),
+        ]
+        assert job.items[1].origin_override_records[0].source_row_index == 0
+        assert job.items[2].origin_override_records[0].scope == "all_missing_origin"
+
+
+def test_physical_origin_acknowledgement_clears_missing_proof_queue_issue() -> None:
+    """Approving with physical proof acknowledgement creates filing-ready evidence."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        item = ProcessedLineItem(
+            line_number=1,
+            description="Cotton shirt",
+            taric_code="6205200000",
+            origin_country="TR",
+            required_documents=["Statement on origin"],
+            requires_proof_review=True,
+            origin_review_required=True,
+            missing_information=["proof of origin"],
+            status=ItemStatus.SUCCESS,
+            classification_candidate_confirmed=True,
+            regulatory_proof_or_licence_present=True,
+            regulatory_manual_signoff=True,
+            regulatory_review_comment="Physical proof documents held by reviewer.",
+        )
+        job = BatchJob(
+            job_id="origin-physical-ack",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).post(
+            f"/batch/item/{job.job_id}/0/approve",
+            data={"origin_risk_accept": "true", "active_tab": "origin"},
+        )
+
+        assert response.status_code == 200
+        assert job.items[0].approved is True
+        assert job.items[0].origin_proof_acknowledgement is not None
+        assert job.items[0].origin_proof_acknowledgement.filing_ready_override is True
+        assert "physical" in job.items[0].origin_proof_risk_note.lower()
+        queue_row = build_review_queue_rows([job.items[0]])[0]
+        assert ReviewQueueIssue.MISSING_ORIGIN_PROOF not in queue_row.issue_keys
+
+
+def test_origin_evidence_upload_records_metadata_and_detects_conflict(monkeypatch) -> None:
+    """Supplemental proof upload should hash metadata and flag origin conflicts."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        main_module = sys.modules["app.main"]
+        upload_bytes = b"paper proof bytes"
+
+        def fake_validate_upload(
+            filename: str,
+            content_bytes: bytes,
+            current_session_bytes: int = 0,
+        ) -> ValidatedUpload:
+            return ValidatedUpload(
+                filename=filename,
+                content=content_bytes,
+                mime_type="application/pdf",
+                size_bytes=len(content_bytes),
+            )
+
+        async def fake_extract_origin_evidence(
+            uploads: list[ValidatedUpload],
+        ) -> tuple[PendingOriginEvidence, list[object], str]:
+            pending = PendingOriginEvidence(
+                draft=OriginEvidenceDraft(
+                    filenames=[uploads[0].filename],
+                    summary_lines=[
+                        "Claimed origin country: CN",
+                        "Proof of origin detected: Statement on origin",
+                    ],
+                    claimed_origin_country="CN",
+                    proof_type="Statement on origin",
+                    extracted_text_chars=120,
+                ),
+                evidence=OriginEvidenceBundle(),
+                source_text="Claimed origin country: CN",
+            )
+            return pending, [], pending.source_text
+
+        monkeypatch.setattr(main_module, "validate_upload", fake_validate_upload)
+        monkeypatch.setattr(
+            main_module,
+            "_build_chat_origin_evidence_upload_with_context",
+            fake_extract_origin_evidence,
+        )
+        item = ProcessedLineItem(
+            line_number=1,
+            description="Origin conflict row",
+            taric_code="8413703000",
+            origin_country="CA",
+            invoice_value=1000.0,
+            currency="EUR",
+            required_documents=["Statement on origin"],
+            requires_proof_review=True,
+            status=ItemStatus.SUCCESS,
+        )
+        job = BatchJob(
+            job_id="origin-evidence-conflict",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+            invoice_date=date(2026, 2, 1),
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).post(
+            f"/batch/item/{job.job_id}/0/origin-evidence",
+            files={"origin_evidence_file": ("proof.pdf", upload_bytes, "application/pdf")},
+            data={"scope": "item"},
+        )
+
+        assert response.status_code == 200
+        attachment = job.items[0].origin_evidence_attachments[0]
+        assert attachment.filename == "proof.pdf"
+        assert attachment.sha256 == hashlib.sha256(upload_bytes).hexdigest()
+        assert attachment.extracted_origin_country == "CN"
+        assert attachment.extraction_status == "conflict"
+        assert job.items[0].origin_country == "CA"
+        assert job.items[0].status == ItemStatus.REQUIRES_INPUT
+        assert job.items[0].requires_proof_review is True
+        assert "origin evidence country conflict" in job.items[0].missing_information

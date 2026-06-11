@@ -123,7 +123,10 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
 )
 from customs_assistant.batch.models import (
+    BatchReviewerOverrideRecord,
     BatchJob,
+    OriginEvidenceAttachment,
+    OriginProofAcknowledgement,
     REGULATORY_FIELD_LABELS,
     ItemStatus,
     JobStatus,
@@ -3931,6 +3934,9 @@ def _recalculate_override_dependencies(item: ProcessedLineItem) -> None:
     currency = (item.currency or "").upper()
     if item.customs_value is None and item.invoice_value is not None and currency == "EUR":
         item.customs_value = item.invoice_value
+    if item.duty_amount_override is not None:
+        item.duty_amount = float(item.duty_amount_override)
+        return
     if item.duty_amount is not None or item.duty_rate is None:
         return
     duty_base = item.customs_value
@@ -4043,6 +4049,506 @@ def _attach_origin_evidence(
     item.status = ItemStatus.SUCCESS
 
 
+_ORIGIN_PROOF_MISSING_MARKERS = (
+    "origin evidence",
+    "proof of origin",
+    "statement on origin",
+    "certificate of origin",
+    "supplier declaration",
+    "long-term supplier declaration",
+    "eur.1",
+    "eur-med",
+    "доказателство за произход",
+)
+
+
+def _batch_action_id(prefix: str) -> str:
+    """Return a stable identifier for reviewer-owned batch actions.
+
+    Args:
+        prefix: Short action family prefix.
+
+    Returns:
+        Prefix plus UUID4 hex identifier.
+
+    Raises:
+        None.
+    """
+
+    return f"{prefix}-{uuid.uuid4().hex}"
+
+
+def _reviewer_identity(session: object | None) -> str:
+    """Return the reviewer/session identifier used in audit records.
+
+    Args:
+        session: FastHTML session mapping, when available.
+
+    Returns:
+        Session identifier or a local fallback label.
+
+    Raises:
+        None.
+    """
+
+    return _session_id_from_mapping(session) or "local_reviewer"
+
+
+def _append_origin_override_record(
+    item: ProcessedLineItem,
+    *,
+    field_path: str,
+    old_value: str | None,
+    new_value: str | None,
+    scope: str,
+    reviewer_identity: str,
+    reason: str,
+    source_row_index: int | None = None,
+    target_row_index: int | None = None,
+) -> BatchReviewerOverrideRecord:
+    """Append structured reviewer override metadata to a batch line.
+
+    Args:
+        item: Batch line that received the override.
+        field_path: Dot-path of the changed field.
+        old_value: Previous normalized value.
+        new_value: New normalized value.
+        scope: Override scope selected by the reviewer.
+        reviewer_identity: Reviewer or session identifier.
+        reason: Human-readable audit reason.
+        source_row_index: Source row for copied values, if any.
+        target_row_index: Target row for copied values, if any.
+
+    Returns:
+        The appended override record.
+
+    Raises:
+        pydantic.ValidationError: If the record contract is invalid.
+    """
+
+    normalized_scope = scope if scope in {"item", "all_missing_origin", "bulk"} else "item"
+    record = BatchReviewerOverrideRecord(
+        override_id=_batch_action_id("origin-override"),
+        field_path=field_path,
+        old_value=old_value,
+        new_value=new_value,
+        scope=normalized_scope,  # type: ignore[arg-type]
+        reviewer_identity=reviewer_identity,
+        reason=reason,
+        source_row_index=source_row_index,
+        target_row_index=target_row_index,
+    )
+    item.origin_override_records.append(record)
+    return record
+
+
+def _clear_origin_proof_missing_markers(item: ProcessedLineItem) -> None:
+    """Remove missing-origin-proof blockers after evidence is accepted.
+
+    Args:
+        item: Batch line to mutate.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+
+    filtered: list[str] = []
+    for value in item.missing_information:
+        key = value.replace("_", " ").replace("-", " ").strip().lower()
+        if any(marker in key for marker in _ORIGIN_PROOF_MISSING_MARKERS):
+            continue
+        filtered.append(value)
+    item.missing_information = filtered
+    item.requires_proof_review = False
+    item.origin_review_required = False
+
+
+def _origin_acknowledgement_note(acknowledgement: OriginProofAcknowledgement) -> str:
+    """Return a visible note for a physical proof acknowledgement.
+
+    Args:
+        acknowledgement: Structured acknowledgement record.
+
+    Returns:
+        Reviewer-facing evidence note.
+
+    Raises:
+        None.
+    """
+
+    country = acknowledgement.origin_country or "unspecified origin"
+    return (
+        "Physical proof acknowledged by reviewer; "
+        f"country={country}; acknowledgement_id={acknowledgement.acknowledgement_id}; "
+        "no digital validation performed."
+    )
+
+
+def _origin_attachment_note(attachment: OriginEvidenceAttachment) -> str:
+    """Return a visible note for extracted supplemental origin evidence.
+
+    Args:
+        attachment: Attachment metadata and extraction summary.
+
+    Returns:
+        Reviewer-facing evidence note.
+
+    Raises:
+        None.
+    """
+
+    parts = [
+        f"Digital origin evidence attached: {attachment.filename}",
+        f"status={attachment.extraction_status}",
+        f"sha256={attachment.sha256}",
+    ]
+    if attachment.extracted_origin_country:
+        parts.append(f"extracted_origin={attachment.extracted_origin_country}")
+    if attachment.proof_type:
+        parts.append(f"proof_type={attachment.proof_type}")
+    return "; ".join(parts)
+
+
+def _restore_origin_manual_evidence(item: ProcessedLineItem) -> None:
+    """Re-attach reviewer-owned Origin proof notes after service refresh.
+
+    Args:
+        item: Batch line to mutate after origin recomputation.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+
+    acknowledgement = item.origin_proof_acknowledgement
+    if acknowledgement is not None and acknowledgement.filing_ready_override:
+        note = _origin_acknowledgement_note(acknowledgement)
+        if note not in item.origin_evidence:
+            item.origin_evidence.append(note)
+        _clear_origin_proof_missing_markers(item)
+
+    for attachment in item.origin_evidence_attachments:
+        note = _origin_attachment_note(attachment)
+        if note not in item.origin_evidence:
+            item.origin_evidence.append(note)
+        if attachment.filename and attachment.filename not in item.origin_citations:
+            item.origin_citations.append(attachment.filename)
+        if attachment.extraction_status == "extracted":
+            _clear_origin_proof_missing_markers(item)
+
+
+def _invalidate_origin_dependent_outputs(item: ProcessedLineItem) -> None:
+    """Clear stale TARIC, regulatory, and valuation outputs for origin recompute.
+
+    Args:
+        item: Batch line whose origin-dependent outputs must be recalculated.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+
+    item.customs_value = None
+    item.duty_rate = None
+    item.duty_amount = None
+    item.duty_breakdown = None
+    item.regulatory_measure_type_ids = []
+    item.regulatory_warnings = []
+    item.measure_risks = []
+    item.additional_codes = []
+    item.regulatory_citations = []
+    item.valuation_method_used = None
+    item.valuation_confidence = None
+    item.valuation_decision_id = None
+    item.valuation_model_provider = None
+    item.valuation_model_id = None
+    item.valuation_prompt_sha = None
+    item.valuation_taric_version = None
+    item.valuation_decided_at = None
+    item.valuation_correlation_id = None
+    item.valuation_cascade_review = None
+    item.declaration_valuation_worksheet = None
+    item.error_message = None
+
+
+async def recompute_batch_item_after_origin_change(
+    item: ProcessedLineItem,
+    job: BatchJob,
+    language: str,
+) -> ProcessedLineItem:
+    """Re-run Origin and valuation/TARIC enrichment after origin proof changes.
+
+    Args:
+        item: Batch line with updated Origin country or proof state.
+        job: Owning batch job.
+        language: UI language for service messages.
+
+    Returns:
+        The recomputed line item. Recoverable failures are surfaced on the item
+        as ``requires_input`` instead of raising to the UI.
+
+    Raises:
+        None.
+    """
+
+    item.status = ItemStatus.PENDING
+    _invalidate_origin_dependent_outputs(item)
+    refresh_origin = getattr(getattr(batch_processor, "classifier", None), "refresh_origin_for_item", None)
+    try:
+        if callable(refresh_origin):
+            item = await refresh_origin(item, job, language=language)
+        _restore_origin_manual_evidence(item)
+
+        valuate_item = getattr(getattr(batch_processor, "valuator", None), "valuate_item", None)
+        if callable(valuate_item) and item.invoice_value and item.currency and job.invoice_date:
+            item = await valuate_item(item, job=job, language=language)
+        else:
+            _recalculate_override_dependencies(item)
+        _restore_origin_manual_evidence(item)
+        if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
+            item.status = ItemStatus.SUCCESS
+        return item
+    except Exception as exc:
+        logger.error("Origin-dependent recompute failed for job=%s line=%s: %s", job.job_id, item.line_number, exc)
+        item.status = ItemStatus.REQUIRES_INPUT
+        item.error_message = "Origin/TARIC/valuation recomputation failed; reviewer action required."
+        return item
+
+
+def apply_physical_origin_acknowledgement(
+    item: ProcessedLineItem,
+    scope: str,
+    reviewer_identity: str,
+) -> ProcessedLineItem:
+    """Record reviewer-owned physical proof acknowledgement as filing-ready.
+
+    Args:
+        item: Batch line receiving the acknowledgement.
+        scope: Scope covered by the acknowledgement.
+        reviewer_identity: Reviewer or session identifier.
+
+    Returns:
+        The updated batch line.
+
+    Raises:
+        pydantic.ValidationError: If acknowledgement data is invalid.
+    """
+
+    normalized_scope = scope if scope in {"item", "all_missing_origin", "bulk"} else "item"
+    acknowledgement = OriginProofAcknowledgement(
+        acknowledgement_id=_batch_action_id("origin-proof-ack"),
+        reviewer_identity=reviewer_identity,
+        scope=normalized_scope,  # type: ignore[arg-type]
+        origin_country=(item.origin_country or None),
+    )
+    item.origin_proof_acknowledgement = acknowledgement
+    item.origin_proof_risk_acknowledged = True
+    item.origin_proof_risk_acknowledged_at = acknowledgement.recorded_at
+    item.origin_proof_risk_note = acknowledgement.liability_statement
+    note = _origin_acknowledgement_note(acknowledgement)
+    if note not in item.origin_evidence:
+        item.origin_evidence.append(note)
+    _clear_origin_proof_missing_markers(item)
+    if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
+        item.status = ItemStatus.SUCCESS
+    return item
+
+
+def _origin_evidence_has_structured_facts(pending: PendingOriginEvidence) -> bool:
+    """Return whether extraction found facts beyond the generic fallback line.
+
+    Args:
+        pending: Pending evidence produced by the shared Origin upload parser.
+
+    Returns:
+        True when the upload contains usable Origin facts.
+
+    Raises:
+        None.
+    """
+
+    draft = pending.draft
+    return bool(
+        draft.claimed_origin_country
+        or draft.proof_type
+        or draft.supplier_declaration_present
+        or draft.bom_components
+        or draft.direct_transport_evidence
+    )
+
+
+def _origin_attachment_from_pending(
+    upload: ValidatedUpload,
+    pending: PendingOriginEvidence | None,
+    *,
+    scope: str,
+    target_indices: list[int],
+    extraction_error: str | None = None,
+) -> OriginEvidenceAttachment:
+    """Build attachment metadata from an uploaded proof file and extraction state.
+
+    Args:
+        upload: Validated uploaded file.
+        pending: Structured extraction result, when extraction succeeded.
+        scope: Selected application scope.
+        target_indices: Row indices that receive the attachment.
+        extraction_error: Optional extraction failure message.
+
+    Returns:
+        A structured attachment record.
+
+    Raises:
+        pydantic.ValidationError: If the attachment contract is invalid.
+    """
+
+    sha256 = hashlib.sha256(upload.content).hexdigest()
+    if pending is None:
+        return OriginEvidenceAttachment(
+            attachment_id=_batch_action_id("origin-evidence"),
+            filename=upload.filename,
+            sha256=sha256,
+            mime_type=upload.mime_type,
+            size_bytes=upload.size_bytes,
+            scope=scope,  # type: ignore[arg-type]
+            extraction_status="failed",
+            warnings=[extraction_error or "Origin evidence extraction failed."],
+            applied_to_row_indices=target_indices,
+        )
+
+    draft = pending.draft
+    status = "extracted" if _origin_evidence_has_structured_facts(pending) else "no_structured_facts"
+    return OriginEvidenceAttachment(
+        attachment_id=_batch_action_id("origin-evidence"),
+        filename=upload.filename,
+        sha256=sha256,
+        mime_type=upload.mime_type,
+        size_bytes=upload.size_bytes,
+        scope=scope,  # type: ignore[arg-type]
+        extraction_status=status,  # type: ignore[arg-type]
+        extracted_origin_country=_normalize_iso2(draft.claimed_origin_country),
+        proof_type=draft.proof_type,
+        summary_lines=list(draft.summary_lines),
+        warnings=list(draft.warnings),
+        source_text_excerpt=pending.source_text[:2000],
+        applied_to_row_indices=target_indices,
+    )
+
+
+async def attach_and_extract_origin_evidence(
+    upload: ValidatedUpload,
+    target_items: list[tuple[int, ProcessedLineItem]],
+    scope: str,
+    job: BatchJob,
+    language: str,
+    *,
+    reviewer_identity: str,
+    source_row_index: int,
+) -> list[tuple[int, ProcessedLineItem]]:
+    """Attach, extract, apply, and recompute supplemental Origin evidence.
+
+    Args:
+        upload: Validated uploaded evidence file.
+        target_items: Row-indexed items receiving the document.
+        scope: Selected application scope.
+        job: Owning batch job.
+        language: UI language for recompute services.
+        reviewer_identity: Reviewer or session identifier.
+        source_row_index: Row index where the upload action originated.
+
+    Returns:
+        Updated row-indexed items.
+
+    Raises:
+        None. Extraction/recompute failures are represented on affected rows.
+    """
+
+    target_indices = [target_idx for target_idx, _ in target_items]
+    try:
+        pending, _, _ = await _build_chat_origin_evidence_upload_with_context([upload])
+        base_attachment = _origin_attachment_from_pending(
+            upload,
+            pending,
+            scope=scope,
+            target_indices=target_indices,
+        )
+    except Exception as exc:
+        logger.warning("Supplemental Origin evidence extraction failed for job=%s: %s", job.job_id, exc)
+        pending = None
+        base_attachment = _origin_attachment_from_pending(
+            upload,
+            None,
+            scope=scope,
+            target_indices=target_indices,
+            extraction_error=str(exc),
+        )
+
+    changed: list[tuple[int, ProcessedLineItem]] = []
+    extracted_origin = base_attachment.extracted_origin_country
+    for target_idx, target_item in target_items:
+        attachment = base_attachment.model_copy(deep=True)
+        current_origin = _normalize_iso2(target_item.origin_country or "")
+        conflict = bool(extracted_origin and current_origin and extracted_origin != current_origin)
+        if conflict:
+            attachment.extraction_status = "conflict"
+            attachment.warnings.append(
+                f"Extracted origin {extracted_origin} conflicts with row origin {current_origin}."
+            )
+            if "origin evidence country conflict" not in target_item.missing_information:
+                target_item.missing_information.append("origin evidence country conflict")
+            target_item.requires_proof_review = True
+            target_item.origin_review_required = True
+            target_item.status = ItemStatus.REQUIRES_INPUT
+        elif extracted_origin and not current_origin:
+            old_origin = target_item.origin_country or None
+            target_item.origin_country = extracted_origin
+            _append_origin_override_record(
+                target_item,
+                field_path="origin.origin_country",
+                old_value=old_origin,
+                new_value=extracted_origin,
+                scope=scope,
+                reviewer_identity=reviewer_identity,
+                reason="Origin country extracted from supplemental proof upload.",
+                source_row_index=source_row_index,
+                target_row_index=target_idx,
+            )
+            _clear_origin_country_missing_markers(target_item)
+
+        if attachment.filename not in target_item.origin_citations:
+            target_item.origin_citations.append(attachment.filename)
+        attachment_note = _origin_attachment_note(attachment)
+        if attachment_note not in target_item.origin_evidence:
+            target_item.origin_evidence.append(attachment_note)
+        for summary_line in attachment.summary_lines:
+            if summary_line not in target_item.origin_evidence:
+                target_item.origin_evidence.append(summary_line)
+        target_item.origin_evidence_attachments.append(attachment)
+        target_item.user_edited = True
+
+        if not conflict and attachment.extraction_status == "extracted":
+            _clear_origin_proof_missing_markers(target_item)
+
+        target_item = await recompute_batch_item_after_origin_change(
+            target_item,
+            job,
+            language,
+        )
+        if conflict:
+            target_item.status = ItemStatus.REQUIRES_INPUT
+            target_item.requires_proof_review = True
+            target_item.origin_review_required = True
+        job.items[target_idx] = target_item
+        changed.append((target_idx, target_item))
+    return changed
+
+
 def _clear_origin_country_missing_markers(item: ProcessedLineItem) -> None:
     """Remove missing-origin-country markers after a reviewer supplies origin."""
 
@@ -4121,7 +4627,13 @@ def post(job_id: str, approve_idx: list[str] | str | None = None):
 
 
 @rt("/batch/item/{job_id}/{idx}/approve")
-def post(job_id: str, idx: int, origin_risk_accept: str = "", active_tab: str = ""):
+def post(
+    job_id: str,
+    idx: int,
+    origin_risk_accept: str = "",
+    active_tab: str = "",
+    session=None,
+):
     """Approve a single item from its detail panel."""
     from fasthtml.common import Div, Tbody
 
@@ -4169,11 +4681,12 @@ def post(job_id: str, idx: int, origin_risk_accept: str = "", active_tab: str = 
         )
 
     if str(origin_risk_accept).lower() in {"1", "true", "on", "yes"}:
-        item.origin_proof_risk_acknowledged = True
-        item.origin_proof_risk_acknowledged_at = datetime.datetime.now()
-        item.origin_proof_risk_note = (
-            "Reviewer confirmed physical origin documents are held and accepted filing responsibility."
+        item = apply_physical_origin_acknowledgement(
+            item,
+            "item",
+            _reviewer_identity(session),
         )
+        job.items[idx] = item
 
     item.approved = True
     item.status = ItemStatus.SUCCESS
@@ -4203,10 +4716,8 @@ async def post(request, job_id: str, idx: int, session=None):
     item = job.items[idx]
     active_tab = _batch_detail_active_tab(_form_text(form, "active_tab"))
     original_origin_country = (item.origin_country or "").upper()
-    original_taric_code = item.taric_code or ""
-    original_invoice_value = item.invoice_value
-    original_duty_amount = item.duty_amount
     original_currency = (item.currency or "").upper()
+    original_duty_amount = item.duty_amount
 
     taric_code = _clean_optional_text(_form_text(form, "taric_code"))
     if taric_code is None or not (taric_code.isdigit() and len(taric_code) == 10):
@@ -4226,53 +4737,73 @@ async def post(request, job_id: str, idx: int, session=None):
     invoice_value = _parse_optional_float(_form_text(form, "invoice_value"))
     duty_amount = _parse_optional_float(_form_text(form, "duty_amount"))
     currency = _clean_optional_text(_form_text(form, "currency"))
-    currency_value = currency.upper() if currency else original_currency
-    origin_only_change = (
-        bool(origin_country)
-        and origin_country != original_origin_country
-        and taric_code == original_taric_code
-        and _same_optional_float(invoice_value, original_invoice_value)
-        and _same_optional_float(duty_amount, original_duty_amount)
-        and currency_value == original_currency
-    )
+    new_origin_country = origin_country or ""
+    origin_changed = new_origin_country != original_origin_country
+    duty_amount_changed = not _same_optional_float(duty_amount, original_duty_amount)
 
     item.taric_code = taric_code
     item.invoice_value = invoice_value
     item.duty_amount = duty_amount
+    if duty_amount_changed:
+        item.duty_amount_override = duty_amount
     if currency:
         item.currency = currency.upper()
-    item.origin_country = origin_country or ""
+    item.origin_country = new_origin_country
     _clear_origin_country_missing_markers(item)
     item.user_edited = True
     _mark_classification_confirmed(
         item,
         "Reviewer saved manual side-sheet overrides for this declaration line.",
     )
-    refresh_origin = getattr(getattr(batch_processor, "classifier", None), "refresh_origin_for_item", None)
-    if callable(refresh_origin) and not origin_only_change:
-        item = await refresh_origin(
+
+    override_record: BatchReviewerOverrideRecord | None = None
+    reviewer_identity = _reviewer_identity(session)
+    language = get_lang()
+    if origin_changed:
+        override_record = _append_origin_override_record(
             item,
-            job,
-            language=get_lang(),
+            field_path="origin.origin_country",
+            old_value=original_origin_country or None,
+            new_value=new_origin_country or None,
+            scope="item",
+            reviewer_identity=reviewer_identity,
+            reason="Reviewer manually changed Origin country; downstream origin, TARIC, and valuation data recomputed.",
+            target_row_index=idx,
         )
+        item = await recompute_batch_item_after_origin_change(item, job, language)
         job.items[idx] = item
-    valuate_item = getattr(getattr(batch_processor, "valuator", None), "valuate_item", None)
-    if (
-        callable(valuate_item)
-        and not origin_only_change
-        and item.invoice_value
-        and item.currency
-        and job.invoice_date
-    ):
-        item = await valuate_item(
-            item,
-            job=job,
-            language=get_lang(),
-        )
-        job.items[idx] = item
+        if item.status in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
+            override_record.recalculation_status = "failed"
+            override_record.recalculation_message = item.error_message or "Recalculation requires reviewer attention."
+        else:
+            override_record.recalculation_status = "completed"
     else:
-        _recalculate_override_dependencies(item)
-    item.status = ItemStatus.SUCCESS
+        refresh_origin = getattr(getattr(batch_processor, "classifier", None), "refresh_origin_for_item", None)
+        if callable(refresh_origin):
+            item = await refresh_origin(
+                item,
+                job,
+                language=language,
+            )
+            job.items[idx] = item
+        valuate_item = getattr(getattr(batch_processor, "valuator", None), "valuate_item", None)
+        if (
+            callable(valuate_item)
+            and item.invoice_value
+            and item.currency
+            and job.invoice_date
+        ):
+            item = await valuate_item(
+                item,
+                job=job,
+                language=language,
+            )
+            job.items[idx] = item
+        else:
+            _recalculate_override_dependencies(item)
+
+    if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
+        item.status = ItemStatus.SUCCESS
 
     logger.info("Saved batch item override for job=%s idx=%s", job_id, idx)
     _emit_manual_correction_analytics(
@@ -4283,7 +4814,7 @@ async def post(request, job_id: str, idx: int, session=None):
 
     other_origin_targets = (
         _origin_missing_target_indices(job.items, exclude_idx=idx)
-        if origin_country and origin_country != original_origin_country
+        if new_origin_country and origin_changed
         else []
     )
 
@@ -4300,7 +4831,7 @@ async def post(request, job_id: str, idx: int, session=None):
 
 
 @rt("/batch/item/{job_id}/{idx}/origin/apply-all")
-def post(job_id: str, idx: int):
+async def post(job_id: str, idx: int, session=None):
     """Apply one manually selected origin country to rows still missing origin."""
     from fasthtml.common import Div, Tbody
 
@@ -4315,14 +4846,39 @@ def post(job_id: str, idx: int):
 
     target_indices = _origin_missing_target_indices(job.items, exclude_idx=idx)
     changed: list[tuple[int, ProcessedLineItem]] = []
+    reviewer_identity = _reviewer_identity(session)
+    language = get_lang()
     for target_idx in target_indices:
         target_item = job.items[target_idx]
+        previous_origin = target_item.origin_country or None
         target_item.origin_country = origin_country
         target_item.user_edited = True
-        target_item.status = ItemStatus.SUCCESS
         _clear_origin_country_missing_markers(target_item)
+        override_record = _append_origin_override_record(
+            target_item,
+            field_path="origin.origin_country",
+            old_value=previous_origin,
+            new_value=origin_country,
+            scope="all_missing_origin",
+            reviewer_identity=reviewer_identity,
+            reason="Reviewer copied Origin country from another batch row; downstream origin, TARIC, and valuation data recomputed.",
+            source_row_index=idx,
+            target_row_index=target_idx,
+        )
+        target_item = await recompute_batch_item_after_origin_change(
+            target_item,
+            job,
+            language,
+        )
+        if target_item.status in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
+            override_record.recalculation_status = "failed"
+            override_record.recalculation_message = target_item.error_message or "Recalculation requires reviewer attention."
+        else:
+            override_record.recalculation_status = "completed"
+        job.items[target_idx] = target_item
         changed.append((target_idx, target_item))
-    source_item.status = ItemStatus.SUCCESS
+    if source_item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
+        source_item.status = ItemStatus.SUCCESS
 
     logger.info(
         "Applied origin country %s to %s batch rows for job=%s",
@@ -4344,7 +4900,7 @@ def post(job_id: str, idx: int):
 
 
 @rt("/batch/item/{job_id}/{idx}/origin-evidence")
-async def post(request, job_id: str, idx: int):
+async def post(request, job_id: str, idx: int, session=None):
     """Attach supplemental origin evidence to one row or all rows missing proof."""
     from fasthtml.common import Div, Tbody
 
@@ -4375,23 +4931,23 @@ async def post(request, job_id: str, idx: int):
         if scope == "all_missing_origin"
         else [idx]
     )
-    note = t("batch.supplemental_origin_evidence_attached").format(
-        filename=validated.filename
+    target_items = [
+        (target_idx, job.items[target_idx])
+        for target_idx in target_indices
+        if 0 <= target_idx < len(job.items)
+    ]
+    changed = await attach_and_extract_origin_evidence(
+        validated,
+        target_items,
+        "all_missing_origin" if scope == "all_missing_origin" else "item",
+        job,
+        get_lang(),
+        reviewer_identity=_reviewer_identity(session),
+        source_row_index=idx,
     )
-    changed: list[tuple[int, ProcessedLineItem]] = []
-    for target_idx in target_indices:
-        if 0 <= target_idx < len(job.items):
-            target_item = job.items[target_idx]
-            _attach_origin_evidence(
-                target_item,
-                filename=validated.filename,
-                note=note,
-            )
-            changed.append((target_idx, target_item))
 
     logger.info(
-        "Attached supplemental origin evidence %s to %s batch rows for job=%s",
-        validated.filename,
+        "Processed supplemental origin evidence for %s batch rows for job=%s",
         len(changed),
         job_id,
     )

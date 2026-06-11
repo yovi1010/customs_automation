@@ -100,6 +100,66 @@ def _regulatory_measure_risk_summary(item: ProcessedLineItem) -> str:
     return "; ".join(summaries)
 
 
+def _origin_acknowledgement_summary(item: ProcessedLineItem) -> str:
+    """Render physical proof acknowledgement metadata for audit export."""
+
+    acknowledgement = item.origin_proof_acknowledgement
+    if acknowledgement is None:
+        return ""
+    return (
+        f"{acknowledgement.document_status}; "
+        f"id={acknowledgement.acknowledgement_id}; "
+        f"reviewer={acknowledgement.reviewer_identity}; "
+        f"scope={acknowledgement.scope}; "
+        f"country={acknowledgement.origin_country or ''}; "
+        f"liability={acknowledgement.liability_statement}"
+    )
+
+
+def _origin_attachment_summary(item: ProcessedLineItem) -> str:
+    """Render supplemental Origin evidence attachment metadata for audit export."""
+
+    summaries: list[str] = []
+    for attachment in item.origin_evidence_attachments:
+        parts = [
+            attachment.filename,
+            f"id={attachment.attachment_id}",
+            f"status={attachment.extraction_status}",
+            f"sha256={attachment.sha256}",
+            f"scope={attachment.scope}",
+        ]
+        if attachment.extracted_origin_country:
+            parts.append(f"extracted_origin={attachment.extracted_origin_country}")
+        if attachment.proof_type:
+            parts.append(f"proof_type={attachment.proof_type}")
+        if attachment.warnings:
+            parts.append(f"warnings={','.join(attachment.warnings)}")
+        summaries.append(" | ".join(parts))
+    return "; ".join(summaries)
+
+
+def _origin_override_summary(item: ProcessedLineItem) -> str:
+    """Render Origin reviewer override records for audit export."""
+
+    summaries: list[str] = []
+    for record in item.origin_override_records:
+        parts = [
+            f"id={record.override_id}",
+            f"field={record.field_path}",
+            f"old={record.old_value or ''}",
+            f"new={record.new_value or ''}",
+            f"scope={record.scope}",
+            f"reviewer={record.reviewer_identity}",
+            f"recalculation={record.recalculation_status}",
+        ]
+        if record.reason:
+            parts.append(f"reason={record.reason}")
+        if record.recalculation_message:
+            parts.append(f"message={record.recalculation_message}")
+        summaries.append(" | ".join(parts))
+    return "; ".join(summaries)
+
+
 def _has_add_cvd_exposure(item: ProcessedLineItem) -> bool:
     """Return whether structured or legacy data flags ADD/CVD exposure."""
     return any(
@@ -173,6 +233,7 @@ def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Currency": item.currency,
             "Duty Rate (%)": item.duty_rate,
             "Duty Amount": item.duty_amount,
+            "Duty Amount Override": item.duty_amount_override,
             "Customs Value": item.customs_value,
             "Legal Notes": "; ".join(item.legal_notes) if item.legal_notes else "",
             "Required Documents": "; ".join(item.required_documents) if item.required_documents else "",
@@ -199,6 +260,13 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Origin Review Required": "Yes" if item.origin_review_required else "No",
             "Origin Evidence": "; ".join(item.origin_evidence) if item.origin_evidence else "",
             "Origin Citations": "; ".join(item.origin_citations) if item.origin_citations else "",
+            "Origin Physical Proof Acknowledged": "Yes"
+            if item.origin_proof_acknowledgement is not None
+            and item.origin_proof_acknowledgement.filing_ready_override
+            else "No",
+            "Origin Proof Acknowledgement": _origin_acknowledgement_summary(item),
+            "Origin Evidence Attachments": _origin_attachment_summary(item),
+            "Origin Override Records": _origin_override_summary(item),
             "Valuation Method": item.valuation_method_used or "",
             "Valuation Confidence": item.valuation_confidence.value if item.valuation_confidence else "",
             "Classification Reasoning": item.classification_reasoning or "",
@@ -220,6 +288,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Origin Decided At": item.origin_decided_at,
             "Origin Correlation ID": item.origin_correlation_id or "",
             "Duty Breakdown": item.duty_breakdown or "",
+            "Duty Amount Override": item.duty_amount_override,
             "Valuation Decision ID": item.valuation_decision_id or "",
             "Valuation Model Provider": item.valuation_model_provider or "",
             "Valuation Model ID": item.valuation_model_id or "",
@@ -268,7 +337,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
     return rows
 
 
-_CURRENCY_COLUMNS = {"Invoice Value", "Duty Amount", "Customs Value"}
+_CURRENCY_COLUMNS = {"Invoice Value", "Duty Amount", "Duty Amount Override", "Customs Value"}
 _PERCENT_COLUMNS = {"Duty Rate (%)"}
 _DATE_COLUMNS = {
     "Reviewed At",
@@ -281,7 +350,7 @@ _DATE_COLUMNS = {
 _ITEMS_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "TARIC Description",
     "Confidence", "Origin Country", "Preference Eligible", "Agreement",
-    "Invoice Value", "Currency", "Duty Rate (%)", "Duty Amount", "Customs Value",
+    "Invoice Value", "Currency", "Duty Rate (%)", "Duty Amount", "Duty Amount Override", "Customs Value",
     "Legal Notes", "Required Documents", "Status", "Error Message",
 ]
 
@@ -289,6 +358,8 @@ _AUDIT_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "Confidence",
     "Origin Country", "Origin Flow Status", "Preference Eligible", "Agreement",
     "Origin Rule", "Origin Review Required", "Origin Evidence", "Origin Citations",
+    "Origin Physical Proof Acknowledged", "Origin Proof Acknowledgement",
+    "Origin Evidence Attachments", "Origin Override Records",
     "Valuation Method", "Valuation Confidence",
     "Classification Reasoning", "Confidence Reasoning", "Origin Reasoning",
     "Classification Decision ID", "Classification Model Provider",
@@ -297,7 +368,7 @@ _AUDIT_HEADER_ORDER = [
     "Classification Correlation ID", "Origin Decision ID",
     "Origin Model Provider", "Origin Model ID", "Origin Prompt SHA",
     "Origin TARIC Version", "Origin Agreement Version", "Origin Decided At",
-    "Origin Correlation ID", "Duty Breakdown", "Valuation Decision ID",
+    "Origin Correlation ID", "Duty Breakdown", "Duty Amount Override", "Valuation Decision ID",
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
     "Valuation Correlation ID", "Duty Breakdown", "Declaration Evidence IDs",

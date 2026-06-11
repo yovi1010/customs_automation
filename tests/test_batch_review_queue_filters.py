@@ -4,7 +4,14 @@ from fasthtml.core import to_xml
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ProgressiveReviewTable, ReviewFocusSummary
-from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.batch.models import (
+    BatchJob,
+    ItemStatus,
+    JobStatus,
+    OriginEvidenceAttachment,
+    OriginProofAcknowledgement,
+    ProcessedLineItem,
+)
 from customs_assistant.batch.review_queue import (
     BatchReviewQueueFilters,
     ReviewQueueApprovalStatus,
@@ -101,6 +108,45 @@ def test_review_queue_rows_derive_requested_issue_filters() -> None:
             BatchReviewQueueFilters(issue=ReviewQueueIssue.DUPLICATE_PRODUCT),
         )
     ] == [3, 4]
+
+
+def test_review_queue_accepts_physical_origin_acknowledgement_not_failed_upload() -> None:
+    """Physical acknowledgement clears proof issue; failed upload metadata does not."""
+
+    acknowledged = ProcessedLineItem(
+        line_number=1,
+        description="Paper proof row",
+        taric_code="6205200000",
+        required_documents=["Statement on origin"],
+        requires_proof_review=True,
+        origin_proof_acknowledgement=OriginProofAcknowledgement(
+            acknowledgement_id="ack-1",
+            origin_country="TR",
+        ),
+    )
+    failed_upload = ProcessedLineItem(
+        line_number=2,
+        description="Failed upload row",
+        taric_code="6205200000",
+        required_documents=["Statement on origin"],
+        origin_evidence=["Digital origin evidence attached: proof.pdf; status=failed; sha256=abc"],
+        origin_citations=["proof.pdf"],
+        origin_evidence_attachments=[
+            OriginEvidenceAttachment(
+                attachment_id="att-1",
+                filename="proof.pdf",
+                sha256="a" * 64,
+                mime_type="application/pdf",
+                size_bytes=10,
+                extraction_status="failed",
+            )
+        ],
+    )
+
+    rows = build_review_queue_rows([acknowledged, failed_upload])
+
+    assert ReviewQueueIssue.MISSING_ORIGIN_PROOF not in rows[0].issue_keys
+    assert ReviewQueueIssue.MISSING_ORIGIN_PROOF in rows[1].issue_keys
 
 
 def test_review_queue_filters_consume_future_assignment_and_approval_fields() -> None:

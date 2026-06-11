@@ -249,6 +249,8 @@ def _line_summary(
                 f"Agreement: {item.preference_agreement}" if item.preference_agreement else "",
                 f"Origin rule: {item.origin_rule}" if item.origin_rule else "",
                 *[f"Evidence: {value}" for value in item.origin_evidence],
+                *_origin_attachment_summary_lines(item),
+                _origin_acknowledgement_summary_line(item),
                 *[f"Missing: {value}" for value in item.missing_information],
             ]
         )
@@ -260,6 +262,11 @@ def _line_summary(
                 f"Customs value: {_money(item.customs_value)} EUR" if item.customs_value is not None else "",
                 f"Duty rate: {_money(item.duty_rate)}%" if item.duty_rate is not None else "",
                 f"Duty amount: {_money(item.duty_amount)} EUR" if item.duty_amount is not None else "",
+                (
+                    f"Duty amount override: {_money(item.duty_amount_override)} EUR"
+                    if item.duty_amount_override is not None
+                    else ""
+                ),
                 f"Valuation method: {item.valuation_method_used}" if item.valuation_method_used else "",
                 item.duty_breakdown or "",
             ]
@@ -289,6 +296,11 @@ def _line_summary(
         [
             "Classification candidate confirmed" if item.classification_candidate_confirmed else "",
             "Regulatory manual signoff" if item.regulatory_manual_signoff or item.manual_signoff_completed else "",
+            "Duty amount override applied" if item.duty_amount_override is not None else "",
+            "Physical proof of origin acknowledged by reviewer"
+            if item.origin_proof_acknowledgement is not None
+            and item.origin_proof_acknowledgement.filing_ready_override
+            else "",
             "Batch item approved" if item.approved else "",
         ]
     )
@@ -305,6 +317,38 @@ def _line_summary(
         warnings=tuple(_dedupe(warnings)),
         manual_confirmations=tuple(confirmations),
     )
+
+
+def _origin_acknowledgement_summary_line(item: ProcessedLineItem) -> str:
+    """Return a broker-handoff summary for physical proof acknowledgement."""
+
+    acknowledgement = item.origin_proof_acknowledgement
+    if acknowledgement is None:
+        return ""
+    return (
+        "Physical proof acknowledged by reviewer; "
+        f"id={acknowledgement.acknowledgement_id}; "
+        f"country={acknowledgement.origin_country or ''}; "
+        "not digitally validated; reviewer accepted filing responsibility."
+    )
+
+
+def _origin_attachment_summary_lines(item: ProcessedLineItem) -> list[str]:
+    """Return broker-handoff summaries for supplemental Origin attachments."""
+
+    lines: list[str] = []
+    for attachment in item.origin_evidence_attachments:
+        parts = [
+            f"Origin attachment: {attachment.filename}",
+            f"status={attachment.extraction_status}",
+            f"sha256={attachment.sha256}",
+        ]
+        if attachment.extracted_origin_country:
+            parts.append(f"extracted_origin={attachment.extracted_origin_country}")
+        if attachment.proof_type:
+            parts.append(f"proof_type={attachment.proof_type}")
+        lines.append("; ".join(parts))
+    return lines
 
 
 def _unresolved_warnings(

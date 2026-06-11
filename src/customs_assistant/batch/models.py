@@ -68,6 +68,119 @@ REGULATORY_REVIEW_FIELD_ORDER: tuple[RegulatoryReviewField, ...] = (
     RegulatoryReviewField.REVIEW_COMMENT,
 )
 
+
+class BatchReviewerOverrideRecord(BaseModel):
+    """Reviewer-owned override audit record for batch declaration facts.
+
+    Args:
+        override_id: Stable identifier for this reviewer action.
+        field_path: Dot-path of the declaration fact changed by the reviewer.
+        old_value: Previous normalized value, if one existed.
+        new_value: New normalized value supplied by the reviewer.
+        scope: Scope used when applying the override.
+        reviewer_identity: Session or reviewer identifier recorded for audit.
+        recorded_at: Timestamp when the override was recorded.
+        reason: Reviewer-facing reason or system-generated audit note.
+        source_row_index: Source row index for copied/bulk overrides.
+        target_row_index: Target row index that received the override.
+        recalculation_status: Downstream recomputation status for this action.
+        recalculation_message: Failure or status detail, if applicable.
+
+    Returns:
+        A validated override record suitable for export and audit packs.
+
+    Raises:
+        pydantic.ValidationError: If field values do not match the contract.
+    """
+
+    override_id: str
+    field_path: str
+    old_value: str | None = None
+    new_value: str | None = None
+    scope: Literal["item", "all_missing_origin", "bulk"] = "item"
+    reviewer_identity: str = "unknown"
+    recorded_at: datetime = Field(default_factory=datetime.now)
+    reason: str = ""
+    source_row_index: int | None = None
+    target_row_index: int | None = None
+    recalculation_status: Literal["pending", "completed", "failed"] = "pending"
+    recalculation_message: str | None = None
+
+
+class OriginProofAcknowledgement(BaseModel):
+    """Reviewer acknowledgement that origin proof exists outside the system.
+
+    Args:
+        acknowledgement_id: Stable identifier for this acknowledgement.
+        reviewer_identity: Session or reviewer identifier recorded for audit.
+        recorded_at: Timestamp when the acknowledgement was recorded.
+        scope: Scope covered by the acknowledgement.
+        origin_country: Origin country covered by the acknowledgement.
+        document_status: Evidence location/status selected by the reviewer.
+        liability_statement: Fixed compliance responsibility text.
+        filing_ready_override: Whether the acknowledgement clears filing proof blockers.
+
+    Returns:
+        A validated physical-proof acknowledgement.
+
+    Raises:
+        pydantic.ValidationError: If field values do not match the contract.
+    """
+
+    acknowledgement_id: str
+    reviewer_identity: str = "unknown"
+    recorded_at: datetime = Field(default_factory=datetime.now)
+    scope: Literal["item", "all_missing_origin", "bulk"] = "item"
+    origin_country: str | None = None
+    document_status: Literal["physical_proof_acknowledged"] = "physical_proof_acknowledged"
+    liability_statement: str = (
+        "Reviewer confirmed physical origin documents are held and accepted "
+        "filing responsibility."
+    )
+    filing_ready_override: bool = True
+
+
+class OriginEvidenceAttachment(BaseModel):
+    """Digital origin evidence attachment metadata and extraction result.
+
+    Args:
+        attachment_id: Stable identifier for this uploaded evidence file.
+        filename: Sanitized source filename.
+        sha256: SHA-256 checksum for the uploaded bytes.
+        mime_type: Detected MIME type from upload validation.
+        size_bytes: Uploaded file size in bytes.
+        scope: Scope selected when applying the document.
+        uploaded_at: Timestamp when the file was processed.
+        extraction_status: Result of origin evidence extraction.
+        extracted_origin_country: Claimed origin country found in the document.
+        proof_type: Proof type found in the document, if any.
+        summary_lines: Short extraction summary lines.
+        warnings: Extraction or conflict warnings requiring review.
+        source_text_excerpt: Bounded text excerpt used for audit.
+        applied_to_row_indices: Row indices that received this attachment.
+
+    Returns:
+        A validated evidence attachment record.
+
+    Raises:
+        pydantic.ValidationError: If field values do not match the contract.
+    """
+
+    attachment_id: str
+    filename: str
+    sha256: str
+    mime_type: str
+    size_bytes: int = Field(ge=0)
+    scope: Literal["item", "all_missing_origin"] = "item"
+    uploaded_at: datetime = Field(default_factory=datetime.now)
+    extraction_status: Literal["extracted", "no_structured_facts", "conflict", "failed"]
+    extracted_origin_country: str | None = None
+    proof_type: str | None = None
+    summary_lines: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    source_text_excerpt: str = ""
+    applied_to_row_indices: list[int] = Field(default_factory=list)
+
 _REVIEW_FIELD_ALIASES: dict[str, RegulatoryReviewField] = {
     "manufacturer": RegulatoryReviewField.MANUFACTURER,
     "additional_taric_code": RegulatoryReviewField.ADDITIONAL_TARIC_CODE,
@@ -449,6 +562,9 @@ class ProcessedLineItem(BaseModel):
     origin_proof_risk_acknowledged: bool = False
     origin_proof_risk_acknowledged_at: datetime | None = None
     origin_proof_risk_note: str | None = None
+    origin_override_records: list[BatchReviewerOverrideRecord] = Field(default_factory=list)
+    origin_proof_acknowledgement: OriginProofAcknowledgement | None = None
+    origin_evidence_attachments: list[OriginEvidenceAttachment] = Field(default_factory=list)
     origin_decision_id: str | None = None
     origin_model_provider: str | None = None
     origin_model_id: str | None = None
@@ -467,6 +583,7 @@ class ProcessedLineItem(BaseModel):
     customs_value: float | None = None
     duty_rate: float | None = None
     duty_amount: float | None = None
+    duty_amount_override: float | None = Field(default=None, ge=0)
     duty_breakdown: str | None = None  # Markdown string explaining calculation
     regulatory_measure_type_ids: list[int] = Field(default_factory=list)
     regulatory_warnings: list[str] = Field(default_factory=list)

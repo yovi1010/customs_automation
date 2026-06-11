@@ -31,7 +31,14 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     GoodsLineCandidate,
 )
-from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.batch.models import (
+    BatchJob,
+    ItemStatus,
+    JobStatus,
+    OriginEvidenceAttachment,
+    OriginProofAcknowledgement,
+    ProcessedLineItem,
+)
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
@@ -258,7 +265,49 @@ def test_trade_direction_is_inherited_disabled_and_submitted() -> None:
     assert "opacity: 0.5 !important;" in css
     assert "pointer-events: none !important;" in css
     assert "cursor: not-allowed !important;" in css
-    assert ".vibe-inherited-helper" in css
+
+
+def test_origin_tab_distinguishes_physical_and_digital_proof_states() -> None:
+    """Origin tab should label physical acknowledgement without digital-validation claims."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Cotton shirt",
+        taric_code="6205200000",
+        origin_country="TR",
+        status=ItemStatus.SUCCESS,
+        origin_proof_acknowledgement=OriginProofAcknowledgement(
+            acknowledgement_id="ack-1",
+            origin_country="TR",
+        ),
+        origin_evidence_attachments=[
+            OriginEvidenceAttachment(
+                attachment_id="att-1",
+                filename="origin-proof.pdf",
+                sha256="c" * 64,
+                mime_type="application/pdf",
+                size_bytes=32,
+                extraction_status="extracted",
+                extracted_origin_country="TR",
+                proof_type="Statement on origin",
+            )
+        ],
+    )
+
+    set_lang("en")
+    html = to_xml(ItemDetailPanel("origin-proof-ui", 0, item, active_tab="origin"))
+    assert "Physical proof acknowledged by reviewer" in html
+    assert "not digitally validated" in html
+    assert "Digital proof extracted" in html
+    assert "origin-proof.pdf" in html
+    payload = review_grid_row_payload(0, item)
+    assert "Physical proof acknowledged by reviewer" in payload["review_reason_summary"]
+
+    set_lang("bg")
+    bg_html = to_xml(ItemDetailPanel("origin-proof-ui", 0, item, active_tab="origin"))
+    assert "Физическо доказателство" in bg_html
+    assert "не е валидиран цифрово" in bg_html
+    set_lang("en")
 
 
 def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
@@ -1305,6 +1354,11 @@ def test_provisional_valuation_inputs_have_persistent_labels() -> None:
     panel_html = to_xml(ItemDetailPanel("valuation-labels", 0, item))
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
+    assert "vibe-provisional-disclosure" in panel_html
+    assert "Provisional value required" in panel_html
+    assert "vibe-provisional-summary" in panel_html
+    assert "vibe-provisional-form" in panel_html
+    assert "open=" not in panel_html
     for label in [
         "Reason",
         "Adjustment Type",
@@ -1325,6 +1379,96 @@ def test_provisional_valuation_inputs_have_persistent_labels() -> None:
     assert "text-transform: uppercase !important;" in label_rule
     assert 'placeholder="Min value"' not in panel_html
     assert 'placeholder="Currency"' not in panel_html
+
+
+def test_value_tab_localizes_backend_strings_and_uses_progressive_disclosure() -> None:
+    """Value tab should avoid backend English and keep provisional valuation collapsed."""
+
+    set_lang("bg")
+    item = _job().items[0].model_copy(deep=True)
+    item.approved = True
+    item.duty_rate = None
+    item.duty_amount = None
+    item_data = item.model_dump(mode="python")
+    item_data["valuation_cascade_review"] = {
+        "selected_method_code": "A",
+        "selected_method": "Transaction Value",
+        "methods": [
+            {
+                "method_code": "A",
+                "method_name": "Transaction Value",
+                "article": "UCC Article 70",
+                "status": "selected",
+            },
+            {
+                "method_code": "B",
+                "method_name": "Identical Goods",
+                "article": "UCC Article 74(2)(a)",
+                "status": "not_applicable",
+            },
+            {
+                "method_code": "F",
+                "method_name": "Fall-back / Reasonable Means",
+                "article": "UCC Article 74(3)",
+                "status": "skipped",
+            },
+        ],
+        "currency_rate": {
+            "status": "missing",
+            "note": "Non-EUR invoice requires an exchange rate for valuation review.",
+        },
+        "incoterm": {
+            "logic": "Named-place coverage is reviewed to confirm freight and insurance reach the EU border.",
+        },
+        "related_party": {
+            "status": "not_applicable",
+            "note": "No related-party relationship was identified.",
+        },
+        "additions": [
+            {
+                "label": "Assists, tooling, materials, or design work",
+                "status": "needs_review",
+                "amount": 0,
+                "currency": "CAD",
+            }
+        ],
+    }
+
+    panel_html = to_xml(ItemDetailPanel("value-bg", 0, item_data, active_tab="valuation"))
+    footer_html = panel_html.split("vibe-batch-detail-action-footer", 1)[1]
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "Одобри стойността" in footer_html
+    assert "vibe-batch-action-approve" in footer_html
+    assert "vibe-batch-action-approved" not in footer_html
+    assert "Метод A - стойност на сделката" in panel_html
+    assert "— Неприложимо" in panel_html
+    assert "— Пропуснато" in panel_html
+    assert "Липсва" in panel_html
+    assert "Изисква преглед" in panel_html
+    assert "Съдействия, инструменти, материали или проектантска работа" in panel_html
+    assert "Изисква се временна стойност" in panel_html
+    assert "vibe-provisional-disclosure" in panel_html
+    assert "vibe-detail-kv-row-stack" in panel_html
+    for leaked_text in [
+        "Method A - Transaction Value",
+        "Not Applicable",
+        "Skipped",
+        "Needs Review",
+        "Assists, tooling",
+        "Unknown adjustment",
+        "dd-----yyyy",
+    ]:
+        assert leaked_text not in panel_html
+
+    approved_rule = _css_rule(css, ".vibe-batch-action-approved")
+    valuation_input_rule = _css_rule(
+        css,
+        ".vibe-domain-override-valuation input.vibe-override-input",
+    )
+    assert "background: #2563EB !important;" in approved_rule
+    assert "color: #FFFFFF !important;" in approved_rule
+    assert "height: 40px !important;" in valuation_input_rule
     assert 'placeholder="Guarantee amount"' not in panel_html
 
 

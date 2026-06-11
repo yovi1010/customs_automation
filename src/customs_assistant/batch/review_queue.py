@@ -368,6 +368,8 @@ def _has_blocked_regulatory_risk(view: _QueueItemView) -> bool:
 
 
 def _is_missing_origin_proof(view: _QueueItemView) -> bool:
+    if _origin_physical_acknowledged(view):
+        return False
     if view.bool_value("requires_proof_review"):
         return True
     missing_text = " ".join(_string_list(view.value("missing_information"))).lower()
@@ -375,10 +377,53 @@ def _is_missing_origin_proof(view: _QueueItemView) -> bool:
         return True
 
     required_documents = _string_list(view.value("required_documents"))
-    evidence = _string_list(view.value("origin_evidence")) + _string_list(view.value("origin_citations"))
-    if required_documents and not evidence:
+    has_evidence = _has_origin_proof_material(view)
+    if required_documents and not has_evidence:
         return True
-    return view.bool_value("origin_review_required") and not evidence
+    return view.bool_value("origin_review_required") and not has_evidence
+
+
+def _origin_physical_acknowledged(view: _QueueItemView) -> bool:
+    """Return whether physical proof acknowledgement clears filing blockers."""
+
+    acknowledgement = _mapping_value(view.value("origin_proof_acknowledgement"))
+    if acknowledgement is not None and str(
+        acknowledgement.get("filing_ready_override")
+    ).strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    return view.bool_value("origin_proof_risk_acknowledged")
+
+
+def _has_origin_proof_material(view: _QueueItemView) -> bool:
+    """Return whether proof state contains usable evidence material."""
+
+    if _origin_physical_acknowledged(view):
+        return True
+    attachment_filenames: set[str] = set()
+    for raw_attachment in _list_value(view.value("origin_evidence_attachments")):
+        attachment = _mapping_value(raw_attachment)
+        if attachment is None:
+            continue
+        filename = _filename_text(str(attachment.get("filename") or ""))
+        if filename:
+            attachment_filenames.add(filename)
+        if str(attachment.get("extraction_status") or "").strip().lower() == "extracted":
+            return True
+
+    for line in _string_list(view.value("origin_evidence")):
+        key = line.lower()
+        if key.startswith("digital origin evidence attached:") and any(
+            marker in key
+            for marker in ("status=failed", "status=no_structured_facts", "status=conflict")
+        ):
+            continue
+        if key.startswith("no structured origin facts"):
+            continue
+        return True
+    for citation in _string_list(view.value("origin_citations")):
+        if _filename_text(citation) not in attachment_filenames:
+            return True
+    return False
 
 
 def _is_missing_valuation_data(view: _QueueItemView) -> bool:
@@ -556,6 +601,16 @@ def _string_list(value: object) -> list[str]:
     if isinstance(value, list | tuple | set):
         return [str(item) for item in value if item]
     return [str(value)]
+
+
+def _list_value(value: object) -> list[object]:
+    if isinstance(value, list | tuple | set):
+        return [item for item in value if item is not None]
+    return []
+
+
+def _filename_text(value: str) -> str:
+    return value.replace("\\", "/").rsplit("/", 1)[-1].strip()
 
 
 def _mapping_value(value: object) -> Mapping[str, object] | None:

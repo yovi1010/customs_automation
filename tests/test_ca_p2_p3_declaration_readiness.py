@@ -344,6 +344,20 @@ def test_provisional_valuation_model_and_audit_pack_status() -> None:
     assert "Royalty true-up" in export.markdown
 
 
+def test_audit_pack_surfaces_duty_amount_override() -> None:
+    """Audit packs distinguish reviewer duty overrides from calculated duty."""
+
+    batch = _batch()
+    batch.items[0].duty_amount = 800.0
+    batch.items[0].duty_amount_override = 800.0
+
+    export = build_batch_audit_pack_export(batch=batch)
+
+    assert "Duty amount override: 800.0 EUR" in export.markdown
+    assert "Duty amount override applied" in export.line_summaries[0].manual_confirmations
+    assert "Duty amount override: 800.0 EUR" in export.json_text
+
+
 def test_candidate_workbench_blocks_approval_until_candidate_confirmed() -> None:
     """UI disables final approval for unconfirmed classification candidates."""
 

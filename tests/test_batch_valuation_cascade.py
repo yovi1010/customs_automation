@@ -62,6 +62,35 @@ async def test_method_a_success():
 
 
 @pytest.mark.asyncio
+async def test_reviewer_duty_amount_override_survives_batch_valuation():
+    """Reviewer-entered duty amount remains final after valuation recalculates."""
+
+    orchestrator = MagicMock()
+    orchestrator.calculate = AsyncMock(
+        return_value=ValuationResult(
+            transaction_value=Decimal("1000"),
+            currency="EUR",
+            customs_value=Decimal("1000"),
+            valuation_method="Method A - Transaction Value",
+            duty_rate=Decimal("5"),
+            duty_amount=Decimal("50"),
+            confidence=ConfidenceLevel.HIGH,
+        )
+    )
+    valuator = BatchValuator(orchestrator)
+    item = _make_item(duty_amount=123.45, duty_amount_override=123.45)
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
+
+    result = await valuator.valuate_item(item, job=job)
+
+    assert result.duty_amount == 123.45
+    assert result.declaration_valuation_worksheet is not None
+    assert result.declaration_valuation_worksheet.duty.overridden is True
+    assert result.declaration_valuation_worksheet.duty.duty_amount == Decimal("123.45")
+    assert "Reviewer override applied" in (result.duty_breakdown or "")
+
+
+@pytest.mark.asyncio
 async def test_method_b_success():
     """Method B succeeds → method_used = 'B', status = SUCCESS."""
     valuator = BatchValuator(_make_orchestrator("Method B"))

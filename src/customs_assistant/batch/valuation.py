@@ -24,6 +24,7 @@ from customs_assistant.core.services.valuation_service import ValuationCalculati
 from customs_assistant.core.utils import retry_async
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationLineInput,
+    DeclarationValuationReviewerOverride,
     DeclarationValuationShipmentInput,
     build_declaration_valuation_line_worksheet,
 )
@@ -194,6 +195,7 @@ JSON ONLY. No markdown."""
         """Generate markdown string explaining duty calculation with full audit trail."""
         lines = []
         ccy = val_result.currency  # almost always "EUR"
+        duty_override = item.duty_amount_override
 
         # ── Itemized steps from the calculator ──────────────────────────
         breakdown = getattr(val_result, "breakdown", None)
@@ -273,18 +275,53 @@ JSON ONLY. No markdown."""
         # ── Duty calculation ────────────────────────────────────────────
         if item.preference_eligible:
             lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
-            lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {ccy}")
+            if duty_override is not None:
+                lines.append(f"**Calculated duty amount before reviewer override**: 0.00 {ccy}")
+                lines.append(
+                    f"**{t('breakdown.duty_amount', language)}**: "
+                    f"Reviewer override applied = **{item.duty_amount or 0.0:,.2f} {ccy}**"
+                )
+            else:
+                lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {ccy}")
         elif item.duty_rate is None:
             lines.append(f"**{t('breakdown.duty_rate', language)}**: ⚠️ Pending — Duty Rate Unavailable")
-            lines.append(f"**{t('breakdown.duty_amount', language)}**: ⚠️ Pending — Duty Rate Unavailable")
+            if duty_override is not None:
+                lines.append(
+                    f"**{t('breakdown.duty_amount', language)}**: "
+                    f"Reviewer override applied = **{item.duty_amount or 0.0:,.2f} {ccy}**"
+                )
+            else:
+                lines.append(f"**{t('breakdown.duty_amount', language)}**: ⚠️ Pending — Duty Rate Unavailable")
+        elif float(item.duty_rate) == -1.0:
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: Specific or compound duty")
+            if duty_override is not None:
+                lines.append(
+                    f"**{t('breakdown.duty_amount', language)}**: "
+                    f"Reviewer override applied = **{item.duty_amount or 0.0:,.2f} {ccy}**"
+                )
+            else:
+                lines.append(f"**{t('breakdown.duty_amount', language)}**: ⚠️ Manual calculation required")
         else:
             rate = item.duty_rate
             amount = item.duty_amount or 0.0
             lines.append(f"**{t('breakdown.duty_rate', language)}**: {rate:.2f}%")
-            lines.append(
-                f"**{t('breakdown.duty_amount', language)}**: "
-                f"{val_result.customs_value:,.2f} x {rate/100:.4f} = **{amount:,.2f} {ccy}**"
-            )
+            if duty_override is not None:
+                calculated_amount = getattr(val_result, "duty_amount", None)
+                if calculated_amount is not None:
+                    lines.append(
+                        f"**Calculated duty amount before reviewer override**: "
+                        f"{val_result.customs_value:,.2f} x {rate/100:.4f} = "
+                        f"{float(calculated_amount):,.2f} {ccy}"
+                    )
+                lines.append(
+                    f"**{t('breakdown.duty_amount', language)}**: "
+                    f"Reviewer override applied = **{amount:,.2f} {ccy}**"
+                )
+            else:
+                lines.append(
+                    f"**{t('breakdown.duty_amount', language)}**: "
+                    f"{val_result.customs_value:,.2f} x {rate/100:.4f} = **{amount:,.2f} {ccy}**"
+                )
 
         # AUDIT-005: Warning when OCR may have missed a proof document for a preference-eligible country
         if item.requires_proof_review:
@@ -488,8 +525,27 @@ JSON ONLY. No markdown."""
                 relationship_justified=val_input.relationship_justified,
                 reverse_d_e=val_input.reverse_d_e,
             )
+            line_id = f"batch-line-{item.line_number:03d}"
+            duty_amount_override = (
+                Decimal(str(item.duty_amount_override))
+                if item.duty_amount_override is not None
+                else None
+            )
+            reviewer_overrides: list[DeclarationValuationReviewerOverride] = []
+            if duty_amount_override is not None:
+                reviewer_overrides.append(
+                    DeclarationValuationReviewerOverride(
+                        override_id=f"{line_id}:duty_amount_override",
+                        scope="line",
+                        field_path="duty_amount_override",
+                        value=float(duty_amount_override),
+                        line_id=line_id,
+                        reason="Reviewer duty amount override from batch valuation panel.",
+                        reviewer="batch_reviewer",
+                    )
+                )
             line = DeclarationValuationLineInput(
-                line_id=f"batch-line-{item.line_number:03d}",
+                line_id=line_id,
                 description=item.description,
                 invoice_value=Decimal(str(item.invoice_value or 0)),
                 currency=item.currency or val_input.currency,
@@ -500,6 +556,7 @@ JSON ONLY. No markdown."""
                 origin_country=item.origin_country,
                 incoterm=val_input.incoterm,
                 incoterm_named_place=val_input.incoterm_named_place,
+                duty_amount_override=duty_amount_override,
                 source_references=list(item.declaration_evidence_ids),
             )
             item.declaration_valuation_worksheet = build_declaration_valuation_line_worksheet(
@@ -507,6 +564,7 @@ JSON ONLY. No markdown."""
                 shipment,
                 valuation_input=val_input,
                 result=val_result,
+                reviewer_overrides=reviewer_overrides,
             )
         except Exception:
             logger.debug("Could not attach declaration valuation worksheet", exc_info=True)
@@ -846,6 +904,9 @@ JSON ONLY. No markdown."""
         else:
             item.duty_rate = float(val_result.duty_rate)
             item.duty_amount = float(val_result.duty_amount) if val_result.duty_amount is not None else None
+
+        if item.duty_amount_override is not None:
+            item.duty_amount = float(item.duty_amount_override)
 
         item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
 

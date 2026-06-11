@@ -375,13 +375,87 @@ def _mapping_text(value: dict[str, object], *keys: str) -> str:
     return ""
 
 
+def _review_status_key(status: object) -> str:
+    """Return a normalized status key for valuation review badges."""
+
+    status_text = _review_value_text(status) or "not_applicable"
+    return status_text.strip().replace("-", "_").replace(" ", "_").lower()
+
+
+def _localized_review_status(status_key: str) -> str:
+    """Return localized valuation review status text."""
+
+    labels = {
+        "selected": t("batch.review_status_selected"),
+        "present": t("batch.review_status_present"),
+        "attempted": t("batch.review_status_attempted"),
+        "awaiting_data": t("batch.review_status_awaiting_data"),
+        "needs_review": t("batch.review_status_needs_review"),
+        "missing": t("batch.review_status_missing"),
+        "blocked": t("batch.review_status_blocked"),
+        "skipped": t("batch.review_status_skipped"),
+        "not_applicable": t("batch.review_status_not_applicable"),
+    }
+    return labels.get(status_key, status_key.replace("_", " ").title())
+
+
+def _localized_valuation_review_text(value: object) -> str:
+    """Localize stable backend valuation copy while preserving unknown evidence text."""
+
+    text = _review_value_text(value)
+    if not text:
+        return ""
+    lookup = {
+        "commercial invoice value": t("batch.valuation_requirement_commercial_invoice_value"),
+        "resale price": t("batch.valuation_requirement_resale_price"),
+        "method d - deductive value": t("batch.valuation_method_d"),
+        "method e - computed value": t("batch.valuation_method_e"),
+        "method f - fall-back / reasonable means": t("batch.valuation_method_f"),
+        "non-eur invoice requires an exchange rate for valuation review.": t(
+            "batch.valuation_note_exchange_rate_missing"
+        ),
+        "named-place coverage is reviewed to confirm freight and insurance reach the eu border.": t(
+            "batch.valuation_note_incoterm_named_place"
+        ),
+        "no related-party relationship was identified.": t(
+            "batch.valuation_note_no_related_party"
+        ),
+        "assists, tooling, materials, or design work": t("batch.valuation_adjustment_assists"),
+        "royalties and licence fees": t("batch.valuation_adjustment_royalties"),
+        "not needed when method a is selected.": t("batch.valuation_fallback_not_needed_method_a"),
+        "method a selected.": t("batch.valuation_fallback_method_a_selected"),
+    }
+    return lookup.get(text.casefold().strip(), text)
+
+
+def _localized_valuation_method_row_label(method: dict[str, object]) -> str:
+    """Return localized UCC method label for the cascade list."""
+
+    method_code = (_review_value_text(method.get("method_code")) or "").upper()
+    labels = {
+        "A": t("batch.valuation_method_a"),
+        "B": t("batch.valuation_method_b"),
+        "C": t("batch.valuation_method_c"),
+        "D": t("batch.valuation_method_d"),
+        "E": t("batch.valuation_method_e"),
+        "F": t("batch.valuation_method_f"),
+    }
+    if method_code in labels:
+        return labels[method_code]
+    method_name = _localized_valuation_review_text(method.get("method_name"))
+    if method_code and method_name:
+        return f"{t('batch.valuation_method_prefix')} {method_code} - {method_name}"
+    return method_name or _review_value_text(method.get("method_code")) or ""
+
+
 
 def _review_status_badge(status: object) -> object:
     """Render a compact valuation review status badge."""
-    status_text = _review_value_text(status) or "not_applicable"
-    if status_text in {"skipped", "not_applicable"}:
+    status_key = _review_status_key(status)
+    status_label = _localized_review_status(status_key)
+    if status_key in {"skipped", "not_applicable"}:
         return Span(
-            f"— {status_text.replace('_', ' ').title()}",
+            f"— {status_label}",
             cls="vibe-review-status-muted",
         )
     colors = {
@@ -392,9 +466,9 @@ def _review_status_badge(status: object) -> object:
         "needs_review": ("#FEF9C3", "#854D0E"),
         "missing": ("#FEE2E2", "#991B1B"),
         "blocked": ("#FEE2E2", "#991B1B"),
-    }.get(status_text, ("#F1F5F9", "#475569"))
+    }.get(status_key, ("#F1F5F9", "#475569"))
     return Span(
-        status_text.replace("_", " ").title(),
+        status_label,
         style=(
             f"background:{colors[0]}; color:{colors[1]}; border-radius:6px; "
             "padding:8px; font-size:12px; font-weight:600; white-space:nowrap;"
@@ -422,14 +496,16 @@ def _render_requirement_rows(requirements: object) -> list[object]:
             Div(
                 Div(
                     Span(
-                        _review_value_text(requirement.get("label")) or _review_value_text(requirement.get("key")),
+                        _localized_valuation_review_text(requirement.get("label"))
+                        or _review_value_text(requirement.get("key")),
                         style="font-size:13px; color:#334155;",
                     ),
                     _review_status_badge(requirement.get("status")),
                     style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
                 ),
                 Div(
-                    _review_value_text(requirement.get("note")) or _review_value_text(requirement.get("article")),
+                    _localized_valuation_review_text(requirement.get("note"))
+                    or _review_value_text(requirement.get("article")),
                     style="font-size:12px; color:#64748B; margin-top:4px;",
                 )
                 if _review_value_text(requirement.get("note")) or _review_value_text(requirement.get("article"))
@@ -442,16 +518,16 @@ def _render_requirement_rows(requirements: object) -> list[object]:
 
 def _render_valuation_method_row(method: dict[str, object]) -> object:
     """Render a compact row for one UCC valuation cascade method."""
-    status = (_review_value_text(method.get("status")) or "").lower()
+    status = _review_status_key(method.get("status"))
     is_skipped = status in {"skipped", "not_applicable"}
     method_article = _review_value_text(method.get("article"))
-    fallback_reason = _review_value_text(method.get("fallback_reason"))
+    fallback_reason = _localized_valuation_review_text(method.get("fallback_reason"))
     requirement_rows = [] if is_skipped else _render_requirement_rows(method.get("required_data"))
 
     return Div(
         Div(
             Span(
-                f"Method {method.get('method_code')} - {method.get('method_name')}",
+                _localized_valuation_method_row_label(method),
                 style="font-size:13px; font-weight:600; color:#0F172A;",
             ),
             _review_status_badge(method.get("status")),
@@ -525,7 +601,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                 Div(t("batch.currency_rate"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
                 _review_status_badge(currency_rate.get("status")),
                 Div(
-                    _review_value_text(currency_rate.get("note")),
+                    _localized_valuation_review_text(currency_rate.get("note")),
                     style="font-size:12px; color:#334155; margin-top:4px;",
                 ),
                 style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
@@ -533,7 +609,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
             Div(
                 Div(t("batch.incoterm_logic"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
                 Div(
-                    _review_value_text(incoterm.get("logic")),
+                    _localized_valuation_review_text(incoterm.get("logic")),
                     style="font-size:12px; color:#334155; margin-top:4px;",
                 ),
                 style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
@@ -542,7 +618,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                 Div(t("batch.related_party_check"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
                 _review_status_badge(related_party.get("status")),
                 Div(
-                    _review_value_text(related_party.get("note")),
+                    _localized_valuation_review_text(related_party.get("note")),
                     style="font-size:12px; color:#334155; margin-top:4px;",
                 ),
                 style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
@@ -553,7 +629,10 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
             Div(t("batch.additions_deductions"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase; margin-bottom:8px;"),
             *[
                 Div(
-                    Span(str(item.get("label")), style="font-size:13px; color:#334155;"),
+                    Span(
+                        _localized_valuation_review_text(item.get("label")),
+                        style="font-size:13px; color:#334155;",
+                    ),
                     _review_status_badge(item.get("status")),
                     Span(
                         f"{item.get('amount')} {item.get('currency')}",
@@ -572,7 +651,10 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
             *[
                 Div(
                     Div(
-                        Span(str(manual_input.get("label")), style="font-size:13px; font-weight:600; color:#0F172A;"),
+                        Span(
+                            _localized_valuation_review_text(manual_input.get("label")),
+                            style="font-size:13px; font-weight:600; color:#0F172A;",
+                        ),
                         _review_status_badge("present" if manual_input.get("provided") else "needs_review"),
                         style="display:flex; justify-content:space-between; align-items:center;",
                     ),
@@ -1366,6 +1448,7 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
         for item in origin_evidence
         if item not in annex_warnings and item not in certificate_warnings
     ]
+    origin_proof_status = _render_origin_proof_status(item_data)
     origin_source_materials = _render_origin_source_materials(item_data)
     origin_review_payload = _origin_review_payload_from_text(
         item_data.get("clarification") or item_data.get("clarification_needed")
@@ -1471,6 +1554,10 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
         _origin_supplemental_upload_panel(job_id, idx)
         if origin_proof_missing and not missing_information
         else None,
+        Div(
+            origin_proof_status,
+            cls="vibe-origin-field",
+        ) if origin_proof_status else None,
         Div(
             Div(t("batch.origin_evidence_diagnostics"), cls="vibe-origin-field-label"),
             Ul(
@@ -1802,10 +1889,66 @@ def _has_origin_country_value(item_data: dict[str, object]) -> bool:
     return bool(origin_country and origin_country not in {"N/A", "—", "-"})
 
 
+def _origin_physical_acknowledged_for_data(item_data: dict[str, object]) -> bool:
+    """Return whether the reviewer accepted physical proof responsibility."""
+
+    acknowledgement = _item_to_dict(item_data.get("origin_proof_acknowledgement"))
+    if acknowledgement and bool(acknowledgement.get("filing_ready_override")):
+        return True
+    return bool(item_data.get("origin_proof_risk_acknowledged"))
+
+
+def _origin_extracted_proof_for_data(item_data: dict[str, object]) -> bool:
+    """Return whether uploaded digital proof produced usable extracted facts."""
+
+    for raw_attachment in _object_list(item_data.get("origin_evidence_attachments")):
+        attachment = _item_to_dict(raw_attachment)
+        if str(attachment.get("extraction_status") or "").lower() == "extracted":
+            return True
+    return False
+
+
+def _origin_legacy_evidence_material(item_data: dict[str, object]) -> bool:
+    """Return whether legacy evidence/citation strings describe usable proof."""
+
+    attachment_filenames: set[str] = set()
+    for raw_attachment in _object_list(item_data.get("origin_evidence_attachments")):
+        attachment = _item_to_dict(raw_attachment)
+        filename = _review_value_text(attachment.get("filename"))
+        if filename:
+            attachment_filenames.add(Path(filename).name)
+
+    for line in _string_list(item_data.get("origin_evidence")):
+        key = line.lower()
+        if key.startswith("digital origin evidence attached:") and any(
+            marker in key
+            for marker in ("status=failed", "status=no_structured_facts", "status=conflict")
+        ):
+            continue
+        if key.startswith("no structured origin facts"):
+            continue
+        return True
+    for citation in _string_list(item_data.get("origin_citations")):
+        if Path(citation).name not in attachment_filenames:
+            return True
+    return False
+
+
+def _origin_has_proof_material(item_data: dict[str, object]) -> bool:
+    """Return whether the row has digital proof or an explicit physical acknowledgement."""
+
+    return bool(
+        _origin_physical_acknowledged_for_data(item_data)
+        or _origin_extracted_proof_for_data(item_data)
+        or _origin_legacy_evidence_material(item_data)
+    )
+
+
 def _origin_missing_information(item_data: dict[str, object]) -> list[str]:
     """Return missing-information rows that belong only to Origin."""
 
     origin_present = _has_origin_country_value(item_data)
+    proof_acknowledged = _origin_physical_acknowledged_for_data(item_data)
     raw_values = _string_list(
         item_data.get("origin_missing_information")
         or item_data.get("missing_information")
@@ -1852,6 +1995,14 @@ def _origin_missing_information(item_data: dict[str, object]) -> list[str]:
         ):
             continue
         if any(marker in key for marker in origin_markers):
+            if proof_acknowledged and (
+                "origin evidence" in key
+                or "proof of origin" in key
+                or "statement on origin" in key
+                or "certificate of origin" in key
+                or "доказателство" in key
+            ):
+                continue
             labels.append(
                 t("batch.doc_type_proof_of_origin")
                 if (
@@ -1865,13 +2016,13 @@ def _origin_missing_information(item_data: dict[str, object]) -> list[str]:
             )
 
     if (
-        item_data.get("requires_proof_review")
-        or item_data.get("origin_review_required")
-        or (
-            _string_list(item_data.get("required_documents"))
-            and not (
-                _string_list(item_data.get("origin_evidence"))
-                or _string_list(item_data.get("origin_citations"))
+        not proof_acknowledged
+        and (
+            item_data.get("requires_proof_review")
+            or item_data.get("origin_review_required")
+            or (
+                _string_list(item_data.get("required_documents"))
+                and not _origin_has_proof_material(item_data)
             )
         )
     ):
@@ -1883,7 +2034,7 @@ def _origin_missing_information(item_data: dict[str, object]) -> list[str]:
 def _origin_proof_missing_for_data(item_data: dict[str, object]) -> bool:
     """Return whether the line still lacks digital proof of origin."""
 
-    if bool(item_data.get("origin_proof_risk_acknowledged")):
+    if _origin_physical_acknowledged_for_data(item_data):
         return False
     missing = " ".join(_string_list(item_data.get("missing_information"))).lower()
     has_proof_marker = any(
@@ -1902,8 +2053,7 @@ def _origin_proof_missing_for_data(item_data: dict[str, object]) -> bool:
         or has_proof_marker
         or (
             _string_list(item_data.get("required_documents"))
-            and not _string_list(item_data.get("origin_evidence"))
-            and not _string_list(item_data.get("origin_citations"))
+            and not _origin_has_proof_material(item_data)
         )
     )
 
@@ -1987,6 +2137,11 @@ def _origin_document_references(item_data: dict[str, object]) -> list[str]:
     """Return consolidated origin document references from citations and evidence."""
 
     refs: list[str] = []
+    for raw_attachment in _object_list(item_data.get("origin_evidence_attachments")):
+        attachment = _item_to_dict(raw_attachment)
+        filename = _review_value_text(attachment.get("filename"))
+        if filename:
+            refs.append(Path(filename).name)
     for value in [
         *_object_list(item_data.get("origin_citations")),
         *_object_list(item_data.get("origin_evidence")),
@@ -2014,6 +2169,79 @@ def _origin_document_references(item_data: dict[str, object]) -> list[str]:
             if _is_filename_reference(candidate):
                 refs.append(Path(candidate).name)
     return list(dict.fromkeys(refs))
+
+
+def _render_origin_proof_status(item_data: dict[str, object]) -> object | None:
+    """Render structured Origin proof state without implying digital validation."""
+
+    acknowledgement = _item_to_dict(item_data.get("origin_proof_acknowledgement"))
+    attachments = [
+        _item_to_dict(raw_attachment)
+        for raw_attachment in _object_list(item_data.get("origin_evidence_attachments"))
+    ]
+    cards: list[object] = []
+    if acknowledgement and bool(acknowledgement.get("filing_ready_override")):
+        cards.append(
+            Div(
+                Div(
+                    I(cls="bi bi-file-earmark-check"),
+                    Span(t("batch.origin_physical_proof_acknowledged")),
+                    cls="vibe-origin-proof-card-title",
+                ),
+                Div(
+                    t("batch.origin_physical_proof_not_digital"),
+                    cls="vibe-origin-proof-card-copy",
+                ),
+                Div(
+                    _review_value_text(acknowledgement.get("acknowledgement_id")),
+                    cls="vibe-origin-proof-card-meta",
+                )
+                if acknowledgement.get("acknowledgement_id")
+                else None,
+                cls="vibe-origin-proof-card vibe-origin-proof-card-physical",
+            )
+        )
+
+    for attachment in attachments:
+        filename = _review_value_text(attachment.get("filename"))
+        status = str(attachment.get("extraction_status") or "").lower()
+        status_label = (
+            t("batch.origin_digital_proof_extracted")
+            if status == "extracted"
+            else t("batch.origin_digital_proof_needs_review")
+        )
+        meta_lines = [
+            f"{t('batch.origin_attachment_hash')}: {_review_value_text(attachment.get('sha256'))}",
+        ]
+        extracted_origin = _review_value_text(attachment.get("extracted_origin_country"))
+        proof_type = _review_value_text(attachment.get("proof_type"))
+        if extracted_origin:
+            meta_lines.append(f"{t('batch.origin_attachment_extracted_origin')}: {extracted_origin}")
+        if proof_type:
+            meta_lines.append(f"{t('batch.origin_attachment_proof_type')}: {proof_type}")
+        cards.append(
+            Div(
+                Div(
+                    I(cls="bi bi-paperclip"),
+                    Span(filename or t("batch.origin_documents")),
+                    cls="vibe-origin-proof-card-title",
+                ),
+                Div(status_label, cls="vibe-origin-proof-card-copy"),
+                Ul(
+                    *[Li(line) for line in meta_lines if line.strip()],
+                    cls="vibe-origin-list",
+                ),
+                cls="vibe-origin-proof-card",
+            )
+        )
+
+    if not cards:
+        return None
+    return Div(
+        Div(t("batch.origin_proof_status"), cls="vibe-origin-field-label"),
+        Div(*cards, cls="vibe-origin-proof-card-list"),
+        cls="vibe-origin-proof-status",
+    )
 
 
 def _render_origin_source_materials(item_data: dict[str, object]) -> object | None:
@@ -2857,14 +3085,19 @@ def _detail_approve_action(
     is_approved: bool,
     approval_blocked: bool,
     approval_title: str,
+    active_tab: str = "classification",
     origin_risk_ack_required: bool = False,
 ) -> object:
     """Render the persistent item approval action."""
 
-    visible_label = (
-        t("batch.approved_item_short") if is_approved else t("batch.approve_item_short")
-    )
-    full_label = t("batch.approved_item") if is_approved else t("batch.approve_item")
+    if active_tab == "valuation":
+        visible_label = t("batch.approve_value_short")
+        full_label = t("batch.approve_value")
+    else:
+        visible_label = (
+            t("batch.approved_item_short") if is_approved else t("batch.approve_item_short")
+        )
+        full_label = t("batch.approved_item") if is_approved else t("batch.approve_item")
     if origin_risk_ack_required and not is_approved and not approval_blocked:
         modal_id = f"origin-risk-modal-{job_id}-{idx}"
         return Button(
@@ -2887,7 +3120,7 @@ def _detail_approve_action(
         id=f"approve-item-{job_id}-{idx}",
         cls=(
             "vibe-batch-action-btn "
-            f"{'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'}"
+            f"{'vibe-batch-action-approve' if active_tab == 'valuation' else 'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'}"
         ),
         hx_post=f"/batch/item/{job_id}/{idx}/approve",
         hx_target="#detail-panel-container",
@@ -3393,6 +3626,10 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
         if is_processing_item
         else _review_reason_labels(d, queue_row)
     )
+    if not is_processing_item and _origin_physical_acknowledged_for_data(d):
+        acknowledgement_label = t("batch.origin_physical_proof_acknowledged")
+        if acknowledgement_label not in reason_labels:
+            reason_labels.append(acknowledgement_label)
     approval_missing = _field_labels(missing_regulatory_fields)
     if classification_confirmation_missing:
         approval_missing = (
@@ -3735,31 +3972,19 @@ def _classification_workbench_panel(
                     )
                     if _candidate_regulatory_exposure_is_surfaceable(regulatory_exposure)
                     else None,
-                    Div(
-                        Div(t("batch.legal_basis"), cls="vibe-legal-context-heading"),
-                        Ul(
-                            *[
-                                Li(_humanize_snake_case_display(row))
-                                for row in _split_legal_context_rows(legal_notes[:5])
-                            ],
-                            cls="vibe-legal-context-list",
-                        ),
-                        style="margin-top:8px;",
+                    _classification_context_section(
+                        t("batch.legal_basis"),
+                        legal_notes[:5],
                     )
                     if legal_notes
                     else None,
-                    Div(
-                        Div(t("batch.bti_ecj_evidence"), cls="vibe-legal-context-heading"),
-                        Ul(
-                            *[
-                                Li(_humanize_snake_case_display(ref))
-                                for ref in _split_legal_context_rows(
-                                    [*[f"BTI {ref}" for ref in bti_refs[:2]], *[f"ECJ {ref}" for ref in ecj_refs[:2]]]
-                                )
-                            ],
-                            cls="vibe-legal-context-list",
-                        ),
-                        style="margin-top:8px;",
+                    _classification_context_section(
+                        t("batch.bti_ecj_evidence"),
+                        [
+                            *[f"BTI {ref}" for ref in bti_refs[:2]],
+                            *[f"ECJ {ref}" for ref in ecj_refs[:2]],
+                        ],
+                        collapse_threshold=3,
                     )
                     if bti_refs or ecj_refs
                     else None,
@@ -3857,13 +4082,19 @@ def _confidence_explanation_panel(explanation: dict[str, object]) -> object | No
     )
 
 
-def _classification_context_section(title: str, rows: list[str]) -> object:
+def _classification_context_section(
+    title: str,
+    rows: list[str],
+    *,
+    collapse_threshold: int = 5,
+) -> object:
     """Render a compact classification context list."""
 
     context_rows = _split_legal_context_rows(rows)
+    should_collapse = len(context_rows) >= collapse_threshold
     list_cls = (
         "vibe-legal-context-list is-collapsed"
-        if len(context_rows) >= 5
+        if should_collapse
         else "vibe-legal-context-list"
     )
     return Div(
@@ -3888,9 +4119,9 @@ def _classification_context_section(title: str, rows: list[str]) -> object:
                 f"this.textContent=expanded ? '{t('batch.show_less')}' : '{t('batch.show_more')}';"
             ),
         )
-        if len(context_rows) >= 5
+        if should_collapse
         else None,
-        style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+        style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:8px;",
     )
 
 
@@ -3915,8 +4146,7 @@ def ProvisionalValuationPanel(
             style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
         )
 
-    return Form(
-        Div(t("batch.provisional_valuation"), style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+    form = Form(
         _review_field(
             t("batch.reason_label"),
             Textarea(
@@ -4018,7 +4248,17 @@ def ProvisionalValuationPanel(
         ),
         hx_post=f"/batch/item/{job_id}/{idx}/provisional-valuation",
         hx_target="#detail-panel-container",
-        style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+        cls="vibe-provisional-form",
+    )
+    return Details(
+        Summary(
+            Span("", cls="vibe-provisional-toggle-box", aria_hidden="true"),
+            Span(t("batch.provisional_required_toggle"), cls="vibe-provisional-toggle-label"),
+            Span(t("batch.provisional_required_hint"), cls="vibe-provisional-toggle-hint"),
+            cls="vibe-provisional-summary",
+        ),
+        form,
+        cls="vibe-provisional-disclosure",
     )
 
 
@@ -4725,20 +4965,12 @@ def ItemDetailPanel(
         Div(
             Div(t("panel.invoice_value"), cls="vibe-detail-summary-label"),
             Div(invoice_value_display, cls="vibe-detail-summary-value font-monospace"),
-            cls=(
-                "vibe-detail-kv-row vibe-detail-kv-row-stack"
-                if duty_rate is None
-                else "vibe-detail-kv-row"
-            ),
+            cls="vibe-detail-kv-row",
         ),
         Div(
             Div(t("panel.final_customs_value"), cls="vibe-detail-summary-label"),
             Div(customs_value_display, cls="vibe-detail-summary-value font-monospace"),
-            cls=(
-                "vibe-detail-kv-row vibe-detail-kv-row-stack"
-                if duty_amount is None
-                else "vibe-detail-kv-row"
-            ),
+            cls="vibe-detail-kv-row",
         ),
         Div(
             Div(t("panel.duty_rate"), cls="vibe-detail-summary-label"),
@@ -4749,7 +4981,11 @@ def ItemDetailPanel(
                     + (" vibe-valuation-pending" if duty_rate is None else "")
                 ),
             ),
-            cls="vibe-detail-kv-row",
+            cls=(
+                "vibe-detail-kv-row vibe-detail-kv-row-stack"
+                if duty_rate is None
+                else "vibe-detail-kv-row"
+            ),
         ),
         Div(
             Div(t("panel.calc_duty"), cls="vibe-detail-summary-label"),
@@ -4760,7 +4996,11 @@ def ItemDetailPanel(
                     + (" vibe-valuation-pending" if duty_amount is None else "")
                 ),
             ),
-            cls="vibe-detail-kv-row",
+            cls=(
+                "vibe-detail-kv-row vibe-detail-kv-row-stack"
+                if duty_amount is None
+                else "vibe-detail-kv-row"
+            ),
         ),
         _valuation_override_card(
             override_form_id,
@@ -4904,6 +5144,7 @@ def ItemDetailPanel(
                         is_approved=is_approved,
                         approval_blocked=approval_blocked,
                         approval_title=approval_title,
+                        active_tab=active_tab,
                         origin_risk_ack_required=origin_risk_ack_required,
                     ),
                     cls="vibe-detail-footer-action-row",
