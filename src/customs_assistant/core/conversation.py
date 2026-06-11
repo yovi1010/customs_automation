@@ -9,6 +9,7 @@ from customs_assistant.core.config import get_classification_config
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
     AssistantResponse,
+    ClassificationFactDelta,
     ClassificationResult,
     ClassificationTurnIntent,
     ConfidenceLevel,
@@ -240,6 +241,60 @@ CLASSIFICATION_PRODUCT_FACT_MARKERS: tuple[str, ...] = (
     "съдържа",
 )
 
+CLASSIFICATION_FACT_PREFIX_PATTERNS: tuple[str, ...] = (
+    r"^\s*i\s+(?:want\s+to\s+add|need\s+to\s+add)\s+(?:a\s+)?product\s+detail\s*:?\s*",
+    r"^\s*(?:the\s+)?product\s+(?:is|has|contains|uses)\s+",
+    r"^\s*(?:it|they)\s+(?:is|are|has|have|contains|contain|uses|use)\s+",
+    r"^\s*(?:actually|correction|correcting|my mistake)\s*,?\s*",
+    r"^\s*(?:всъщност|поправка|обърках)\s*,?\s*",
+)
+
+CLASSIFICATION_FACT_CANONICAL_TERMS: dict[str, str] = {
+    "употребяван": "used",
+    "употребявана": "used",
+    "употребявано": "used",
+    "употребявани": "used",
+    "втора": "used",
+    "употреба": "used",
+    "used": "used",
+    "second": "used",
+    "hand": "used",
+    "new": "new",
+    "unused": "new",
+    "нов": "new",
+    "нова": "new",
+    "ново": "new",
+    "нови": "new",
+    "steel": "steel",
+    "стомана": "steel",
+    "стоманен": "steel",
+    "стоманена": "steel",
+    "cut": "cut",
+    "cutting": "cut",
+    "рязане": "cut",
+    "режещ": "cut",
+    "blank": "blank",
+    "empty": "blank",
+    "unrecorded": "blank",
+    "празен": "blank",
+    "празна": "blank",
+    "празни": "blank",
+    "незаписан": "blank",
+    "незаписана": "blank",
+    "незаписани": "blank",
+    "recorded": "recorded",
+    "music": "recorded",
+    "записан": "recorded",
+    "записана": "recorded",
+    "записани": "recorded",
+    "музика": "recorded",
+}
+
+CLASSIFICATION_FACT_CONFLICT_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"new", "used"}),
+    frozenset({"blank", "recorded"}),
+)
+
 CLASSIFICATION_INTENT_SYSTEM_PROMPT = """You classify the user's chat turn intent for a customs classification workflow.
 Return only JSON with:
 {"turn_type":"product_information|result_question|comparison_question|unsupported_other","confidence":0.0-1.0,"referenced_codes":["..."],"reason":"short"}.
@@ -382,6 +437,91 @@ def _message_hash(message: str) -> str:
     """Return a short audit hash without logging sensitive text at info level."""
 
     return hashlib.sha256(message.encode("utf-8")).hexdigest()[:12]
+
+
+def _clean_classification_fact_phrase(message: str) -> str:
+    """Return a concise product-fact phrase from a chat message."""
+
+    cleaned = re.sub(r"\s+", " ", message.strip())
+    for pattern in CLASSIFICATION_FACT_PREFIX_PATTERNS:
+        cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip(" \t\r\n.,;:") or message.strip()
+
+
+def _extract_classification_fact_phrases(message: str) -> list[str]:
+    """Extract concise product-fact phrases from a classification chat turn."""
+
+    cleaned = _clean_classification_fact_phrase(message)
+    raw_parts = re.split(r"(?:[.;\n]+|\s+-\s+)", cleaned)
+    phrases: list[str] = []
+    for raw_part in raw_parts:
+        phrase = raw_part.strip(" \t\r\n,;:")
+        if not phrase or phrase.casefold() in {"yes", "no", "correct", "wrong"}:
+            continue
+        if phrase not in phrases:
+            phrases.append(phrase)
+    return phrases[:5] or [cleaned]
+
+
+def _classification_fact_delta_for_turn(
+    message: str,
+    language: str | None,
+    change_type: str,
+    confidence: float,
+) -> ClassificationFactDelta:
+    """Build a typed classification fact delta from a mutating turn."""
+
+    delta_type = "corrective" if change_type == "corrective" else "additive"
+    return ClassificationFactDelta(
+        raw_message_hash=_message_hash(message),
+        extracted_fact_phrases=_extract_classification_fact_phrases(message),
+        language=normalize_language_code(language),
+        confidence=confidence,
+        change_type=delta_type,
+    )
+
+
+def _classification_fact_delta_metadata(delta: ClassificationFactDelta) -> dict[str, object]:
+    """Return JSON-safe fact-delta metadata for classifier debug fields."""
+
+    return delta.model_dump(mode="json")
+
+
+def _classification_fact_tokens(text: str) -> set[str]:
+    """Return canonical product-fact tokens for lightweight consistency checks."""
+
+    tokens: set[str] = set()
+    normalized = _normalize_turn_text(text)
+    if "second hand" in normalized or "second-hand" in normalized:
+        tokens.add("used")
+    if "втора употреба" in normalized:
+        tokens.add("used")
+    for token in re.findall(r"[\w']+", normalized, flags=re.UNICODE):
+        canonical = CLASSIFICATION_FACT_CANONICAL_TERMS.get(token)
+        if canonical:
+            tokens.add(canonical)
+        elif len(token) > 3:
+            tokens.add(token[:-1] if token.endswith("s") and len(token) > 4 else token)
+    return tokens
+
+
+def _classification_fact_score(fact_tokens: set[str], candidate_text: str) -> int:
+    """Score how many canonical fact tokens are reflected in candidate text."""
+
+    candidate_tokens = _classification_fact_tokens(candidate_text)
+    return len(fact_tokens & candidate_tokens)
+
+
+def _classification_fact_conflicts(fact_tokens: set[str], candidate_text: str) -> bool:
+    """Return whether candidate text contains a mutually exclusive fact token."""
+
+    candidate_tokens = _classification_fact_tokens(candidate_text)
+    for group in CLASSIFICATION_FACT_CONFLICT_GROUPS:
+        fact_group_tokens = fact_tokens & group
+        candidate_group_tokens = candidate_tokens & group
+        if fact_group_tokens and candidate_group_tokens and fact_group_tokens.isdisjoint(candidate_group_tokens):
+            return True
+    return False
 
 
 def _field_terms_present(
@@ -3334,6 +3474,7 @@ class ConversationHandler:
         message: str,
         image_base64: str | None,
         intent: RevisionIntent,
+        fact_delta: ClassificationFactDelta | None,
     ) -> Item:
         """Create an authoritative current item from a correction turn."""
         previous = session.item
@@ -3354,6 +3495,7 @@ class ConversationHandler:
             image_base64=image_base64 or (previous.image_base64 if previous else None),
             language=session.language,
             additional_context=additional_context,
+            classification_fact_delta=fact_delta,
         )
 
     def _merge_classification_revision_description(
@@ -3367,7 +3509,7 @@ class ConversationHandler:
         if previous is None or not previous.description:
             return cleaned_correction
 
-        identity = self._strip_recording_state_terms(previous.description)
+        identity = self._strip_superseded_fact_terms(previous.description)
         if not identity:
             return cleaned_correction
 
@@ -3394,14 +3536,17 @@ class ConversationHandler:
             cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE)
         return cleaned.strip() or message.strip()
 
-    def _strip_recording_state_terms(self, description: str) -> str:
-        """Remove old recorded/unrecorded facts from a previous product description."""
+    def _strip_superseded_fact_terms(self, description: str) -> str:
+        """Remove generic fact modifiers that a correction may supersede."""
 
         cleaned = description
         patterns = (
-            r"\bnot\s+(?:empty|blank|unrecorded)\b",
+            r"\bnot\s+(?:empty|blank|unrecorded|new|used)\b",
             r"\b(?:pre-recorded|pre recorded|prerecorded|recorded with music|recorded|unrecorded|blank|empty)\b",
+            r"\b(?:new|unused|used|second-hand|second hand)\b",
             r"\b(?:празни|празна|празно|незаписани|незаписана|записани|записана|записано)\b",
+            r"\b(?:нов|нова|ново|нови|употребяван|употребявана|употребявано|употребявани)\b",
+            r"\bвтора\s+употреба\b",
         )
         for pattern in patterns:
             cleaned = re.sub(pattern, " ", cleaned, flags=re.IGNORECASE)
@@ -3502,35 +3647,40 @@ class ConversationHandler:
 
         if session.item is None or session.classification is None:
             return None
-        item_state = self._recording_state_from_text(session.item.description)
-        result_state = self._recording_state_from_text(session.classification.description)
-        if item_state and result_state and item_state != result_state:
+        delta = (
+            session.latest_classification_fact_delta
+            or session.item.classification_fact_delta
+        )
+        if delta is None or not delta.extracted_fact_phrases:
+            return None
+        fact_tokens: set[str] = set()
+        for phrase in delta.extracted_fact_phrases:
+            fact_tokens.update(_classification_fact_tokens(phrase))
+        if not fact_tokens:
+            return None
+        selected_score = _classification_fact_score(
+            fact_tokens,
+            session.classification.description,
+        )
+        selected_conflicts = _classification_fact_conflicts(
+            fact_tokens,
+            session.classification.description,
+        )
+        alternative_scores = [
+            _classification_fact_score(fact_tokens, alternative.description)
+            for alternative in session.classification.alternatives
+        ]
+        better_alternative_exists = bool(alternative_scores) and max(alternative_scores) > selected_score
+        if selected_conflicts or (selected_score == 0 and better_alternative_exists):
             if normalize_language_code(session.language) == "bg":
-                state_labels = {
-                    "recorded": "записан",
-                    "unrecorded": "празен/незаписан",
-                }
-                item_label = state_labels.get(item_state, item_state)
-                result_label = state_labels.get(result_state, result_state)
                 return (
-                    f"Продуктовите факти сочат, че носителят е {item_label}, "
-                    f"но избраното описание сочи {result_label}."
+                    "Последните продуктови факти не съвпадат добре с избраното "
+                    "описание, а има алтернативен кандидат с по-добро съвпадение."
                 )
             return (
-                f"The product facts say {item_state}, but the selected child description says {result_state}."
+                "The latest product facts do not match the selected description well, "
+                "and an alternative candidate matches them better."
             )
-        return None
-
-    def _recording_state_from_text(self, text: str) -> str | None:
-        """Infer recorded/unrecorded state for lightweight chat consistency checks."""
-
-        normalized = _normalize_turn_text(text)
-        if any(term in normalized for term in ("not empty", "not blank", "not unrecorded")):
-            return "recorded"
-        if any(term in normalized for term in ("empty", "blank", "unrecorded")):
-            return "unrecorded"
-        if any(term in normalized for term in ("recorded", "music", "запис")):
-            return "recorded"
         return None
 
     def _classification_revision_summary(
@@ -3742,6 +3892,11 @@ class ConversationHandler:
             revision_intent,
         )
         if deterministic is not None:
+            deterministic = self._attach_classification_fact_delta(
+                session,
+                message,
+                deterministic,
+            )
             self._log_classification_turn(
                 session,
                 message,
@@ -3753,6 +3908,7 @@ class ConversationHandler:
             )
             return deterministic
         intent = await self._llm_classification_turn_intent(session, message)
+        intent = self._attach_classification_fact_delta(session, message, intent)
         self._log_classification_turn(
             session,
             message,
@@ -3762,6 +3918,34 @@ class ConversationHandler:
             classifier_invoked=False,
             description_changed=False,
         )
+        return intent
+
+    def _attach_classification_fact_delta(
+        self,
+        session: SessionState,
+        message: str,
+        intent: ClassificationTurnIntent,
+    ) -> ClassificationTurnIntent:
+        """Attach a typed fact delta to mutating post-classification turns."""
+
+        if intent.fact_delta is not None:
+            return intent
+        if intent.turn_type == "factual_correction":
+            delta = _classification_fact_delta_for_turn(
+                message,
+                session.language,
+                "corrective",
+                max(intent.confidence, 0.85),
+            )
+            return intent.model_copy(update={"fact_delta": delta})
+        if intent.turn_type == "product_information" and session.classification is not None:
+            delta = _classification_fact_delta_for_turn(
+                message,
+                session.language,
+                "additive",
+                min(max(intent.confidence, 0.65), 0.9),
+            )
+            return intent.model_copy(update={"fact_delta": delta})
         return intent
 
     def _parse_json_object(self, raw: str) -> dict[str, object]:
@@ -3807,6 +3991,11 @@ class ConversationHandler:
                 "classifier_invoked": classifier_invoked,
                 "description_changed": description_changed,
                 "stripped_claims": stripped_claims,
+                "fact_delta_hash": intent.fact_delta.raw_message_hash if intent.fact_delta else "",
+                "fact_delta_phrase_count": (
+                    len(intent.fact_delta.extracted_fact_phrases) if intent.fact_delta else 0
+                ),
+                "fact_delta_change_type": intent.fact_delta.change_type if intent.fact_delta else "",
             },
         )
 
@@ -4433,6 +4622,7 @@ class ConversationHandler:
                 description=message,
                 image_base64=image_base64,
                 language=session.language,
+                classification_fact_delta=turn_intent.fact_delta,
             )
         elif classification_revision:
             invalidated_domains = self._invalidate_after_classification_revision(session)
@@ -4441,12 +4631,17 @@ class ConversationHandler:
                 message,
                 image_base64,
                 intent,
+                turn_intent.fact_delta,
             )
             session.classification = None
             session.ecj_rulings = []
         else:
             session.item.description += f" {message}"
             session.item.language = session.language
+            session.item.classification_fact_delta = turn_intent.fact_delta
+
+        if turn_intent.fact_delta is not None:
+            session.latest_classification_fact_delta = turn_intent.fact_delta
 
         if session.conversation_context.source_country:
             session.item.country_of_origin = session.conversation_context.source_country
@@ -4478,6 +4673,10 @@ class ConversationHandler:
                 suggested_actions=self._classification_suggested_actions(session),
             )
         result.correlation_id = session.session_id
+        if turn_intent.fact_delta is not None:
+            result.debug_metadata["classification_fact_delta"] = (
+                _classification_fact_delta_metadata(turn_intent.fact_delta)
+            )
         self._log_classification_turn(
             session,
             message,

@@ -35,6 +35,7 @@ from customs_assistant.core.localization import (
 from customs_assistant.core.models import (
     Alternative,
     BTIDecision,
+    ClassificationFactDelta,
     ClassificationResult,
     ClassificationWarning,
     ConfidenceLevel,
@@ -290,6 +291,68 @@ ATTRIBUTE_STOPWORDS = {
     "components",
 }
 
+FACT_CANONICAL_TERMS = {
+    "used": "used",
+    "second": "used",
+    "hand": "used",
+    "употребяван": "used",
+    "употребявана": "used",
+    "употребявано": "used",
+    "употребявани": "used",
+    "втора": "used",
+    "употреба": "used",
+    "new": "new",
+    "unused": "new",
+    "нов": "new",
+    "нова": "new",
+    "ново": "new",
+    "нови": "new",
+    "blank": "blank",
+    "empty": "blank",
+    "unrecorded": "blank",
+    "празен": "blank",
+    "празна": "blank",
+    "празно": "blank",
+    "празни": "blank",
+    "незаписан": "blank",
+    "незаписана": "blank",
+    "незаписани": "blank",
+    "recorded": "recorded",
+    "music": "recorded",
+    "записан": "recorded",
+    "записана": "recorded",
+    "записани": "recorded",
+    "музика": "recorded",
+    "with": "with",
+    "without": "without",
+    "със": "with",
+    "без": "without",
+    "steel": "steel",
+    "стомана": "steel",
+    "стоманен": "steel",
+    "стоманена": "steel",
+    "cut": "cut",
+    "cutting": "cut",
+    "рязане": "cut",
+    "electric": "electric",
+    "електрически": "electric",
+    "petrol": "petrol",
+    "gasoline": "petrol",
+    "spark": "petrol",
+    "ignition": "petrol",
+    "бензин": "petrol",
+    "бензинов": "petrol",
+    "diesel": "diesel",
+    "дизел": "diesel",
+    "дизелов": "diesel",
+}
+
+FACT_CONFLICT_GROUPS = (
+    frozenset({"new", "used"}),
+    frozenset({"blank", "recorded"}),
+    frozenset({"with", "without"}),
+)
+
 RESIDUAL_REASONING_TERMS = {
     "no more specific",
     "not elsewhere",
@@ -420,6 +483,13 @@ class TARICClassifier:
         """
         chapter_hints = self.context_engine.identify_likely_chapters(item.description)
         chapter_hint = chapter_hints[0] if chapter_hints else ""
+        fact_delta_context = self._fact_delta_context(item.classification_fact_delta)
+        additional_context_parts = [
+            part
+            for part in (item.additional_context, fact_delta_context)
+            if part
+        ]
+        combined_additional_context = "\n".join(additional_context_parts)
         cache_key = classification_cache_key(
             description=item.description,
             material=item.material,
@@ -427,7 +497,7 @@ class TARICClassifier:
             chapter_hint=chapter_hint,
             taric_version=self._classification_cache_version,
             country_of_origin=item.country_of_origin,
-            additional_context=item.additional_context,
+            additional_context=combined_additional_context,
             image_fingerprint=self._image_fingerprint(item.image_base64),
             importer_eori=item.importer_eori,
             language=item.language,
@@ -470,8 +540,8 @@ class TARICClassifier:
 
         # Build prompt
         supporting_context_line = (
-            f"\nAdditional context from supporting documents: {item.additional_context}"
-            if item.additional_context
+            f"\nAdditional context from supporting documents: {combined_additional_context}"
+            if combined_additional_context
             else ""
         )
         prompt = (
@@ -531,6 +601,9 @@ class TARICClassifier:
         result.pre_classification_evidence = pre_classification_evidence
         result.pre_classification_retrieval_query_hash = retrieval_query_hash
         result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
+        fact_delta_metadata = self._fact_delta_debug_metadata(item.classification_fact_delta)
+        if fact_delta_metadata:
+            result.debug_metadata["classification_fact_delta"] = fact_delta_metadata
         self._apply_precedent_conflict_warnings(result, language=item.language)
 
         # Validate and refine incomplete or defaulted codes before accepting them.
@@ -551,6 +624,9 @@ class TARICClassifier:
                 logger.warning(f"Initial code {result.taric_code} is NOT declarable. Attempting refinement...")
                 refinement_triggered = True
                 result = await self._validate_and_refine(item, result, context)
+
+        if result.taric_code and not result.needs_clarification:
+            result = await self._rerank_candidate_for_fact_consistency(item, result)
 
         self._apply_precedent_selection_warning(result, language=item.language)
 
@@ -702,6 +778,322 @@ class TARICClassifier:
         if not image_base64:
             return None
         return hashlib.sha256(image_base64.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _fact_delta_context(delta: ClassificationFactDelta | None) -> str:
+        """Return fact-delta context for the classification prompt/cache.
+
+        Args:
+            delta: Optional typed classification fact delta.
+
+        Returns:
+            Prompt-safe fact-delta context without raw user message text.
+        """
+
+        if delta is None or not delta.extracted_fact_phrases:
+            return ""
+        facts = "; ".join(delta.extracted_fact_phrases)
+        return (
+            "Latest classification fact update "
+            f"({delta.change_type}, confidence {delta.confidence:.2f}): {facts}"
+        )
+
+    @staticmethod
+    def _fact_delta_debug_metadata(delta: ClassificationFactDelta | None) -> dict[str, object]:
+        """Return JSON-safe fact-delta metadata for debug diagnostics.
+
+        Args:
+            delta: Optional typed classification fact delta.
+
+        Returns:
+            Metadata dictionary, or an empty dictionary when no delta exists.
+        """
+
+        if delta is None:
+            return {}
+        return delta.model_dump(mode="json")
+
+    @classmethod
+    def _fact_phrases_for_item(cls, item: Item) -> list[str]:
+        """Return latest explicit product fact phrases for consistency checks.
+
+        Args:
+            item: Product being classified.
+
+        Returns:
+            Fact phrases from the typed delta, falling back to item fields.
+        """
+
+        if item.classification_fact_delta and item.classification_fact_delta.extracted_fact_phrases:
+            return list(item.classification_fact_delta.extracted_fact_phrases)
+        phrases = [item.description]
+        if item.material:
+            phrases.append(item.material)
+        if item.intended_use:
+            phrases.append(item.intended_use)
+        return [phrase for phrase in phrases if phrase.strip()]
+
+    @staticmethod
+    def _fact_tokens(text: str) -> set[str]:
+        """Return canonical fact tokens used for generic candidate consistency.
+
+        Args:
+            text: Product or candidate description.
+
+        Returns:
+            Canonical tokens with lightweight multilingual normalization.
+        """
+
+        normalized = re.sub(r"\s+", " ", (text or "").casefold())
+        tokens: set[str] = set()
+        if "second hand" in normalized or "second-hand" in normalized:
+            tokens.add("used")
+        if "втора употреба" in normalized:
+            tokens.add("used")
+        for token in re.findall(r"[\w']+", normalized, flags=re.UNICODE):
+            canonical = FACT_CANONICAL_TERMS.get(token)
+            if canonical:
+                tokens.add(canonical)
+            elif len(token) > 3 and token not in ATTRIBUTE_STOPWORDS:
+                tokens.add(token[:-1] if token.endswith("s") and len(token) > 4 else token)
+        return tokens
+
+    @classmethod
+    def _candidate_fact_score(
+        cls,
+        fact_tokens: set[str],
+        candidate_description: str,
+    ) -> int:
+        """Score candidate wording against canonical fact tokens.
+
+        Args:
+            fact_tokens: Canonical fact tokens from user-supplied facts.
+            candidate_description: Official candidate description.
+
+        Returns:
+            Count of matching canonical fact tokens.
+        """
+
+        candidate_tokens = cls._fact_tokens(candidate_description)
+        return len(fact_tokens & candidate_tokens)
+
+    @classmethod
+    def _candidate_fact_conflicts(
+        cls,
+        fact_tokens: set[str],
+        candidate_description: str,
+    ) -> bool:
+        """Return whether candidate wording contradicts explicit fact tokens.
+
+        Args:
+            fact_tokens: Canonical fact tokens from user-supplied facts.
+            candidate_description: Official candidate description.
+
+        Returns:
+            True when a generic conflict group is contradicted.
+        """
+
+        candidate_tokens = cls._fact_tokens(candidate_description)
+        for group in FACT_CONFLICT_GROUPS:
+            fact_group_tokens = fact_tokens & group
+            candidate_group_tokens = candidate_tokens & group
+            if fact_group_tokens and candidate_group_tokens and fact_group_tokens.isdisjoint(candidate_group_tokens):
+                return True
+        return False
+
+    async def _get_cached_children(
+        self,
+        prefix: str,
+        language: str | None,
+    ) -> list[tuple[str, str]]:
+        """Return declarable child candidates with the classifier child cache.
+
+        Args:
+            prefix: HS/CN/TARIC prefix to enumerate.
+            language: Optional UI language for official descriptions.
+
+        Returns:
+            Candidate ``(code, description)`` tuples.
+        """
+
+        cache_key = f"{prefix}:{normalize_language_code(language)}"
+        if cache_key in self._children_cache:
+            return self._children_cache[cache_key]
+        children = await self.duty_service.get_valid_children(
+            prefix,
+            max_results=30,
+            language=language,
+        )
+        self._children_cache[cache_key] = children
+        return children
+
+    @classmethod
+    def _candidate_sibling_prefixes(cls, selected_code: str) -> list[str]:
+        """Return generic sibling prefixes to check from nearest to broader.
+
+        Args:
+            selected_code: Selected TARIC code digits.
+
+        Returns:
+            Prefixes that may expose sibling child descriptions.
+        """
+
+        code = cls._digits(selected_code)
+        prefixes: list[str] = []
+        if len(code) >= 8:
+            prefixes.append(code[:8])
+            broader_code_8 = f"{code[:6]}00"
+            if broader_code_8 not in prefixes:
+                prefixes.append(broader_code_8)
+        if len(code) >= 6 and code[:6] not in prefixes:
+            prefixes.append(code[:6])
+        return prefixes
+
+    @classmethod
+    def _select_fact_consistent_child(
+        cls,
+        *,
+        fact_tokens: set[str],
+        selected_code: str,
+        selected_description: str,
+        children: list[tuple[str, str]],
+        product_description: str,
+    ) -> tuple[str, str, int, int, bool] | None:
+        """Select a sibling that better reflects explicit user facts.
+
+        Args:
+            fact_tokens: Canonical fact tokens from user-supplied facts.
+            selected_code: Current selected TARIC code.
+            selected_description: Current selected description.
+            children: Sibling candidates to compare.
+            product_description: Product description for specificity tie-breaks.
+
+        Returns:
+            Tuple containing the selected child and scoring details, or ``None``.
+        """
+
+        selected_digits = cls._digits(selected_code)
+        if len(children) < 2 or not fact_tokens:
+            return None
+        candidate_rows = [
+            (
+                code,
+                description,
+                cls._candidate_fact_score(fact_tokens, description),
+                cls._score_candidate_specificity(code, description, product_description),
+                cls._candidate_fact_conflicts(fact_tokens, description),
+            )
+            for code, description in children
+        ]
+        selected_row = next(
+            (
+                row for row in candidate_rows
+                if cls._digits(row[0]) == selected_digits
+            ),
+            (
+                selected_code,
+                selected_description,
+                cls._candidate_fact_score(fact_tokens, selected_description),
+                cls._score_candidate_specificity(selected_code, selected_description, product_description),
+                cls._candidate_fact_conflicts(fact_tokens, selected_description),
+            ),
+        )
+        best_row = sorted(
+            candidate_rows,
+            key=lambda row: (row[2], not row[4], row[3]),
+            reverse=True,
+        )[0]
+        best_code, best_description, best_score, _, best_conflicts = best_row
+        _, _, selected_score, _, selected_conflicts = selected_row
+        if cls._digits(best_code) == selected_digits:
+            return None
+        if best_conflicts:
+            return None
+        if selected_conflicts and best_score >= selected_score:
+            return best_code, best_description, selected_score, best_score, selected_conflicts
+        if selected_score == 0 and best_score > 0:
+            return best_code, best_description, selected_score, best_score, selected_conflicts
+        if best_score >= selected_score + 2:
+            return best_code, best_description, selected_score, best_score, selected_conflicts
+        return None
+
+    async def _rerank_candidate_for_fact_consistency(
+        self,
+        item: Item,
+        result: ClassificationResult,
+    ) -> ClassificationResult:
+        """Rerank selected child code when explicit facts fit a sibling better.
+
+        Args:
+            item: Product item with latest typed fact delta.
+            result: Current classification result.
+
+        Returns:
+            The original or reranked classification result.
+        """
+
+        selected_code = self._digits(result.taric_code)
+        if not selected_code or result.needs_clarification:
+            return result
+        fact_tokens: set[str] = set()
+        for phrase in self._fact_phrases_for_item(item):
+            fact_tokens.update(self._fact_tokens(phrase))
+        if not fact_tokens:
+            return result
+        for prefix in self._candidate_sibling_prefixes(selected_code):
+            try:
+                children = await self._get_cached_children(prefix, item.language)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch sibling candidates for consistency check %s: %s",
+                    prefix,
+                    exc,
+                )
+                continue
+            reranked = self._select_fact_consistent_child(
+                fact_tokens=fact_tokens,
+                selected_code=selected_code,
+                selected_description=result.description,
+                children=children,
+                product_description=item.description,
+            )
+            if reranked is None:
+                continue
+            resolved_code, resolved_desc, selected_score, best_score, selected_conflicts = reranked
+            logger.info(
+                "Classification candidate consistency reranked selected child",
+                extra={
+                    "selected_code_hash": hashlib.sha256(selected_code.encode("utf-8")).hexdigest()[:12],
+                    "resolved_code_hash": hashlib.sha256(resolved_code.encode("utf-8")).hexdigest()[:12],
+                    "prefix_length": len(prefix),
+                    "selected_fact_score": selected_score,
+                    "resolved_fact_score": best_score,
+                },
+            )
+            self._apply_child_resolution(
+                result,
+                item,
+                resolved_code,
+                resolved_desc,
+                children,
+                fallback_reason="candidate_fact_consistency_rerank",
+                rejected_reason=(
+                    "Rejected because the latest product facts match a sibling "
+                    "description better than this candidate."
+                ),
+            )
+            result.debug_metadata.update(
+                {
+                    "candidate_consistency_rerank": True,
+                    "candidate_consistency_prefix": prefix,
+                    "candidate_consistency_selected_score": selected_score,
+                    "candidate_consistency_resolved_score": best_score,
+                    "candidate_consistency_selected_conflicted": selected_conflicts,
+                }
+            )
+            return result
+        result.debug_metadata.setdefault("candidate_consistency_rerank", False)
+        return result
 
     @staticmethod
     def _should_use_candidate_description(
@@ -2318,14 +2710,14 @@ Respond with JSON:
             result.reasoning = (
                 "Проверката на допълнителните цифри коригира крайния TARIC код до "
                 f"{result.taric_code_formatted} след сравнение на официалните сродни описания "
-                "със състоянието записан/незаписан на продукта.\n\n"
+                "с последните продуктови факти.\n\n"
                 f"{result.reasoning}"
             )
         else:
             result.reasoning = (
                 "Additional-digit validation corrected the final TARIC child to "
                 f"{result.taric_code_formatted} ({resolved_desc}) after checking official sibling "
-                "descriptions against the product's recorded/unrecorded state.\n\n"
+                "descriptions against the latest product facts.\n\n"
                 f"{result.reasoning}"
             )
         cls._append_rejected_candidate_alternatives(
