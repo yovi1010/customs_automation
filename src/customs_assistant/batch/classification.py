@@ -1,8 +1,16 @@
 import asyncio
 import logging
+import re
 
 from app.i18n import t
-from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ItemStatus, ProcessedLineItem
+from customs_assistant.batch.models import (
+    BatchJob,
+    ConfidenceLevel,
+    ItemStatus,
+    ProcessedLineItem,
+    SupportingContextSuppression,
+    SupportingDocContext,
+)
 from customs_assistant.batch.origin import OriginBatchProcessor, build_ocr_fields_from_context
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
@@ -24,6 +32,241 @@ _ORIGIN_MISSING_INFORMATION_KEYS = {
     "exw_price",
     "annex_22_01_list_rule",
 }
+
+_CONTEXT_TOKEN_RE = re.compile(r"[A-Za-zА-Яа-я0-9]+", re.UNICODE)
+_VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{11,17}\b", re.IGNORECASE)
+_GENERIC_CONTEXT_TOKENS = {
+    "and",
+    "for",
+    "from",
+    "goods",
+    "item",
+    "items",
+    "line",
+    "product",
+    "products",
+    "the",
+    "use",
+    "used",
+    "vehicle",
+    "with",
+}
+_SHIPMENT_WIDE_PREFIXES = (
+    "all goods",
+    "all items",
+    "all lines",
+    "all products",
+    "entire shipment",
+    "shipment",
+    "shipment-wide",
+    "consignment",
+)
+
+
+def _context_tokens(value: str) -> set[str]:
+    """Return specific matching tokens for line-scoping support facts.
+
+    Args:
+        value: Text to tokenize.
+
+    Returns:
+        Specific alphanumeric tokens suitable for approximate line matching.
+
+    Raises:
+        None.
+    """
+
+    tokens: set[str] = set()
+    for token in _CONTEXT_TOKEN_RE.findall(value.casefold()):
+        if token in _GENERIC_CONTEXT_TOKENS:
+            continue
+        if token.isdigit() and len(token) != 4:
+            continue
+        if len(token) < 3:
+            continue
+        tokens.add(token)
+    return tokens
+
+
+def _is_shipment_wide_context(value: str) -> bool:
+    """Return whether a support fact explicitly applies to the whole shipment.
+
+    Args:
+        value: Supporting-context fact text.
+
+    Returns:
+        True when the text declares shipment-wide applicability.
+
+    Raises:
+        None.
+    """
+
+    lowered = value.strip().casefold()
+    return lowered.startswith(_SHIPMENT_WIDE_PREFIXES) or "applies to all" in lowered
+
+
+def _supporting_value_matches_item(value: str, description: str) -> bool:
+    """Return whether a supporting fact should be exposed to one item prompt.
+
+    Args:
+        value: Supporting fact or product hint.
+        description: Batch line item description.
+
+    Returns:
+        True when the fact is shipment-wide or specifically matches the line.
+
+    Raises:
+        None.
+    """
+
+    cleaned_value = value.strip()
+    cleaned_description = description.strip()
+    if not cleaned_value or not cleaned_description:
+        return False
+
+    value_folded = cleaned_value.casefold()
+    description_folded = cleaned_description.casefold()
+    if _is_shipment_wide_context(value_folded):
+        return True
+    if value_folded in description_folded or description_folded in value_folded:
+        return True
+
+    value_vins = {match.group(0).upper() for match in _VIN_RE.finditer(cleaned_value)}
+    if value_vins:
+        description_vins = {
+            match.group(0).upper() for match in _VIN_RE.finditer(cleaned_description)
+        }
+        if value_vins & description_vins:
+            return True
+
+    value_tokens = _context_tokens(cleaned_value)
+    description_tokens = _context_tokens(cleaned_description)
+    if not value_tokens or not description_tokens:
+        return False
+    overlap = value_tokens & description_tokens
+    required_overlap = 1 if len(value_tokens) == 1 else 2
+    return len(overlap) >= required_overlap
+
+
+def _record_suppressed_context(
+    supporting_context: SupportingDocContext,
+    *,
+    field_name: str,
+    value: str,
+    reason: str,
+    item: ProcessedLineItem,
+) -> None:
+    """Append one deduplicated support-context suppression audit entry.
+
+    Args:
+        supporting_context: Job-level supporting context to mutate.
+        field_name: Field where the suppressed fact originated.
+        value: Human-readable suppressed fact value.
+        reason: Reviewer-facing suppression reason.
+        item: Batch line item the fact was checked against.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+
+    entry = SupportingContextSuppression(
+        field_name=field_name,
+        value=value[:1000],
+        reason=reason,
+        line_number=item.line_number,
+        line_description=item.description[:300] if item.description else None,
+    )
+    key = (
+        entry.field_name,
+        entry.value,
+        entry.reason,
+        entry.line_number,
+        entry.line_description,
+    )
+    existing = {
+        (
+            current.field_name,
+            current.value,
+            current.reason,
+            current.line_number,
+            current.line_description,
+        )
+        for current in supporting_context.suppressed_context
+    }
+    if key not in existing:
+        supporting_context.suppressed_context.append(entry)
+
+
+def _scoped_supporting_context(
+    supporting_context: SupportingDocContext | None,
+    item: ProcessedLineItem,
+) -> SupportingDocContext | None:
+    """Return supporting context filtered to facts applicable to one line.
+
+    Args:
+        supporting_context: Job-level supporting document context.
+        item: Batch line item receiving prompt context.
+
+    Returns:
+        A copy of the supporting context with line-scoped prompt fields filtered.
+
+    Raises:
+        None.
+    """
+
+    if supporting_context is None:
+        return None
+
+    scoped = supporting_context.model_copy(deep=True)
+    scoped_material_specs: list[dict[str, str]] = []
+    for spec in supporting_context.material_specs:
+        product = str(spec.get("product") or "").strip()
+        material = str(spec.get("material") or "").strip()
+        match_text = product or material
+        if match_text and _supporting_value_matches_item(match_text, item.description):
+            scoped_material_specs.append(spec)
+            continue
+        _record_suppressed_context(
+            supporting_context,
+            field_name="material_specs",
+            value=f"{product}: {material}".strip(": "),
+            reason="material spec did not match this invoice line",
+            item=item,
+        )
+    scoped.material_specs = scoped_material_specs
+
+    scoped_technical_details: list[str] = []
+    for detail in supporting_context.technical_details:
+        if _supporting_value_matches_item(detail, item.description):
+            scoped_technical_details.append(detail)
+            continue
+        _record_suppressed_context(
+            supporting_context,
+            field_name="technical_details",
+            value=detail,
+            reason="technical detail did not match this invoice line",
+            item=item,
+        )
+    scoped.technical_details = scoped_technical_details
+
+    scoped_intended_use_notes: list[str] = []
+    for note in supporting_context.intended_use_notes:
+        if _supporting_value_matches_item(note, item.description):
+            scoped_intended_use_notes.append(note)
+            continue
+        _record_suppressed_context(
+            supporting_context,
+            field_name="intended_use_notes",
+            value=note,
+            reason="intended-use note did not match this invoice line",
+            item=item,
+        )
+    scoped.intended_use_notes = scoped_intended_use_notes
+    scoped.suppressed_context = list(supporting_context.suppressed_context)
+    return scoped
 
 
 async def generate_clarification_prompt_llm(
@@ -288,7 +531,7 @@ class BatchClassifier:
     async def classify_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process classification and origin for a single item."""
         lang = language or (job.language if job else "en")
-        sup = job.supporting_context if job else None
+        sup = _scoped_supporting_context(job.supporting_context, item) if job else None
 
         # AUDIT-008: Check if ECJ should be searched
         include_ecj = job.include_ecj_rulings if job else True
@@ -413,7 +656,7 @@ class BatchClassifier:
         processor = self._get_origin_processor()
 
         # Build OCR fields from existing batch context
-        sup = job.supporting_context
+        sup = _scoped_supporting_context(job.supporting_context, item)
         sup_dict = sup.model_dump() if sup else None
 
         ocr_fields = build_ocr_fields_from_context(

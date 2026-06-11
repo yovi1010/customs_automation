@@ -40,6 +40,7 @@ _SUPPORTING_CONTEXT_LIST_FIELDS = (
     "material_specs",
     "technical_details",
     "intended_use_notes",
+    "suppressed_context",
 )
 
 _SUPPORTING_CONTEXT_SCALAR_FIELDS = (
@@ -53,6 +54,7 @@ _SUPPORTING_CONTEXT_SCALAR_FIELDS = (
     "shipping_route",
     "direct_transport_hint",
     "incoterm_mentioned",
+    "incoterm_named_place",
     "freight_to_eu_border",
     "freight_internal_eu",
     "freight_total",

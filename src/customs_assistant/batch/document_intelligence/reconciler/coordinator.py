@@ -558,6 +558,12 @@ class DocumentReconciler(
             transport_evidence=transport_evidence,
             language_codes=language_codes,
         )
+        self._sync_evidence_from_declaration_facts(
+            declaration_facts,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+        )
         if attach_missing_source_warnings:
             self._attach_missing_source_warnings(
                 declaration_facts,

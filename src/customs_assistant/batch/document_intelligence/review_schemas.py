@@ -141,6 +141,14 @@ _COMMERCIAL_FIELDS = [
         form_field="field_incoterm",
     ),
     _field(
+        "incoterm.named_place",
+        "Incoterm named place",
+        ReviewFieldType.TEXT,
+        material=True,
+        source_priority=[DocumentType.COMMERCIAL_INVOICE],
+        form_field="field_incoterm_named_place",
+    ),
+    _field(
         "country.origin_country",
         "Origin country",
         ReviewFieldType.COUNTRY,

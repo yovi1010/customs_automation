@@ -1061,6 +1061,10 @@ OCR text:
                 facts.currencies.freight_currency = fact
             case "incoterm.code":
                 facts.incoterms.incoterm = fact
+                bundle.valuation_evidence.incoterm = fact.to_evidence_fact()
+            case "incoterm.named_place":
+                facts.incoterms.named_place = fact
+                bundle.valuation_evidence.named_place = fact.to_evidence_fact()
             case "country.origin_country":
                 facts.countries.origin_country = fact
                 bundle.origin_evidence.claimed_origin = fact.to_evidence_fact()
@@ -1271,6 +1275,8 @@ OCR text:
                 return facts.currencies.freight_currency is not None
             case "incoterm.code":
                 return facts.incoterms.incoterm is not None
+            case "incoterm.named_place":
+                return facts.incoterms.named_place is not None
             case "country.origin_country":
                 return facts.countries.origin_country is not None
             case "country.dispatch_country":

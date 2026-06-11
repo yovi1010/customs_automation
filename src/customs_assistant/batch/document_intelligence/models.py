@@ -1129,6 +1129,7 @@ class ValuationEvidence(BaseModel):
 
     goods_value: EvidenceFact | None = None
     incoterm: EvidenceFact | None = None
+    named_place: EvidenceFact | None = None
     freight_amounts: list[EvidenceFact] = Field(default_factory=list)
     insurance_amounts: list[EvidenceFact] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)
@@ -1451,6 +1452,24 @@ class DocumentBundle(BaseModel):
             context["shipping_route"] = route
             if route not in direct_transport_evidence:
                 direct_transport_evidence.append(route)
+
+        incoterm_fact = (
+            self.declaration_facts.incoterms.incoterm.to_evidence_fact()
+            if self.declaration_facts.incoterms.incoterm is not None
+            else self.valuation_evidence.incoterm
+        )
+        incoterm = self._fact_value_text(incoterm_fact)
+        if incoterm and self._fact_has_allowed_source(incoterm_fact, source_documents):
+            context["incoterm_mentioned"] = incoterm
+
+        named_place_fact = (
+            self.declaration_facts.incoterms.named_place.to_evidence_fact()
+            if self.declaration_facts.incoterms.named_place is not None
+            else self.valuation_evidence.named_place
+        )
+        named_place = self._fact_value_text(named_place_fact)
+        if named_place and self._fact_has_allowed_source(named_place_fact, source_documents):
+            context["incoterm_named_place"] = named_place
 
         if origin_evidence:
             context["origin_evidence"] = origin_evidence

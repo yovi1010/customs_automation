@@ -409,6 +409,27 @@ class BomComponentEvidence(BaseModel):
     citation: str | None = None
 
 
+class SupportingContextSuppression(BaseModel):
+    """Audit record for supporting facts withheld from line-level prompts.
+
+    Args:
+        field_name: Supporting context field where the fact originated.
+        value: Human-readable fact value that was withheld.
+        reason: Short reviewer-facing reason for suppression.
+        line_number: Batch line number the fact was withheld from, when known.
+        line_description: Batch line description the fact was checked against.
+
+    Raises:
+        pydantic.ValidationError: If field values cannot be coerced.
+    """
+
+    field_name: str
+    value: str
+    reason: str
+    line_number: int | None = None
+    line_description: str | None = None
+
+
 class SupportingDocContext(BaseModel):
     """Structured metadata extracted from supporting documents (one-time LLM extraction)."""
     # Origin evidence
@@ -437,6 +458,7 @@ class SupportingDocContext(BaseModel):
 
     # Valuation-relevant
     incoterm_mentioned: str | None = None
+    incoterm_named_place: str | None = None
     freight_to_eu_border: str | None = None
     freight_internal_eu: str | None = None
     freight_total: str | None = None
@@ -448,6 +470,7 @@ class SupportingDocContext(BaseModel):
 
     # Raw summary for fallback injection
     raw_summary: str | None = None
+    suppressed_context: list[SupportingContextSuppression] = Field(default_factory=list)
 
 
 class PageInfo(BaseModel):
