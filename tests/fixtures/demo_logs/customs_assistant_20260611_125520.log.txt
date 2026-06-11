@@ -1,0 +1,7 @@
+2026-06-11 12:55:22 | WARNING  | __main__ | Startup diagnostic: product_master: missing - Product master database is not present; repeat-product reuse remains disabled.
+2026-06-11 12:55:22 | WARNING  | __main__ | Startup diagnostic: origin_vector_index: missing - Origin vector index is not configured; exact rules and FTS retrieval remain enabled.
+2026-06-11 12:55:30 | INFO     | customs_assistant.classification.ecj_search | Suppressing ECJ candidate 62011CJ0336: heading mismatch (detected 3919, 1987, 8466, 8486, 2007, 2658; expected 4900); no meaningful product overlap (score 0.27)
+2026-06-11 12:55:30 | INFO     | customs_assistant.classification.ecj_search | Local ECJ search returned 0 display-grade result(s) from 40 candidate(s)
+2026-06-11 13:47:48 | INFO     | httpx | HTTP Request: POST https://ec.europa.eu/taxation_customs/dds2/taric/services/goods "HTTP/1.1 500 Internal Server Error"
+2026-06-11 13:47:48 | WARNING  | customs_assistant.core.duty_service | Failed to fetch measures for warnings: 500
+2026-06-11 13:47:48 | WARNING  | customs_assistant.batch.valuation | Item 1: valuation requires input/review before finalisation: REQUIRES_MORE_INFO: The valuation flow still needs explicit incoterm_named_place before a filing-ready customs value can be calculated.

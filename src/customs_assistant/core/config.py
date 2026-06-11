@@ -709,6 +709,15 @@ class CustomsConfig(BaseModel):
     taric_version: str = Field(
         default=os.getenv("CUSTOMS_TARIC_VERSION", "2026-01-01")
     )
+    taric_soap_timeout_seconds: float = Field(
+        default_factory=lambda: _env_float("CUSTOMS_TARIC_SOAP_TIMEOUT_SECONDS", 15.0)
+    )
+    taric_soap_retry_attempts: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_TARIC_SOAP_RETRY_ATTEMPTS", 3)
+    )
+    taric_soap_retry_backoff_seconds: float = Field(
+        default_factory=lambda: _env_float("CUSTOMS_TARIC_SOAP_RETRY_BACKOFF_SECONDS", 1.0)
+    )
 
     # File upload validation
     max_file_size_mb: int = Field(

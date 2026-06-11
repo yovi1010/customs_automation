@@ -21,6 +21,13 @@ from customs_assistant.observability.decision import (
     record_metric_sequence,
     record_metric_tag,
 )
+from customs_assistant.observability.demo_log_signatures import (
+    KNOWN_DEMO_LOG_SIGNATURES,
+    DemoLogSignature,
+    DemoLogSignatureReport,
+    parse_demo_log_signature_text,
+    parse_demo_log_signatures,
+)
 from customs_assistant.observability.guardrails import (
     BatchRateLimitSnapshot,
     CacheReuseSnapshot,
@@ -108,6 +115,8 @@ __all__ = [
     "DeclarationStepTelemetry",
     "DeclarationWorkflowStep",
     "DeclarationWorkflowStepDefinition",
+    "DemoLogSignature",
+    "DemoLogSignatureReport",
     "DurationTimer",
     "GuardrailCategory",
     "GuardrailSeverity",
@@ -116,6 +125,7 @@ __all__ = [
     "HealthProbeResult",
     "HealthRegistry",
     "HealthStatus",
+    "KNOWN_DEMO_LOG_SIGNATURES",
     "LatencyAssessment",
     "LatencyBudget",
     "LatencyStatus",
@@ -156,6 +166,8 @@ __all__ = [
     "estimate_workflow_cost",
     "health_registry",
     "metrics_registry",
+    "parse_demo_log_signature_text",
+    "parse_demo_log_signatures",
     "record_metric_count",
     "record_metric_sequence",
     "record_metric_tag",

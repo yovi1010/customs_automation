@@ -8,7 +8,9 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from enum import StrEnum
 from pathlib import Path
+from typing import Protocol
 
 import defusedxml.ElementTree as ET
 import httpx
@@ -72,6 +74,56 @@ def build_taric_web_url(taric_code: str, language: str | None = None) -> str:
 
 
 @dataclass
+class TaricLookupFallback:
+    """Fallback metadata for a non-fatal live TARIC SOAP lookup failure."""
+
+    lookup: "TaricLookupKind"
+    reason: "TaricFallbackReason"
+    attempts: int
+    status_code: int | None = None
+    message: str = ""
+    source: str = "live_taric_soap"
+
+
+class TaricLookupKind(StrEnum):
+    """TARIC SOAP lookup families that can fall back safely."""
+
+    REGULATORY_WARNINGS = "regulatory_warnings"
+    DUTY_EXPRESSION = "duty_expression"
+
+
+class TaricFallbackReason(StrEnum):
+    """Typed reasons a TARIC SOAP lookup used fallback behavior."""
+
+    HTTP_5XX = "http_5xx"
+    HTTP_ERROR = "http_error"
+    REQUEST_ERROR = "request_error"
+
+
+@dataclass(frozen=True)
+class _TaricWarningsLookupResult:
+    """Internal regulatory-warning lookup result with fallback metadata."""
+
+    warnings: list[RegulatoryWarning] = field(default_factory=list)
+    fallbacks: list[TaricLookupFallback] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _TaricDutyExpressionLookupResult:
+    """Internal duty-expression lookup result with fallback metadata."""
+
+    duty_expression: DutyExpression | None = None
+    fallbacks: list[TaricLookupFallback] = field(default_factory=list)
+
+
+class _TaricHttpResponse(Protocol):
+    """Minimal response protocol used by TARIC SOAP helpers and tests."""
+
+    status_code: int
+    text: str
+
+
+@dataclass
 class DutyResult:
     """Result of a duty rate query including regulatory warnings."""
 
@@ -79,6 +131,7 @@ class DutyResult:
     warnings: list[RegulatoryWarning] = field(default_factory=list)
     measure_risks: list[TaricMeasureRisk] = field(default_factory=list)
     duty_expression: DutyExpression | None = None
+    fallbacks: list[TaricLookupFallback] = field(default_factory=list)
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
@@ -193,27 +246,62 @@ class TaricDutyService:
 
         warnings: list[RegulatoryWarning] = []
         duty_expression: DutyExpression | None = None
+        fallbacks: list[TaricLookupFallback] = []
 
         if taric_code and len(taric_code) >= 10:
             try:
-                warnings = await self._fetch_regulatory_warnings(
-                    taric_code,
-                    origin_country,
-                    language,
-                )
+                if self._uses_default_lookup_method("_fetch_regulatory_warnings"):
+                    warnings_result = await self._fetch_regulatory_warnings_with_fallbacks(
+                        taric_code,
+                        origin_country,
+                        language,
+                    )
+                    warnings = warnings_result.warnings
+                    fallbacks.extend(warnings_result.fallbacks)
+                else:
+                    warnings = await self._fetch_regulatory_warnings(
+                        taric_code,
+                        origin_country,
+                        language,
+                    )
             except Exception as e:
                 logger.warning(f"Failed to fetch regulatory warnings for {taric_code}: {e}")
+                fallbacks.append(
+                    TaricLookupFallback(
+                        lookup=TaricLookupKind.REGULATORY_WARNINGS,
+                        reason=TaricFallbackReason.REQUEST_ERROR,
+                        attempts=1,
+                        message=str(e),
+                    )
+                )
 
             try:
-                duty_expression = await self._fetch_duty_expression(taric_code, origin_country)
+                if self._uses_default_lookup_method("_fetch_duty_expression"):
+                    expression_result = await self._fetch_duty_expression_with_fallbacks(
+                        taric_code,
+                        origin_country,
+                    )
+                    duty_expression = expression_result.duty_expression
+                    fallbacks.extend(expression_result.fallbacks)
+                else:
+                    duty_expression = await self._fetch_duty_expression(taric_code, origin_country)
             except Exception as e:
                 logger.warning(f"Failed to fetch duty expression for {taric_code}: {e}")
+                fallbacks.append(
+                    TaricLookupFallback(
+                        lookup=TaricLookupKind.DUTY_EXPRESSION,
+                        reason=TaricFallbackReason.REQUEST_ERROR,
+                        attempts=1,
+                        message=str(e),
+                    )
+                )
 
         return DutyResult(
             rate=rate,
             warnings=warnings,
             measure_risks=_warnings_to_measure_risks(warnings, code=taric_code),
             duty_expression=duty_expression,
+            fallbacks=fallbacks,
         )
 
     async def get_regulatory_warnings(
@@ -263,6 +351,31 @@ class TaricDutyService:
         origin_country: str,
         language: str | None = None,
     ) -> list[RegulatoryWarning]:
+        """Fetch regulatory warnings without exposing fallback metadata.
+
+        Args:
+            taric_code: 10-digit TARIC code.
+            origin_country: ISO 3166-1 alpha-2 country code.
+            language: Optional UI language for source links.
+
+        Returns:
+            Structured regulatory warnings. Live TARIC failures return an empty
+            list so classification and valuation decisions continue.
+        """
+
+        result = await self._fetch_regulatory_warnings_with_fallbacks(
+            taric_code,
+            origin_country,
+            language,
+        )
+        return result.warnings
+
+    async def _fetch_regulatory_warnings_with_fallbacks(
+        self,
+        taric_code: str,
+        origin_country: str,
+        language: str | None = None,
+    ) -> _TaricWarningsLookupResult:
         """
         Scan TARIC measures for anti-dumping, quota, and prohibition types.
 
@@ -278,7 +391,7 @@ class TaricDutyService:
         """
         content_warnings = self._fetch_content_regulatory_warnings(taric_code, origin_country, language)
         if content_warnings:
-            return content_warnings
+            return _TaricWarningsLookupResult(warnings=content_warnings)
 
         soap_body = self._build_soap_request_measures(taric_code, origin_country)
         headers = {
@@ -286,21 +399,17 @@ class TaricDutyService:
             "User-Agent": "CustomsAssistant/1.0",
         }
 
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    TARIC_API_URL, content=soap_body, headers=headers, timeout=15
-                )
-
-            if response.status_code != 200:
-                logger.warning(f"Failed to fetch measures for warnings: {response.status_code}")
-                return []
-
-            return self._parse_regulatory_warnings(response.text)
-
-        except Exception as e:
-            logger.warning(f"Error fetching regulatory warnings: {e}")
-            return []
+        response, fallback = await self._post_taric_measures_with_retry(
+            lookup=TaricLookupKind.REGULATORY_WARNINGS,
+            soap_body=soap_body,
+            headers=headers,
+        )
+        if response is None:
+            return _TaricWarningsLookupResult(
+                warnings=[],
+                fallbacks=[fallback] if fallback is not None else [],
+            )
+        return _TaricWarningsLookupResult(warnings=self._parse_regulatory_warnings(response.text))
 
     def _fetch_content_regulatory_warnings(
         self,
@@ -394,6 +503,37 @@ class TaricDutyService:
     async def _fetch_duty_expression(
         self, taric_code: str, origin_country: str
     ) -> DutyExpression | None:
+        """Fetch a duty expression without exposing fallback metadata.
+
+        Args:
+            taric_code: 10-digit TARIC code.
+            origin_country: ISO 3166-1 alpha-2 country code.
+
+        Returns:
+            Specific or compound duty expression when present.
+        """
+
+        result = await self._fetch_duty_expression_with_fallbacks(taric_code, origin_country)
+        return result.duty_expression
+
+    def _uses_default_lookup_method(self, method_name: str) -> bool:
+        """Return whether a legacy lookup hook still uses the default method.
+
+        Args:
+            method_name: Private lookup method name.
+
+        Returns:
+            True when the instance/class has not overridden or monkeypatched
+            the named method.
+        """
+
+        if method_name in self.__dict__:
+            return False
+        return getattr(type(self), method_name, None) is getattr(TaricDutyService, method_name)
+
+    async def _fetch_duty_expression_with_fallbacks(
+        self, taric_code: str, origin_country: str
+    ) -> _TaricDutyExpressionLookupResult:
         """Fetch and parse specific/compound duty expressions from TARIC.
 
         Performs a SOAP request for measures and parses measure_components
@@ -406,29 +546,132 @@ class TaricDutyService:
             "User-Agent": "CustomsAssistant/1.0",
         }
 
+        response, fallback = await self._post_taric_measures_with_retry(
+            lookup=TaricLookupKind.DUTY_EXPRESSION,
+            soap_body=soap_body,
+            headers=headers,
+        )
+        if response is None:
+            return _TaricDutyExpressionLookupResult(
+                fallbacks=[fallback] if fallback is not None else [],
+            )
+
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    TARIC_API_URL, content=soap_body, headers=headers, timeout=15
+            expressions = parse_all_duty_expressions(response.text)
+        except Exception as e:
+            logger.warning(f"Error parsing duty expression: {e}")
+            return _TaricDutyExpressionLookupResult()
+
+        if not expressions:
+            return _TaricDutyExpressionLookupResult()
+
+        for expr in expressions:
+            if expr.duty_type in (DutyType.SPECIFIC, DutyType.COMPOUND):
+                return _TaricDutyExpressionLookupResult(duty_expression=expr)
+
+        return _TaricDutyExpressionLookupResult()
+
+    async def _post_taric_measures_with_retry(
+        self,
+        *,
+        lookup: TaricLookupKind,
+        soap_body: str,
+        headers: dict[str, str],
+    ) -> tuple[_TaricHttpResponse | None, TaricLookupFallback | None]:
+        """POST one TARIC measures request with bounded retry and fallback metadata.
+
+        Args:
+            lookup: Lookup family using the measures endpoint.
+            soap_body: XML request body.
+            headers: HTTP headers for TARIC SOAP.
+
+        Returns:
+            Tuple of successful response and fallback metadata. The response is
+            ``None`` when fallback behavior was used.
+        """
+
+        config = get_config()
+        max_attempts = max(1, config.taric_soap_retry_attempts)
+        timeout_seconds = max(1.0, config.taric_soap_timeout_seconds)
+        backoff_seconds = max(0.0, config.taric_soap_retry_backoff_seconds)
+        last_status: int | None = None
+        last_message = ""
+
+        async with httpx.AsyncClient() as client:
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    response = await client.post(
+                        TARIC_API_URL,
+                        content=soap_body,
+                        headers=headers,
+                        timeout=timeout_seconds,
+                    )
+                except httpx.HTTPError as exc:
+                    last_message = str(exc)
+                    if attempt < max_attempts:
+                        logger.warning(
+                            "TARIC SOAP %s request failed (attempt %s/%s); retrying fallback-safe lookup: %s",
+                            lookup.value,
+                            attempt,
+                            max_attempts,
+                            exc.__class__.__name__,
+                        )
+                        await asyncio.sleep(backoff_seconds * attempt)
+                        continue
+                    logger.warning(
+                        "TARIC SOAP %s falling back after request error (%s attempt(s)): %s",
+                        lookup.value,
+                        max_attempts,
+                        exc.__class__.__name__,
+                    )
+                    return None, TaricLookupFallback(
+                        lookup=lookup,
+                        reason=TaricFallbackReason.REQUEST_ERROR,
+                        attempts=attempt,
+                        message=last_message,
+                    )
+
+                last_status = response.status_code
+                if response.status_code == 200:
+                    return response, None
+
+                if response.status_code >= 500 and attempt < max_attempts:
+                    logger.warning(
+                        "TARIC SOAP %s returned HTTP %s (attempt %s/%s); retrying fallback-safe lookup",
+                        lookup.value,
+                        response.status_code,
+                        attempt,
+                        max_attempts,
+                    )
+                    await asyncio.sleep(backoff_seconds * attempt)
+                    continue
+
+                reason = (
+                    TaricFallbackReason.HTTP_5XX
+                    if response.status_code >= 500
+                    else TaricFallbackReason.HTTP_ERROR
+                )
+                logger.warning(
+                    "TARIC SOAP %s falling back after HTTP %s (%s attempt(s))",
+                    lookup.value,
+                    response.status_code,
+                    attempt,
+                )
+                return None, TaricLookupFallback(
+                    lookup=lookup,
+                    reason=reason,
+                    attempts=attempt,
+                    status_code=response.status_code,
+                    message=f"HTTP {response.status_code}",
                 )
 
-            if response.status_code != 200:
-                logger.warning(f"Failed to fetch measures for duty expression: {response.status_code}")
-                return None
-
-            expressions = parse_all_duty_expressions(response.text)
-            if not expressions:
-                return None
-
-            for expr in expressions:
-                if expr.duty_type in (DutyType.SPECIFIC, DutyType.COMPOUND):
-                    return expr
-
-            return None
-
-        except Exception as e:
-            logger.warning(f"Error fetching duty expression: {e}")
-            return None
+        return None, TaricLookupFallback(
+            lookup=lookup,
+            reason=TaricFallbackReason.HTTP_ERROR,
+            attempts=max_attempts,
+            status_code=last_status,
+            message=last_message or "TARIC SOAP lookup did not return a response.",
+        )
 
     @staticmethod
     def _parse_regulatory_warnings(xml_content: str) -> list[RegulatoryWarning]:
