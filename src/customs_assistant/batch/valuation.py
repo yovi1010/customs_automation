@@ -85,6 +85,62 @@ class BatchValuator:
             self.valuation_service = ValuationService(valuation_orchestrator)
         self.valuation_orchestrator = self.valuation_service.orchestrator
 
+    @staticmethod
+    def _shipment_named_place_prompt(language: str) -> str:
+        """Return the shipment-level Incoterm named-place prompt."""
+
+        if language == "bg":
+            return (
+                "Липсва мястото/пристанището по Incoterm на ниво пратка. "
+                "Посочете го веднъж за пратката, за да се приложи към всички редове."
+            )
+        return (
+            "Shipment-level Incoterm named place is missing. "
+            "Provide the named port or place once for the shipment so it can be applied to all lines."
+        )
+
+    def _append_valuation_missing_information(
+        self,
+        item: ProcessedLineItem,
+        fields: list[str],
+        *,
+        job: BatchJob | None,
+        language: str,
+    ) -> None:
+        """Append valuation missing fields, consolidating shipment-level facts."""
+
+        for field in fields:
+            if field == "incoterm_named_place" and job is not None:
+                self._append_shipment_named_place_blocker(item, job, language)
+                continue
+            if field not in item.missing_information:
+                item.missing_information.append(field)
+
+    def _append_shipment_named_place_blocker(
+        self,
+        item: ProcessedLineItem,
+        job: BatchJob,
+        language: str,
+    ) -> None:
+        """Record one shipment-level Incoterm named-place blocker per job."""
+
+        marker = "shipment_incoterm_named_place"
+        item.missing_information = [
+            field for field in item.missing_information if field != "incoterm_named_place"
+        ]
+        has_existing_prompt = any(
+            marker in candidate.missing_information
+            for candidate in job.items
+            if candidate is not item
+        )
+        prompt = self._shipment_named_place_prompt(language)
+        if has_existing_prompt:
+            item.error_message = prompt
+            return
+        if marker not in item.missing_information:
+            item.missing_information.append(marker)
+        item.error_message = prompt
+
     async def extract_supporting_context(
         self,
         additional_context_text: str,
@@ -806,9 +862,12 @@ JSON ONLY. No markdown."""
             item.customs_value = None
             item.valuation_method_used = None
             item.valuation_confidence = ConfidenceLevel.LOW
-            for field in _valuation_missing_fields_from_error(str(exc)):
-                if field not in item.missing_information:
-                    item.missing_information.append(field)
+            self._append_valuation_missing_information(
+                item,
+                _valuation_missing_fields_from_error(str(exc)),
+                job=job,
+                language=lang,
+            )
             logger.warning(
                 "Item %s: strict batch valuation requires additional explicit cost data",
                 item.line_number,
@@ -817,16 +876,27 @@ JSON ONLY. No markdown."""
         self._attach_declaration_valuation_worksheet(item, job, val_input, val_result)
 
         if val_result.finality in {"blocked", "requires_input", "requires_review"}:
-            for missing in val_result.missing_information:
-                if missing not in item.missing_information:
-                    item.missing_information.append(missing)
+            self._append_valuation_missing_information(
+                item,
+                list(val_result.missing_information),
+                job=job,
+                language=lang,
+            )
             for blocker in val_result.calculation_blockers:
+                if job is not None and (
+                    "incoterm_named_place" in blocker.casefold()
+                    or "named place" in blocker.casefold()
+                ):
+                    self._append_shipment_named_place_blocker(item, job, lang)
+                    continue
                 if blocker not in item.missing_information:
                     item.missing_information.append(blocker)
 
         if val_result.valuation_method == "Failed" or val_result.finality == "blocked":
             item.status = ItemStatus.ERROR
             item.error_message = val_result.fallback_reason or t("valuation.failed", lang=lang)
+            if "shipment_incoterm_named_place" in item.missing_information:
+                item.error_message = self._shipment_named_place_prompt(lang)
             item.customs_value = None
             item.valuation_method_used = val_result.valuation_method
             item.valuation_confidence = ConfidenceLevel.LOW
@@ -844,6 +914,8 @@ JSON ONLY. No markdown."""
         if val_result.finality in {"requires_input", "requires_review"}:
             item.status = ItemStatus.REQUIRES_INPUT
             item.error_message = val_result.fallback_reason or "; ".join(val_result.calculation_blockers)
+            if "shipment_incoterm_named_place" in item.missing_information:
+                item.error_message = self._shipment_named_place_prompt(lang)
             item.customs_value = None
             item.valuation_method_used = val_result.valuation_method
             item.valuation_confidence = ConfidenceLevel.LOW

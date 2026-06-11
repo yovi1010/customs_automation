@@ -673,11 +673,19 @@ class ValuationOrchestrator:
         mappings = (
             ("incoterm_named_place", "място/пристанище по Incoterm" if is_bg else "destination port or place named in the Incoterm"),
             ("country_of_origin", "държава на произход" if is_bg else "country of origin"),
+            ("държава на произход", "държава на произход" if is_bg else "country of origin"),
+            ("страна на произход", "държава на произход" if is_bg else "country of origin"),
             ("invoice_date", "дата на фактурата" if is_bg else "invoice date"),
             ("invoice date", "дата на фактурата" if is_bg else "invoice date"),
+            ("дата на фактурата", "дата на фактурата" if is_bg else "invoice date"),
             ("invoice_value", "стойност по фактурата" if is_bg else "invoice value"),
             ("total invoice value", "стойност по фактурата" if is_bg else "invoice value"),
             ("base_price", "стойност по фактурата" if is_bg else "invoice value"),
+            ("стойност по фактура", "стойност по фактурата" if is_bg else "invoice value"),
+            ("фактурна стойност", "стойност по фактурата" if is_bg else "invoice value"),
+            ("транспорт", "транспорт до границата на ЕС" if is_bg else "freight to the EU border"),
+            ("навло", "транспорт до границата на ЕС" if is_bg else "freight to the EU border"),
+            ("застраховка", "застраховка" if is_bg else "insurance"),
             ("currency", "валута" if is_bg else "currency"),
             ("related_party_justification", "обосновка за свързани лица" if is_bg else "related-party price support"),
             ("method_d_data", "данни за Метод D" if is_bg else "Method D data"),
@@ -713,6 +721,47 @@ class ValuationOrchestrator:
             "customs value",
         )
         return "?" in text or any(marker in lowered for marker in markers)
+
+    @staticmethod
+    def _base_price_update_is_label_conflict(user_response: str) -> bool:
+        """Return whether labelled additions were likely mistaken for base price."""
+
+        invoice_terms = (
+            "invoice value",
+            "total invoice value",
+            "base price",
+            "стойност по фактура",
+            "фактурна стойност",
+            "сума по фактура",
+        )
+        addition_terms = (
+            "freight",
+            "transport",
+            "shipping",
+            "insurance",
+            "assist",
+            "assists",
+            "royalty",
+            "royalties",
+            "транспорт",
+            "навло",
+            "превоз",
+            "застраховка",
+            "инструменти",
+            "матрици",
+            "роялти",
+            "лицензионна такса",
+        )
+        amount_pattern = r"\d{1,3}(?:[\s,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
+        has_invoice_amount = False
+        has_addition_amount = False
+        for match in re.finditer(amount_pattern, user_response, flags=re.IGNORECASE):
+            window = user_response[max(match.start() - 48, 0): min(match.end() + 48, len(user_response))].casefold()
+            if any(term in window for term in invoice_terms):
+                has_invoice_amount = True
+            if any(term in window for term in addition_terms):
+                has_addition_amount = True
+        return has_addition_amount and not has_invoice_amount
 
     async def collect_missing_data(
         self,
@@ -751,6 +800,9 @@ class ValuationOrchestrator:
             ]:
                 value = updates.get(field)
                 if value is None:
+                    continue
+                if field == "base_price" and self._base_price_update_is_label_conflict(user_response):
+                    logger.warning("Ignoring base_price update because user supplied labelled valuation additions")
                     continue
                 if field == "currency":
                     value = _clean_currency_value(value)

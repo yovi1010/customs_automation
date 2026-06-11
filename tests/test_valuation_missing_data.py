@@ -95,6 +95,35 @@ async def test_collect_missing_data_merges_additions(orchestrator, mock_llm_prov
     assert result.additions.insurance == Decimal("0")
     assert result.additions.transport_to_border == Decimal("0")
 
+
+@pytest.mark.asyncio
+async def test_collect_missing_data_labelled_freight_does_not_overwrite_base_price(orchestrator, mock_llm_provider):
+    """Labelled freight extraction must not overwrite invoice value."""
+
+    initial_analysis = InvoiceAnalysis(
+        base_price=18000.0,
+        currency="EUR",
+        confidence=ConfidenceLevel.MEDIUM,
+        invoice_date="2026-05-26",
+        incoterm="FCA",
+    )
+    mock_llm_provider.generate_json.return_value = {
+        "base_price": 400.0,
+        "currency": "EUR",
+        "detected_additions": {
+            "transport_to_border": 400.0,
+        },
+    }
+
+    result = await orchestrator.collect_missing_data(
+        initial_analysis,
+        "Транспорт до границата на ЕС 400 EUR.",
+        language="bg",
+    )
+
+    assert result.base_price == Decimal("18000.0")
+    assert result.freight_to_eu_border == Decimal("400.0")
+
 @pytest.mark.asyncio
 async def test_collect_missing_data_overwrites_fields(orchestrator, mock_llm_provider):
     """Test that fields in updates overwrite initial analysis."""
