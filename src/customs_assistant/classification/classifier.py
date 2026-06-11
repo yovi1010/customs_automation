@@ -1011,10 +1011,6 @@ class TARICClassifier:
             return None
         if selected_conflicts and best_score >= selected_score:
             return best_code, best_description, selected_score, best_score, selected_conflicts
-        if selected_score == 0 and best_score > 0:
-            return best_code, best_description, selected_score, best_score, selected_conflicts
-        if best_score >= selected_score + 2:
-            return best_code, best_description, selected_score, best_score, selected_conflicts
         return None
 
     async def _rerank_candidate_for_fact_consistency(
@@ -1034,6 +1030,9 @@ class TARICClassifier:
 
         selected_code = self._digits(result.taric_code)
         if not selected_code or result.needs_clarification:
+            return result
+        if item.classification_fact_delta is None:
+            result.debug_metadata.setdefault("candidate_consistency_rerank", False)
             return result
         fact_tokens: set[str] = set()
         for phrase in self._fact_phrases_for_item(item):

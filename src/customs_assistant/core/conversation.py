@@ -3607,12 +3607,15 @@ class ConversationHandler:
             if is_bg:
                 prompt = (
                     "Не мога да променя резултата само въз основа на несъгласие. "
+                    "Продуктовите факти сочат текущия резултат; "
                     "Моля, коригирайте един отличителен факт: материал, функция, предназначение, "
                     "размери, техническо състояние или дали носителят е записан/празен."
                 )
             else:
                 prompt = (
-                    "I cannot change the result from disagreement alone. Please correct one distinguishing fact: "
+                    "I cannot change the result from disagreement alone. "
+                    "The product facts still support the current result. "
+                    "Please correct one distinguishing fact: "
                     "material, function, intended use, dimensions, technical state, or whether the media is recorded/blank."
                 )
 
@@ -6537,14 +6540,15 @@ class ConversationHandler:
             session,
             include_origin_question=not bool(session.item.country_of_origin),
         )
+        ledger_message = self._valuation_fact_ledger_response(session, question)
         return AssistantResponse(
             stage=SessionStage.VALUATION,
-            message=self._valuation_fact_ledger_response(session, question),
+            message=ledger_message,
             classification=session.classification,
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
             needs_input=True,
-            input_prompt=question,
+            input_prompt=ledger_message,
         )
 
     async def _handle_valuation_revision(
@@ -7689,14 +7693,15 @@ class ConversationHandler:
                 include_origin_question=not bool(session.item.country_of_origin),
             )
 
+            ledger_message = self._valuation_fact_ledger_response(session, question)
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=self._valuation_fact_ledger_response(session, question),
+                message=ledger_message,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
                 needs_input=True,
-                input_prompt=question,
+                input_prompt=ledger_message,
             )
 
         if not session.item.country_of_origin:
