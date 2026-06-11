@@ -113,6 +113,7 @@ ClassificationTurnType: TypeAlias = Literal[
     "comparison_question",
     "unsupported_other",
 ]
+ClassificationFactDeltaType: TypeAlias = Literal["additive", "corrective"]
 
 
 class SuggestedAction(BaseModel):
@@ -137,6 +138,30 @@ class SuggestedAction(BaseModel):
     message: str
 
 
+class ClassificationFactDelta(BaseModel):
+    """Sanitized product-fact update extracted from a classification chat turn.
+
+    Args:
+        raw_message_hash: Stable hash of the raw user message, not the raw text.
+        extracted_fact_phrases: Concise product fact phrases used for reclassification.
+        language: Normalized language code for the source turn.
+        confidence: Deterministic or model confidence that the phrases are product facts.
+        change_type: Whether the turn adds facts or corrects earlier facts.
+
+    Returns:
+        A validated fact delta safe to store in session/debug metadata.
+
+    Raises:
+        pydantic.ValidationError: If confidence or change type is invalid.
+    """
+
+    raw_message_hash: str = Field(min_length=6)
+    extracted_fact_phrases: list[str] = Field(default_factory=list)
+    language: str = "en"
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    change_type: ClassificationFactDeltaType = "additive"
+
+
 class ClassificationTurnIntent(BaseModel):
     """Detected intent for a classification chat turn.
 
@@ -147,6 +172,7 @@ class ClassificationTurnIntent(BaseModel):
         referenced_codes: HS/CN/TARIC codes explicitly mentioned by the user.
         reason: Short resolver explanation safe for developer logs.
         message: Original message used by the resolver.
+        fact_delta: Sanitized product-fact update when the turn mutates context.
 
     Returns:
         A validated classification turn intent.
@@ -161,6 +187,7 @@ class ClassificationTurnIntent(BaseModel):
     referenced_codes: list[str] = Field(default_factory=list)
     reason: str = ""
     message: str = ""
+    fact_delta: ClassificationFactDelta | None = None
 
 
 class RevisionIntent(BaseModel):
@@ -1197,6 +1224,7 @@ class Item(BaseModel):
     image_base64: str | None = None  # Optional product image
     language: str | None = None  # Language for response (e.g., "en", "bg")
     additional_context: str | None = None  # Supporting doc context (material specs, intended use, etc.)
+    classification_fact_delta: ClassificationFactDelta | None = None
 
 
 class Alternative(BaseModel):
@@ -3333,6 +3361,7 @@ class SessionState(BaseModel):
     last_revision_outcome: RevisionOutcome | None = None
     stale_domains: list[RevisionDomain] = Field(default_factory=list)
     pending_classification_revision: PendingClassificationRevision | None = None
+    latest_classification_fact_delta: ClassificationFactDelta | None = None
     pending_origin_evidence: PendingOriginEvidence | None = None
     shared_document_context: SharedShipmentDocumentContext = Field(default_factory=SharedShipmentDocumentContext)
     pending_valuation_documents: PendingValuationDocuments | None = None
