@@ -928,7 +928,7 @@ class ECJSearchEngine:
                     competing_headings=competing_headings,
                 )
                 if not assessment.passed or assessment.relevance_score < self._min_confidence_score:
-                    logger.info(
+                    logger.debug(
                         "Suppressing ECJ candidate %s: %s (score %.2f)",
                         r.get("celex") or r.get("title"),
                         assessment.relevance_reason,
@@ -959,7 +959,7 @@ class ECJSearchEngine:
                     gri_applied=None,
                 )
                 if not ruling.official_source_verified:
-                    logger.info("Suppressing ECJ candidate %s without official CELEX URL", celex)
+                    logger.debug("Suppressing ECJ candidate %s without official CELEX URL", celex)
                     continue
                 rulings.append(ruling)
                 if len(rulings) >= max_results:
