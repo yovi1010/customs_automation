@@ -200,6 +200,8 @@ class ReconcilerMergingMixin:
                 evidence.goods_value = bundle.valuation_evidence.goods_value
             if evidence.incoterm is None and bundle.valuation_evidence.incoterm:
                 evidence.incoterm = bundle.valuation_evidence.incoterm
+            if evidence.named_place is None and bundle.valuation_evidence.named_place:
+                evidence.named_place = bundle.valuation_evidence.named_place
             evidence.freight_amounts.extend(bundle.valuation_evidence.freight_amounts)
             evidence.insurance_amounts.extend(bundle.valuation_evidence.insurance_amounts)
             for missing in bundle.valuation_evidence.missing_fields:
@@ -274,6 +276,8 @@ class ReconcilerMergingMixin:
             valuation_evidence.goods_value = declaration_facts.invoice.goods_value.to_evidence_fact()
         if declaration_facts.incoterms.incoterm is not None:
             valuation_evidence.incoterm = declaration_facts.incoterms.incoterm.to_evidence_fact()
+        if declaration_facts.incoterms.named_place is not None:
+            valuation_evidence.named_place = declaration_facts.incoterms.named_place.to_evidence_fact()
         if declaration_facts.countries.origin_country is not None:
             origin_evidence.claimed_origin = declaration_facts.countries.origin_country.to_evidence_fact()
         if declaration_facts.countries.dispatch_country is not None:

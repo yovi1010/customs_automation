@@ -135,6 +135,7 @@ Return a JSON object with these fields (use null if not found):
     "technical_details": ["any technical specs, dimensions, grades, standards"],
     "intended_use_notes": ["usage context from POs, emails, instructions"],
     "incoterm_mentioned": "CIF|FOB|EXW|etc or null",
+    "incoterm_named_place": "named destination/place associated with the Incoterm, or null",
     "freight_to_eu_border": "freight amount to EU border + currency if identifiable, or null",
     "freight_internal_eu": "freight amount within EU + currency if identifiable, or null",
     "freight_total": "total freight amount + currency if mentioned, or null",
@@ -173,6 +174,7 @@ JSON ONLY. No markdown."""
                 technical_details=data.get("technical_details") or [],
                 intended_use_notes=data.get("intended_use_notes") or [],
                 incoterm_mentioned=data.get("incoterm_mentioned"),
+                incoterm_named_place=data.get("incoterm_named_place"),
                 freight_to_eu_border=data.get("freight_to_eu_border"),
                 freight_internal_eu=data.get("freight_internal_eu"),
                 freight_total=data.get("freight_total"),
@@ -674,6 +676,7 @@ JSON ONLY. No markdown."""
             return item
 
         val_incoterm = item.incoterm
+        val_incoterm_named_place = None
         val_freight_to_eu = None
         val_freight_internal = None
         val_freight_split = False
@@ -709,6 +712,8 @@ JSON ONLY. No markdown."""
         if sup:
             if not val_incoterm and sup.incoterm_mentioned:
                 val_incoterm = sup.incoterm_mentioned
+            if sup.incoterm_named_place:
+                val_incoterm_named_place = sup.incoterm_named_place
 
             # Parse split freight fields
             if sup.freight_to_eu_border:
@@ -766,6 +771,7 @@ JSON ONLY. No markdown."""
             currency=item.currency,
             invoice_date=job.invoice_date,
             incoterm=val_incoterm,
+            incoterm_named_place=val_incoterm_named_place,
             freight_to_eu_border=val_freight_to_eu,
             freight_internal_eu=val_freight_internal,
             freight_split_detected=val_freight_split,
