@@ -1155,6 +1155,49 @@ class TransportEvidence(BaseModel):
     direct_transport_hints: list[EvidenceFact] = Field(default_factory=list)
 
 
+class FactRoutingSummary(BaseModel):
+    """Safe aggregate metadata for declaration fact routing.
+
+    Args:
+        extracted_count: Count of extracted declaration facts, including
+            retained alternatives.
+        applied_count: Count of facts applied to canonical declaration fields.
+        suppressed_count: Count of extracted facts or source links retained for
+            review but not applied to the canonical fields.
+        blocker_count: Count of missing-source or contradiction blockers.
+        blocker_resolved_count: Count of blockers explicitly resolved by a
+            reviewer or source-routing policy.
+        source_document_count: Count of documents participating in routing.
+        linked_supporting_document_count: Count of supporting documents linked
+            to the primary goods document.
+    """
+
+    extracted_count: int = Field(default=0, ge=0)
+    applied_count: int = Field(default=0, ge=0)
+    suppressed_count: int = Field(default=0, ge=0)
+    blocker_count: int = Field(default=0, ge=0)
+    blocker_resolved_count: int = Field(default=0, ge=0)
+    source_document_count: int = Field(default=0, ge=0)
+    linked_supporting_document_count: int = Field(default=0, ge=0)
+
+    def telemetry_metadata(self) -> dict[str, int]:
+        """Return low-cardinality scalar telemetry metadata.
+
+        Returns:
+            Metadata fields suitable for declaration step telemetry.
+        """
+
+        return {
+            "fact_routing_extracted_count": self.extracted_count,
+            "fact_routing_applied_count": self.applied_count,
+            "fact_routing_suppressed_count": self.suppressed_count,
+            "fact_routing_blocker_count": self.blocker_count,
+            "fact_routing_blocker_resolved_count": self.blocker_resolved_count,
+            "fact_routing_source_document_count": self.source_document_count,
+            "fact_routing_linked_supporting_document_count": self.linked_supporting_document_count,
+        }
+
+
 class DocumentBundle(BaseModel):
     """Reconciled document intelligence bundle used before customs processing.
 
@@ -1189,6 +1232,39 @@ class DocumentBundle(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     confirmation_requests: list[ConfirmationRequest] = Field(default_factory=list)
+
+    def fact_routing_summary(self) -> FactRoutingSummary:
+        """Return safe aggregate metadata for fact routing observability.
+
+        Returns:
+            Counts for extracted/applied/suppressed facts and routing blockers.
+        """
+
+        applied_facts = self.declaration_facts.all_facts()
+        suppressed_count = len(self.declaration_facts.alternatives)
+        suppressed_count += sum(
+            1
+            for link in self.document_links
+            if link.applicability is not DocumentLinkApplicability.LINKED
+        )
+        blocker_count = (
+            len(self.declaration_facts.missing_source_warnings)
+            + len(self.declaration_facts.conflicts)
+            + len(self.missing_information)
+            + len(self.conflicts)
+        )
+        linked_supporting_document_count = len(
+            self.linked_supporting_documents(DocumentEvidenceUse.ORIGIN)
+        )
+        return FactRoutingSummary(
+            extracted_count=len(applied_facts) + len(self.declaration_facts.alternatives),
+            applied_count=len(applied_facts),
+            suppressed_count=suppressed_count,
+            blocker_count=blocker_count,
+            blocker_resolved_count=0,
+            source_document_count=len(self.documents),
+            linked_supporting_document_count=linked_supporting_document_count,
+        )
 
     def primary_extraction_candidates(self) -> list[GoodsLineCandidate]:
         """Return goods candidates that are authoritative for declaration rows.

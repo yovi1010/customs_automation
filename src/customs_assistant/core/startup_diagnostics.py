@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.core.config import CustomsConfig, get_config
 from customs_assistant.observability.models import HealthStatus
@@ -36,12 +36,21 @@ class StartupComponentStatus(StrEnum):
     ERROR = "error"
 
 
+class StartupDiagnosticSeverity(StrEnum):
+    """Operator impact severity for startup diagnostics."""
+
+    OPTIONAL = "optional"
+    DEGRADED = "degraded"
+    BLOCKING = "blocking"
+
+
 class StartupDiagnosticItem(BaseModel):
     """One startup diagnostic item.
 
     Args:
         component: Component being checked.
         status: Component readiness status.
+        severity: Operator impact of this component status.
         required: Whether this component is configured as required.
         path: Local artifact path, when relevant.
         message: Operator-facing summary.
@@ -51,11 +60,28 @@ class StartupDiagnosticItem(BaseModel):
 
     component: StartupComponent
     status: StartupComponentStatus
+    severity: StartupDiagnosticSeverity = StartupDiagnosticSeverity.OPTIONAL
     required: bool = False
     path: str | None = None
     message: str
     version: str | None = None
     row_count: int | None = None
+
+    @model_validator(mode="after")
+    def _derive_severity(self) -> "StartupDiagnosticItem":
+        """Derive operator severity from requiredness and component status.
+
+        Returns:
+            Diagnostic item with an explicit severity value.
+        """
+
+        if self.status is StartupComponentStatus.AVAILABLE:
+            self.severity = StartupDiagnosticSeverity.OPTIONAL
+        elif self.required:
+            self.severity = StartupDiagnosticSeverity.BLOCKING
+        else:
+            self.severity = StartupDiagnosticSeverity.DEGRADED
+        return self
 
     @property
     def blocking(self) -> bool:
@@ -65,7 +91,7 @@ class StartupDiagnosticItem(BaseModel):
             True when the item is required and not available.
         """
 
-        return self.required and self.status is not StartupComponentStatus.AVAILABLE
+        return self.severity is StartupDiagnosticSeverity.BLOCKING
 
 
 class StartupDiagnosticsReport(BaseModel):
@@ -89,7 +115,7 @@ class StartupDiagnosticsReport(BaseModel):
         """
 
         return tuple(
-            f"{item.component.value}: {item.status.value} - {item.message}"
+            f"{item.component.value}: {item.status.value} [{item.severity.value}] - {item.message}"
             for item in self.items
         )
 
