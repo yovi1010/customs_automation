@@ -60,7 +60,7 @@ class TestSectionNotesTruncation:
     async def test_truncation_warning_message_in_context(self):
         """Test that truncation warning is appended to classification context."""
         # Create mock data that will trigger truncation
-        long_notes = "A" * 9000
+        long_notes = "A" * 60000
 
         mock_hs_data = [
             {
@@ -79,14 +79,13 @@ class TestSectionNotesTruncation:
             mock_provider.generate_json.return_value = ["84", "85"]
             mock_get_provider.return_value = mock_provider
 
-            with patch.object(engine := ContextEngine(), '_get_section_notes_with_truncation_check') as mock_check:
-                mock_check.return_value = ("# Section Legal Notes", ["XVI"])
-                engine.hs_data = mock_hs_data
+            engine = ContextEngine()
+            engine.hs_data = mock_hs_data
 
-                context = await engine.get_classification_context("electrical equipment")
+            context = await engine.get_classification_context("electrical equipment")
 
-                assert "LEGAL NOTES TRUNCATED" in context
-                assert "Verify exclusions manually" in context
+            assert "LEGAL NOTES TRUNCATED" in context
+            assert "Verify exclusions manually" in context
 
     def test_multiple_sections_partial_truncation(self):
         """Test that multiple sections are handled correctly when truncation occurs."""
@@ -151,6 +150,100 @@ class TestSectionNotesTruncation:
             assert "Section XVI" in context
             assert "Chapter 85" in context
             assert "Electrical machinery" in context
+
+    @pytest.mark.asyncio
+    async def test_chapter_87_context_includes_relevant_section_before_early_sections(self):
+        """Chapter-specific context should not spend section budget before Section XVII."""
+
+        mock_hs_data = [
+            {
+                "roman_id": "I",
+                "title": "Live Animals; Animal Products",
+                "legal_notes": "Section I irrelevant notes. " * 200,
+                "chapters": [
+                    {
+                        "number": "01",
+                        "title": "Live animals",
+                        "legal_notes": "",
+                        "explanatory_notes": "",
+                        "headings": [],
+                    }
+                ],
+            },
+            {
+                "roman_id": "XI",
+                "title": "Textiles and Textile Articles",
+                "legal_notes": "Section XI irrelevant textile notes. " * 200,
+                "chapters": [
+                    {
+                        "number": "61",
+                        "title": "Knitted apparel",
+                        "legal_notes": "",
+                        "explanatory_notes": "",
+                        "headings": [],
+                    }
+                ],
+            },
+            {
+                "roman_id": "XVII",
+                "title": "Vehicles, Aircraft, Vessels and Associated Transport Equipment",
+                "legal_notes": "Section XVII vehicle legal notes.",
+                "chapters": [
+                    {
+                        "number": "87",
+                        "title": "Vehicles other than railway or tramway rolling stock",
+                        "legal_notes": "Chapter 87 legal notes.",
+                        "explanatory_notes": "",
+                        "headings": [],
+                    }
+                ],
+            },
+        ]
+
+        with patch('customs_assistant.classification.context.get_llm_provider') as mock_get_provider:
+            mock_provider = AsyncMock()
+            mock_provider.generate_json.return_value = ["87"]
+            mock_get_provider.return_value = mock_provider
+
+            engine = ContextEngine()
+            engine.hs_data = mock_hs_data
+
+            context = await engine.get_classification_context("passenger car")
+
+            assert "Section XVII" in context
+            assert "Chapter 87" in context
+            assert "Section XI" not in context
+            assert "LEGAL NOTES TRUNCATED" not in context
+
+    def test_get_relevant_section_notes_returns_only_sections_for_detected_chapters(self):
+        """Relevant section lookup should walk chapter membership in the HS hierarchy."""
+
+        engine = ContextEngine()
+        engine.hs_data = [
+            {
+                "roman_id": "XVI",
+                "title": "Machinery and Mechanical Appliances; Electrical Equipment",
+                "legal_notes": "Section XVI notes.",
+                "chapters": [
+                    {"number": "84", "title": "Machinery", "legal_notes": "", "explanatory_notes": "", "headings": []},
+                    {"number": "85", "title": "Electrical", "legal_notes": "", "explanatory_notes": "", "headings": []},
+                ],
+            },
+            {
+                "roman_id": "XVII",
+                "title": "Transport Equipment",
+                "legal_notes": "Section XVII notes.",
+                "chapters": [
+                    {"number": "87", "title": "Vehicles", "legal_notes": "", "explanatory_notes": "", "headings": []},
+                ],
+            },
+        ]
+
+        notes_text, warnings = engine.get_relevant_section_notes(["85", "87"])
+
+        assert "Section XVI" in notes_text
+        assert "Section XVII" in notes_text
+        assert warnings == []
 
 
 class TestLoggingBehavior:

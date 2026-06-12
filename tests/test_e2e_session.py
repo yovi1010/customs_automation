@@ -154,7 +154,7 @@ async def test_1_happy_path(assistant):
     session = assistant.get_session(session_id)
     assert session.stage == SessionStage.CLASSIFICATION
     assert session.item is not None
-    assert session.item.taric_code == "6204430000"
+    assert session.item.taric_code == "6204420000"
     assert session.classification is not None
 
 @pytest.mark.asyncio

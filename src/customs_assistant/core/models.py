@@ -1241,8 +1241,36 @@ class ClassificationResult(BaseModel):
     taric_code: str = Field(..., description="10-digit TARIC code")
     taric_code_formatted: str = Field(..., description="Formatted: XXXX.XX.XX.XX")
     description: str = Field(..., description="Official code description")
+    llm_description: str | None = Field(
+        default=None,
+        description="Raw model-supplied description before official child validation.",
+    )
+    official_description_source: str | None = Field(
+        default=None,
+        description="Source that last validated or replaced the displayed description.",
+    )
     confidence: ConfidenceLevel
     confidence_reasoning: str | None = Field(default=None, description="Why this confidence level was chosen")
+    fact_validation_notes: list[str] = Field(
+        default_factory=list,
+        description="Audit notes for fact/candidate consistency checks.",
+    )
+    fact_set_summary: dict[str, CustomsMetadataValue] = Field(
+        default_factory=dict,
+        description="Sanitized summary of normalized facts used by deterministic validation.",
+    )
+    candidate_validation_summary: dict[str, CustomsMetadataValue] = Field(
+        default_factory=dict,
+        description="Sanitized deterministic candidate validation summary.",
+    )
+    clarification_blockers: list[str] = Field(
+        default_factory=list,
+        description="Specific missing facts that block reliable classification.",
+    )
+    selection_decision_source: str | None = Field(
+        default=None,
+        description="Source that selected or confirmed the final classification candidate.",
+    )
     missing_classification_attributes: list[str] = Field(
         default_factory=list,
         description="Specific product facts missing or ambiguous for classification confidence",

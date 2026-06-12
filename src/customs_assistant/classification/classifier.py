@@ -9,6 +9,7 @@ import json
 import logging
 import re
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -21,6 +22,12 @@ from customs_assistant.classification.bti_search import (
     normalize_bti_nomenclature_code,
 )
 from customs_assistant.classification.context import ContextEngine
+from customs_assistant.classification.decision_engine import (
+    ClassificationDecisionEngine,
+    candidate_validation_summary,
+    fact_set_summary,
+)
+from customs_assistant.classification.decision_models import ClassificationCandidate
 from customs_assistant.classification.ecj_search import ECJSearchEngine
 from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.duty_service import TaricDutyService
@@ -57,6 +64,81 @@ from customs_assistant.costs import (
 from customs_assistant.observability import DecisionTelemetry, emit_decision_event
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class NumericFact:
+    """Normalized numeric product fact with a compatible unit category."""
+
+    value: float
+    unit_kind: str
+
+
+@dataclass(frozen=True)
+class NumericRange:
+    """Normalized candidate numeric range for a compatible unit category."""
+
+    unit_kind: str
+    lower: float | None = None
+    lower_inclusive: bool = False
+    upper: float | None = None
+    upper_inclusive: bool = True
+
+    def contains(self, value: float) -> bool:
+        """Return whether the range contains the supplied value."""
+
+        if self.lower is not None:
+            if self.lower_inclusive and value < self.lower:
+                return False
+            if not self.lower_inclusive and value <= self.lower:
+                return False
+        if self.upper is not None:
+            if self.upper_inclusive and value > self.upper:
+                return False
+            if not self.upper_inclusive and value >= self.upper:
+                return False
+        return True
+
+
+@dataclass(frozen=True)
+class CandidateFactScore:
+    """Candidate score used for generic fact/candidate consistency checks."""
+
+    code: str
+    description: str
+    fact_score: int
+    specificity_score: float
+    fact_conflicts: bool
+    numeric_matches: int
+    numeric_conflicts: int
+    residual: bool
+
+    @property
+    def conflicted(self) -> bool:
+        """Return whether the candidate contradicts explicit product facts."""
+
+        return self.fact_conflicts or self.numeric_conflicts > 0
+
+    @property
+    def ranking_key(self) -> tuple[int, int, int, int, float]:
+        """Return a deterministic sort key where higher is better."""
+
+        return (
+            0 if self.conflicted else 1,
+            self.fact_score,
+            self.numeric_matches,
+            0 if self.residual else 1,
+            self.specificity_score,
+        )
+
+
+@dataclass(frozen=True)
+class CandidateConsistencySelection:
+    """Selected sibling and score details for a fact-consistency override."""
+
+    resolved: CandidateFactScore
+    selected: CandidateFactScore
+    reason: str
 
 _PRECEDENT_PRODUCT_STOPWORDS = {
     "and",
@@ -240,6 +322,8 @@ GENERIC_RESIDUAL_TERMS = {
     "others",
     "other than",
     "not elsewhere",
+    "residual",
+    "nes",
     "nesoi",
     "n.e.s.",
     "autres",
@@ -351,7 +435,40 @@ FACT_CONFLICT_GROUPS = (
     frozenset({"new", "used"}),
     frozenset({"blank", "recorded"}),
     frozenset({"with", "without"}),
+    frozenset({"petrol", "diesel", "electric"}),
 )
+
+UNIT_ALIASES: dict[str, tuple[str, float]] = {
+    "cm3": ("volume_cm3", 1.0),
+    "cm³": ("volume_cm3", 1.0),
+    "cc": ("volume_cm3", 1.0),
+    "cubic centimetre": ("volume_cm3", 1.0),
+    "cubic centimetres": ("volume_cm3", 1.0),
+    "cubic centimeter": ("volume_cm3", 1.0),
+    "cubic centimeters": ("volume_cm3", 1.0),
+    "кубика": ("volume_cm3", 1.0),
+    "кубик": ("volume_cm3", 1.0),
+    "куб. см": ("volume_cm3", 1.0),
+    "kg": ("mass_kg", 1.0),
+    "kgs": ("mass_kg", 1.0),
+    "kilogram": ("mass_kg", 1.0),
+    "kilograms": ("mass_kg", 1.0),
+    "g": ("mass_kg", 0.001),
+    "gram": ("mass_kg", 0.001),
+    "grams": ("mass_kg", 0.001),
+    "m": ("length_m", 1.0),
+    "metre": ("length_m", 1.0),
+    "metres": ("length_m", 1.0),
+    "meter": ("length_m", 1.0),
+    "meters": ("length_m", 1.0),
+    "cm": ("length_m", 0.01),
+    "mm": ("length_m", 0.001),
+}
+UNIT_PATTERN = (
+    r"cm\^?3|cm³|cc|cubic centimetres?|cubic centimeters?|куб\.\s*см|кубика|кубик|"
+    r"kgs?|kilograms?|grams?|g|metres?|meters?|mm|cm|m"
+)
+NUMBER_PATTERN = r"\d+(?:[\s\u00a0.,]\d+)*"
 
 RESIDUAL_REASONING_TERMS = {
     "no more specific",
@@ -459,6 +576,7 @@ class TARICClassifier:
         self.bti_search = BTISearchEngine()
         self.ecj_search = ECJSearchEngine()
         self.duty_service = TaricDutyService()
+        self.decision_engine = ClassificationDecisionEngine()
         self._children_cache: dict[str, list[tuple[str, str]]] = {}
         self._model_provider = config.provider.value
         self._model_id = config.model
@@ -628,6 +746,9 @@ class TARICClassifier:
         if result.taric_code and not result.needs_clarification:
             result = await self._rerank_candidate_for_fact_consistency(item, result)
 
+        if result.taric_code and not result.needs_clarification:
+            result = await self._apply_deterministic_candidate_pipeline(item, result)
+
         self._apply_precedent_selection_warning(result, language=item.language)
 
         # Search for relevant BTI/ECJ references after decision only for display enrichment.
@@ -754,6 +875,21 @@ class TARICClassifier:
                     "taric_code_length": len(self._digits(result.taric_code)),
                     "needs_clarification": result.needs_clarification,
                     "regulatory_warning_count": len(result.regulatory_warnings),
+                    "candidate_consistency_rerank": bool(
+                        result.debug_metadata.get("candidate_consistency_rerank")
+                    ),
+                    "candidate_consistency_checked": bool(
+                        result.debug_metadata.get("candidate_consistency_checked")
+                    ),
+                    "description_mismatch_resolved": bool(
+                        result.debug_metadata.get("description_mismatch_resolved")
+                    ),
+                    "fact_validation_note_count": len(result.fact_validation_notes),
+                    "deterministic_candidate_pipeline": bool(
+                        result.debug_metadata.get("deterministic_candidate_pipeline")
+                    ),
+                    "deterministic_clarification_blocker_count": len(result.clarification_blockers),
+                    "selection_decision_source": result.selection_decision_source or "",
                 },
             ),
             metric_tags={
@@ -831,6 +967,8 @@ class TARICClassifier:
             phrases.append(item.material)
         if item.intended_use:
             phrases.append(item.intended_use)
+        if item.additional_context:
+            phrases.append(item.additional_context)
         return [phrase for phrase in phrases if phrase.strip()]
 
     @staticmethod
@@ -858,23 +996,169 @@ class TARICClassifier:
                 tokens.add(token[:-1] if token.endswith("s") and len(token) > 4 else token)
         return tokens
 
+    @staticmethod
+    def _plain_candidate_text(text: str) -> str:
+        """Return plain text suitable for candidate fact parsing."""
+
+        cleaned = re.sub(r"<\s*sup\s*>\s*3\s*<\s*/\s*sup\s*>", "3", text or "", flags=re.IGNORECASE)
+        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+        cleaned = cleaned.replace("\xa0", " ")
+        return re.sub(r"\s+", " ", cleaned).strip()
+
+    @staticmethod
+    def _normalize_number(value: str) -> float | None:
+        """Return a numeric value from customs text with grouped digits."""
+
+        compact = re.sub(r"[\s\u00a0]", "", value or "")
+        if not compact:
+            return None
+        if "," in compact and "." not in compact:
+            groups = compact.split(",")
+            compact = "".join(groups) if len(groups[-1]) == 3 else compact.replace(",", ".")
+        else:
+            compact = compact.replace(",", "")
+        try:
+            return float(compact)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _normalize_unit(unit: str) -> tuple[str, float] | None:
+        """Return unit kind and multiplier for supported numeric units."""
+
+        normalized = re.sub(r"\s+", " ", (unit or "").casefold().replace("\xa0", " ")).strip()
+        return UNIT_ALIASES.get(normalized)
+
+    @classmethod
+    def _numeric_facts(cls, text: str) -> list[NumericFact]:
+        """Extract numeric facts with units from product or context text."""
+
+        facts: list[NumericFact] = []
+        pattern = re.compile(
+            rf"(?P<value>{NUMBER_PATTERN})\s*(?P<unit>{UNIT_PATTERN})\b",
+            flags=re.IGNORECASE | re.UNICODE,
+        )
+        for match in pattern.finditer(cls._plain_candidate_text(text)):
+            unit = cls._normalize_unit(match.group("unit"))
+            value = cls._normalize_number(match.group("value"))
+            if unit is None or value is None:
+                continue
+            unit_kind, multiplier = unit
+            facts.append(NumericFact(value=value * multiplier, unit_kind=unit_kind))
+        return facts
+
+    @classmethod
+    def _numeric_ranges(cls, text: str) -> list[NumericRange]:
+        """Extract numeric candidate ranges from official nomenclature text."""
+
+        cleaned = cls._plain_candidate_text(text)
+        ranges: list[NumericRange] = []
+        for match in re.finditer(
+            rf"(?P<lower>{NUMBER_PATTERN})\s*[-–]\s*(?P<upper>{NUMBER_PATTERN})\s*(?P<unit>{UNIT_PATTERN})\b",
+            cleaned,
+            flags=re.IGNORECASE | re.UNICODE,
+        ):
+            unit = cls._normalize_unit(match.group("unit"))
+            lower = cls._normalize_number(match.group("lower"))
+            upper = cls._normalize_number(match.group("upper"))
+            if unit is None or lower is None or upper is None:
+                continue
+            unit_kind, multiplier = unit
+            ranges.append(
+                NumericRange(
+                    unit_kind=unit_kind,
+                    lower=lower * multiplier,
+                    lower_inclusive=True,
+                    upper=upper * multiplier,
+                    upper_inclusive=True,
+                )
+            )
+
+        constraints: dict[str, dict[str, tuple[float, bool]]] = {}
+        qualifier_pattern = re.compile(
+            rf"(?P<qualifier>not\s+exceeding|not\s+more\s+than|no\s+more\s+than|up\s+to|"
+            rf"less\s+than|below|under|exceeding|more\s+than|over|above|<=|<|>=|>)\s*"
+            rf"(?P<value>{NUMBER_PATTERN})\s*(?P<unit>{UNIT_PATTERN})\b",
+            flags=re.IGNORECASE | re.UNICODE,
+        )
+        for match in qualifier_pattern.finditer(cleaned):
+            unit = cls._normalize_unit(match.group("unit"))
+            value = cls._normalize_number(match.group("value"))
+            if unit is None or value is None:
+                continue
+            unit_kind, multiplier = unit
+            numeric_value = value * multiplier
+            qualifier = re.sub(r"\s+", " ", match.group("qualifier").casefold())
+            unit_constraints = constraints.setdefault(unit_kind, {})
+            if qualifier in {"not exceeding", "not more than", "no more than", "up to", "<="}:
+                unit_constraints["upper"] = (numeric_value, True)
+            elif qualifier in {"less than", "below", "under", "<"}:
+                unit_constraints["upper"] = (numeric_value, False)
+            elif qualifier in {"exceeding", "more than", "over", "above", ">"}:
+                unit_constraints["lower"] = (numeric_value, False)
+            elif qualifier == ">=":
+                unit_constraints["lower"] = (numeric_value, True)
+
+        for unit_kind, unit_constraints in constraints.items():
+            lower = unit_constraints.get("lower")
+            upper = unit_constraints.get("upper")
+            if lower is None and upper is None:
+                continue
+            ranges.append(
+                NumericRange(
+                    unit_kind=unit_kind,
+                    lower=lower[0] if lower else None,
+                    lower_inclusive=lower[1] if lower else False,
+                    upper=upper[0] if upper else None,
+                    upper_inclusive=upper[1] if upper else True,
+                )
+            )
+        return ranges
+
+    @classmethod
+    def _candidate_numeric_score(
+        cls,
+        numeric_facts: list[NumericFact],
+        candidate_description: str,
+    ) -> tuple[int, int]:
+        """Return matching and conflicting numeric fact counts for a candidate."""
+
+        ranges = cls._numeric_ranges(candidate_description)
+        matches = 0
+        conflicts = 0
+        for fact in numeric_facts:
+            compatible_ranges = [candidate_range for candidate_range in ranges if candidate_range.unit_kind == fact.unit_kind]
+            if not compatible_ranges:
+                continue
+            if any(candidate_range.contains(fact.value) for candidate_range in compatible_ranges):
+                matches += 1
+            else:
+                conflicts += 1
+        return matches, conflicts
+
     @classmethod
     def _candidate_fact_score(
         cls,
         fact_tokens: set[str],
         candidate_description: str,
+        common_candidate_tokens: set[str] | None = None,
     ) -> int:
         """Score candidate wording against canonical fact tokens.
 
         Args:
             fact_tokens: Canonical fact tokens from user-supplied facts.
             candidate_description: Official candidate description.
+            common_candidate_tokens: Fact tokens shared by all sibling
+                candidates. These inherited/common tokens do not distinguish
+                the selected child.
 
         Returns:
             Count of matching canonical fact tokens.
         """
 
         candidate_tokens = cls._fact_tokens(candidate_description)
+        if common_candidate_tokens:
+            candidate_tokens -= common_candidate_tokens
         return len(fact_tokens & candidate_tokens)
 
     @classmethod
@@ -919,11 +1203,19 @@ class TARICClassifier:
         cache_key = f"{prefix}:{normalize_language_code(language)}"
         if cache_key in self._children_cache:
             return self._children_cache[cache_key]
-        children = await self.duty_service.get_valid_children(
-            prefix,
-            max_results=30,
-            language=language,
-        )
+        try:
+            children = await self.duty_service.get_valid_children(
+                prefix,
+                max_results=30,
+                language=language,
+                include_ancestor_descriptions=True,
+            )
+        except TypeError:
+            children = await self.duty_service.get_valid_children(
+                prefix,
+                max_results=30,
+                language=language,
+            )
         self._children_cache[cache_key] = children
         return children
 
@@ -947,6 +1239,10 @@ class TARICClassifier:
                 prefixes.append(broader_code_8)
         if len(code) >= 6 and code[:6] not in prefixes:
             prefixes.append(code[:6])
+        if len(code) >= 5 and code[:5] not in prefixes:
+            prefixes.append(code[:5])
+        if len(code) >= 4 and code[:4] not in prefixes:
+            prefixes.append(code[:4])
         return prefixes
 
     @classmethod
@@ -958,7 +1254,7 @@ class TARICClassifier:
         selected_description: str,
         children: list[tuple[str, str]],
         product_description: str,
-    ) -> tuple[str, str, int, int, bool] | None:
+    ) -> CandidateConsistencySelection | None:
         """Select a sibling that better reflects explicit user facts.
 
         Args:
@@ -969,48 +1265,90 @@ class TARICClassifier:
             product_description: Product description for specificity tie-breaks.
 
         Returns:
-            Tuple containing the selected child and scoring details, or ``None``.
+            Candidate selection details, or ``None``.
         """
 
         selected_digits = cls._digits(selected_code)
         if len(children) < 2 or not fact_tokens:
             return None
+        numeric_facts = cls._numeric_facts(product_description)
+        candidate_token_sets = [cls._fact_tokens(description) for _, description in children]
+        common_candidate_tokens = set.intersection(*candidate_token_sets) if candidate_token_sets else set()
         candidate_rows = [
-            (
-                code,
-                description,
-                cls._candidate_fact_score(fact_tokens, description),
-                cls._score_candidate_specificity(code, description, product_description),
-                cls._candidate_fact_conflicts(fact_tokens, description),
+            CandidateFactScore(
+                code=code,
+                description=description,
+                fact_score=cls._candidate_fact_score(
+                    fact_tokens,
+                    description,
+                    common_candidate_tokens,
+                ),
+                specificity_score=cls._score_candidate_specificity(code, description, product_description),
+                fact_conflicts=cls._candidate_fact_conflicts(fact_tokens, description),
+                numeric_matches=cls._candidate_numeric_score(numeric_facts, description)[0],
+                numeric_conflicts=cls._candidate_numeric_score(numeric_facts, description)[1],
+                residual=cls._is_residual_code(code, description),
             )
             for code, description in children
         ]
         selected_row = next(
             (
                 row for row in candidate_rows
-                if cls._digits(row[0]) == selected_digits
+                if cls._digits(row.code) == selected_digits
             ),
-            (
-                selected_code,
-                selected_description,
-                cls._candidate_fact_score(fact_tokens, selected_description),
-                cls._score_candidate_specificity(selected_code, selected_description, product_description),
-                cls._candidate_fact_conflicts(fact_tokens, selected_description),
+            CandidateFactScore(
+                code=selected_code,
+                description=selected_description,
+                fact_score=cls._candidate_fact_score(
+                    fact_tokens,
+                    selected_description,
+                    common_candidate_tokens,
+                ),
+                specificity_score=cls._score_candidate_specificity(selected_code, selected_description, product_description),
+                fact_conflicts=cls._candidate_fact_conflicts(fact_tokens, selected_description),
+                numeric_matches=cls._candidate_numeric_score(numeric_facts, selected_description)[0],
+                numeric_conflicts=cls._candidate_numeric_score(numeric_facts, selected_description)[1],
+                residual=cls._is_residual_code(selected_code, selected_description),
             ),
         )
-        best_row = sorted(
-            candidate_rows,
-            key=lambda row: (row[2], not row[4], row[3]),
-            reverse=True,
-        )[0]
-        best_code, best_description, best_score, _, best_conflicts = best_row
-        _, _, selected_score, _, selected_conflicts = selected_row
-        if cls._digits(best_code) == selected_digits:
+        best_row = sorted(candidate_rows, key=lambda row: row.ranking_key, reverse=True)[0]
+        if cls._digits(best_row.code) == selected_digits:
             return None
-        if best_conflicts:
+        if best_row.conflicted:
             return None
-        if selected_conflicts and best_score >= selected_score:
-            return best_code, best_description, selected_score, best_score, selected_conflicts
+        if selected_row.conflicted:
+            return CandidateConsistencySelection(
+                resolved=best_row,
+                selected=selected_row,
+                reason="selected_candidate_conflicts_with_product_facts",
+            )
+        if best_row.ranking_key <= selected_row.ranking_key:
+            return None
+        if best_row.fact_score > selected_row.fact_score:
+            return CandidateConsistencySelection(
+                resolved=best_row,
+                selected=selected_row,
+                reason="sibling_matches_more_explicit_product_facts",
+            )
+        if best_row.numeric_matches > selected_row.numeric_matches:
+            return CandidateConsistencySelection(
+                resolved=best_row,
+                selected=selected_row,
+                reason="sibling_matches_numeric_product_facts",
+            )
+        if (
+            selected_row.residual
+            and not best_row.residual
+            and (
+                best_row.fact_score > selected_row.fact_score
+                or best_row.numeric_matches > selected_row.numeric_matches
+            )
+        ):
+            return CandidateConsistencySelection(
+                resolved=best_row,
+                selected=selected_row,
+                reason="residual_child_deprioritized_for_explicit_fact_match",
+            )
         return None
 
     async def _rerank_candidate_for_fact_consistency(
@@ -1031,14 +1369,21 @@ class TARICClassifier:
         selected_code = self._digits(result.taric_code)
         if not selected_code or result.needs_clarification:
             return result
-        if item.classification_fact_delta is None:
-            result.debug_metadata.setdefault("candidate_consistency_rerank", False)
-            return result
         fact_tokens: set[str] = set()
-        for phrase in self._fact_phrases_for_item(item):
+        fact_phrases = self._fact_phrases_for_item(item)
+        for phrase in fact_phrases:
             fact_tokens.update(self._fact_tokens(phrase))
+        if item.classification_fact_delta is None:
+            result.debug_metadata["initial_fact_extraction"] = {
+                "source": "item_fields",
+                "phrase_count": len(fact_phrases),
+                "token_count": len(fact_tokens),
+                "has_additional_context": bool(item.additional_context),
+            }
         if not fact_tokens:
             return result
+        result.debug_metadata["candidate_consistency_checked"] = True
+        candidate_counts: dict[str, int] = {}
         for prefix in self._candidate_sibling_prefixes(selected_code):
             try:
                 children = await self._get_cached_children(prefix, item.language)
@@ -1049,6 +1394,18 @@ class TARICClassifier:
                     exc,
                 )
                 continue
+            candidate_counts[prefix] = len(children)
+            selected_child = next(
+                (child for child in children if self._digits(child[0]) == selected_code),
+                None,
+            )
+            if selected_child is not None:
+                self._apply_official_description(
+                    result,
+                    selected_child[1],
+                    item.language,
+                    source=f"candidate_consistency_prefix_{prefix}",
+                )
             reranked = self._select_fact_consistent_child(
                 fact_tokens=fact_tokens,
                 selected_code=selected_code,
@@ -1058,22 +1415,24 @@ class TARICClassifier:
             )
             if reranked is None:
                 continue
-            resolved_code, resolved_desc, selected_score, best_score, selected_conflicts = reranked
             logger.info(
                 "Classification candidate consistency reranked selected child",
                 extra={
                     "selected_code_hash": hashlib.sha256(selected_code.encode("utf-8")).hexdigest()[:12],
-                    "resolved_code_hash": hashlib.sha256(resolved_code.encode("utf-8")).hexdigest()[:12],
+                    "resolved_code_hash": hashlib.sha256(reranked.resolved.code.encode("utf-8")).hexdigest()[:12],
                     "prefix_length": len(prefix),
-                    "selected_fact_score": selected_score,
-                    "resolved_fact_score": best_score,
+                    "selected_fact_score": reranked.selected.fact_score,
+                    "resolved_fact_score": reranked.resolved.fact_score,
+                    "selected_numeric_conflicts": reranked.selected.numeric_conflicts,
+                    "resolved_numeric_matches": reranked.resolved.numeric_matches,
+                    "resolution_reason": reranked.reason,
                 },
             )
             self._apply_child_resolution(
                 result,
                 item,
-                resolved_code,
-                resolved_desc,
+                reranked.resolved.code,
+                reranked.resolved.description,
                 children,
                 fallback_reason="candidate_fact_consistency_rerank",
                 rejected_reason=(
@@ -1085,14 +1444,232 @@ class TARICClassifier:
                 {
                     "candidate_consistency_rerank": True,
                     "candidate_consistency_prefix": prefix,
-                    "candidate_consistency_selected_score": selected_score,
-                    "candidate_consistency_resolved_score": best_score,
-                    "candidate_consistency_selected_conflicted": selected_conflicts,
+                    "candidate_consistency_selected_score": reranked.selected.fact_score,
+                    "candidate_consistency_resolved_score": reranked.resolved.fact_score,
+                    "candidate_consistency_selected_conflicted": reranked.selected.conflicted,
+                    "candidate_consistency_resolution": reranked.reason,
+                    "numeric_range_validation": {
+                        "selected_conflicted": reranked.selected.numeric_conflicts > 0,
+                        "selected_matches": reranked.selected.numeric_matches,
+                        "selected_conflicts": reranked.selected.numeric_conflicts,
+                        "resolved_matches": reranked.resolved.numeric_matches,
+                        "resolved_conflicts": reranked.resolved.numeric_conflicts,
+                    },
+                    "candidate_consistency_candidates": candidate_counts,
                 }
             )
             return result
         result.debug_metadata.setdefault("candidate_consistency_rerank", False)
+        result.debug_metadata["candidate_consistency_candidates"] = candidate_counts
+        result.debug_metadata.setdefault(
+            "numeric_range_validation",
+            {"selected_conflicted": False},
+        )
         return result
+
+    async def _apply_deterministic_candidate_pipeline(
+        self,
+        item: Item,
+        result: ClassificationResult,
+    ) -> ClassificationResult:
+        """Apply deterministic official-candidate validation after LLM selection.
+
+        Args:
+            item: Product item with user/OCR facts.
+            result: Current classification result after child resolution.
+
+        Returns:
+            Classification result with clarification/confidence/audit gates applied.
+
+        Raises:
+            None.
+        """
+
+        config = get_config()
+        if not config.classification_deterministic_candidate_pipeline_enabled:
+            return result
+
+        fact_set = self.decision_engine.build_fact_set(item)
+        candidates = await self._enumerate_deterministic_candidates(
+            result,
+            item.language,
+            max_candidates=config.classification_max_candidate_children,
+        )
+        decision = self.decision_engine.evaluate(
+            fact_set,
+            candidates,
+            selected_code=result.taric_code,
+        )
+        result.fact_set_summary = fact_set_summary(fact_set)
+        result.candidate_validation_summary = candidate_validation_summary(decision)
+        result.selection_decision_source = decision.decision_source
+        result.clarification_blockers = decision.clarification_blockers
+        result.debug_metadata["deterministic_candidate_pipeline"] = {
+            "decision": "clarification_required" if decision.needs_clarification else "selected",
+            "candidate_count": len(candidates),
+            "fact_count": fact_set.fact_count,
+            "numeric_fact_count": len(fact_set.numeric_facts),
+            "selected_code": decision.selected_code,
+            "clarification_blockers": decision.clarification_blockers,
+            "schema_missing_attributes": list(decision.schema_missing_attributes),
+            "confidence_cap": decision.confidence_cap,
+            "high_confidence_allowed": decision.high_confidence_allowed,
+        }
+        logger.info(
+            "classification deterministic candidate pipeline completed",
+            extra={
+                "selected_code_hash": (
+                    hashlib.sha256(str(decision.selected_code or "").encode("utf-8")).hexdigest()[:12]
+                    if decision.selected_code
+                    else ""
+                ),
+                "candidate_count": len(candidates),
+                "fact_count": fact_set.fact_count,
+                "numeric_fact_count": len(fact_set.numeric_facts),
+                "clarification_blocker_count": len(decision.clarification_blockers),
+                "confidence_cap": decision.confidence_cap,
+            },
+        )
+
+        if decision.needs_clarification:
+            result.needs_clarification = True
+            result.confidence = ConfidenceLevel.MEDIUM
+            result.missing_classification_attributes = self._unique_strings(
+                [
+                    *result.missing_classification_attributes,
+                    *decision.clarification_blockers,
+                    *decision.schema_missing_attributes,
+                ]
+            )
+            result.clarification_question = self._deterministic_clarification_question(
+                decision.clarification_blockers,
+                item.language,
+            )
+            result.requires_final_confirmation = True
+            result.final_confirmation_reason = (
+                "Deterministic candidate validation requires additional product facts."
+            )
+            result.fact_validation_notes.append(
+                "Deterministic candidate validation requested clarification before final classification."
+            )
+            return result
+
+        resolved_code = self._digits(decision.selected_code or "")
+        selected_code = self._digits(result.taric_code)
+        if resolved_code and resolved_code != selected_code:
+            selected_candidate = next(
+                (candidate for candidate in candidates if self._digits(candidate.taric_code) == resolved_code),
+                None,
+            )
+            if selected_candidate is not None:
+                self._apply_child_resolution(
+                    result,
+                    item,
+                    selected_candidate.taric_code,
+                    selected_candidate.description,
+                    [(candidate.taric_code, candidate.description) for candidate in candidates],
+                    fallback_reason="deterministic_candidate_pipeline",
+                    rejected_reason=(
+                        "Rejected by deterministic official-candidate validation."
+                    ),
+                )
+                result.fact_validation_notes.append(
+                    "Deterministic candidate validation changed the selected official child."
+                )
+
+        if (
+            config.classification_confidence_gate_enabled
+            and result.confidence is ConfidenceLevel.HIGH
+            and not decision.high_confidence_allowed
+        ):
+            result.confidence = ConfidenceLevel.MEDIUM
+            result.missing_classification_attributes = self._unique_strings(
+                [
+                    *result.missing_classification_attributes,
+                    *decision.schema_missing_attributes,
+                ]
+            )
+            result.fact_validation_notes.append(
+                "Confidence capped at medium by deterministic candidate validation."
+            )
+        return result
+
+    async def _enumerate_deterministic_candidates(
+        self,
+        result: ClassificationResult,
+        language: str | None,
+        *,
+        max_candidates: int,
+    ) -> list[ClassificationCandidate]:
+        """Enumerate official sibling candidates for deterministic validation."""
+
+        selected_code = self._digits(result.taric_code)
+        candidates: list[ClassificationCandidate] = []
+        seen: set[str] = set()
+
+        def append_candidate(code: str, description: str, source_prefix: str) -> None:
+            digits = self._digits(code)
+            if not digits or digits in seen or len(candidates) >= max_candidates:
+                return
+            seen.add(digits)
+            candidates.append(
+                ClassificationCandidate(
+                    taric_code=digits,
+                    description=description,
+                    source_prefix=source_prefix,
+                    selected_by_model=digits == selected_code,
+                )
+            )
+
+        for prefix in self._candidate_sibling_prefixes(selected_code):
+            try:
+                children = await self._get_cached_children(prefix, language)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch deterministic classification candidates for %s: %s",
+                    prefix,
+                    exc,
+                )
+                continue
+            if not any(self._digits(code) == selected_code for code, _description in children):
+                continue
+            for code, description in children:
+                append_candidate(code, description, prefix)
+
+        append_candidate(selected_code, result.description, "selected_result")
+        return candidates
+
+    @staticmethod
+    def _unique_strings(values: list[str]) -> list[str]:
+        """Return non-empty unique strings preserving order."""
+
+        unique: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            cleaned = str(value).strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            unique.append(cleaned)
+        return unique
+
+    @staticmethod
+    def _deterministic_clarification_question(
+        blockers: list[str],
+        language: str | None,
+    ) -> str:
+        """Build a targeted clarification question for deterministic blockers."""
+
+        blockers_text = ", ".join(blockers) if blockers else "product characteristics"
+        if normalize_language_code(language) == "bg":
+            return (
+                "За да избера надеждно правилния TARIC код, моля уточнете: "
+                f"{blockers_text}."
+            )
+        return (
+            "To reliably select the correct TARIC code, please provide: "
+            f"{blockers_text}."
+        )
 
     @staticmethod
     def _should_use_candidate_description(
@@ -1127,6 +1704,32 @@ class TARICClassifier:
         if candidate_has_cyrillic:
             return True
         return not current_has_cyrillic
+
+    @classmethod
+    def _apply_official_description(
+        cls,
+        result: ClassificationResult,
+        candidate_description: str | None,
+        language: str | None,
+        *,
+        source: str,
+    ) -> None:
+        """Apply a validated official description while retaining model wording."""
+
+        if result.llm_description is None:
+            result.llm_description = result.description
+        if cls._should_use_candidate_description(candidate_description, result.description, language):
+            candidate = (candidate_description or "").strip()
+            if candidate and candidate != result.description:
+                result.debug_metadata["description_mismatch_resolved"] = True
+                result.fact_validation_notes.append(
+                    "Official TARIC child description replaced model-supplied wording."
+                )
+            if candidate:
+                result.description = candidate
+                result.official_description_source = source
+        else:
+            result.official_description_source = result.official_description_source or "llm_unvalidated"
 
     async def _retrieve_pre_classification_evidence(
         self,
@@ -2214,12 +2817,12 @@ Respond with JSON:
             initial_result.taric_code = final_code
             formatted = f"{final_code[:4]}.{final_code[4:6]}.{final_code[6:8]}.{final_code[8:10]}"
             initial_result.taric_code_formatted = formatted
-            if self._should_use_candidate_description(
+            self._apply_official_description(
+                initial_result,
                 final_desc,
-                initial_result.description,
                 item.language,
-            ):
-                initial_result.description = final_desc
+                source="refined_from_invalid_or_incomplete_code",
+            )
 
             if llm_fallback_used:
                 # LLM-generated codes without cache validation are less reliable
@@ -2278,12 +2881,12 @@ Respond with JSON:
                     initial_result.taric_code = fallback_code
                     formatted = f"{fallback_code[:4]}.{fallback_code[4:6]}.{fallback_code[6:8]}.{fallback_code[8:10]}"
                     initial_result.taric_code_formatted = formatted
-                    if self._should_use_candidate_description(
+                    self._apply_official_description(
+                        initial_result,
                         fallback_desc,
-                        initial_result.description,
                         item.language,
-                    ):
-                        initial_result.description = fallback_desc
+                        source="cache_child_specificity_fallback",
+                    )
                     initial_result.confidence = ConfidenceLevel.LOW
                     initial_result.debug_metadata.update(
                         {
@@ -2429,12 +3032,12 @@ Respond with JSON:
             result.taric_code_formatted = (
                 f"{resolved_code[:4]}.{resolved_code[4:6]}.{resolved_code[6:8]}.{resolved_code[8:10]}"
             )
-            if self._should_use_candidate_description(
+            self._apply_official_description(
+                result,
                 resolved_desc,
-                result.description,
                 item.language,
-            ):
-                result.description = resolved_desc
+                source="single_child_resolution",
+            )
             return result
 
         recording_match = self._select_recording_state_child(item.description, children)
@@ -2521,12 +3124,12 @@ Respond with JSON:
                     children,
                     item.description,
                 )
-                if self._should_use_candidate_description(
+                self._apply_official_description(
+                    result,
                     resolved_desc,
-                    result.description,
                     item.language,
-                ):
-                    result.description = resolved_desc
+                    source="child_disambiguation",
+                )
                 return result
         except Exception as e:
             logger.warning(f"LLM disambiguation failed for {code_8}: {e}")
@@ -2567,12 +3170,12 @@ Respond with JSON:
         result.taric_code_formatted = (
             f"{resolved_code[:4]}.{resolved_code[4:6]}.{resolved_code[6:8]}.{resolved_code[8:10]}"
         )
-        if self._should_use_candidate_description(
+        self._apply_official_description(
+            result,
             resolved_desc,
-            result.description,
             item.language,
-        ):
-            result.description = resolved_desc
+            source="child_disambiguation_specificity_fallback",
+        )
         return result
 
     async def _broader_recording_state_children(
@@ -2684,12 +3287,12 @@ Respond with JSON:
 
         result.taric_code = resolved_code
         result.taric_code_formatted = cls._format_code(resolved_code)
-        if cls._should_use_candidate_description(
+        cls._apply_official_description(
+            result,
             resolved_desc,
-            result.description,
             item.language,
-        ):
-            result.description = resolved_desc
+            source=fallback_reason,
+        )
 
         result.debug_metadata.update(
             {
@@ -2947,17 +3550,18 @@ Respond with JSON:
 
         code_digits = TARICClassifier._digits(code)
         text = (description or "").lower()
+        leaf_text = TARICClassifier._leaf_description_text(description)
         tokens = re.findall(r"[\w']+", text, flags=re.UNICODE)
         unique_tokens = {token for token in tokens if len(token) > 2 and token not in ATTRIBUTE_STOPWORDS}
         score = float(min(len(unique_tokens), 12))
 
         for term in GENERIC_RESIDUAL_TERMS:
-            if term in text:
+            if term in leaf_text:
                 score -= 8.0
         if TARICClassifier._is_residual_code(code_digits, description):
             score -= 4.0
         for term in PRODUCT_CONSTRAINT_TERMS:
-            if term in text:
+            if re.search(rf"\b{re.escape(term)}\b", text):
                 score += 1.25
         if re.search(r"\d", text):
             score += 1.5
@@ -3050,11 +3654,15 @@ Respond with JSON:
     def _is_residual_code(code: str, description: str) -> bool:
         """Return whether a candidate looks like a residual Other code."""
 
-        text = (description or "").lower()
-        code_digits = TARICClassifier._digits(code)
-        generic = any(term in text for term in GENERIC_RESIDUAL_TERMS)
-        residual_suffix = code_digits.endswith(("90", "99")) or code_digits[-4:] in {"9090", "9990", "9999"}
-        return generic or residual_suffix
+        leaf_text = TARICClassifier._leaf_description_text(description)
+        return any(term == leaf_text or term in leaf_text for term in GENERIC_RESIDUAL_TERMS)
+
+    @staticmethod
+    def _leaf_description_text(description: str) -> str:
+        """Return the final nomenclature label from an inherited description path."""
+
+        leaf = (description or "").split(":")[-1]
+        return re.sub(r"\s+", " ", leaf.casefold()).strip()
 
     @staticmethod
     def _reasoning_supports_residual(reasoning: str) -> bool:
@@ -3333,6 +3941,8 @@ Output ONLY a JSON list of strings, e.g.:
                     taric_code=extracted_code,
                     taric_code_formatted=formatted,
                     description=description,
+                    llm_description=description,
+                    official_description_source="regex_fallback",
                     confidence=ConfidenceLevel.LOW,
                     reasoning=response,  # Keep original text as reasoning
                     additional_codes=extracted_additional_codes,
@@ -3352,6 +3962,11 @@ Output ONLY a JSON list of strings, e.g.:
                     "classification.parser_failure_description",
                     language,
                 ),
+                llm_description=localized_message(
+                    "classification.parser_failure_description",
+                    language,
+                ),
+                official_description_source="parser_failure",
                 confidence=ConfidenceLevel.LOW,
                 reasoning=response,
                 needs_clarification=True,
@@ -3407,6 +4022,13 @@ Output ONLY a JSON list of strings, e.g.:
                 )
                 if best_guess
                 else "",
+                llm_description=data.get(
+                    "best_guess_description",
+                    localized_message("classification.best_guess_description", language),
+                )
+                if best_guess
+                else "",
+                official_description_source="llm_best_guess",
                 confidence=ConfidenceLevel.LOW,
                 reasoning=clarification_reason,
                 additional_codes=best_guess_additional_codes,
@@ -3460,6 +4082,8 @@ Output ONLY a JSON list of strings, e.g.:
             taric_code=taric_code,
             taric_code_formatted=formatted,
             description=data.get("description", ""),
+            llm_description=data.get("description", ""),
+            official_description_source="llm_unvalidated",
             confidence=confidence,
             confidence_reasoning=data.get("confidence_reasoning"),
             missing_classification_attributes=missing_attributes,

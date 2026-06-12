@@ -195,6 +195,8 @@ class CandidateComparison(BaseModel):
         citations: Additional typed citations.
         duty: Duty-rate evidence for the candidate.
         regulatory_exposure: Regulatory exposure summary for the candidate.
+        validation_status: Deterministic validation status for the candidate.
+        validation_reasons: Deterministic validation reasons for audit/review.
         selected: Whether the candidate is currently selected for confirmation.
 
     Returns:
@@ -220,6 +222,8 @@ class CandidateComparison(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     duty: CandidateDutySnapshot | None = None
     regulatory_exposure: CandidateRegulatoryExposure = Field(default_factory=CandidateRegulatoryExposure)
+    validation_status: str = "not_checked"
+    validation_reasons: list[str] = Field(default_factory=list)
     selected: bool = False
 
 
@@ -333,6 +337,7 @@ def build_candidate_workbench(
         raise ValueError("max_candidates must be at least 1")
 
     contexts = _context_map(candidate_contexts or [])
+    validations = _validation_map(result)
     reviewer_contexts = reviewer_candidates or []
     comparisons: list[CandidateComparison] = []
     seen: set[str] = set()
@@ -348,6 +353,7 @@ def build_candidate_workbench(
         gir_reasoning=result.reasoning,
         rejection_reason="",
         context=contexts.get(_digits(result.taric_code)),
+        validation=validations.get(_digits(result.taric_code)),
         selected=True,
         max_candidates=max_candidates,
     )
@@ -363,6 +369,7 @@ def build_candidate_workbench(
             gir_reasoning="",
             rejection_reason=alternative.reason_rejected,
             context=contexts.get(_digits(alternative.code)),
+            validation=validations.get(_digits(alternative.code)),
             selected=False,
             max_candidates=max_candidates,
         )
@@ -378,6 +385,7 @@ def build_candidate_workbench(
             gir_reasoning="",
             rejection_reason="",
             context=context,
+            validation=validations.get(_digits(context.taric_code)),
             selected=False,
             max_candidates=max_candidates,
         )
@@ -506,6 +514,7 @@ def _append_candidate(
     gir_reasoning: str,
     rejection_reason: str,
     context: CandidateEvidenceContext | None,
+    validation: dict[str, object] | None,
     selected: bool,
     max_candidates: int,
 ) -> None:
@@ -527,6 +536,15 @@ def _append_candidate(
         bti_references = bti_references or list(result.bti_references)
         ecj_references = ecj_references or list(result.ecj_rulings)
         measure_risks = measure_risks or list(result.measure_risks)
+    validation_reasons_raw = validation.get("reasons", []) if validation else []
+    validation_reasons = [
+        str(reason)
+        for reason in validation_reasons_raw
+        if str(reason).strip()
+    ] if isinstance(validation_reasons_raw, list) else []
+    validation_status = "not_checked"
+    if validation:
+        validation_status = "passed" if bool(validation.get("passed", False)) else "blocked"
 
     candidates.append(
         CandidateComparison(
@@ -546,6 +564,8 @@ def _append_candidate(
             citations=list(citations),
             duty=context.duty if context else None,
             regulatory_exposure=summarize_regulatory_exposure(list(measure_risks)),
+            validation_status=validation_status,
+            validation_reasons=validation_reasons,
             selected=selected,
         )
     )
@@ -553,6 +573,21 @@ def _append_candidate(
 
 def _context_map(contexts: list[CandidateEvidenceContext]) -> dict[str, CandidateEvidenceContext]:
     return {_digits(context.taric_code): context for context in contexts if _digits(context.taric_code)}
+
+
+def _validation_map(result: ClassificationResult) -> dict[str, dict[str, object]]:
+    summary = result.candidate_validation_summary or {}
+    raw_candidates = summary.get("candidates") if isinstance(summary, dict) else None
+    if not isinstance(raw_candidates, list):
+        return {}
+    validations: dict[str, dict[str, object]] = {}
+    for raw_candidate in raw_candidates:
+        if not isinstance(raw_candidate, dict):
+            continue
+        code = _digits(str(raw_candidate.get("taric_code", "")))
+        if code:
+            validations[code] = raw_candidate
+    return validations
 
 
 def _hierarchy(code: str) -> CandidateHierarchy:
