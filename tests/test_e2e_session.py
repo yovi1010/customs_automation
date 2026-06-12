@@ -126,6 +126,7 @@ def assistant(mock_llm_provider):
          patch('customs_assistant.core.duty_service.TaricDutyService.get_duty_rate', new_callable=AsyncMock) as mock_get_duty, \
          patch('customs_assistant.core.duty_service.TaricDutyService.check_declarable', new_callable=AsyncMock) as mock_check_decl, \
          patch('customs_assistant.core.duty_service.TaricDutyService.check_exists', new_callable=AsyncMock) as mock_check_exists, \
+         patch('customs_assistant.core.duty_service.TaricDutyService.get_valid_children', new_callable=AsyncMock) as mock_children, \
          patch('customs_assistant.classification.bti_search.BTISearchEngine.search_by_code') as mock_bti, \
          patch('customs_assistant.classification.classifier.get_llm_provider', return_value=mock_llm_provider):
 
@@ -134,6 +135,11 @@ def assistant(mock_llm_provider):
         mock_get_duty.return_value = Decimal("5.0") # 5% duty
         mock_check_decl.return_value = True
         mock_check_exists.return_value = True
+        mock_children.return_value = [
+            ("6204420000", "Women's or girls' dresses of cotton"),
+            ("6204430000", "Women's or girls' dresses of synthetic fibres"),
+        ]
+        assist.classifier.duty_service.get_valid_children = mock_children
         mock_bti.return_value = []
 
         yield assist

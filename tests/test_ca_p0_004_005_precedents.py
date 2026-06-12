@@ -322,7 +322,59 @@ async def test_llm_ignoring_stronger_bti_evidence_requires_human_review() -> Non
     assert result.requires_final_confirmation
     assert result.classification_warnings[0].warning_type == "precedent_mismatch"
     assert result.classification_warnings[0].affected_codes == ["3926909790", "9503007001"]
+    assert "9503007001" not in result.classification_warnings[0].message
     assert result.confidence == ConfidenceLevel.MEDIUM
+
+
+def test_unrelated_pre_classification_bti_does_not_create_selection_warning() -> None:
+    """A weakly related pre-classification BTI from another heading must not confuse users."""
+
+    classifier = TARICClassifier(llm_provider=MagicMock())
+    result = ClassificationResult(
+        taric_code="8703239000",
+        taric_code_formatted="8703.23.90.00",
+        description="Used passenger motor cars exceeding 1500 cm3 but not exceeding 3000 cm3",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Heading 8703 covers passenger cars.",
+        pre_classification_evidence=[
+            PreClassificationEvidence(
+                candidate_code="8508110000",
+                normalized_candidate_code="8508110000",
+                source_type="bti",
+                source_reference="DEBTI44666/25-1",
+                product_similarity_summary="Matched product terms: 1550.",
+                product_overlap_terms=["1550"],
+                product_overlap_score=1.0,
+                legal_status="persuasive_only",
+                reason_may_apply="Retrieved by broad product search.",
+                reason_may_not_apply="Different product heading and no shared goods identity.",
+                matched_terms=["1550"],
+                match_quality="strong",
+                bti_decision=_bti("DEBTI44666/25-1", "8508110000", "Vacuum cleaner"),
+            ),
+            PreClassificationEvidence(
+                candidate_code="8508110000",
+                normalized_candidate_code="8508110000",
+                source_type="bti",
+                source_reference="DEBTI41764/25-1",
+                product_similarity_summary="Matched product terms: 1550.",
+                product_overlap_terms=["1550"],
+                product_overlap_score=1.0,
+                legal_status="persuasive_only",
+                reason_may_apply="Retrieved by broad product search.",
+                reason_may_not_apply="Different product heading and no shared goods identity.",
+                matched_terms=["1550"],
+                match_quality="strong",
+                bti_decision=_bti("DEBTI41764/25-1", "8508110000", "Vacuum cleaner"),
+            ),
+        ],
+    )
+
+    classifier._apply_precedent_selection_warning(result, language="bg")
+
+    assert result.classification_warnings == []
+    assert result.requires_final_confirmation is False
+    assert result.confidence is ConfidenceLevel.HIGH
 
 
 def test_bti_binding_status_calculation() -> None:

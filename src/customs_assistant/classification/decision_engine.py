@@ -23,7 +23,8 @@ from customs_assistant.core.models import Item
 
 NUMBER_PATTERN = r"\d+(?:[\s\u00a0.,]\d+)*"
 UNIT_PATTERN = (
-    r"cm\^?3|cm³|cc|cubic centimetres?|cubic centimeters?|куб\.\s*см|кубика|кубик|"
+    r"cm\^?3|cm³|cc|cubic centimetres?|cubic centimeters?|"
+    r"см\^?3|см³|куб\.\s*см|кубически\s+сантиметр(?:а|и)?|кубика|кубик|кобика|кобик|"
     r"kgs?|kilograms?|grams?|g|metres?|meters?|mm|cm|m|%|percent"
 )
 
@@ -37,7 +38,14 @@ UNIT_ALIASES: dict[str, tuple[str, float]] = {
     "cubic centimeters": ("volume_cm3", 1.0),
     "кубика": ("volume_cm3", 1.0),
     "кубик": ("volume_cm3", 1.0),
+    "кобика": ("volume_cm3", 1.0),
+    "кобик": ("volume_cm3", 1.0),
     "куб. см": ("volume_cm3", 1.0),
+    "кубически сантиметър": ("volume_cm3", 1.0),
+    "кубически сантиметра": ("volume_cm3", 1.0),
+    "кубически сантиметри": ("volume_cm3", 1.0),
+    "см3": ("volume_cm3", 1.0),
+    "см³": ("volume_cm3", 1.0),
     "kg": ("mass_kg", 1.0),
     "kgs": ("mass_kg", 1.0),
     "kilogram": ("mass_kg", 1.0),
