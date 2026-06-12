@@ -27,7 +27,7 @@ from customs_assistant.classification.decision_engine import (
     candidate_validation_summary,
     fact_set_summary,
 )
-from customs_assistant.classification.decision_models import ClassificationCandidate
+from customs_assistant.classification.decision_models import ClassificationCandidate, ClassificationFactSet
 from customs_assistant.classification.ecj_search import ECJSearchEngine
 from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.duty_service import TaricDutyService
@@ -448,7 +448,14 @@ UNIT_ALIASES: dict[str, tuple[str, float]] = {
     "cubic centimeters": ("volume_cm3", 1.0),
     "кубика": ("volume_cm3", 1.0),
     "кубик": ("volume_cm3", 1.0),
+    "кобика": ("volume_cm3", 1.0),
+    "кобик": ("volume_cm3", 1.0),
     "куб. см": ("volume_cm3", 1.0),
+    "кубически сантиметър": ("volume_cm3", 1.0),
+    "кубически сантиметра": ("volume_cm3", 1.0),
+    "кубически сантиметри": ("volume_cm3", 1.0),
+    "см3": ("volume_cm3", 1.0),
+    "см³": ("volume_cm3", 1.0),
     "kg": ("mass_kg", 1.0),
     "kgs": ("mass_kg", 1.0),
     "kilogram": ("mass_kg", 1.0),
@@ -465,7 +472,8 @@ UNIT_ALIASES: dict[str, tuple[str, float]] = {
     "mm": ("length_m", 0.001),
 }
 UNIT_PATTERN = (
-    r"cm\^?3|cm³|cc|cubic centimetres?|cubic centimeters?|куб\.\s*см|кубика|кубик|"
+    r"cm\^?3|cm³|cc|cubic centimetres?|cubic centimeters?|"
+    r"см\^?3|см³|куб\.\s*см|кубически\s+сантиметр(?:а|и)?|кубика|кубик|кобика|кобик|"
     r"kgs?|kilograms?|grams?|g|metres?|meters?|mm|cm|m"
 )
 NUMBER_PATTERN = r"\d+(?:[\s\u00a0.,]\d+)*"
@@ -723,6 +731,8 @@ class TARICClassifier:
         if fact_delta_metadata:
             result.debug_metadata["classification_fact_delta"] = fact_delta_metadata
         self._apply_precedent_conflict_warnings(result, language=item.language)
+        if result.needs_clarification:
+            self._apply_fact_aware_clarification_cleanup(item, result)
 
         # Validate and refine incomplete or defaulted codes before accepting them.
         if result.taric_code and not result.needs_clarification:
@@ -1594,6 +1604,163 @@ class TARICClassifier:
             )
         return result
 
+    def _apply_fact_aware_clarification_cleanup(
+        self,
+        item: Item,
+        result: ClassificationResult,
+    ) -> None:
+        """Remove already-known facts from an LLM clarification request.
+
+        Args:
+            item: Product item with explicit user/OCR facts.
+            result: Clarification result returned by the model.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        if not result.needs_clarification:
+            return
+
+        fact_set = self.decision_engine.build_fact_set(item)
+        result.fact_set_summary = fact_set_summary(fact_set)
+        blockers = self._clarification_blockers_from_result(result)
+        if not blockers:
+            return
+
+        remaining = [
+            blocker
+            for blocker in blockers
+            if not self._fact_set_satisfies_clarification_blocker(fact_set, blocker)
+        ]
+        if remaining == blockers:
+            return
+
+        result.debug_metadata["clarification_fact_cleanup"] = {
+            "original_blockers": blockers,
+            "remaining_blockers": remaining,
+            "known_fact_keys": sorted(fact_set.facts),
+            "numeric_fact_count": len(fact_set.numeric_facts),
+        }
+        result.fact_validation_notes.append(
+            "Clarification question was narrowed using already supplied product facts."
+        )
+
+        if remaining:
+            result.missing_classification_attributes = self._unique_strings(remaining)
+            result.clarification_blockers = self._unique_strings(remaining)
+            result.clarification_question = self._deterministic_clarification_question(
+                remaining,
+                item.language,
+            )
+            result.confidence_reasoning = result.clarification_question
+            return
+
+        result.missing_classification_attributes = []
+        result.clarification_blockers = []
+        if result.taric_code:
+            result.needs_clarification = False
+            result.confidence_reasoning = (
+                "The model requested clarification for facts already present in the product description."
+            )
+            return
+
+        result.clarification_question = self._deterministic_clarification_question(
+            ["product characteristics"],
+            item.language,
+        )
+
+    @classmethod
+    def _clarification_blockers_from_result(cls, result: ClassificationResult) -> list[str]:
+        """Infer structured blocker labels from model fields and question text."""
+
+        blockers: list[str] = []
+        for attribute in result.missing_classification_attributes:
+            normalized = cls._normalize_clarification_blocker(attribute)
+            if normalized:
+                blockers.append(normalized)
+
+        question = result.clarification_question or ""
+        blockers.extend(cls._infer_clarification_blockers_from_text(question))
+        return cls._unique_strings(blockers)
+
+    @classmethod
+    def _infer_clarification_blockers_from_text(cls, text: str) -> list[str]:
+        """Return canonical blocker labels mentioned in a clarification question."""
+
+        normalized = cls._plain_candidate_text(text).casefold()
+        blockers: list[str] = []
+        if re.search(r"\b(?:fuel|petrol|gasoline|diesel|engine\s+type)\b", normalized) or any(
+            term in normalized
+            for term in ("вид на двигателя", "бензинов", "дизелов", "гориво")
+        ):
+            blockers.append("fuel type")
+        if re.search(r"\b(?:engine\s+capacity|cylinder\s+capacity|cc|cm\^?3|cm³)\b", normalized) or any(
+            term in normalized
+            for term in ("работен обем", "обем на двигателя", "кубик", "кубика", "кобик", "кобика", "см3", "см³")
+        ):
+            blockers.append("engine capacity")
+        if re.search(r"\b(?:new|used|unused|second-hand|second hand|condition)\b", normalized) or any(
+            term in normalized
+            for term in ("употребяван", "употребявана", "употребявано", "употребявани", "нов", "нова", "ново")
+        ):
+            blockers.append("condition")
+        if re.search(r"\b(?:material|composition|made\s+of)\b", normalized) or any(
+            term in normalized
+            for term in ("материал", "състав")
+        ):
+            blockers.append("material")
+        if re.search(r"\b(?:function|intended\s+use|use)\b", normalized) or any(
+            term in normalized
+            for term in ("функция", "употреба", "предназначение")
+        ):
+            blockers.append("function")
+        return blockers
+
+    @staticmethod
+    def _normalize_clarification_blocker(value: str) -> str:
+        """Normalize model-supplied missing-attribute labels."""
+
+        text = (value or "").casefold()
+        if any(term in text for term in ("fuel", "petrol", "gasoline", "diesel", "гориво", "двигател")):
+            return "fuel type"
+        if any(term in text for term in ("capacity", "cc", "cm3", "cm³", "куб", "коб", "обем")):
+            return "engine capacity"
+        if any(term in text for term in ("condition", "new", "used", "употреб", "нов")):
+            return "condition"
+        if any(term in text for term in ("material", "composition", "материал", "състав")):
+            return "material"
+        if any(term in text for term in ("function", "intended use", "предназнач", "употреба")):
+            return "function"
+        return value.strip()
+
+    @staticmethod
+    def _fact_set_satisfies_clarification_blocker(
+        fact_set: ClassificationFactSet,
+        blocker: str,
+    ) -> bool:
+        """Return whether normalized facts already answer a blocker."""
+
+        if blocker == "condition":
+            return "condition" in fact_set.facts
+        if blocker == "fuel type":
+            return "fuel_type" in fact_set.facts
+        if blocker == "engine capacity":
+            return any(fact.unit_kind == "volume_cm3" for fact in fact_set.numeric_facts) or any(
+                key in fact_set.facts
+                for key in ("engine_capacity", "power_rating", "dimensions")
+            )
+        if blocker == "material":
+            return any(key in fact_set.facts for key in ("material", "fiber_composition", "composition"))
+        if blocker == "function":
+            return any(key in fact_set.facts for key in ("function", "intended_use", "article_form"))
+        if blocker == "standalone or part":
+            return "standalone_or_part" in fact_set.facts
+        return blocker in fact_set.facts
+
     async def _enumerate_deterministic_candidates(
         self,
         result: ClassificationResult,
@@ -1660,16 +1827,36 @@ class TARICClassifier:
     ) -> str:
         """Build a targeted clarification question for deterministic blockers."""
 
-        blockers_text = ", ".join(blockers) if blockers else "product characteristics"
         if normalize_language_code(language) == "bg":
+            blockers_text = ", ".join(
+                TARICClassifier._localized_blocker_label(blocker, language)
+                for blocker in (blockers or ["product characteristics"])
+            )
             return (
                 "За да избера надеждно правилния TARIC код, моля уточнете: "
                 f"{blockers_text}."
             )
+        blockers_text = ", ".join(blockers) if blockers else "product characteristics"
         return (
             "To reliably select the correct TARIC code, please provide: "
             f"{blockers_text}."
         )
+
+    @staticmethod
+    def _localized_blocker_label(blocker: str, language: str | None) -> str:
+        """Return a localized display label for a clarification blocker."""
+
+        if normalize_language_code(language) != "bg":
+            return blocker
+        return {
+            "fuel type": "вид на двигателя/гориво (например бензинов, дизелов или електрически)",
+            "engine capacity": "работен обем на двигателя (cm3)",
+            "condition": "състояние на стоката",
+            "material": "материал/състав",
+            "function": "функция или предназначение",
+            "standalone or part": "дали артикулът е самостоятелна стока или част",
+            "product characteristics": "допълнителни характеристики на стоката",
+        }.get(blocker, blocker)
 
     @staticmethod
     def _should_use_candidate_description(
@@ -1941,12 +2128,12 @@ class TARICClassifier:
         if cls._bulgarian_requested(language):
             return (
                 "Избраният ТАРИК код не съвпада с най-силния кандидат, подкрепен "
-                f"от прецеденти преди класификацията ({strongest_code}). "
+                "от релевантни прецеденти преди класификацията. "
                 "Необходим е ръчен преглед, преди да се разчита на класификацията."
             )
         return (
             "The selected TARIC code does not align with the strongest "
-            f"pre-classification precedent-backed candidate ({strongest_code}). "
+            "relevant pre-classification precedent-backed candidate. "
             "Manual review is required before relying on the classification."
         )
 
@@ -2091,7 +2278,12 @@ class TARICClassifier:
             return
 
         selected_code = self._digits(result.taric_code)
-        strongest_codes = self._strongest_precedent_codes(result.pre_classification_evidence)
+        relevant_evidence = [
+            evidence
+            for evidence in result.pre_classification_evidence
+            if self._precedent_selection_warning_relevant(evidence, selected_code)
+        ]
+        strongest_codes = self._strongest_precedent_codes(relevant_evidence)
         if len(strongest_codes) != 1:
             return
 
@@ -2109,7 +2301,7 @@ class TARICClassifier:
                     affected_codes=[selected_code, strongest_code],
                     source_references=[
                         evidence.source_reference
-                        for evidence in result.pre_classification_evidence
+                        for evidence in relevant_evidence
                         if self._codes_compatible(strongest_code, self._evidence_code(evidence))
                     ],
                 )
@@ -2124,6 +2316,34 @@ class TARICClassifier:
         result.confidence_reasoning = (
             f"{result.confidence_reasoning} {mismatch_note}" if result.confidence_reasoning else mismatch_note
         )
+
+    @classmethod
+    def _precedent_selection_warning_relevant(
+        cls,
+        evidence: PreClassificationEvidence,
+        selected_code: str,
+    ) -> bool:
+        """Return whether pre-classification evidence can drive a mismatch warning."""
+
+        candidate_code = cls._evidence_code(evidence)
+        if len(candidate_code) < 4:
+            return False
+        if cls._codes_compatible(selected_code, candidate_code):
+            return True
+
+        selected_digits = cls._digits(selected_code)
+        if evidence.source_type == "bti":
+            if not cls._bti_evidence_is_warning_grade(evidence):
+                return False
+            if evidence.match_quality == "weak":
+                return False
+            if len(selected_digits) >= 4 and selected_digits[:4] == candidate_code[:4]:
+                return True
+            return len(cls._meaningful_precedent_overlap_terms(evidence)) >= 2
+
+        if evidence.source_type == "ecj":
+            return len(selected_digits) >= 4 and selected_digits[:4] == candidate_code[:4]
+        return False
 
     @classmethod
     def _strongest_precedent_codes(
@@ -2322,6 +2542,25 @@ class TARICClassifier:
             evidence.product_similarity_summary
         )
         return len(overlap_terms) >= 2 or evidence.product_overlap_score >= 0.5
+
+    @staticmethod
+    def _meaningful_precedent_overlap_terms(evidence: PreClassificationEvidence) -> list[str]:
+        """Return non-generic product terms shared by the item and precedent."""
+
+        overlap_terms = evidence.product_overlap_terms or TARICClassifier._overlap_terms_from_summary(
+            evidence.product_similarity_summary
+        )
+        meaningful: list[str] = []
+        for term in overlap_terms:
+            normalized = str(term).strip().casefold()
+            if not normalized or normalized.isdigit():
+                continue
+            if normalized in _PRECEDENT_PRODUCT_STOPWORDS:
+                continue
+            if len(normalized) <= 2:
+                continue
+            meaningful.append(normalized)
+        return meaningful
 
     @staticmethod
     def _overlap_terms_from_summary(summary: str) -> list[str]:

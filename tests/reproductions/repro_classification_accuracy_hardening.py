@@ -104,6 +104,121 @@ def _classifier(
 
 
 @pytest.mark.asyncio
+async def test_bg_used_car_clarification_does_not_reask_known_condition() -> None:
+    """Known Bulgarian used-condition and cc facts narrow the clarification question."""
+
+    classifier = _classifier(
+        json.dumps(
+            {
+                "needs_clarification": True,
+                "best_guess_code": "8703239090",
+                "best_guess_description": "Used passenger vehicle",
+                "clarification_question": (
+                    "Моля, уточнете вида на двигателя (бензинов или дизелов) "
+                    "и дали автомобилът е нов или употребяван."
+                ),
+                "clarification_reason": "Fuel type is needed for the correct sibling.",
+                "missing_classification_attributes": [],
+            }
+        ),
+        children_by_prefix={},
+    )
+
+    result = await classifier.classify(
+        Item(
+            description="Употребяван пътнически автомобил с 1550 кобика мощност.",
+            language="bg",
+        )
+    )
+
+    assert result.needs_clarification is True
+    assert result.missing_classification_attributes == ["fuel type"]
+    assert "вид на двигателя" in (result.clarification_question or "")
+    assert "употребяван" not in (result.clarification_question or "").casefold()
+    assert result.fact_set_summary["numeric_fact_count"] == 1
+    assert result.debug_metadata["clarification_fact_cleanup"]["remaining_blockers"] == ["fuel type"]
+
+
+@pytest.mark.asyncio
+async def test_bg_kobika_capacity_reranks_wrong_1500cc_sibling() -> None:
+    """The Bulgarian cc variant ``кобика`` is a numeric fact for range validation."""
+
+    classifier = _classifier(
+        json.dumps(
+            {
+                "taric_code": "8703221000",
+                "description": (
+                    "Spark-ignition passenger vehicles, exceeding 1000 cm3 "
+                    "but not exceeding 1500 cm3: New"
+                ),
+                "confidence": "high",
+                "reasoning": "The model selected the <=1500 cm3 new branch.",
+                "needs_clarification": False,
+            }
+        ),
+        children_by_prefix={
+            "87032210": [
+                (
+                    "8703221000",
+                    "Spark-ignition passenger vehicles, exceeding 1000 cm3 but not exceeding 1500 cm3: New",
+                )
+            ],
+            "87032200": [
+                (
+                    "8703221000",
+                    "Spark-ignition passenger vehicles, exceeding 1000 cm3 but not exceeding 1500 cm3: New",
+                ),
+                (
+                    "8703229000",
+                    "Spark-ignition passenger vehicles, exceeding 1000 cm3 but not exceeding 1500 cm3: Used",
+                ),
+            ],
+            "870322": [
+                (
+                    "8703229000",
+                    "Spark-ignition passenger vehicles, exceeding 1000 cm3 but not exceeding 1500 cm3: Used",
+                )
+            ],
+            "87032": [
+                (
+                    "8703229000",
+                    "Spark-ignition passenger vehicles, exceeding 1000 cm3 but not exceeding 1500 cm3: Used",
+                ),
+                (
+                    "8703239000",
+                    "Spark-ignition passenger vehicles, exceeding 1500 cm3 but not exceeding 3000 cm3: Used",
+                ),
+            ],
+            "8703": [
+                (
+                    "8703229000",
+                    "Spark-ignition passenger vehicles, exceeding 1000 cm3 but not exceeding 1500 cm3: Used",
+                ),
+                (
+                    "8703239000",
+                    "Spark-ignition passenger vehicles, exceeding 1500 cm3 but not exceeding 3000 cm3: Used",
+                ),
+            ],
+        },
+    )
+
+    result = await classifier.classify(
+        Item(
+            description=(
+                "Употребяван пътнически автомобил с 1550 кобика мощност. "
+                "Двигателят е бензинов и автомобилът е употребяван."
+            ),
+            language="bg",
+        )
+    )
+
+    assert result.needs_clarification is False
+    assert result.taric_code == "8703239000"
+    assert result.debug_metadata["candidate_consistency_rerank"] is True
+    assert result.fact_set_summary["numeric_fact_count"] >= 1
+
+
+@pytest.mark.asyncio
 async def test_missing_decisive_fuel_or_capacity_asks_clarification() -> None:
     """A broad used-good fact must not silently default to one technical sibling."""
 
@@ -140,7 +255,7 @@ async def test_missing_decisive_fuel_or_capacity_asks_clarification() -> None:
     assert result.needs_clarification is True
     assert result.confidence is ConfidenceLevel.MEDIUM
     assert {"fuel type", "engine capacity"}.issubset(set(result.missing_classification_attributes))
-    assert "fuel" in (result.clarification_question or "").casefold()
+    assert "гориво" in (result.clarification_question or "").casefold()
     assert result.debug_metadata["deterministic_candidate_pipeline"]["decision"] == "clarification_required"
     assert result.clarification_blockers
 
