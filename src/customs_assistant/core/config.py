@@ -388,6 +388,60 @@ class CustomsConfig(BaseModel):
         )
     )
 
+    classification_relevant_section_notes_max_chars: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_RELEVANT_SECTION_NOTES_MAX_CHARS",
+            50000,
+        ),
+        ge=1000,
+        description="Maximum characters for section notes relevant to detected chapters.",
+    )
+    classification_chapter_context_max_chars: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_CHAPTER_CONTEXT_MAX_CHARS",
+            75000,
+        ),
+        ge=1000,
+        description="Maximum characters for chapter-specific HS context.",
+    )
+    classification_legal_context_max_chars: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_LEGAL_CONTEXT_MAX_CHARS",
+            150000,
+        ),
+        ge=1000,
+        description="Maximum total classification legal-context characters.",
+    )
+    classification_deterministic_candidate_pipeline_enabled: bool = Field(
+        default_factory=lambda: _env_bool(
+            "CUSTOMS_CLASSIFICATION_DETERMINISTIC_CANDIDATE_PIPELINE_ENABLED",
+            True,
+        ),
+        description="Enable deterministic official-candidate validation after LLM classification.",
+    )
+    classification_confidence_gate_enabled: bool = Field(
+        default_factory=lambda: _env_bool(
+            "CUSTOMS_CLASSIFICATION_CONFIDENCE_GATE_ENABLED",
+            True,
+        ),
+        description="Cap classification confidence when deterministic validation leaves unresolved risk.",
+    )
+    classification_max_candidate_children: int = Field(
+        default_factory=lambda: _env_int(
+            "CUSTOMS_CLASSIFICATION_MAX_CANDIDATE_CHILDREN",
+            50,
+        ),
+        ge=2,
+        description="Maximum official child candidates considered by deterministic classification validation.",
+    )
+    classification_golden_corpus_path: str = Field(
+        default_factory=lambda: os.getenv(
+            "CUSTOMS_CLASSIFICATION_GOLDEN_CORPUS_PATH",
+            "tests/fixtures/golden/classification_accuracy_v1.json",
+        ),
+        description="Path to fixture-backed classification golden corpus.",
+    )
+
     # ECJ ruling search mode
     # LOCAL: uses local embeddings (cheap, fast, recommended)
     # LLM: uses LLM web search (expensive, real-time)

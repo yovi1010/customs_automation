@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -123,7 +124,11 @@ def _make_handler(classifier: ProductFactClassifier) -> ConversationHandler:
     )
 
 
-def _make_taric_classifier(llm_response: str) -> TARICClassifier:
+def _make_taric_classifier(
+    llm_response: str,
+    *,
+    children_by_prefix: dict[str, list[tuple[str, str]]] | None = None,
+) -> TARICClassifier:
     """Create a real classifier instance with all external I/O mocked."""
 
     config = SimpleNamespace(provider=SimpleNamespace(value="mock"), model="mock-model")
@@ -161,9 +166,12 @@ def _make_taric_classifier(llm_response: str) -> TARICClassifier:
         prefix: str,
         max_results: int = 30,
         language: str | None = None,
+        include_ancestor_descriptions: bool = False,
     ) -> list[tuple[str, str]]:
         """Return sibling candidates for a generic used/new inconsistency."""
 
+        if children_by_prefix is not None:
+            return children_by_prefix.get(prefix, [])
         if prefix == "87032310":
             return [("8703231000", "New passenger motor cars with spark-ignition engine")]
         if prefix == "87032300":
@@ -227,6 +235,139 @@ async def test_used_second_hand_bulgarian_car_prompt_reranks_generically() -> No
     assert "Used passenger" in result.description
     assert result.debug_metadata["candidate_consistency_rerank"] is True
     assert result.debug_metadata["classification_fact_delta"]["raw_message_hash"] == "used-car-fixture"
+
+
+@pytest.mark.asyncio
+async def test_initial_turn_used_fact_reranks_without_fact_delta() -> None:
+    """Initial product facts should be enforced before the user corrects the result."""
+
+    llm_response = json.dumps(
+        {
+            "taric_code": "8703231000",
+            "description": "New passenger motor cars with spark-ignition engine",
+            "confidence": "high",
+            "reasoning": "LLM selected a semantically inconsistent child.",
+            "alternatives": [],
+            "legal_notes_used": ["Chapter 87"],
+            "needs_clarification": False,
+        }
+    )
+    classifier = _make_taric_classifier(llm_response)
+    item = Item(
+        description="Употребяван лек автомобил с бензинов двигател.",  # noqa: RUF001
+        language="bg",
+    )
+
+    result = await classifier.classify(item)
+
+    assert result.taric_code == "8703239000"
+    assert "Used passenger" in result.description
+    assert result.debug_metadata["initial_fact_extraction"]["source"] == "item_fields"
+    assert result.debug_metadata["candidate_consistency_rerank"] is True
+
+
+@pytest.mark.asyncio
+async def test_other_child_reranks_to_explicit_used_sibling() -> None:
+    """A residual child should yield to a sibling that directly satisfies explicit facts."""
+
+    llm_response = json.dumps(
+        {
+            "taric_code": "8703321900",
+            "description": "Diesel passenger vehicles, 1500-2500 cm3: Used",
+            "confidence": "high",
+            "reasoning": "LLM prose says used but the selected child is Other.",
+            "alternatives": [],
+            "legal_notes_used": ["Chapter 87"],
+            "needs_clarification": False,
+        }
+    )
+    classifier = _make_taric_classifier(
+        llm_response,
+        children_by_prefix={
+            "87033219": [("8703321900", "Diesel vehicles, 1500-2500 cm3: Other")],
+            "87033200": [
+                ("8703321100", "Diesel vehicles, exceeding 1500 cm3 but not exceeding 2500 cm3: New"),
+                ("8703321900", "Diesel vehicles, exceeding 1500 cm3 but not exceeding 2500 cm3: Other"),
+                ("8703329000", "Diesel vehicles, exceeding 1500 cm3 but not exceeding 2500 cm3: Used"),
+            ],
+        },
+    )
+    item = Item(
+        description="Употребяван дизелов автомобил с 1550 кубика.",  # noqa: RUF001
+        language="bg",
+    )
+
+    result = await classifier.classify(item)
+
+    assert result.taric_code == "8703329000"
+    assert result.description.endswith("Used")
+    assert result.llm_description == "Diesel passenger vehicles, 1500-2500 cm3: Used"
+    assert result.official_description_source == "candidate_fact_consistency_rerank"
+    assert result.debug_metadata["description_mismatch_resolved"] is True
+
+
+@pytest.mark.asyncio
+async def test_numeric_range_rejects_candidate_that_excludes_product_value() -> None:
+    """Generic numeric range validation should compare product values to sibling ranges."""
+
+    llm_response = json.dumps(
+        {
+            "taric_code": "8703319000",
+            "description": "Used diesel vehicles not exceeding 1500 cm3",
+            "confidence": "high",
+            "reasoning": "LLM missed that 1550 exceeds the selected range.",
+            "alternatives": [],
+            "legal_notes_used": ["Chapter 87"],
+            "needs_clarification": False,
+        }
+    )
+    classifier = _make_taric_classifier(
+        llm_response,
+        children_by_prefix={
+            "87033190": [("8703319000", "Used diesel vehicles not exceeding 1500 cm3")],
+            "87033100": [
+                ("8703311000", "New diesel vehicles not exceeding 1500 cm3"),
+                ("8703319000", "Used diesel vehicles not exceeding 1500 cm3"),
+            ],
+            "87033": [
+                ("8703319000", "Used diesel vehicles not exceeding 1500 cm3"),
+                ("8703329000", "Used diesel vehicles exceeding 1500 cm3 but not exceeding 2500 cm3"),
+            ],
+        },
+    )
+    item = Item(
+        description="Used diesel passenger vehicle, 1550 cm3.",
+        language="en",
+    )
+
+    result = await classifier.classify(item)
+
+    assert result.taric_code == "8703329000"
+    assert result.debug_metadata["numeric_range_validation"]["selected_conflicted"] is True
+
+
+def test_residual_detection_does_not_treat_used_90_suffix_as_other() -> None:
+    """A code ending in 90 is not residual when the description is specific."""
+
+    assert TARICClassifier._is_residual_code("8703239000", "Used passenger motor cars") is False
+    assert TARICClassifier._is_residual_code("8703321900", "Other") is True
+
+
+def test_candidate_consistency_has_no_vehicle_specific_branch() -> None:
+    """Fact enforcement should stay generic rather than hardcoding car examples."""
+
+    implementation = "\n".join(
+        [
+            inspect.getsource(TARICClassifier._select_fact_consistent_child),
+            inspect.getsource(TARICClassifier._rerank_candidate_for_fact_consistency),
+            inspect.getsource(TARICClassifier._candidate_sibling_prefixes),
+        ]
+    )
+
+    assert "8703" not in implementation
+    assert "passenger motor" not in implementation.casefold()
+    assert "used car" not in implementation.casefold()
+    assert "vehicle-specific" not in implementation.casefold()
 
 
 async def _classify_then_add_material_function_fact() -> tuple[SessionState, ProductFactClassifier]:

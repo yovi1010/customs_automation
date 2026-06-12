@@ -129,23 +129,31 @@ _Start a new session to analyze another product._
             }.get(result.confidence.value, result.confidence.value)
             labels = {
                 "taric": "TARIC код",
-                "description": "Описание",
+                "description": "Официално описание по номенклатурата",
                 "confidence": "Увереност",
+                "facts_used": "Използвани факти",
+                "missing_facts": "Липсващи факти",
+                "validation": "Проверка на кандидатите",
                 "reasoning": "Обосновка",
                 "alternatives": "Разгледани алтернативи",
                 "ecj": "Релевантни решения на СЕС",
                 "read_more": "Прочети още",
+                "source": "Бележка",
             }
         else:
             confidence = result.confidence.value
             labels = {
                 "taric": "TARIC Code",
-                "description": "Description",
+                "description": "Official Nomenclature Description",
                 "confidence": "Confidence",
+                "facts_used": "Facts Used",
+                "missing_facts": "Missing Facts",
+                "validation": "Candidate Validation",
                 "reasoning": "Reasoning",
                 "alternatives": "Alternatives Considered",
                 "ecj": "Relevant ECJ Rulings",
                 "read_more": "Read more",
+                "source": "Note",
             }
         lines = [
             f"## {title}",
@@ -153,10 +161,44 @@ _Start a new session to analyze another product._
             f"**{labels['taric']}:** {result.taric_code_formatted}",
             f"**{labels['description']}:** {result.description}",
             f"**{labels['confidence']}:** {confidence}",
-            "",
-            f"### {labels['reasoning']}",
-            result.reasoning,
         ]
+
+        fact_keys = result.fact_set_summary.get("fact_keys") if result.fact_set_summary else None
+        if isinstance(fact_keys, list) and fact_keys:
+            lines.append(f"**{labels['facts_used']}:** {', '.join(str(key) for key in fact_keys[:8])}")
+        missing = result.clarification_blockers or result.missing_classification_attributes
+        if missing:
+            lines.append(f"**{labels['missing_facts']}:** {', '.join(missing)}")
+        validation_decision = (
+            result.candidate_validation_summary.get("decision")
+            if result.candidate_validation_summary
+            else None
+        )
+        if validation_decision:
+            lines.append(f"**{labels['validation']}:** {str(validation_decision).replace('_', ' ')}")
+
+        lines.extend(
+            [
+                "",
+                f"### {labels['reasoning']}",
+                result.reasoning,
+            ]
+        )
+
+        if result.llm_description and result.llm_description.strip() != result.description.strip():
+            lines.extend(
+                [
+                    "",
+                    f"**{labels['source']}:** "
+                    + (
+                        "Показаното описание е официалният текст за избрания TARIC код; "
+                        "формулировката на модела беше запазена само в одитните данни."
+                        if is_bg
+                        else "The displayed description is the official text for the selected TARIC code; "
+                        "the model wording was retained only in audit data."
+                    ),
+                ]
+            )
 
         if result.alternatives:
             lines.append("")

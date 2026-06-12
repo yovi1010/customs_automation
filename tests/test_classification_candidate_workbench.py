@@ -65,6 +65,20 @@ def test_build_candidate_workbench_compares_top_candidates_with_context() -> Non
             )
         ],
         measure_risks=[primary_risk],
+        candidate_validation_summary={
+            "candidates": [
+                {
+                    "taric_code": "8471300000",
+                    "passed": True,
+                    "reasons": ["Matched complete computer facts."],
+                },
+                {
+                    "taric_code": "8517620000",
+                    "passed": False,
+                    "reasons": ["Function conflict."],
+                },
+            ]
+        },
         alternatives=[
             Alternative(
                 code="8517620000",
@@ -126,8 +140,11 @@ def test_build_candidate_workbench_compares_top_candidates_with_context() -> Non
     assert workbench.candidates[0].bti_references[0].bti_reference == "DEBTI123"
     assert workbench.candidates[0].ecj_references[0].case_number == "C-123/20"
     assert workbench.candidates[0].regulatory_exposure.categories == ["add_cvd"]
+    assert workbench.candidates[0].validation_status == "passed"
+    assert workbench.candidates[0].validation_reasons == ["Matched complete computer facts."]
     assert workbench.candidates[1].taric_code_formatted == "8517.62.00.00"
     assert workbench.candidates[1].rejection_reason.startswith("Rejected")
+    assert workbench.candidates[1].validation_status == "blocked"
     assert workbench.candidates[1].cn_notes == [
         "CNEN 8517: network apparatus excludes ADP machines."
     ]

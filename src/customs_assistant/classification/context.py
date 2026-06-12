@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 
 from customs_assistant.classification.attribute_schema import AttributeSchemaRegistry, normalize_chapter
-from customs_assistant.core.config import get_classification_config
+from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.llm_providers import get_llm_provider
 
 logger = logging.getLogger(__name__)
@@ -142,7 +142,91 @@ class ContextEngine:
         result = "\n\n".join(notes)
         return result, truncation_warnings
 
-    def get_chapter_context(self, chapter_numbers: list[str]) -> str:
+    def get_relevant_section_notes(
+        self,
+        chapter_numbers: list[str],
+        max_length: int | None = None,
+    ) -> tuple[str, list[str]]:
+        """Get section notes only for sections containing requested chapters.
+
+        Args:
+            chapter_numbers: Candidate HS chapter numbers.
+            max_length: Optional maximum character limit for selected section notes.
+
+        Returns:
+            Tuple of formatted section notes and section IDs truncated by the limit.
+
+        Raises:
+            None.
+        """
+
+        if not self.hs_data:
+            return "", []
+
+        target_chapters: set[str] = set()
+        for chapter in chapter_numbers:
+            try:
+                target_chapters.add(normalize_chapter(str(chapter)))
+            except ValueError:
+                continue
+        if not target_chapters:
+            return "", []
+
+        notes: list[str] = []
+        included_sections: list[str] = []
+        truncation_warnings: list[str] = []
+        total_length = 0
+        max_chars = max_length if max_length is not None else get_config().classification_relevant_section_notes_max_chars
+
+        for section in self.hs_data:
+            if not isinstance(section, dict) or "roman_id" not in section:
+                continue
+            section_chapters = {
+                str(chapter.get("number", "")).zfill(2)
+                for chapter in section.get("chapters", [])
+                if isinstance(chapter, dict)
+            }
+            if not (section_chapters & target_chapters):
+                continue
+
+            roman_id = section.get("roman_id", "")
+            title = section.get("title", "")
+            legal = section.get("legal_notes", "")
+            if not legal:
+                continue
+
+            section_text = f"Section {roman_id} ({title}):\n{legal}"
+            potential_total = total_length + len(section_text) + 2
+            if potential_total > max_chars:
+                remaining_chars = max_chars - total_length
+                if remaining_chars > 50:
+                    notes.append(section_text[:remaining_chars])
+                    truncation_warnings.append(str(roman_id))
+                    included_sections.append(str(roman_id))
+                    logger.warning(
+                        "Relevant section %s legal notes truncated due to %s char limit. Original length: %s chars",
+                        roman_id,
+                        max_chars,
+                        len(section_text),
+                    )
+                break
+
+            notes.append(section_text)
+            included_sections.append(str(roman_id))
+            total_length += len(section_text) + 2
+
+        logger.info(
+            "Selected relevant classification section notes",
+            extra={
+                "included_sections": included_sections,
+                "requested_chapters": sorted(target_chapters),
+                "truncated_sections": truncation_warnings,
+                "fallback_mode": "relevant_sections",
+            },
+        )
+        return "\n\n".join(notes), truncation_warnings
+
+    def get_chapter_context(self, chapter_numbers: list[str], max_length: int | None = None) -> str:
         """
         Get HS notes for specific chapters.
 
@@ -208,7 +292,15 @@ class ContextEngine:
 
                 context_parts.append("\n".join(part))
 
-        return "\n\n---\n\n".join(context_parts)
+        context = "\n\n---\n\n".join(context_parts)
+        if max_length is not None and len(context) > max_length:
+            logger.warning(
+                "Chapter legal context truncated due to %s char limit. Original length: %s chars",
+                max_length,
+                len(context),
+            )
+            return context[:max_length]
+        return context
 
     def get_cn_context(self, hs_code_prefix: str) -> str:
         """
@@ -442,11 +534,25 @@ Use: {intended_use or "Not specified"}"""
         else:
             logger.info(f"LLM identified likely chapters: {chapters}")
 
+        config = get_config()
+
         # Build context
         parts = []
 
-        # Section-level notes with truncation handling
-        section_notes_text, truncation_warnings = self._get_section_notes_with_truncation_check()
+        # Section-level notes for the candidate chapters first. Broad all-section
+        # fallback is reserved for cases where no chapter-specific section can be found.
+        section_notes_text, truncation_warnings = self.get_relevant_section_notes(
+            chapters,
+            max_length=config.classification_relevant_section_notes_max_chars,
+        )
+        if not section_notes_text and not chapters:
+            section_notes_text, truncation_warnings = self._get_section_notes_with_truncation_check(
+                max_length=config.classification_relevant_section_notes_max_chars,
+            )
+            logger.info(
+                "Selected broad classification section notes fallback",
+                extra={"fallback_mode": "broad_sections"},
+            )
         if section_notes_text:
             parts.append("# Section Legal Notes (Exclusions)\n" + section_notes_text)
 
@@ -461,7 +567,10 @@ Use: {intended_use or "Not specified"}"""
                 parts.append(warning_msg)
 
         # Chapter-specific HS notes
-        chapter_context = self.get_chapter_context(chapters)
+        chapter_context = self.get_chapter_context(
+            chapters,
+            max_length=config.classification_chapter_context_max_chars,
+        )
         if chapter_context:
             parts.append("# HS Explanatory Notes\n" + chapter_context)
 
@@ -472,7 +581,18 @@ Use: {intended_use or "Not specified"}"""
         # CN notes for refinement (6→8 digits)
         # We'll add these after initial classification when we know the heading
 
-        return "\n\n---\n\n".join(parts)
+        context = "\n\n---\n\n".join(parts)
+        if len(context) > config.classification_legal_context_max_chars:
+            logger.warning(
+                "Classification legal context truncated due to %s char limit. Original length: %s chars",
+                config.classification_legal_context_max_chars,
+                len(context),
+            )
+            context = (
+                context[: config.classification_legal_context_max_chars]
+                + "\n\nWARNING: CLASSIFICATION LEGAL CONTEXT TRUNCATED."
+            )
+        return context
 
     def get_cn_refinement_context(self, hs_code_6: str) -> str:
         """

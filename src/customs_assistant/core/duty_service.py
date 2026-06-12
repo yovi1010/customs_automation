@@ -3,6 +3,7 @@ Service to fetch duty rates from the EU TARIC database.
 """
 
 import asyncio
+import html
 import json
 import logging
 import re
@@ -962,6 +963,7 @@ class TaricDutyService:
         prefix: str,
         max_results: int = 10,
         language: str | None = None,
+        include_ancestor_descriptions: bool = False,
     ) -> list[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
@@ -970,6 +972,8 @@ class TaricDutyService:
             prefix: TARIC code prefix (e.g., "330210" for heading 3302.10)
             max_results: Maximum number of codes to return
             language: Optional UI language for user-facing descriptions.
+            include_ancestor_descriptions: Include parent nomenclature text in
+                each child description for deterministic consistency checks.
 
         Returns:
             List of valid 10-digit TARIC codes that are declarable
@@ -994,7 +998,12 @@ class TaricDutyService:
 
             # Find all 10-digit codes starting with prefix
             valid_codes = []
-            self._extract_codes_recursive(data, prefix, valid_codes)
+            self._extract_codes_recursive(
+                data,
+                prefix,
+                valid_codes,
+                include_ancestor_descriptions=include_ancestor_descriptions,
+            )
 
             # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
             # But better: validate each against API
@@ -1021,11 +1030,24 @@ class TaricDutyService:
             logger.error(f"Error reading TARIC cache: {e}")
             return []
 
-    def _extract_codes_recursive(self, node: dict, prefix: str, results: list[str]):
+    def _extract_codes_recursive(
+        self,
+        node: dict,
+        prefix: str,
+        results: list[tuple[str, str]],
+        *,
+        include_ancestor_descriptions: bool = False,
+        ancestor_descriptions: list[str] | None = None,
+    ):
         """Recursively extract codes from TARIC JSON tree."""
+        ancestors = ancestor_descriptions or []
         if isinstance(node, dict):
             name = node.get("name", "")
+            description = self._clean_cache_description(node.get("description", ""))
             children = node.get("children", [])
+            next_ancestors = ancestors
+            if description:
+                next_ancestors = [*ancestors, description]
 
             # Only consider 10-digit codes that are leaf nodes (no children or children are only metadata)
             # A code is a leaf if it has empty children OR only has metadata nodes (with _6, _7 suffixes)
@@ -1038,15 +1060,51 @@ class TaricDutyService:
                 prefix_clean = prefix.rstrip("0")  # "3302100000" -> "330210"
                 existing_codes = [r[0] for r in results] if results else []
                 if name.startswith(prefix_clean) and name not in existing_codes:
-                    desc = node.get("description", "").strip().rstrip(":").strip()
+                    desc = description.strip().rstrip(":").strip()
+                    if include_ancestor_descriptions:
+                        desc = self._join_description_path(next_ancestors)
                     results.append((name, desc))
 
             # Recurse into children
             for child in children:
-                self._extract_codes_recursive(child, prefix, results)
+                self._extract_codes_recursive(
+                    child,
+                    prefix,
+                    results,
+                    include_ancestor_descriptions=include_ancestor_descriptions,
+                    ancestor_descriptions=next_ancestors,
+                )
         elif isinstance(node, list):
             for item in node:
-                self._extract_codes_recursive(item, prefix, results)
+                self._extract_codes_recursive(
+                    item,
+                    prefix,
+                    results,
+                    include_ancestor_descriptions=include_ancestor_descriptions,
+                    ancestor_descriptions=ancestors,
+                )
+
+    @staticmethod
+    def _clean_cache_description(value: object) -> str:
+        """Return plain text for a TARIC cache description."""
+
+        text = str(value or "")
+        text = re.sub(r"<\s*sup\s*>\s*3\s*<\s*/\s*sup\s*>", "3", text, flags=re.IGNORECASE)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = html.unescape(text)
+        return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip().rstrip(":").strip()
+
+    @staticmethod
+    def _join_description_path(descriptions: list[str]) -> str:
+        """Join ancestor descriptions while removing adjacent duplicates."""
+
+        parts: list[str] = []
+        for description in descriptions:
+            cleaned = description.strip().rstrip(":").strip()
+            if not cleaned or (parts and parts[-1] == cleaned):
+                continue
+            parts.append(cleaned)
+        return ": ".join(parts)
 
 
 def _resolve_measure_type_id(value: int | None, label: str | None) -> int | None:
