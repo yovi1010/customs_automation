@@ -478,7 +478,12 @@ BTILegalWeight: TypeAlias = Literal[
     "unknown",
 ]
 BTIRetrievalChannel: TypeAlias = Literal["keyword", "vector"]
-BTIRetrievalGateOutcome: TypeAlias = Literal["display_grade", "warning_grade", "rejected"]
+BTIRetrievalGateOutcome: TypeAlias = Literal[
+    "display_grade",
+    "warning_grade",
+    "warning_grade_semantic",
+    "rejected",
+]
 ClassificationEvidenceSource: TypeAlias = Literal["bti", "ecj"]
 PreClassificationMatchQuality: TypeAlias = Literal["strong", "weak", "chapter_hint", "unknown"]
 
@@ -1514,6 +1519,7 @@ class BTIRetrievalResult(BaseModel):
     product_overlap_score: float = Field(default=0.0, exclude=True)
     relevance_reason: str = ""
     gate_outcome: BTIRetrievalGateOutcome = "rejected"
+    retrieval_metadata: dict[str, CustomsMetadataValue] = Field(default_factory=dict)
 
 
 # ============================================================================
@@ -1616,6 +1622,7 @@ class PreClassificationEvidence(BaseModel):
     normalized_candidate_code: str = ""
     bti_decision: BTIDecision | None = None
     ecj_ruling: ECJRuling | None = None
+    retrieval_metadata: dict[str, CustomsMetadataValue] = Field(default_factory=dict)
 
 
 class PostClassificationCitation(BaseModel):
@@ -3346,6 +3353,9 @@ class ConversationContext(BaseModel):
     invoice_value: float | None = None
     currency: str = "EUR"
     incoterm: str | None = None
+    freight_to_eu_border: Decimal | None = None
+    freight_internal_eu: Decimal | None = None
+    insurance_cost: Decimal | None = None
 
     # MVP-207: Valuation conditions (Art. 71 UCC)
     assists_applies: bool | None = None

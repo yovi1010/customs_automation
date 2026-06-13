@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -12,8 +13,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 from customs_assistant.classification.bti_loader import BTIDatabase
+from customs_assistant.classification.bti_search import BTISearchEngine
 from customs_assistant.classification import bti_vector_index as builder
-from customs_assistant.core.config import EmbeddingProvider
+from customs_assistant.classification.classifier import TARICClassifier
+from customs_assistant.core.config import EmbeddingProvider, get_config, set_config
+from customs_assistant.core.embedding_providers import EmbeddingProviderError
+from customs_assistant.core.models import Item
 from tests.reproductions.repro_bti_hybrid_retrieval import (
     _assert_hybrid_retrieval,
     _assert_ui_hides_scores,
@@ -113,6 +118,15 @@ def _install_builder_fake_chroma(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "chromadb", fake_module)
 
 
+def _bare_vector_engine(index_path: Path) -> BTISearchEngine:
+    engine = BTISearchEngine.__new__(BTISearchEngine)
+    engine.vector_retrieval_enabled = True
+    engine.vector_index_path = index_path
+    engine.vector_collection_name = "fixture_bti"
+    engine.vector_diagnostics = []
+    return engine
+
+
 def _write_builder_csv(csv_dir: Path) -> None:
     headers = [
         "BTI_REFERENCE",
@@ -183,6 +197,148 @@ def test_chat_ui_does_not_render_internal_bti_retrieval_scores() -> None:
     """Chat evidence cards keep BTI retrieval scores out of user-facing HTML."""
 
     _assert_ui_hides_scores()
+
+
+@pytest.mark.asyncio
+async def test_preclassification_bti_retrieval_runs_product_search_off_active_loop() -> None:
+    """Async classification retrieval should not hit the sync vector active-loop skip."""
+
+    class LoopProbeBTI:
+        corpus_version = "probe"
+
+        def __init__(self) -> None:
+            self.called = False
+            self.vector_diagnostics = []
+
+        def search_by_product_candidates(self, *_args, **_kwargs):
+            self.called = True
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+            return []
+
+    class EmptyECJ:
+        corpus_version = "ecj"
+
+        async def search_pre_classification(self, **_kwargs):
+            return []
+
+    bti = LoopProbeBTI()
+    classifier = TARICClassifier.__new__(TARICClassifier)
+    classifier.context_engine = type(
+        "ContextProbe",
+        (),
+        {"identify_likely_chapters": lambda self, _description: ["85"]},
+    )()
+    classifier.bti_search = bti
+    classifier.ecj_search = EmptyECJ()
+
+    evidence, _query_hash, _corpus_version, diagnostics = await classifier._retrieve_pre_classification_evidence(
+        Item(description="lithium battery pack"),
+        "",
+    )
+
+    assert evidence == []
+    assert diagnostics == []
+    assert bti.called is True
+
+
+def test_missing_bti_vector_index_records_structured_diagnostic(tmp_path: Path) -> None:
+    """A configured but missing vector sidecar remains non-fatal and visible."""
+
+    previous_config = get_config()
+    set_config(previous_config.model_copy(update={"embedding_provider": EmbeddingProvider.OPENAI}))
+    try:
+        engine = _bare_vector_engine(tmp_path / "missing-index")
+        candidates = engine._search_vector_candidates_sync(
+            "lithium battery pack",
+            material=None,
+            intended_use=None,
+            importer_eori=None,
+            limit=3,
+            only_valid=True,
+        )
+    finally:
+        set_config(previous_config)
+
+    assert candidates == []
+    assert engine.vector_diagnostics[-1]["code"] == "missing_vector_index"
+
+
+@pytest.mark.asyncio
+async def test_embedding_failure_records_structured_diagnostic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Embedding provider failures are reported without aborting retrieval."""
+
+    class FailingProvider:
+        async def embed_texts(self, _texts: Sequence[str]) -> list[list[float]]:
+            raise EmbeddingProviderError("embedding unavailable")
+
+    fake_module = ModuleType("chromadb")
+    fake_module.PersistentClient = BuildFakeClient
+    monkeypatch.setitem(sys.modules, "chromadb", fake_module)
+    monkeypatch.setattr(
+        "customs_assistant.classification.bti_search.get_embedding_provider",
+        lambda: FailingProvider(),
+    )
+    index_path = tmp_path / "bti-chroma"
+    index_path.mkdir()
+    engine = _bare_vector_engine(index_path)
+
+    candidates = await engine._search_vector_candidates(
+        "lithium battery pack",
+        material=None,
+        intended_use=None,
+        importer_eori=None,
+        limit=3,
+        only_valid=True,
+    )
+
+    assert candidates == []
+    assert engine.vector_diagnostics[-1]["code"] == "embedding_provider_error"
+
+
+@pytest.mark.asyncio
+async def test_chroma_failure_records_structured_diagnostic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chroma sidecar failures are reported without aborting retrieval."""
+
+    class WorkingProvider:
+        async def embed_texts(self, _texts: Sequence[str]) -> list[list[float]]:
+            return [[0.1, 0.2]]
+
+    class FailingClient:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+        def get_collection(self, name: str) -> object:
+            raise RuntimeError("collection unavailable")
+
+    fake_module = ModuleType("chromadb")
+    fake_module.PersistentClient = FailingClient
+    monkeypatch.setitem(sys.modules, "chromadb", fake_module)
+    monkeypatch.setattr(
+        "customs_assistant.classification.bti_search.get_embedding_provider",
+        lambda: WorkingProvider(),
+    )
+    index_path = tmp_path / "bti-chroma"
+    index_path.mkdir()
+    engine = _bare_vector_engine(index_path)
+
+    candidates = await engine._search_vector_candidates(
+        "lithium battery pack",
+        material=None,
+        intended_use=None,
+        importer_eori=None,
+        limit=3,
+        only_valid=True,
+    )
+
+    assert candidates == []
+    assert engine.vector_diagnostics[-1]["code"] == "chroma_unavailable"
 
 
 @pytest.mark.asyncio

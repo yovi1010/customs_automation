@@ -216,6 +216,27 @@ def _manual_signoff_completed(item: ProcessedLineItem) -> bool:
     return item.regulatory_manual_signoff or item.manual_signoff_completed
 
 
+def _source_provenance_summary(item: ProcessedLineItem) -> str:
+    """Return compact reviewer-facing source anchors for a goods line."""
+
+    summaries: list[str] = []
+    for provenance in item.source_provenance:
+        location_parts = [provenance.source_document or provenance.source_type or "source"]
+        if provenance.page_number is not None:
+            location_parts.append(f"p.{provenance.page_number}")
+        if provenance.table_id:
+            location_parts.append(f"table {provenance.table_id}")
+        if provenance.line_number is not None:
+            location_parts.append(f"line {provenance.line_number}")
+        location = " ".join(location_parts)
+        confidence = f"confidence {provenance.confidence:.2f}"
+        excerpt = provenance.excerpt.strip()
+        summaries.append(
+            f"{location} ({confidence}){': ' + excerpt if excerpt else ''}"
+        )
+    return "; ".join(summaries)
+
+
 def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
     rows = []
     for item in items:
@@ -237,6 +258,8 @@ def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Customs Value": item.customs_value,
             "Legal Notes": "; ".join(item.legal_notes) if item.legal_notes else "",
             "Required Documents": "; ".join(item.required_documents) if item.required_documents else "",
+            "Extraction Confidence": item.extraction_confidence,
+            "Source Provenance": _source_provenance_summary(item),
             "Status": item.status.value if item.status else "",
             "Error Message": item.error_message or "",
         })
@@ -296,6 +319,8 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Valuation TARIC Version": item.valuation_taric_version or "",
             "Valuation Decided At": item.valuation_decided_at,
             "Valuation Correlation ID": item.valuation_correlation_id or "",
+            "Extraction Confidence": item.extraction_confidence,
+            "Source Provenance": _source_provenance_summary(item),
             "Declaration Evidence IDs": "; ".join(item.declaration_evidence_ids),
             "Declaration Source Types": "; ".join(item.declaration_source_types),
             "Declaration Lineage JSON": "\n".join(item.declaration_lineage_json),
@@ -351,7 +376,7 @@ _ITEMS_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "TARIC Description",
     "Confidence", "Origin Country", "Preference Eligible", "Agreement",
     "Invoice Value", "Currency", "Duty Rate (%)", "Duty Amount", "Duty Amount Override", "Customs Value",
-    "Legal Notes", "Required Documents", "Status", "Error Message",
+    "Legal Notes", "Required Documents", "Extraction Confidence", "Source Provenance", "Status", "Error Message",
 ]
 
 _AUDIT_HEADER_ORDER = [
@@ -371,8 +396,9 @@ _AUDIT_HEADER_ORDER = [
     "Origin Correlation ID", "Duty Breakdown", "Duty Amount Override", "Valuation Decision ID",
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
-    "Valuation Correlation ID", "Duty Breakdown", "Declaration Evidence IDs",
-    "Declaration Source Types", "Declaration Lineage JSON", "Regulatory Warnings",
+    "Valuation Correlation ID", "Extraction Confidence", "Source Provenance",
+    "Duty Breakdown", "Declaration Evidence IDs", "Declaration Source Types",
+    "Declaration Lineage JSON", "Regulatory Warnings",
     "Regulatory Measure Risks", "ADD/CVD Exposure", "Quota Exposure",
     "Restriction/Licence/Proof Exposure", "Regulatory Citations", "Regulatory Review Required",
     "Regulatory Review Missing Fields", "Manufacturer", "Additional TARIC Code",

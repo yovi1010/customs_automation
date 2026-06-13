@@ -14,6 +14,7 @@ from customs_assistant.core.models import (
     Alternative,
     ConfidenceLevel,
     ECJRuling,
+    EvidenceProvenance,
     TaricAdditionalCode,
     TaricMeasureRisk,
     ValuationCascadeReview,
@@ -598,6 +599,8 @@ class ProcessedLineItem(BaseModel):
     origin_correlation_id: str | None = None
 
     # Valuation
+    extraction_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
     invoice_value: float | None = None
     currency: str = ""
     quantity: float | None = None

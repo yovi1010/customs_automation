@@ -313,7 +313,7 @@ class GoodsLineCandidate(BaseModel):
 
     description: str
     value: float | None = None
-    currency: str = "EUR"
+    currency: str = ""
     quantity: float | None = None
     unit: str | None = None
     origin_country: str | None = None
@@ -1313,9 +1313,11 @@ class DocumentBundle(BaseModel):
                 {
                     "description": candidate.description,
                     "value": candidate.value,
-                    "currency": candidate.currency,
+                    "currency": candidate.currency if candidate.value is not None else "",
                     "incoterm": None,
                     "origin_country": candidate.origin_country,
+                    "extraction_confidence": candidate.confidence,
+                    "source_provenance": list(candidate.provenance),
                     "missing_information": list(candidate.missing_information),
                     "manual_signoff_required": candidate.requires_confirmation
                     or bool(candidate.missing_information),

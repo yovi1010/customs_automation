@@ -655,14 +655,15 @@ class ShipmentFactExtractorMixin:
             )
         if bundle.currencies.freight_currency is None and valuation_evidence.freight_amounts:
             freight_fact = valuation_evidence.freight_amounts[0]
-            currency = self._currency_from_text(str(freight_fact.value)) or "EUR"
-            bundle.currencies.freight_currency = self._fact_to_declaration_fact(
-                freight_fact,
-                key="currency.freight_currency",
-                category=DeclarationFactCategory.CURRENCY,
-                label="Freight currency",
-                value=currency,
-            )
+            currency = self._currency_from_text(str(freight_fact.value))
+            if currency:
+                bundle.currencies.freight_currency = self._fact_to_declaration_fact(
+                    freight_fact,
+                    key="currency.freight_currency",
+                    category=DeclarationFactCategory.CURRENCY,
+                    label="Freight currency",
+                    value=currency,
+                )
 
     def _goods_declaration_lines_from_candidates(
         self,

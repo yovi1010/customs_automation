@@ -17,7 +17,10 @@ from customs_assistant.batch.classification import BatchClassifier, generate_cla
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.batch.valuation import _taric_measures_url
 from customs_assistant.classification.classifier import TARICClassifier
-from customs_assistant.core.conversation import ConversationHandler
+from customs_assistant.core.conversation import (
+    ConversationHandler,
+    _extract_referenced_classification_codes,
+)
 from customs_assistant.core.duty_service import DutyResult
 from customs_assistant.core.models import (
     AssistantResponse,
@@ -401,6 +404,87 @@ def test_classification_disagreement_response_uses_bulgarian() -> None:
     assert "## Класификацията изисква преглед" in response.message
     assert "Продуктовите факти сочат" in response.message
     assert "Classification Needs Review" not in response.message
+
+
+def test_bg_classification_followup_does_not_format_fallback_as_code() -> None:
+    """Unsupported comparison code stripping should not create fake code copy."""
+
+    session = SessionState(
+        session_id="bg-classification-followup-code-copy",
+        language="bg",
+        classification=ClassificationResult(
+            taric_code="8703329000",
+            taric_code_formatted="8703.32.90.00",
+            description="Употребяван автомобил с дизелов двигател над 1500 cm3",
+            confidence=ConfidenceLevel.MEDIUM,
+            reasoning="Класирането е въз основа на вида двигател и обема.",
+        ),
+    )
+    draft = (
+        "Кодът `8703.23.90.00` не е приложим за Вашия случай, тъй като той се "
+        "отнася за превозни средства с бензинов двигател. Класирането в код "
+        "`8703.32.90.00` е правилно според записаните факти."
+    )
+
+    answer, stripped = _conversation_handler()._validate_classification_followup_answer(
+        session,
+        draft,
+        [],
+    )
+
+    assert stripped == 1
+    assert "Кодът `Нямам авторитетни данни" not in answer
+    assert "`Нямам авторитетни данни" not in answer
+    assert "Нямам авторитетно доказателство" in answer
+    assert "`8703.32.90.00`" in answer
+
+
+def test_bg_classification_followup_keeps_user_comparison_code() -> None:
+    """A user-supplied comparison code is allowed as the comparison target."""
+
+    session = SessionState(
+        session_id="bg-classification-followup-user-code",
+        language="bg",
+        classification=ClassificationResult(
+            taric_code="8703329000",
+            taric_code_formatted="8703.32.90.00",
+            description="Употребяван автомобил с дизелов двигател над 1500 cm3",
+            confidence=ConfidenceLevel.MEDIUM,
+            reasoning="Класирането е въз основа на вида двигател и обема.",
+        ),
+    )
+    draft = (
+        "Кодът `8703.23.90.00` не е приложим за Вашия случай, тъй като той се "
+        "отнася за превозни средства с бензинов двигател. Класирането в код "
+        "`8703.32.90.00` е правилно според записаните факти."
+    )
+
+    answer, stripped = _conversation_handler()._validate_classification_followup_answer(
+        session,
+        draft,
+        [],
+        referenced_codes=["8703239000"],
+    )
+
+    assert stripped == 0
+    assert "`8703.23.90.00`" in answer
+    assert "`8703.32.90.00`" in answer
+    assert "Нямам авторитетно доказателство" not in answer
+
+
+def test_classification_followup_normalizes_code_formats_and_partial_codes() -> None:
+    """Comparison-code extraction should handle formatted and partial codes."""
+
+    examples = {
+        "8703.23.90.00": ["8703239000"],
+        "8703239000": ["8703239000"],
+        "Compare 8703 23 90 00": ["8703239000"],
+        "What about the codes under `870323`?": ["870323"],
+        "What about the codes under `8703.23`?": ["870323"],
+    }
+
+    for message, expected in examples.items():
+        assert _extract_referenced_classification_codes(message) == expected
 
 
 def test_classification_revision_summary_uses_bulgarian() -> None:

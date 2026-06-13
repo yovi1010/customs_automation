@@ -136,6 +136,57 @@ class TestNonPreferentialOriginLite:
         assert not result.is_substantial
 
     @pytest.mark.asyncio
+    async def test_missing_manufacturing_description_uses_deterministic_precheck(self) -> None:
+        """Obvious missing facts should not require an LLM to return low confidence."""
+
+        mock_llm = AsyncMock()
+        mock_llm.generate = AsyncMock(side_effect=AssertionError("LLM should not be called"))
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            result = await determine_non_preferential_origin(
+                product_description="Some product",
+                hs_code="850110",
+                manufacturing_description="",
+                source_country="CN",
+            )
+
+        assert result.origin_country == "undetermined"
+        assert result.confidence == "low"
+        assert result.manual_review_required is True
+        assert result.is_substantial is False
+        assert result.rule_applied == "Art. 60 pre-check — missing manufacturing details"
+        mock_llm.generate.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_simple_repacking_only_uses_deterministic_precheck(self) -> None:
+        """Minimal-operation facts should be stable even with a mocked LLM provider."""
+
+        mock_llm = AsyncMock()
+        mock_llm.generate = AsyncMock(side_effect=AssertionError("LLM should not be called"))
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            first = await determine_non_preferential_origin(
+                product_description="Retail packed screws",
+                hs_code="7318150000",
+                manufacturing_description="Goods are repacked and labelled in Germany.",
+                source_country="CN",
+            )
+            second = await determine_non_preferential_origin(
+                product_description="Retail packed screws",
+                hs_code="7318150000",
+                manufacturing_description="Goods are repacked and labelled in Germany.",
+                source_country="CN",
+            )
+
+        assert first.origin_country == "undetermined"
+        assert first.confidence == "low"
+        assert first.manual_review_required is True
+        assert first.art_61_check == "Simple operation/minimal processing blocker detected."
+        assert first.processing_assessment == second.processing_assessment
+        assert first.confidence_reasoning == second.confidence_reasoning
+        mock_llm.generate.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_textile_chapter_62_requires_annex_list_rule_review(self) -> None:
         """Textile chapters 50-63 require Annex 22-01 list-rule review."""
         mock_llm = self._covered_chapter_llm()

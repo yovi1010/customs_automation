@@ -143,9 +143,9 @@ class ValuationExtractorMixin:
             return None
 
     def _first_currency(self, normalized_text: str) -> str:
-        """Return first detected currency, defaulting to EUR."""
+        """Return first detected currency, or empty when no source evidence exists."""
 
-        return self._currency_from_text(normalized_text) or "EUR"
+        return self._currency_from_text(normalized_text) or ""
 
     def _first_currency_line(self, normalized_text: str) -> str | None:
         """Return the first line with a safe currency signal."""

@@ -396,8 +396,6 @@ class DocumentExtractor:
         language_context = detect_document_languages(normalized_text)
         applied_language_codes = normalize_language_codes(language_context.applied_language_packs)
         description_labels = line_item_aliases(applied_language_codes, "description")
-        currency_match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b", normalized_text)
-        currency = currency_match.group(1) if currency_match else "EUR"
         items: list[dict[str, object]] = []
         seen: set[str] = set()
 
@@ -423,7 +421,7 @@ class DocumentExtractor:
                 {
                     "description": description,
                     "value": None,
-                    "currency": currency,
+                    "currency": "",
                     "incoterm": None,
                     "origin_country": None,
                     "missing_information": [
@@ -512,11 +510,11 @@ class DocumentExtractor:
             Tuple of numeric value, when present, and ISO currency code.
         """
 
-        default_currency = normalize_currency_code(value_text) or "EUR"
+        default_currency = normalize_currency_code(value_text)
         parsed = parse_money_amount(value_text, default_currency=default_currency)
         if parsed is None:
-            return None, default_currency
-        return float(parsed.amount), parsed.currency or default_currency
+            return None, default_currency or ""
+        return float(parsed.amount), parsed.currency or ""
 
     def _parse_reviewer_goods_quantity(self, quantity_text: str) -> float | None:
         """Parse reviewer-entered goods quantity text.
@@ -640,6 +638,8 @@ class DocumentExtractor:
             missing_information = []
             if parsed_value is None:
                 missing_information.append("Reviewer did not provide goods value.")
+            elif not currency:
+                missing_information.append("Reviewer did not provide goods currency.")
             quantity = self._parse_reviewer_goods_quantity(quantities.get(idx, ""))
             unit = units.get(idx, "").strip() or None
             origin_country = origins.get(idx, "").strip() or None

@@ -379,6 +379,8 @@ class BatchProcessor:
                 item = ProcessedLineItem(
                     line_number=i,
                     description=raw.get("description", "Unknown Item"),
+                    extraction_confidence=raw.get("extraction_confidence"),
+                    source_provenance=list(raw.get("source_provenance", []) or []),
                     invoice_value=raw.get("value"),
                     currency=raw.get("currency") or "",
                     quantity=raw.get("quantity"),

@@ -13,7 +13,6 @@ from customs_assistant.core.models import (
     ClassificationResult,
     ClassificationTurnIntent,
     ConfidenceLevel,
-    EvidenceProvenance,
     InvoiceAnalysis,
     Item,
     OriginEvidence,
@@ -4268,8 +4267,15 @@ class ConversationHandler:
                 context = repo.get_nomenclature_context(code)
                 if context is None:
                     continue
+                normalized_code = _normalize_classification_code(code)
+                requested_prefix = (
+                    f"Requested code {normalized_code} matched "
+                    f"nomenclature node {context.code}: "
+                    if normalized_code and normalized_code != context.code
+                    else f"Compared code {context.code}: "
+                )
                 evidence.append(
-                    f"Compared code {context.code}: {context.description} "
+                    f"{requested_prefix}{context.description} "
                     f"(level {context.level}, declarable={context.declarable})."
                 )
                 for note in repo.get_explanatory_notes(code)[:2]:
@@ -4278,6 +4284,20 @@ class ConversationHandler:
                         f"Note for {note.code_start}: {excerpt} "
                         f"[{note.citation_anchor}]"
                     )
+                if normalized_code and len(normalized_code) < 10:
+                    children = repo.get_nomenclature_children(normalized_code, limit=8)
+                    if children:
+                        evidence.append(f"Child codes under {normalized_code}:")
+                        evidence.extend(
+                            f"- {child.code}: {child.description} "
+                            f"(level {child.level}, declarable={child.declarable})."
+                            for child in children
+                        )
+                    else:
+                        evidence.append(
+                            f"No child codes under {normalized_code} were found "
+                            "in the local content bundle."
+                        )
             return evidence
 
         return await asyncio.to_thread(_lookup)
@@ -4426,6 +4446,7 @@ class ConversationHandler:
         self,
         session: SessionState,
         lookup_evidence: list[str],
+        referenced_codes: list[str] | None = None,
     ) -> tuple[str, set[str]]:
         """Return evidence text and normalized code claims allowed in answers."""
 
@@ -4440,6 +4461,8 @@ class ConversationHandler:
             )
         for code in _extract_referenced_classification_codes(evidence):
             allowed_codes.add(code)
+        for code in referenced_codes or []:
+            allowed_codes.add(_normalize_classification_code(code))
         return evidence, {code for code in allowed_codes if code}
 
     def _validate_classification_followup_answer(
@@ -4447,12 +4470,14 @@ class ConversationHandler:
         session: SessionState,
         draft: str,
         lookup_evidence: list[str],
+        referenced_codes: list[str] | None = None,
     ) -> tuple[str, int]:
         """Strip unsupported codes, rates, and legal references from a draft."""
 
         evidence, allowed_codes = self._allowed_classification_claim_text(
             session,
             lookup_evidence,
+            referenced_codes,
         )
         evidence_lower = evidence.casefold()
         replacement = localized_message(
@@ -4485,7 +4510,50 @@ class ConversationHandler:
         answer = _CLASSIFICATION_ECJ_RE.sub(replace_text_claim, answer)
         answer = _CLASSIFICATION_BTI_RE.sub(replace_text_claim, answer)
         answer = re.sub(rf"(?:{re.escape(replacement)}[\s,.;:]*)+", replacement, answer)
+        answer = self._repair_unsupported_claim_replacement_context(
+            answer,
+            replacement,
+            session.language,
+        )
         return answer.strip(), stripped
+
+    def _repair_unsupported_claim_replacement_context(
+        self,
+        answer: str,
+        replacement: str,
+        language: str | None,
+    ) -> str:
+        """Replace awkward code grammar left after unsupported-code stripping."""
+
+        evidence_sentence = localized_message(
+            "classification.unsupported_claim_sentence",
+            language,
+        )
+        escaped = re.escape(replacement)
+        quote = r"[`'\"“”„]*"
+        if normalize_language_code(language) == "bg":
+            patterns = (
+                rf"\bКодът\s+{quote}{escaped}{quote}\s+не\s+е\s+приложим"
+                rf"[^.?!\n]*(?:[.?!]|$)",
+                rf"\bКодът\s+{quote}{escaped}{quote}[^.?!\n]*(?:[.?!]|$)",
+            )
+        else:
+            patterns = (
+                rf"\b(?:The\s+)?code\s+{quote}{escaped}{quote}[^.?!\n]*(?:[.?!]|$)",
+            )
+        repaired = answer
+        for pattern in patterns:
+            repaired = re.sub(
+                pattern,
+                evidence_sentence,
+                repaired,
+                flags=re.IGNORECASE,
+            )
+        return re.sub(
+            rf"(?:{re.escape(evidence_sentence)}\s*)+",
+            f"{evidence_sentence} ",
+            repaired,
+        )
 
     async def _answer_classification_followup(
         self,
@@ -4518,6 +4586,7 @@ class ConversationHandler:
             session,
             draft,
             lookup_evidence,
+            referenced_codes=turn_intent.referenced_codes,
         )
         if stripped:
             logger.warning(
@@ -7803,20 +7872,11 @@ class ConversationHandler:
                         needs_input=True,
                         input_prompt=msg,
                     )
-                val_input = ValuationCanonicalFacts(
-                    base_price=raw_price,
-                    currency=session.invoice_analysis.currency,
-                    invoice_date=invoice_date,
-                    incoterm=session.invoice_analysis.incoterm,
-                    incoterm_named_place=session.invoice_analysis.incoterm_named_place,
-                    source_provenance=[
-                        EvidenceProvenance(
-                            source_type="user_text",
-                            field_path="valuation.invoice_facts",
-                            excerpt="Invoice facts collected during the valuation conversation.",
-                            confidence=0.75,
-                        )
-                    ],
+                canonical_analysis = session.invoice_analysis.model_copy(
+                    update={"invoice_date": invoice_date.isoformat()}
+                )
+                val_input = ValuationCanonicalFacts.from_invoice_analysis(
+                    canonical_analysis
                 ).to_input()
             else:
                 # No analysis at all — ask for the invoice value
@@ -7844,6 +7904,9 @@ class ConversationHandler:
         session.conversation_context.invoice_value = float(val_input.base_price)
         session.conversation_context.currency = val_input.currency
         session.conversation_context.incoterm = val_input.incoterm
+        session.conversation_context.freight_to_eu_border = val_input.freight_to_eu_border
+        session.conversation_context.freight_internal_eu = val_input.freight_internal_eu
+        session.conversation_context.insurance_cost = val_input.insurance_cost
         self._sync_invoice_analysis_missing_fields(session)
 
         # Apply D/E reversal if requested

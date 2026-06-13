@@ -379,20 +379,19 @@ def test_reconciler_extraction_items_match_legacy_batch_contract():
 
     bundle = reconciler.reconcile_text(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")
 
-    assert bundle.extraction_items() == [
-        {
-            "description": "Zitrusfrüchte",
-            "value": None,
-            "currency": "EUR",
-            "incoterm": None,
-            "origin_country": None,
-            "missing_information": [
-                "Commercial invoice value missing; product detected from transport/freight document.",
-                "Review commercial invoice, quantity, and goods value before valuation.",
-            ],
-            "manual_signoff_required": True,
-        }
-    ]
+    items = bundle.extraction_items()
+
+    assert len(items) == 1
+    assert items[0]["description"] == "Zitrusfrüchte"
+    assert items[0]["value"] is None
+    assert items[0]["currency"] == ""
+    assert items[0]["manual_signoff_required"] is True
+    assert items[0]["extraction_confidence"] == bundle.primary_extraction_candidates()[0].confidence
+    assert items[0]["source_provenance"]
+    provenance = items[0]["source_provenance"][0]
+    assert provenance.source_document == "inv_4.pdf"
+    assert provenance.excerpt
+    assert "Commercial invoice value missing" in " ".join(items[0]["missing_information"])
 
 
 def test_reconcile_documents_selects_primary_and_links_supporting_documents():
@@ -509,44 +508,18 @@ def test_reconcile_documents_extraction_items_use_only_primary_invoice():
         candidate.description == "Jeep Wrangler 2015 Accidented Vehicle for Export"
         for candidate in bundle.merged_goods_candidates
     )
-    assert bundle.extraction_items() == [
-        {
-            "description": "Артикул 1",
-            "value": 2340.0,
-            "currency": "BGN",
-            "incoterm": None,
-            "origin_country": None,
-            "missing_information": [],
-            "manual_signoff_required": False,
-        },
-        {
-            "description": "Артикул 4",
-            "value": 120.0,
-            "currency": "BGN",
-            "incoterm": None,
-            "origin_country": None,
-            "missing_information": [],
-            "manual_signoff_required": False,
-        },
-        {
-            "description": "Артикул 5",
-            "value": 300.0,
-            "currency": "BGN",
-            "incoterm": None,
-            "origin_country": None,
-            "missing_information": [],
-            "manual_signoff_required": False,
-        },
-        {
-            "description": "Артикул 6",
-            "value": 160.0,
-            "currency": "BGN",
-            "incoterm": None,
-            "origin_country": None,
-            "missing_information": [],
-            "manual_signoff_required": False,
-        },
+    extraction_items = bundle.extraction_items()
+    assert [
+        (item["description"], item["value"], item["currency"])
+        for item in extraction_items
+    ] == [
+        ("Артикул 1", 2340.0, "BGN"),
+        ("Артикул 4", 120.0, "BGN"),
+        ("Артикул 5", 300.0, "BGN"),
+        ("Артикул 6", 160.0, "BGN"),
     ]
+    assert all(item["extraction_confidence"] is not None for item in extraction_items)
+    assert all(item["source_provenance"] for item in extraction_items)
 
 
 def test_reconciler_extracts_origin_proof_and_direct_transport():

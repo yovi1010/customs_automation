@@ -202,7 +202,12 @@ class BTISearchEngine:
             if vector_retrieval_enabled is None
             else vector_retrieval_enabled
         )
-        self.vector_diagnostics: list[str] = []
+        self.vector_diagnostics: list[dict[str, str]] = []
+
+    def _record_vector_diagnostic(self, code: str, message: str) -> None:
+        """Record a structured vector-retrieval diagnostic for audit metadata."""
+
+        self.vector_diagnostics.append({"code": code, "message": message})
 
     def search_by_code(
         self,
@@ -584,8 +589,9 @@ class BTISearchEngine:
         if get_config().embedding_provider == EmbeddingProvider.DISABLED:
             return []
         if not self.vector_index_path.exists():
-            self.vector_diagnostics.append(
-                f"BTI vector index configured but missing: {self.vector_index_path}"
+            self._record_vector_diagnostic(
+                "missing_vector_index",
+                f"BTI vector index configured but missing: {self.vector_index_path}",
             )
             return []
 
@@ -594,8 +600,9 @@ class BTISearchEngine:
         except RuntimeError:
             pass
         else:
-            self.vector_diagnostics.append(
-                "BTI vector retrieval skipped inside an active event loop; use keyword retrieval."
+            self._record_vector_diagnostic(
+                "active_event_loop_skip",
+                "BTI vector retrieval skipped inside an active event loop; use keyword retrieval.",
             )
             return []
 
@@ -610,9 +617,19 @@ class BTISearchEngine:
                     only_valid=only_valid,
                 )
             )
-        except Exception as exc:
-            self.vector_diagnostics.append("BTI vector retrieval unavailable; using keyword retrieval.")
+        except (RuntimeError, ValueError, OSError) as exc:
+            self._record_vector_diagnostic(
+                "vector_runtime_error",
+                "BTI vector retrieval unavailable; using keyword retrieval.",
+            )
             logger.warning("BTI vector retrieval unavailable: %s", exc)
+            return []
+        except Exception as exc:
+            self._record_vector_diagnostic(
+                "unexpected_vector_error",
+                "Unexpected BTI vector retrieval error; using keyword retrieval.",
+            )
+            logger.warning("Unexpected BTI vector retrieval error: %s", exc)
             return []
 
     async def _search_vector_candidates(
@@ -644,18 +661,51 @@ class BTISearchEngine:
             return []
 
         try:
+            embedding = (await get_embedding_provider().embed_texts([query_text]))[0]
+        except EmbeddingProviderError as exc:
+            self._record_vector_diagnostic(
+                "embedding_provider_error",
+                "BTI embedding provider unavailable; using keyword retrieval.",
+            )
+            logger.warning("BTI embedding provider unavailable: %s", exc)
+            return []
+        except (RuntimeError, ValueError, OSError) as exc:
+            self._record_vector_diagnostic(
+                "embedding_runtime_error",
+                "BTI embedding request failed; using keyword retrieval.",
+            )
+            logger.warning("BTI embedding request failed: %s", exc)
+            return []
+        except Exception as exc:
+            self._record_vector_diagnostic(
+                "unexpected_embedding_error",
+                "Unexpected BTI embedding error; using keyword retrieval.",
+            )
+            logger.warning("Unexpected BTI embedding error: %s", exc)
+            return []
+
+        try:
             import chromadb
 
-            embedding = (await get_embedding_provider().embed_texts([query_text]))[0]
             client = chromadb.PersistentClient(path=str(self.vector_index_path))
             collection = client.get_collection(self.vector_collection_name)
             result = collection.query(
                 query_embeddings=[embedding],
                 n_results=limit,
             )
-        except (EmbeddingProviderError, Exception) as exc:
-            self.vector_diagnostics.append("BTI vector retrieval unavailable; using keyword retrieval.")
-            logger.warning("BTI vector retrieval unavailable: %s", exc)
+        except (ImportError, RuntimeError, ValueError, OSError) as exc:
+            self._record_vector_diagnostic(
+                "chroma_unavailable",
+                "BTI Chroma vector sidecar unavailable; using keyword retrieval.",
+            )
+            logger.warning("BTI Chroma vector sidecar unavailable: %s", exc)
+            return []
+        except Exception as exc:
+            self._record_vector_diagnostic(
+                "unexpected_chroma_error",
+                "Unexpected BTI Chroma vector error; using keyword retrieval.",
+            )
+            logger.warning("Unexpected BTI Chroma vector error: %s", exc)
             return []
 
         terms = self._extract_search_terms(description, material, intended_use)
@@ -727,10 +777,16 @@ class BTISearchEngine:
                 existing.keyword_score = max(existing.keyword_score or 0.0, candidate.keyword_score)
             if candidate.semantic_score is not None:
                 existing.semantic_score = max(existing.semantic_score or 0.0, candidate.semantic_score)
+                existing.retrieval_metadata["semantic_score"] = existing.semantic_score
             existing.matched_terms = sorted({*existing.matched_terms, *candidate.matched_terms})
+            existing.retrieval_metadata["retrieval_channels"] = list(existing.retrieval_channels)
 
         assessed = [
-            self._assess_retrieval_candidate(candidate, terms=terms)
+            self._assess_retrieval_candidate(
+                candidate,
+                terms=terms,
+                chapter_hints=chapter_hints,
+            )
             for candidate in merged_by_key.values()
         ]
         gated = [
@@ -789,6 +845,11 @@ class BTISearchEngine:
             matched_terms=matched_terms,
             product_overlap_terms=overlap_terms,
             product_overlap_score=overlap_score,
+            retrieval_metadata={
+                "retrieval_channels": [channel],
+                **({"keyword_score": keyword_score} if keyword_score is not None else {}),
+                **({"semantic_score": semantic_score} if semantic_score is not None else {}),
+            },
         )
 
     def _assess_retrieval_candidate(
@@ -796,6 +857,7 @@ class BTISearchEngine:
         candidate: BTIRetrievalResult,
         *,
         terms: list[str],
+        chapter_hints: list[str],
     ) -> BTIRetrievalResult:
         """Apply deterministic BTI product-comparability gates.
 
@@ -821,17 +883,53 @@ class BTISearchEngine:
             candidate.gate_outcome = "rejected"
             candidate.relevance_reason = "Rejected because the BTI has no usable candidate code."
             return candidate
-        if not (len(overlap_terms) >= 2 or overlap_score >= 0.5):
+        deterministic_overlap = len(overlap_terms) >= 2 or overlap_score >= 0.5
+        semantic_warning = self._strong_semantic_same_chapter_candidate(
+            candidate,
+            chapter_hints=chapter_hints,
+        )
+        if not (deterministic_overlap or semantic_warning):
             candidate.gate_outcome = "rejected"
             candidate.relevance_reason = "Rejected because product comparability was not deterministically supported."
             return candidate
 
-        candidate.gate_outcome = "warning_grade"
-        candidate.relevance_reason = (
-            "Active BTI for comparable goods/material/use based on matched product terms: "
-            f"{', '.join(overlap_terms[:6])}."
-        )
+        if semantic_warning and not deterministic_overlap:
+            candidate.gate_outcome = "warning_grade_semantic"
+            candidate.relevance_reason = (
+                "Active same-chapter BTI retained as semantic comparable-evidence only; "
+                "lexical product overlap was weak and the precedent must be distinguished."
+            )
+        else:
+            candidate.gate_outcome = "warning_grade"
+            candidate.relevance_reason = (
+                "Active BTI for comparable goods/material/use based on matched product terms: "
+                f"{', '.join(overlap_terms[:6])}."
+            )
+        candidate.retrieval_metadata["gate_outcome"] = candidate.gate_outcome
+        candidate.retrieval_metadata["relevance_reason"] = candidate.relevance_reason
         return candidate
+
+    def _strong_semantic_same_chapter_candidate(
+        self,
+        candidate: BTIRetrievalResult,
+        *,
+        chapter_hints: list[str],
+    ) -> bool:
+        """Return whether a vector-only BTI is strong enough for warning display."""
+
+        if "vector" not in candidate.retrieval_channels:
+            return False
+        if candidate.semantic_score is None or candidate.semantic_score < 0.94:
+            return False
+        code = self._code_digits(candidate.decision.nomenclature_code)
+        if len(code) < 2:
+            return False
+        normalized_hints = {
+            self._code_digits(chapter).zfill(2)[:2]
+            for chapter in chapter_hints
+            if self._code_digits(chapter)
+        }
+        return code[:2] in normalized_hints
 
     @staticmethod
     def _embedding_query_text(

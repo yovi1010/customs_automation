@@ -27,7 +27,7 @@ def test_valuation_fact_builder_maps_invoice_analysis_to_canonical_input() -> No
             "insurance": 30,
             "royalties": 42,
         },
-        detected_deductions={"eu_duties_taxes": 12},
+        detected_deductions={"eu_duties_taxes": 12, "transport_internal_eu": 7.5},
         incoterm="CIF",
         is_related_party=True,
         confidence=ConfidenceLevel.HIGH,
@@ -39,6 +39,7 @@ def test_valuation_fact_builder_maps_invoice_analysis_to_canonical_input() -> No
     assert val_input.currency == "USD"
     assert val_input.invoice_date == date(2026, 5, 31)
     assert val_input.freight_to_eu_border == Decimal("125.5")
+    assert val_input.freight_internal_eu == Decimal("7.5")
     assert val_input.insurance_cost == Decimal("30")
     assert val_input.additions.royalties == Decimal("42")
     assert val_input.deductions.eu_duties_taxes == Decimal("12")

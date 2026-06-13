@@ -353,6 +353,53 @@ def test_batch_named_place_blocker_is_consolidated_to_one_shipment_prompt() -> N
     assert "incoterm_named_place" not in all_missing
 
 
+def test_chat_valuation_uses_labelled_freight_and_insurance_in_canonical_input() -> None:
+    """Labelled CHAT additions should reach strict valuation without re-prompting."""
+
+    captured_inputs = []
+    orchestrator = MagicMock()
+    orchestrator._try_parse_date.side_effect = lambda value: date.fromisoformat(str(value))
+
+    async def _calculate(input_data, *_args, **_kwargs) -> ValuationResult:
+        captured_inputs.append(input_data)
+        return _valuation_result(Decimal("18490"))
+
+    orchestrator.calculate = AsyncMock(side_effect=_calculate)
+    session = SessionState(
+        session_id="chat-labelled-costs",
+        language="en",
+        stage=SessionStage.VALUATION,
+        classification=_classification(),
+        item=Item(
+            description="Laptop computer",
+            taric_code="8471300000",
+            country_of_origin="JP",
+        ),
+        invoice_analysis=InvoiceAnalysis(
+            base_price=18000,
+            currency="EUR",
+            invoice_date="2026-05-26",
+            incoterm="FCA",
+            detected_additions={
+                "transport_to_border": 400,
+                "insurance": 90,
+            },
+            confidence=ConfidenceLevel.MEDIUM,
+        ),
+    )
+
+    response = _run(_conversation_handler(orchestrator).handle_valuation(session, "calculate"))
+
+    assert response.needs_input is False
+    assert captured_inputs
+    assert captured_inputs[0].freight_to_eu_border == Decimal("400")
+    assert captured_inputs[0].insurance_cost == Decimal("90")
+    assert captured_inputs[0].additions.transport_to_border == Decimal("0")
+    assert captured_inputs[0].additions.insurance == Decimal("0")
+    assert session.conversation_context.freight_to_eu_border == Decimal("400")
+    assert session.conversation_context.insurance_cost == Decimal("90")
+
+
 def main() -> None:
     """Run all reproduction assertions."""
 
@@ -364,6 +411,7 @@ def main() -> None:
     test_bare_bg_origin_reply_recalculates_and_keeps_named_place_blocker()
     test_cif_named_place_blocker_asks_specific_next_question()
     test_batch_named_place_blocker_is_consolidated_to_one_shipment_prompt()
+    test_chat_valuation_uses_labelled_freight_and_insurance_in_canonical_input()
 
 
 if __name__ == "__main__":

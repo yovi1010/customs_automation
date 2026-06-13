@@ -46,6 +46,33 @@ def test_parse_psr_rule_splits_cth_and_max_nom_alternatives() -> None:
     assert parsed[1].conditions[0].threshold_percent == Decimal("45")
 
 
+def test_parse_psr_rule_keeps_heading_list_or_inside_single_condition() -> None:
+    """Bare ``or`` inside heading lists is not an alternative separator."""
+
+    parsed = parse_psr_rule(
+        "Manufacture from materials of heading 5208 or 5209.",
+        hs_code="620342",
+    )
+
+    assert len(parsed) == 1
+    assert parsed[0].raw_text == "Manufacture from materials of heading 5208 or 5209"
+    assert parsed[0].conditions[0].criterion_type == PsrCriterionType.TEXTILE_PROCESS
+
+
+def test_parse_psr_rule_except_heading_requires_manual_review() -> None:
+    """Exclusion-bearing tariff-shift rules must not be relaxed to plain CTH."""
+
+    parsed = parse_psr_rule(
+        "Manufacture from materials of any heading except that of the product.",
+        hs_code="850110",
+    )
+
+    assert len(parsed) == 1
+    condition = parsed[0].conditions[0]
+    assert condition.criterion_type == PsrCriterionType.UNSUPPORTED
+    assert condition.excluded_headings == ["product_heading"]
+
+
 def test_wholly_obtained_short_circuits_to_qualifies() -> None:
     result = evaluate_origin_deterministically(
         DeterministicOriginEvaluationRequest(

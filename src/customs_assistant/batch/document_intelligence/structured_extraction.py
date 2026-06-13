@@ -1394,7 +1394,7 @@ OCR text:
         for value in [*extraction.fields, *extraction.totals]:
             if value.key in {"currency.transaction_currency", "currency.freight_currency"} and value.value:
                 return str(value.value)
-        return self._bundle_currency(bundle) or "EUR"
+        return self._bundle_currency(bundle)
 
     def _bundle_currency(self, bundle: DocumentBundle) -> str:
         """Return the best detected transaction currency from a bundle."""

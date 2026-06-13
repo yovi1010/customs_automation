@@ -164,6 +164,53 @@ class ContentRepository:
                     )
         return None
 
+    def get_nomenclature_children(
+        self,
+        code: str,
+        limit: int = 20,
+    ) -> list[NomenclatureContext]:
+        """Return child or descendant nomenclature nodes under a code.
+
+        Args:
+            code: HS, CN, or TARIC code used as the parent or prefix.
+            limit: Maximum number of nodes to return.
+
+        Returns:
+            Matching child or descendant nomenclature contexts.
+        """
+
+        normalized = self._normalize_code(code)
+        if not normalized:
+            return []
+        row_limit = max(1, min(limit, 100))
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT code, level, parent_code, description, valid_from, "
+                "valid_to, declarable FROM nomenclature_nodes "
+                "WHERE parent_code = ? ORDER BY code LIMIT ?",
+                (normalized, row_limit),
+            ).fetchall()
+            if not rows:
+                rows = self.conn.execute(
+                    "SELECT code, level, parent_code, description, valid_from, "
+                    "valid_to, declarable FROM nomenclature_nodes "
+                    "WHERE code LIKE ? AND code != ? "
+                    "ORDER BY length(code), code LIMIT ?",
+                    (f"{normalized}%", normalized, row_limit),
+                ).fetchall()
+        return [
+            NomenclatureContext(
+                code=row["code"],
+                level=row["level"],
+                parent_code=row["parent_code"],
+                description=row["description"] or "",
+                valid_from=row["valid_from"],
+                valid_to=row["valid_to"],
+                declarable=bool(row["declarable"]),
+            )
+            for row in rows
+        ]
+
     def get_explanatory_notes(
         self,
         code: str,

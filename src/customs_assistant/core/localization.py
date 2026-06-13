@@ -97,6 +97,16 @@ LOCALIZED_MESSAGES: dict[str, dict[str, str]] = {
         "en": "I don't have authoritative data for that from the current evidence",
         "bg": "Нямам авторитетни данни за това в текущите доказателства",
     },
+    "classification.unsupported_claim_sentence": {
+        "en": (
+            "I do not have authoritative evidence for that comparison code in the "
+            "current evidence."
+        ),
+        "bg": (
+            "Нямам авторитетно доказателство за този код за сравнение в текущите "
+            "доказателства."
+        ),
+    },
     "bti.legal.binding_on_user": {
         "en": "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods.",
         "bg": "Тази ОТИ изглежда съответства на вносителя и срока на валидност, затова може да обвързва митническите органи за тези стоки.",

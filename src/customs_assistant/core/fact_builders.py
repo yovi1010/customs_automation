@@ -282,7 +282,7 @@ class ValuationCanonicalFacts(BaseModel):
             )
 
         additions, freight_to_eu_border, insurance_cost = _addition_facts(analysis.detected_additions)
-        deductions = _deduction_facts(analysis.detected_deductions)
+        deductions, freight_internal_eu = _deduction_facts(analysis.detected_deductions)
 
         return cls(
             base_price=Decimal(str(analysis.base_price)),
@@ -291,6 +291,7 @@ class ValuationCanonicalFacts(BaseModel):
             incoterm=analysis.incoterm,
             incoterm_named_place=analysis.incoterm_named_place,
             freight_to_eu_border=freight_to_eu_border,
+            freight_internal_eu=freight_internal_eu,
             quantity=Decimal(str(analysis.quantity)) if analysis.quantity else None,
             unit=analysis.unit,
             insurance_cost=insurance_cost,
@@ -462,15 +463,18 @@ def _addition_facts(values: dict[str, float]) -> tuple[Additions, Decimal | None
     return additions, freight_to_eu_border, insurance_cost
 
 
-def _deduction_facts(values: dict[str, float]) -> Deductions:
+def _deduction_facts(values: dict[str, float]) -> tuple[Deductions, Decimal | None]:
     deductions = Deductions()
+    freight_internal_eu: Decimal | None = None
     for key, value in values.items():
         if value is None:
             continue
         normalized = _normalize_key(key)
-        if hasattr(deductions, normalized):
+        if normalized in {"transport_internal_eu", "freight_internal_eu", "internal_eu_freight"}:
+            freight_internal_eu = Decimal(str(value))
+        elif hasattr(deductions, normalized):
             setattr(deductions, normalized, Decimal(str(value)))
-    return deductions
+    return deductions, freight_internal_eu
 
 
 def _normalize_key(value: str) -> str:

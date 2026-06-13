@@ -42,6 +42,7 @@ from customs_assistant.core.localization import (
 from customs_assistant.core.models import (
     Alternative,
     BTIDecision,
+    BTIRetrievalResult,
     ClassificationFactDelta,
     ClassificationResult,
     ClassificationWarning,
@@ -657,11 +658,13 @@ class TARICClassifier:
         context = await self.context_engine.get_classification_context(
             item.description, item.material, item.intended_use
         )
+        retrieval_response = await self._retrieve_pre_classification_evidence(item, context)
         (
             pre_classification_evidence,
             retrieval_query_hash,
             retrieval_corpus_version,
-        ) = await self._retrieve_pre_classification_evidence(item, context)
+        ) = retrieval_response[:3]
+        retrieval_diagnostics = retrieval_response[3] if len(retrieval_response) > 3 else []
         evidence_block = self._format_pre_classification_evidence_block(pre_classification_evidence)
 
         # Build prompt
@@ -727,6 +730,8 @@ class TARICClassifier:
         result.pre_classification_evidence = pre_classification_evidence
         result.pre_classification_retrieval_query_hash = retrieval_query_hash
         result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
+        if retrieval_diagnostics:
+            result.debug_metadata["bti_retrieval_diagnostics"] = retrieval_diagnostics
         fact_delta_metadata = self._fact_delta_debug_metadata(item.classification_fact_delta)
         if fact_delta_metadata:
             result.debug_metadata["classification_fact_delta"] = fact_delta_metadata
@@ -1602,6 +1607,17 @@ class TARICClassifier:
             result.fact_validation_notes.append(
                 "Confidence capped at medium by deterministic candidate validation."
             )
+            cap_reason = (
+                "schema_missing_attributes"
+                if decision.schema_missing_attributes
+                else "uncovered_sibling_distinction"
+            )
+            result.debug_metadata["classification_confidence_cap"] = {
+                "reason": cap_reason,
+                "confidence_cap": decision.confidence_cap,
+                "schema_missing_attributes": list(decision.schema_missing_attributes),
+                "candidate_count": len(candidates),
+            }
         return result
 
     def _apply_fact_aware_clarification_cleanup(
@@ -1922,7 +1938,7 @@ class TARICClassifier:
         self,
         item: Item,
         context: str,
-    ) -> tuple[list[PreClassificationEvidence], str, str]:
+    ) -> tuple[list[PreClassificationEvidence], str, str, list[dict[str, str]]]:
         """Retrieve BTI and ECJ evidence before the classification LLM call.
 
         Args:
@@ -1930,7 +1946,8 @@ class TARICClassifier:
             context: Legal context returned by the context engine.
 
         Returns:
-            Tuple of evidence items, retrieval query hash, and corpus version.
+            Tuple of evidence items, retrieval query hash, corpus version, and
+            structured retrieval diagnostics.
 
         Raises:
             None. Retrieval failures are logged and treated as no evidence.
@@ -1953,22 +1970,50 @@ class TARICClassifier:
             json.dumps(query_payload, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()[:12]
 
+        bti_candidates: list[BTIRetrievalResult] = []
         bti_decisions: list[BTIDecision] = []
         try:
-            bti_decisions = await asyncio.to_thread(
-                self.bti_search.search_by_product,
-                item.description,
-                material=item.material,
-                intended_use=item.intended_use,
-                chapter_hints=chapter_hints,
-                country=item.country_of_origin,
-                language=item.language,
-                importer_eori=item.importer_eori,
-                limit=8,
+            candidate_method = getattr(
+                self.bti_search,
+                "search_by_product_candidates",
+                None,
             )
+            used_candidate_method = False
+            if callable(candidate_method):
+                raw_candidates = await asyncio.to_thread(
+                    candidate_method,
+                    item.description,
+                    material=item.material,
+                    intended_use=item.intended_use,
+                    chapter_hints=chapter_hints,
+                    country=item.country_of_origin,
+                    language=item.language,
+                    importer_eori=item.importer_eori,
+                    limit=8,
+                )
+                if isinstance(raw_candidates, list):
+                    used_candidate_method = True
+                    if all(isinstance(candidate, BTIRetrievalResult) for candidate in raw_candidates):
+                        bti_candidates = raw_candidates
+                    elif all(isinstance(candidate, BTIDecision) for candidate in raw_candidates):
+                        bti_decisions = raw_candidates
+            if not used_candidate_method:
+                bti_decisions = await asyncio.to_thread(
+                    self.bti_search.search_by_product,
+                    item.description,
+                    material=item.material,
+                    intended_use=item.intended_use,
+                    chapter_hints=chapter_hints,
+                    country=item.country_of_origin,
+                    language=item.language,
+                    importer_eori=item.importer_eori,
+                    limit=8,
+                )
         except Exception as exc:
             logger.warning("Pre-classification BTI retrieval failed: %s", exc)
 
+        if bti_candidates:
+            bti_decisions = [candidate.decision for candidate in bti_candidates]
         candidate_headings = self._candidate_headings(bti_decisions, chapter_hints)
         ecj_rulings: list[ECJRuling] = []
         try:
@@ -1981,14 +2026,24 @@ class TARICClassifier:
         except Exception as exc:
             logger.warning("Pre-classification ECJ retrieval failed: %s", exc)
 
-        evidence = [
-            self._bti_to_pre_evidence(
-                decision,
-                item,
-                chapter_hints=chapter_hints,
-            )
-            for decision in bti_decisions
-        ]
+        if bti_candidates:
+            evidence = [
+                self._bti_candidate_to_pre_evidence(
+                    candidate,
+                    item,
+                    chapter_hints=chapter_hints,
+                )
+                for candidate in bti_candidates
+            ]
+        else:
+            evidence = [
+                self._bti_to_pre_evidence(
+                    decision,
+                    item,
+                    chapter_hints=chapter_hints,
+                )
+                for decision in bti_decisions
+            ]
         evidence.extend(self._ecj_to_pre_evidence(ruling, item) for ruling in ecj_rulings)
         corpus_version = "|".join(
             version
@@ -1999,7 +2054,8 @@ class TARICClassifier:
             )
             if version
         )
-        return evidence, retrieval_query_hash, corpus_version
+        diagnostics = list(getattr(self.bti_search, "vector_diagnostics", []) or [])
+        return evidence, retrieval_query_hash, corpus_version, diagnostics
 
     def _format_pre_classification_evidence_block(
         self,
@@ -2606,6 +2662,41 @@ class TARICClassifier:
             if clean_chapter and clean_chapter not in headings:
                 headings.append(clean_chapter)
         return headings[:6]
+
+    @staticmethod
+    def _bti_candidate_to_pre_evidence(
+        candidate: BTIRetrievalResult,
+        item: Item,
+        *,
+        chapter_hints: list[str] | None = None,
+    ) -> PreClassificationEvidence:
+        """Convert a gated BTI retrieval candidate into precedent evidence."""
+
+        evidence = TARICClassifier._bti_to_pre_evidence(
+            candidate.decision,
+            item,
+            chapter_hints=chapter_hints,
+        )
+        retrieval_metadata = dict(candidate.retrieval_metadata)
+        retrieval_metadata.setdefault("retrieval_channels", list(candidate.retrieval_channels))
+        retrieval_metadata.setdefault("gate_outcome", candidate.gate_outcome)
+        if candidate.semantic_score is not None:
+            retrieval_metadata.setdefault("semantic_score", candidate.semantic_score)
+        if candidate.keyword_score is not None:
+            retrieval_metadata.setdefault("keyword_score", candidate.keyword_score)
+        if candidate.gate_outcome == "warning_grade_semantic":
+            evidence.match_quality = "chapter_hint"
+            evidence.product_similarity_summary = (
+                f"{evidence.product_similarity_summary} Semantic vector retrieval found "
+                "comparable same-chapter evidence; lexical overlap is weak."
+            )
+            evidence.reason_may_not_apply = (
+                "This BTI is comparable-evidence only because it was retained by strong "
+                "semantic retrieval with weak lexical overlap. Confirm objective product "
+                "characteristics before relying on it."
+            )
+        evidence.retrieval_metadata = retrieval_metadata
+        return evidence
 
     @staticmethod
     def _bti_to_pre_evidence(

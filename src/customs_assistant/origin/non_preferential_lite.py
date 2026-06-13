@@ -74,6 +74,36 @@ ANNEX_22_02_CERTIFICATE_WARNING = (
     "Verify certificate requirements before lodging the declaration."
 )
 
+_SIMPLE_OPERATION_TERMS = (
+    "simple assembly",
+    "assembly only",
+    "repack",
+    "repacking",
+    "repacked",
+    "packaging only",
+    "label",
+    "labelling",
+    "labeling",
+    "sorting",
+    "washing",
+    "preserving",
+)
+
+_SUBSTANTIAL_OPERATION_TERMS = (
+    "programming",
+    "machining",
+    "manufactur",
+    "fabricat",
+    "mould",
+    "mold",
+    "knit",
+    "weav",
+    "sew",
+    "weld",
+    "chemical reaction",
+    "complex assembly",
+)
+
 NON_PREF_ORIGIN_PROMPT = """\
 You are a customs origin expert applying EU non-preferential origin rules
 under UCC Article 60 (Regulation (EU) No 952/2013, Articles 59-63).
@@ -213,7 +243,7 @@ def _apply_annex_22_01_guardrail(
             update={
                 "annex_22_01_check": "not_applicable",
                 "annex_22_01_warning": None,
-                "manual_review_required": False,
+                "manual_review_required": result.manual_review_required,
             }
         )
 
@@ -222,7 +252,7 @@ def _apply_annex_22_01_guardrail(
             update={
                 "annex_22_01_check": "applicable_list_rule_checked",
                 "annex_22_01_warning": None,
-                "manual_review_required": False,
+                "manual_review_required": result.manual_review_required,
             }
         )
 
@@ -396,6 +426,69 @@ def _stamp_non_preferential_lineage(
     )
 
 
+def _simple_operation_only(manufacturing_description: str) -> bool:
+    """Return whether the supplied facts only describe minimal operations."""
+
+    normalized = manufacturing_description.casefold()
+    if not any(term in normalized for term in _SIMPLE_OPERATION_TERMS):
+        return False
+    return not any(term in normalized for term in _SUBSTANTIAL_OPERATION_TERMS)
+
+
+def _non_preferential_precheck_result(
+    manufacturing_description: str,
+) -> NonPreferentialResult | None:
+    """Return a conservative deterministic result for obvious blockers."""
+
+    if not manufacturing_description.strip():
+        return NonPreferentialResult(
+            origin_country="undetermined",
+            origin_country_name="Undetermined",
+            rule_applied="Art. 60 pre-check — missing manufacturing details",
+            processing_assessment=(
+                "No manufacturing country or processing description was provided; "
+                "last substantial processing cannot be assessed."
+            ),
+            is_substantial=False,
+            confidence="low",
+            confidence_reasoning=(
+                "Missing final manufacturing location and process facts block a "
+                "non-preferential origin decision."
+            ),
+            explanation=(
+                "Provide the final manufacturing country and the operations performed "
+                "there before relying on a non-preferential origin decision."
+            ),
+            art_61_check="Not assessed because manufacturing facts are missing.",
+            manual_review_required=True,
+        )
+
+    if _simple_operation_only(manufacturing_description):
+        return NonPreferentialResult(
+            origin_country="undetermined",
+            origin_country_name="Undetermined",
+            rule_applied="Art. 60/61 pre-check — minimal operation blocker",
+            processing_assessment=(
+                "The supplied facts describe only simple assembly, repacking, "
+                "labelling, sorting, washing, or preservation-type work."
+            ),
+            is_substantial=False,
+            confidence="low",
+            confidence_reasoning=(
+                "Minimal operations do not establish last substantial processing "
+                "without additional manufacturing facts."
+            ),
+            explanation=(
+                "The facts provided are an obvious Art. 61 blocker. Provide evidence "
+                "of substantial processing before treating the operation as origin-conferring."
+            ),
+            art_61_check="Simple operation/minimal processing blocker detected.",
+            manual_review_required=True,
+        )
+
+    return None
+
+
 async def determine_non_preferential_origin(
     product_description: str,
     hs_code: str = "",
@@ -427,6 +520,29 @@ async def determine_non_preferential_origin(
     """
     chapter = _extract_hs_chapter(hs_code)
     annex_warning = _localized_annex_22_01_warning(chapter, language)
+    precheck_result = _non_preferential_precheck_result(
+        manufacturing_description,
+    )
+    if precheck_result is not None:
+        guarded_result = _apply_annex_22_01_guardrail(
+            precheck_result,
+            annex_warning,
+            list_rule_checked=annex_22_01_list_rule_checked,
+        )
+        acknowledged_result = _apply_annex_22_02_certificate_acknowledgement(
+            guarded_result,
+            language,
+        )
+        return _stamp_non_preferential_lineage(
+            acknowledged_result,
+            product_description=product_description,
+            hs_code=hs_code,
+            manufacturing_description=manufacturing_description,
+            bom=bom,
+            source_country=source_country,
+            annex_22_01_list_rule_checked=annex_22_01_list_rule_checked,
+        )
+
     config = get_origin_config()
 
     bom_section = f"**Bill of Materials:** {bom}" if bom else ""

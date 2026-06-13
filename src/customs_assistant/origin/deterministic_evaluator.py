@@ -181,12 +181,15 @@ class ParsedPsrCondition(BaseModel):
         raw_text: Rule segment that produced the condition.
         threshold_percent: Percentage threshold, when applicable.
         required_terms: Processing terms required by specific-process rules.
+        excluded_headings: Headings or product-heading exclusions present in
+            tariff-shift text that require manual review until implemented.
     """
 
     criterion_type: PsrCriterionType
     raw_text: str
     threshold_percent: Decimal | None = None
     required_terms: list[str] = Field(default_factory=list)
+    excluded_headings: list[str] = Field(default_factory=list)
 
 
 class ParsedPsrAlternative(BaseModel):
@@ -1681,7 +1684,7 @@ def _split_alternatives(rule_text: str) -> list[str]:
         rule_text,
         flags=re.IGNORECASE,
     )
-    parts = re.split(r"(?:;|\.)\s*or\s+|\s+or\s+", protected, flags=re.IGNORECASE)
+    parts = re.split(r"(?:;|\.)\s*or\s+", protected, flags=re.IGNORECASE)
     return [part.strip(" ;.") for part in parts if part.strip(" ;.")]
 
 
@@ -1739,16 +1742,32 @@ def _parse_conditions_from_segment(
 
 def _parse_tariff_shift(segment: str) -> ParsedPsrCondition | None:
     normalized = _normalize_text(segment)
+    if re.search(r"materials\s+of\s+any\s+heading\s+except", normalized):
+        return ParsedPsrCondition(
+            criterion_type=PsrCriterionType.UNSUPPORTED,
+            raw_text=segment,
+            excluded_headings=_extract_excluded_headings(segment),
+        )
     if re.search(r"\bctsh\b|change\s+of\s+(?:tariff\s+)?subheading", normalized):
         return ParsedPsrCondition(criterion_type=PsrCriterionType.CTSH, raw_text=segment)
-    if re.search(r"\bcth\b|change\s+of\s+(?:tariff\s+)?heading", normalized) or re.search(
-        r"materials\s+of\s+any\s+heading\s+except",
-        normalized,
-    ):
+    if re.search(r"\bcth\b|change\s+of\s+(?:tariff\s+)?heading", normalized):
         return ParsedPsrCondition(criterion_type=PsrCriterionType.CTH, raw_text=segment)
     if re.search(r"\bcc\b|change\s+of\s+chapter", normalized):
         return ParsedPsrCondition(criterion_type=PsrCriterionType.CC, raw_text=segment)
     return None
+
+
+def _extract_excluded_headings(segment: str) -> list[str]:
+    """Extract heading exclusions from unsupported tariff-shift text."""
+
+    normalized = _normalize_text(segment)
+    if "except that of the product" in normalized:
+        return ["product_heading"]
+    match = re.search(r"except\s+(?P<tail>.+)$", normalized)
+    if match is None:
+        return []
+    headings = re.findall(r"\b\d{4}\b", match.group("tail"))
+    return sorted(set(headings))
 
 
 def _parse_threshold_condition(

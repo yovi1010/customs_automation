@@ -536,6 +536,9 @@ def test_content_repository_returns_nomenclature_and_notes(tmp_path):
     assert context.code == "020230"
     assert context.description == "Boneless."
 
+    children = repo.get_nomenclature_children("0202")
+    assert [(child.code, child.parent_code) for child in children] == [("020230", "0202")]
+
     hs_notes = repo.get_explanatory_notes("020230", note_type="HS")
     assert any("Subheading 020230" in note.text for note in hs_notes)
 

@@ -49,7 +49,7 @@ class FakeCollection:
     """Minimal Chroma collection fake returning configured references."""
 
     def __init__(self) -> None:
-        self.query_ids = [["KW-BTI", "VEC-BTI", "WEAK-BTI"]]
+        self.query_ids = [["KW-BTI", "VEC-BTI", "SEM-BTI", "WEAK-BTI"]]
 
     def query(self, **_: object) -> dict[str, list[list[object]]]:
         """Return fake vector candidates.
@@ -60,7 +60,7 @@ class FakeCollection:
 
         return {
             "ids": self.query_ids,
-            "distances": [[0.05, 0.08, 0.02]],
+            "distances": [[0.05, 0.08, 0.04, 0.30]],
         }
 
 
@@ -143,6 +143,23 @@ def _write_fixture_csv(csv_dir: Path) -> None:
             "accumulator module",
         ],
         [
+            "SEM-BTI",
+            "FR",
+            "2026-01-01",
+            "",
+            "85076000",
+            "Classified as electrochemical accumulators based on objective accumulator characteristics.",
+            "VALID",
+            "",
+            "",
+            "EN",
+            "Paris",
+            "2026-01-13",
+            "",
+            "Portable stored energy cartridge for personal mobility systems.",
+            "stored energy cartridge",
+        ],
+        [
             "WEAK-BTI",
             "NL",
             "2026-01-01",
@@ -195,6 +212,7 @@ def _assert_hybrid_retrieval() -> None:
                 try:
                     candidates = engine.search_by_product_candidates(
                         "lithium battery pack for e-bike",
+                        chapter_hints=["85"],
                         limit=5,
                     )
                 finally:
@@ -203,13 +221,18 @@ def _assert_hybrid_retrieval() -> None:
             set_config(previous_config)
 
     references = [candidate.decision.bti_reference for candidate in candidates]
-    if references != ["KW-BTI", "VEC-BTI"]:
+    if references != ["KW-BTI", "VEC-BTI", "SEM-BTI"]:
         raise SystemExit(f"Unexpected hybrid BTI references: {references}")
     kw_candidate = candidates[0]
     if set(kw_candidate.retrieval_channels) != {"keyword", "vector"}:
         raise SystemExit("Keyword/vector duplicate was not merged by BTI reference.")
     if "WEAK-BTI" in references:
         raise SystemExit("Weak vector-only BTI candidate was not deterministically rejected.")
+    semantic_candidate = next(
+        candidate for candidate in candidates if candidate.decision.bti_reference == "SEM-BTI"
+    )
+    if semantic_candidate.gate_outcome != "warning_grade_semantic":
+        raise SystemExit("Strong same-chapter semantic BTI candidate was not retained as warning-grade evidence.")
 
 
 def _assert_ui_hides_scores() -> None:

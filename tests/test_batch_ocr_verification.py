@@ -177,9 +177,50 @@ async def test_transport_invoice_goods_descriptor_fallback():
     assert len(items) == 1
     assert items[0]["description"] == "Zitrusfrüchte"
     assert items[0]["value"] is None
-    assert items[0]["currency"] == "EUR"
+    assert items[0]["currency"] == ""
     assert items[0]["manual_signoff_required"] is True
     assert "Commercial invoice value missing" in " ".join(items[0]["missing_information"])
+
+
+@pytest.mark.asyncio
+async def test_reviewer_goods_value_without_currency_requires_currency_review():
+    """Reviewer-entered goods values must not silently default to EUR."""
+
+    provider = MagicMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "invoice_date": "12-03-2019",
+                "items": [],
+            }
+        )
+    )
+    extractor = DocumentExtractor()
+    verified_text = """
+    === Verified Docs ===
+    VERIFIED SUMMARY:
+    GOODS CANDIDATE 1: Ford Fusion 2017 accidented vehicle
+    GOODS CANDIDATE 1 VALUE: 2600.00
+    GOODS CANDIDATE 1 DECISION: use
+    """
+    invoice = UploadedInvoice(
+        filename="reviewed.pdf",
+        file_type="pdf",
+        raw_content=b"unused",
+        additional_context=verified_text,
+        ocr_verified=True,
+    )
+
+    with (
+        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+    ):
+        items, _invoice_date = await extractor.extract_items(invoice)
+
+    assert items[0]["value"] == 2600.0
+    assert items[0]["currency"] == ""
+    assert items[0]["manual_signoff_required"] is True
+    assert "Reviewer did not provide goods currency." in items[0]["missing_information"]
 
 
 @pytest.mark.asyncio
