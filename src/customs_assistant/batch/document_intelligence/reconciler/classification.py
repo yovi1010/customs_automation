@@ -38,6 +38,7 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
+    TradeTokenMatch,
     combined_aliases,
     group_aliases,
     line_item_aliases,
@@ -65,6 +66,142 @@ from customs_assistant.core.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+_CUSTOMS_DOCUMENT_MARKERS: tuple[
+    tuple[DocumentType, DocumentRole, str, tuple[str, ...]],
+    ...,
+] = (
+    (
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        DocumentRole.SUPPORTING_ORIGIN,
+        "A.TR movement certificate",
+        (
+            "a.tr movement certificate",
+            "a.tr. movement certificate",
+            "a.tr",
+            "a.tr.",
+            "atr movement certificate",
+            "dolaşım belgesi",
+            "dolasim belgesi",
+            "warenverkehrsbescheinigung",
+        ),
+    ),
+    (
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        DocumentRole.SUPPORTING_ORIGIN,
+        "Certificate of origin",
+        (
+            "certificate of origin",
+            "certificat d'origine",
+            "ursprungszeugnis",
+            "сертификат за произход",
+            "origin certificate",
+        ),
+    ),
+    (
+        DocumentType.NON_MANIPULATION_STATEMENT,
+        DocumentRole.SUPPORTING_ORIGIN,
+        "Non-manipulation statement",
+        (
+            "non manipulation",
+            "non-manipulation",
+            "not manipulated",
+            "not undergone any manipulation",
+            "bonded warehouse",
+            "direct transport",
+            "not released for free circulation",
+        ),
+    ),
+    (
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentRole.IGNORE,
+        "Customs declaration",
+        (
+            "customs declaration",
+            "import declaration",
+            "export declaration",
+            "single administrative document",
+            "митническа декларация",
+            "декларация за внос",
+        ),
+    ),
+    (
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentRole.IGNORE,
+        "Temporary storage declaration",
+        (
+            "temporary storage declaration",
+            "temporary storage",
+            "cession declaration",
+            "warehouse declaration",
+            "временно складиране",
+            "складова декларация",
+        ),
+    ),
+    (
+        DocumentType.TRANSIT_ITEM_LIST,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "Transit item list",
+        (
+            "transit item list",
+            "list of items",
+            "kalem listesi",
+            "item list for transit",
+        ),
+    ),
+    (
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "Transit declaration",
+        (
+            "transit accompanying document",
+            "transit declaration",
+            "ncts",
+            "transit refakat belgesi",
+            "транзитна декларация",
+        ),
+    ),
+    (
+        DocumentType.INSPECTION_CERTIFICATE,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "Inspection certificate",
+        (
+            "inspection certificate",
+            "certificate of inspection",
+            "material certificate",
+            "certificate 3.1",
+            "en 10204",
+            "quality certificate",
+            "analysis certificate",
+        ),
+    ),
+    (
+        DocumentType.PAYMENT_ORDER,
+        DocumentRole.IGNORE,
+        "Payment order",
+        (
+            "payment order",
+            "payment confirmation",
+            "bank transfer",
+            "allianz bank",
+            "платежно нареждане",
+            "преводно нареждане",
+        ),
+    ),
+    (
+        DocumentType.SERVICE_INVOICE,
+        DocumentRole.IGNORE,
+        "Service invoice",
+        (
+            "customs representation",
+            "customs broker service",
+            "brokerage service",
+            "service invoice",
+            "услуга митническо представителство",
+            "митническо представителство",
+        ),
+    ),
+)
 
 
 class ReconcilerClassificationMixin:
@@ -197,6 +334,7 @@ class ReconcilerClassificationMixin:
 
         lower_text = normalized_text.lower()
         language_codes = language_context.applied_language_packs
+        customs_marker = self._customs_document_marker(normalized_text)
         freight_match = match_any_signal(
             normalized_text,
             group_aliases(language_codes, "freight_signals"),
@@ -229,11 +367,18 @@ class ReconcilerClassificationMixin:
             group_aliases(language_codes, "bill_of_lading_signals"),
         )
         has_bill_of_lading = bill_match is not None
-        cmr_match = match_trade_token(
+        cmr_aliases = group_aliases(language_codes, "cmr_signals")
+        heading_text = "\n".join(normalized_text.splitlines()[:8])
+        cmr_heading_match = match_trade_token(
+            heading_text,
+            cmr_aliases,
+        )
+        cmr_match = cmr_heading_match or match_trade_token(
             normalized_text,
-            group_aliases(language_codes, "cmr_signals"),
+            cmr_aliases,
         )
         has_cmr = cmr_match is not None
+        has_cmr_heading = cmr_heading_match is not None
         awb_match = match_trade_token(
             normalized_text,
             group_aliases(language_codes, "awb_signals"),
@@ -264,7 +409,12 @@ class ReconcilerClassificationMixin:
             )
         )
 
-        if has_supplier_declaration:
+        if customs_marker is not None:
+            document_type, role, title, marker_match = customs_marker
+            confidence = fixed_document_confidence(document_type)
+            matched_alias = marker_match.alias
+            matched_span = (marker_match.start, marker_match.end)
+        elif has_supplier_declaration:
             document_type = DocumentType.SUPPLIER_DECLARATION
             role = DocumentRole.SUPPORTING_ORIGIN
             confidence = fixed_document_confidence(document_type)
@@ -299,6 +449,17 @@ class ReconcilerClassificationMixin:
             title = "Packing list"
             matched_alias = packing_match.alias
             matched_span = (packing_match.start, packing_match.end)
+        elif has_cmr_heading:
+            document_type = DocumentType.CMR
+            role = DocumentRole.SUPPORTING_TRANSPORT
+            confidence = fixed_document_confidence(document_type)
+            title = "CMR"
+            matched_alias = cmr_heading_match.alias if cmr_heading_match else None
+            matched_span = (
+                (cmr_heading_match.start, cmr_heading_match.end)
+                if cmr_heading_match
+                else None
+            )
         elif has_freight and (
             has_route or has_vehicle or "transport invoice" in lower_text or "freight invoice" in lower_text
         ):
@@ -308,13 +469,6 @@ class ReconcilerClassificationMixin:
             title = "Freight invoice"
             matched_alias = freight_match.alias if freight_match else None
             matched_span = (freight_match.start, freight_match.end) if freight_match else None
-        elif has_cmr:
-            document_type = DocumentType.CMR
-            role = DocumentRole.SUPPORTING_TRANSPORT
-            confidence = fixed_document_confidence(document_type)
-            title = "CMR"
-            matched_alias = cmr_match.alias if cmr_match else None
-            matched_span = (cmr_match.start, cmr_match.end) if cmr_match else None
         elif has_commercial_invoice:
             document_type = DocumentType.COMMERCIAL_INVOICE
             role = DocumentRole.PRIMARY_GOODS_INVOICE
@@ -376,6 +530,7 @@ class ReconcilerClassificationMixin:
                         "supplier_declaration_signals",
                         "proof_of_origin_signals",
                     ),
+                    *self._customs_document_aliases(),
                     "certificate",
                     "technical",
                 ),
@@ -394,10 +549,16 @@ class ReconcilerClassificationMixin:
             warnings.append(
                 "Document appears to be a freight invoice; freight charges must not be used as commercial goods value."
             )
+        if document_type == DocumentType.SERVICE_INVOICE:
+            warnings.append(
+                "Document appears to be a service invoice; service charges must not be used as commercial goods value."
+            )
         if document_type in {
             DocumentType.BILL_OF_LADING,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
         }:
             warnings.append(
                 "Document appears to evidence transport route; it should not be used as commercial goods value."
@@ -417,3 +578,35 @@ class ReconcilerClassificationMixin:
             matched_alias=matched_alias,
             matched_alias_span=matched_span,
         )
+
+    def _customs_document_marker(
+        self,
+        normalized_text: str,
+    ) -> tuple[DocumentType, DocumentRole, str, TradeTokenMatch] | None:
+        """Return the first customs-specific document marker match.
+
+        Args:
+            normalized_text: OCR text to scan.
+
+        Returns:
+            Document type, role, title, and match metadata when a specific
+            customs document marker is found.
+
+        Raises:
+            None.
+        """
+
+        for document_type, role, title, aliases in _CUSTOMS_DOCUMENT_MARKERS:
+            match = match_any_signal(normalized_text, aliases)
+            if match is not None:
+                return document_type, role, title, match
+        return None
+
+    @staticmethod
+    def _customs_document_aliases() -> list[str]:
+        """Return all customs-specific aliases for evidence line lookup."""
+
+        aliases: list[str] = []
+        for _document_type, _role, _title, marker_aliases in _CUSTOMS_DOCUMENT_MARKERS:
+            aliases.extend(marker_aliases)
+        return aliases

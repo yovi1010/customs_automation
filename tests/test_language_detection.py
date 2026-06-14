@@ -2,6 +2,40 @@ from customs_assistant.batch.language_detection import detect_document_languages
 from customs_assistant.core.config import get_config, reset_config, set_config
 
 
+def test_portuguese_invoice_text_applies_portuguese_pack() -> None:
+    """Portuguese OCR labels should activate Portuguese document signals."""
+
+    context = detect_document_languages(
+        """
+        Fatura comercial
+        Vendedor: Exportador A
+        Comprador: Importador B
+        Descrição Quantidade Preço unitário Preço total
+        Total fatura: 1200.00 EUR
+        """
+    )
+
+    assert "pt" in context.applied_language_packs
+    assert "en" in context.applied_language_packs
+
+
+def test_russian_invoice_text_applies_russian_pack() -> None:
+    """Russian OCR labels should activate Russian document signals."""
+
+    context = detect_document_languages(
+        """
+        Коммерческий инвойс
+        Продавец: Экспортёр A
+        Покупатель: Импортёр B
+        Описание Количество Цена за единицу Общая цена
+        Общая сумма: 1200.00 EUR
+        """
+    )
+
+    assert "ru" in context.applied_language_packs
+    assert "en" in context.applied_language_packs
+
+
 def test_bulgarian_invoice_text_detected_above_threshold() -> None:
     """Bulgarian invoice labels should select the Bulgarian pack confidently."""
 

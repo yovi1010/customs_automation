@@ -20,14 +20,23 @@ from app.pages.shared.design_system import (
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
     DocumentBundle,
+    DocumentPageSegment,
     DocumentReconciler,
     DocumentReviewSchema,
     DocumentRole,
     DocumentRecord,
+    DocumentTriageResult,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
     DocumentType,
     GoodsLineCandidate,
     ReviewFieldSpec,
     get_review_schema,
+)
+from customs_assistant.batch.ocr_quality import OcrPageResult
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
 )
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
@@ -53,6 +62,23 @@ from customs_assistant.core.models import TaricAdditionalCode, TaricMeasureRisk
 _TARIC_NOMENCLATURE_DESCRIPTIONS: dict[str, str] | None = None
 _ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT = 150
 _FILENAME_REF_RE = re.compile(r"^[\w .()\\/-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt)$", re.IGNORECASE)
+
+
+def _lucide_svg(name: str, *, cls: str = "", aria_hidden: bool = True) -> object:
+    """Return a small inline Lucide-style SVG icon."""
+
+    paths = {
+        "chevron-left": '<path d="m15 18-6-6 6-6"></path>',
+        "chevron-right": '<path d="m9 18 6-6-6-6"></path>',
+        "plus": '<path d="M5 12h14"></path><path d="M12 5v14"></path>',
+    }
+    return NotStr(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" '
+        'viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
+        f'class="{cls}" aria-hidden="{str(aria_hidden).lower()}">'
+        f'{paths[name]}</svg>'
+    )
 
 
 # Bootstrap Helper Components
@@ -6291,6 +6317,9 @@ def OcrTextPanel(
     filename: str = "",
     file_id: int | None = None,
     evidence_bundle: DocumentBundle | None = None,
+    triage_result: DocumentTriageResult | None = None,
+    page_results: list[OcrPageResult] | None = None,
+    validation_report: DocumentValidationReport | None = None,
 ) -> object:
     """Render the structured OCR review panel.
 
@@ -6393,19 +6422,35 @@ def OcrTextPanel(
     window.renderBatchOcrMarkdown = renderMd;
     window.persistBatchOcrDraft = persistDraft;
 
+    function activeSegmentDetailRoot(panel) {{
+        if (!panel) return null;
+        return panel.querySelector('[data-segment-detail-panel].active:not([hidden])') || panel;
+    }}
+
+    function isHiddenSegmentDetailField(input) {{
+        return !!(input && input.closest('[data-segment-detail-panel][hidden]'));
+    }}
+
+    function findReviewField(panel, name) {{
+        if (!panel || !name) return null;
+        var scope = activeSegmentDetailRoot(panel) || panel;
+        return scope.querySelector('[name="' + name + '"]') || panel.querySelector('[name="' + name + '"]');
+    }}
+
     window.syncBatchGoodsSummary = function() {{
         var panel = document.getElementById('document-evidence-panel');
         if (!panel) return;
         var summary = panel.querySelector('[name="field_goods_candidates"]');
         if (!summary) return;
+        var scope = activeSegmentDetailRoot(panel);
         var descriptions = Array.prototype.slice.call(
-            panel.querySelectorAll('[data-goods-candidate-input="description"]')
+            (scope || panel).querySelectorAll('[data-goods-candidate-input="description"]')
         ).map(function(input) {{
             return (input.value || '').trim();
         }}).filter(Boolean);
         summary.value = descriptions.join('; ');
         window.recalculateBatchTotals && window.recalculateBatchTotals(panel);
-        if (panel.querySelectorAll('[data-goods-candidate-row]').length > 0) {{
+        if ((scope || panel).querySelectorAll('[data-goods-candidate-row]').length > 0) {{
             window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
         }}
     }};
@@ -6493,21 +6538,22 @@ def OcrTextPanel(
     window.recalculateBatchTotals = function(panel) {{
         var root = panel || document.getElementById('document-evidence-panel');
         if (!root) return;
-        var card = root.querySelector('.vibe-doc-totals-reconciliation');
+        var scope = activeSegmentDetailRoot(root) || root;
+        var card = scope.querySelector('.vibe-doc-totals-reconciliation');
         if (!card) return;
         var missingLabel = card.getAttribute('data-label-not-detected') || {json.dumps(t("batch.not_detected"))};
         var currency = card.getAttribute('data-currency') || '';
         var lineTotal = 0;
-        root.querySelectorAll('[data-goods-candidate-input="value"]').forEach(function(input) {{
+        scope.querySelectorAll('[data-goods-candidate-input="value"]').forEach(function(input) {{
             var parsed = parseBatchReviewAmount(input.value || '');
             if (parsed !== null) lineTotal += parsed;
         }});
-        var goodsValue = amountFromReviewInput(root, 'field_goods_value', card.getAttribute('data-goods-value') || '');
-        var invoiceTotal = amountFromReviewInput(root, 'field_invoice_total', card.getAttribute('data-invoice-total') || '');
-        var freightTotal = amountFromReviewInput(root, 'field_freight_amount', card.getAttribute('data-freight-total') || '');
-        var insuranceTotal = amountFromReviewInput(root, 'field_insurance_amount', card.getAttribute('data-insurance-total') || '');
-        var taxTotal = amountFromReviewInput(root, 'field_tax_amount', card.getAttribute('data-tax-total') || '');
-        var discountTotal = amountFromReviewInput(root, 'field_discount_amount', card.getAttribute('data-discount-total') || '');
+        var goodsValue = amountFromReviewInput(scope, 'field_goods_value', card.getAttribute('data-goods-value') || '');
+        var invoiceTotal = amountFromReviewInput(scope, 'field_invoice_total', card.getAttribute('data-invoice-total') || '');
+        var freightTotal = amountFromReviewInput(scope, 'field_freight_amount', card.getAttribute('data-freight-total') || '');
+        var insuranceTotal = amountFromReviewInput(scope, 'field_insurance_amount', card.getAttribute('data-insurance-total') || '');
+        var taxTotal = amountFromReviewInput(scope, 'field_tax_amount', card.getAttribute('data-tax-total') || '');
+        var discountTotal = amountFromReviewInput(scope, 'field_discount_amount', card.getAttribute('data-discount-total') || '');
         var difference = null;
         if (goodsValue !== null) {{
             difference = goodsValue - lineTotal;
@@ -6576,10 +6622,11 @@ def OcrTextPanel(
         window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(false);
     }};
 
-    window.renumberBatchOcrGoodsCandidates = function() {{
+    window.renumberBatchOcrGoodsCandidates = function(root) {{
         var panel = document.getElementById('document-evidence-panel');
         if (!panel) return;
-        Array.prototype.slice.call(panel.querySelectorAll('[data-goods-candidate-row]')).forEach(function(row, index) {{
+        var scope = root || activeSegmentDetailRoot(panel) || panel;
+        Array.prototype.slice.call(scope.querySelectorAll('[data-goods-candidate-row]')).forEach(function(row, index) {{
             var next = index + 1;
             var key = 'field_goods_candidate_' + next;
             var badge = row.querySelector('.vibe-doc-evidence-index');
@@ -6614,10 +6661,180 @@ def OcrTextPanel(
         var fields = {{}};
         panel.querySelectorAll('[name^="field_"]').forEach(function(input) {{
             if (!input.name || input.name === 'field_review_state_json') return;
+            if (isHiddenSegmentDetailField(input)) return;
             fields[input.name] = input.value || '';
         }});
         window.__batchReviewFieldCache[fileId] = fields;
         window.flushBatchReviewState();
+    }};
+
+    function segmentPageNumbers(value) {{
+        var matches = String(value || '').match(/\\d+/g) || [];
+        if (!matches.length) return [];
+        var nums = matches.map(function(item) {{ return parseInt(item, 10); }}).filter(function(item) {{ return item > 0; }});
+        if (String(value || '').indexOf('-') >= 0 && nums.length >= 2) {{
+            var start = Math.min(nums[0], nums[1]);
+            var end = Math.max(nums[0], nums[1]);
+            var expanded = [];
+            for (var i = start; i <= end; i++) expanded.push(i);
+            return expanded;
+        }}
+        return nums.filter(function(item, pos) {{ return nums.indexOf(item) === pos; }});
+    }}
+
+    function segmentRangeText(nums) {{
+        nums = (nums || []).filter(function(item, pos) {{ return item > 0 && nums.indexOf(item) === pos; }}).sort(function(a, b) {{ return a - b; }});
+        if (!nums.length) return '';
+        var contiguous = nums.every(function(item, idx) {{ return idx === 0 || item === nums[idx - 1] + 1; }});
+        if (contiguous && nums.length > 1) return nums[0] + '-' + nums[nums.length - 1];
+        return nums.join(', ');
+    }}
+
+    function segmentIsIgnored(row) {{
+        var ignore = row && row.querySelector('[data-segment-ignore-select]');
+        return !!(ignore && String(ignore.value || '').trim());
+    }}
+
+    function updateSegmentCardPageLabel(row) {{
+        if (!row) return;
+        var pageInput = row.querySelector('[name$="_page_range"]');
+        var range = pageInput ? pageInput.value : row.getAttribute('data-page-range') || '';
+        var pages = segmentPageNumbers(range);
+        var normalized = segmentRangeText(pages) || range || '1';
+        var label = row.querySelector('[data-segment-page-label]');
+        var jump = row.querySelector('[data-action="jump-page"]');
+        var pageLabelTemplate = {json.dumps(t("batch.segment_pages"))};
+        row.setAttribute('data-page-range', normalized);
+        row.setAttribute('data-page-start', String(pages[0] || 1));
+        if (label) label.textContent = pageLabelTemplate.replace('{{pages}}', normalized);
+        if (jump) {{
+            jump.setAttribute('data-page', String(pages[0] || 1));
+            jump.setAttribute('aria-label', {json.dumps(t("batch.pdf_jump_to_pages"))}.replace('{{pages}}', normalized));
+        }}
+    }}
+
+    function syncSegmentDetailPanels(panel, activeRow) {{
+        if (!panel) return;
+        var activeSegmentId = activeRow ? activeRow.getAttribute('data-segment-id') || '' : '';
+        var activeRange = activeRow ? activeRow.getAttribute('data-page-range') || '' : '';
+        var matched = false;
+        Array.prototype.slice.call(panel.querySelectorAll('[data-segment-detail-panel]')).forEach(function(detail) {{
+            var sameSegment = !!activeSegmentId && detail.getAttribute('data-segment-id') === activeSegmentId;
+            var sameRange = !sameSegment && !!activeRange && detail.getAttribute('data-page-range') === activeRange;
+            var isActive = sameSegment || sameRange;
+            if (isActive) matched = true;
+            detail.hidden = !isActive;
+            detail.style.display = isActive ? '' : 'none';
+            detail.disabled = !isActive;
+            detail.classList.toggle('active', isActive);
+        }});
+        if (!matched) {{
+            Array.prototype.slice.call(panel.querySelectorAll('[data-segment-detail-panel]')).forEach(function(detail) {{
+                detail.hidden = true;
+                detail.style.display = 'none';
+                detail.disabled = true;
+                detail.classList.remove('active');
+            }});
+        }}
+        if (matched) {{
+            window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+            window.applyBatchTotalsAcknowledgement && window.applyBatchTotalsAcknowledgement(panel);
+        }}
+    }}
+
+    window.applyBatchSegmentIgnoreStates = function(panelRoot) {{
+        var root = panelRoot || document.getElementById('document-evidence-panel');
+        if (!root) return;
+        Array.prototype.slice.call(root.querySelectorAll('[data-document-segment-row]')).forEach(function(row) {{
+            var ignored = segmentIsIgnored(row);
+            row.classList.toggle('ignored', ignored);
+            row.querySelectorAll('[name$="_document_type"],[name$="_role"],[name$="_primary"]').forEach(function(input) {{
+                input.disabled = ignored;
+            }});
+            updateSegmentCardPageLabel(row);
+        }});
+    }};
+
+    window.renumberBatchDocumentSegments = function() {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        Array.prototype.slice.call(panel.querySelectorAll('[data-document-segment-row]')).forEach(function(row, index) {{
+            var next = index + 1;
+            row.querySelectorAll('[name^="field_segment_"]').forEach(function(input) {{
+                input.name = input.name.replace(/field_segment_\\d+_/, 'field_segment_' + next + '_');
+            }});
+            updateSegmentCardPageLabel(row);
+        }});
+        window.applyBatchSegmentIgnoreStates(panel);
+    }};
+
+    window.syncBatchDetectedSegmentForPage = function(fileId, pageNum) {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var page = parseInt(pageNum, 10);
+        if (!Number.isFinite(page) || page < 1) return;
+        var rows = Array.prototype.slice.call(panel.querySelectorAll('[data-document-segment-row]'));
+        var activeRow = null;
+        rows.forEach(function(row) {{
+            var sameFile = String(row.getAttribute('data-file-id') || '') === String(fileId || currentFileId());
+            var pageInput = row.querySelector('[name$="_page_range"]');
+            var pages = segmentPageNumbers(pageInput ? pageInput.value : row.getAttribute('data-page-range'));
+            var isActive = sameFile && pages.indexOf(page) !== -1;
+            row.classList.toggle('active', isActive);
+            if (isActive && !activeRow) activeRow = row;
+        }});
+        syncSegmentDetailPanels(panel, activeRow);
+        // Keep page/zoom controls stable. Highlight the matching segment, but do
+        // not auto-scroll the review panel on every PDF render.
+    }};
+
+    if (!window.__batchSegmentRowClickRegistered) {{
+        window.__batchSegmentRowClickRegistered = true;
+        document.addEventListener('click', function(e) {{
+            var row = e.target && e.target.closest('[data-document-segment-row]');
+            if (!row || e.target.closest('button,input,select,textarea,a')) return;
+            var fid = parseInt(row.getAttribute('data-file-id') || currentFileId(), 10);
+            var page = parseInt(row.getAttribute('data-page-start') || '1', 10);
+            if (!Number.isFinite(page) || page < 1) return;
+            var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+            if (viewer && viewer.jumpToPage) viewer.jumpToPage(page);
+            else window.syncBatchDetectedSegmentForPage(fid, page);
+        }}, false);
+    }}
+
+    window.splitBatchDocumentSegment = function(button) {{
+        var row = button && button.closest('[data-document-segment-row]');
+        if (!row) return;
+        var pageInput = row.querySelector('[name$="_page_range"]');
+        var nums = segmentPageNumbers(pageInput ? pageInput.value : '');
+        if (nums.length < 2) return;
+        var first = [nums[0]];
+        var rest = nums.slice(1);
+        var clone = row.cloneNode(true);
+        if (pageInput) pageInput.value = segmentRangeText(first);
+        var clonePageInput = clone.querySelector('[name$="_page_range"]');
+        if (clonePageInput) clonePageInput.value = segmentRangeText(rest);
+        row.parentNode.insertBefore(clone, row.nextSibling);
+        updateSegmentCardPageLabel(row);
+        updateSegmentCardPageLabel(clone);
+        window.renumberBatchDocumentSegments();
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+    }};
+
+    window.mergeBatchDocumentSegment = function(button) {{
+        var row = button && button.closest('[data-document-segment-row]');
+        var previous = row && row.previousElementSibling;
+        if (!row || !previous || !previous.matches('[data-document-segment-row]')) return;
+        var currentInput = row.querySelector('[name$="_page_range"]');
+        var previousInput = previous.querySelector('[name$="_page_range"]');
+        var merged = segmentPageNumbers(previousInput ? previousInput.value : '').concat(
+            segmentPageNumbers(currentInput ? currentInput.value : '')
+        );
+        if (previousInput) previousInput.value = segmentRangeText(merged);
+        row.remove();
+        updateSegmentCardPageLabel(previous);
+        window.renumberBatchDocumentSegments();
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
     }};
 
     function buildLineInput(name, placeholder, kind, extraClass) {{
@@ -6712,7 +6929,8 @@ def OcrTextPanel(
     window.addBatchOcrGoodsCandidate = function(button) {{
         var panel = document.getElementById('document-evidence-panel');
         if (!panel) return null;
-        var list = panel.querySelector('[data-goods-candidate-list]');
+        var scope = (button && button.closest('[data-segment-detail-panel]')) || activeSegmentDetailRoot(panel) || panel;
+        var list = scope.querySelector('[data-goods-candidate-list]');
         if (!list) return null;
         var addRow = button ? button.closest('.vibe-doc-add-line-row') : list.querySelector('.vibe-doc-add-line-row');
         if (!addRow) return null;
@@ -6752,24 +6970,25 @@ def OcrTextPanel(
         list.insertBefore(item, addRow);
         window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
         window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
-        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates();
+        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates(scope);
         return item;
     }};
 
     window.removeBatchOcrGoodsCandidate = function(button) {{
         var item = button && button.closest('[data-goods-candidate-item]');
         if (!item) return;
+        var panel = document.getElementById('document-evidence-panel');
+        var scope = (button && button.closest('[data-segment-detail-panel]')) || activeSegmentDetailRoot(panel) || panel;
         var focusTarget = (
             item.nextElementSibling && item.nextElementSibling.querySelector('[data-remove-goods-candidate]')
         ) || (
             item.previousElementSibling && item.previousElementSibling.querySelector('[data-remove-goods-candidate]')
-        ) || document.querySelector('[data-add-goods-candidate]');
+        ) || (scope && scope.querySelector('[data-add-goods-candidate]'));
         item.remove();
-        var panel = document.getElementById('document-evidence-panel');
-        var remaining = panel ? panel.querySelectorAll('[data-goods-candidate-row]').length : 0;
+        var remaining = scope ? scope.querySelectorAll('[data-goods-candidate-row]').length : 0;
         window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
         window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(remaining === 0);
-        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates();
+        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates(scope);
         window.cacheBatchReviewFields && window.cacheBatchReviewFields();
         if (focusTarget) setTimeout(function() {{ focusTarget.focus(); }}, 0);
     }};
@@ -6787,22 +7006,38 @@ def OcrTextPanel(
         }}).sort(function(left, right) {{
             return Number(left.match(/\\d+$/)[0]) - Number(right.match(/\\d+$/)[0]);
         }});
+        var segmentIndexes = Object.keys(fields).map(function(name) {{
+            var match = name.match(/^field_segment_(\\d+)_/);
+            return match ? Number(match[1]) : 0;
+        }}).filter(function(value) {{ return value > 0; }}).sort(function(a, b) {{ return a - b; }});
+        if (segmentIndexes.length) {{
+            var maxSegmentIndex = segmentIndexes[segmentIndexes.length - 1];
+            var segmentList = panel.querySelector('[data-document-segment-list]');
+            var lastSegment = segmentList && segmentList.querySelector('[data-document-segment-row]:last-child');
+            while (segmentList && lastSegment && segmentList.querySelectorAll('[data-document-segment-row]').length < maxSegmentIndex) {{
+                var clone = lastSegment.cloneNode(true);
+                segmentList.appendChild(clone);
+                lastSegment = clone;
+            }}
+            window.renumberBatchDocumentSegments && window.renumberBatchDocumentSegments();
+        }}
         var reviewedCandidates = fields.field_goods_candidates_reviewed === 'true' ||
             fields.field_goods_candidates_removed_all === 'true';
         if (reviewedCandidates) {{
-            Array.prototype.slice.call(panel.querySelectorAll('[data-goods-candidate-item]')).forEach(function(item) {{
+            var activeScope = activeSegmentDetailRoot(panel) || panel;
+            Array.prototype.slice.call(activeScope.querySelectorAll('[data-goods-candidate-item]')).forEach(function(item) {{
                 if (item) item.remove();
             }});
         }}
         candidateNames.forEach(function(name) {{
             if (/^field_goods_candidate_\\d+$/.test(name)) {{
-                while (!panel.querySelector('[name="' + name + '"]')) {{
+                while (!findReviewField(panel, name)) {{
                     if (!window.addBatchOcrGoodsCandidate()) break;
                 }}
             }}
         }});
         Object.keys(fields).forEach(function(name) {{
-            var input = panel.querySelector('[name="' + name + '"]');
+            var input = findReviewField(panel, name);
             if (input) {{
                 var value = fields[name] || '';
                 if (input.hasAttribute('data-goods-candidate-input')) {{
@@ -6812,6 +7047,7 @@ def OcrTextPanel(
             }}
         }});
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(panel);
         window.applyBatchTotalsAcknowledgement && window.applyBatchTotalsAcknowledgement(panel);
         window.recalculateBatchTotals && window.recalculateBatchTotals(panel);
         window.flushBatchReviewState();
@@ -6837,6 +7073,11 @@ def OcrTextPanel(
     window.applyBatchTotalsAcknowledgement(document.getElementById('document-evidence-panel'));
     window.recalculateBatchTotals(document.getElementById('document-evidence-panel'));
     window.applyBatchVerifyMode(window.__batchVerifyMode);
+    var activeFile = currentFileId();
+    var activePageInput = activeFile ? document.getElementById('pdf-page-input-' + activeFile) : null;
+    if (activePageInput) {{
+        window.syncBatchDetectedSegmentForPage(activeFile, activePageInput.value || '1');
+    }}
 
     if (preview) {{
         preview.addEventListener('input', function() {{
@@ -6854,6 +7095,9 @@ def OcrTextPanel(
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
             }}
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
+                if (e.target.hasAttribute('data-segment-ignore-select')) {{
+                    window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(e.target.closest('#document-evidence-panel'));
+                }}
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
                 if (e.target.name === 'field_document_type') {{
                     window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(hidden ? hidden.value : '');
@@ -6927,7 +7171,11 @@ def OcrTextPanel(
             DocumentEvidencePanel(
                 ocr_text,
                 filename=filename,
+                file_id=file_id,
                 evidence_bundle=evidence_bundle,
+                triage_result=triage_result,
+                page_results=page_results,
+                validation_report=validation_report,
             ),
             Script(text_editor_script),
             cls="verification-right",
@@ -6960,6 +7208,7 @@ def _document_type_label(document_type: DocumentType) -> str:
     labels = {
         DocumentType.COMMERCIAL_INVOICE: t("batch.doc_type_commercial_invoice"),
         DocumentType.FREIGHT_INVOICE: t("batch.doc_type_freight_invoice"),
+        DocumentType.SERVICE_INVOICE: t("batch.doc_type_service_invoice"),
         DocumentType.TRANSPORT_DOCUMENT: t("batch.doc_type_transport_document"),
         DocumentType.BILL_OF_LADING: t("batch.doc_type_bill_of_lading"),
         DocumentType.CMR: "CMR",
@@ -6967,7 +7216,16 @@ def _document_type_label(document_type: DocumentType) -> str:
         DocumentType.PACKING_LIST: t("batch.doc_type_packing_list"),
         DocumentType.BILL_OF_MATERIALS: t("batch.doc_type_bill_of_materials"),
         DocumentType.PROOF_OF_ORIGIN: t("batch.doc_type_proof_of_origin"),
+        DocumentType.ATR_MOVEMENT_CERTIFICATE: t("batch.doc_type_atr_movement_certificate"),
+        DocumentType.CERTIFICATE_OF_ORIGIN: t("batch.doc_type_certificate_of_origin"),
+        DocumentType.NON_MANIPULATION_STATEMENT: t("batch.doc_type_non_manipulation_statement"),
         DocumentType.SUPPLIER_DECLARATION: t("batch.doc_type_supplier_declaration"),
+        DocumentType.CUSTOMS_DECLARATION: t("batch.doc_type_customs_declaration"),
+        DocumentType.TEMPORARY_STORAGE_DECLARATION: t("batch.doc_type_temporary_storage_declaration"),
+        DocumentType.TRANSIT_DECLARATION: t("batch.doc_type_transit_declaration"),
+        DocumentType.TRANSIT_ITEM_LIST: t("batch.doc_type_transit_item_list"),
+        DocumentType.INSPECTION_CERTIFICATE: t("batch.doc_type_inspection_certificate"),
+        DocumentType.PAYMENT_ORDER: t("batch.doc_type_payment_order"),
         DocumentType.CERTIFICATE: t("batch.doc_type_certificate"),
         DocumentType.TECHNICAL_SHEET: t("batch.doc_type_technical_sheet"),
         DocumentType.OTHER: t("batch.doc_type_other"),
@@ -7004,6 +7262,276 @@ def _document_role_options(selected: DocumentRole | None) -> list[object]:
     ]
 
 
+def _page_range_text(page_range: list[int]) -> str:
+    """Return compact page-range text for detected document segments."""
+
+    if not page_range:
+        return ""
+    if len(page_range) == 1:
+        return str(page_range[0])
+    if page_range == list(range(page_range[0], page_range[-1] + 1)):
+        return f"{page_range[0]}-{page_range[-1]}"
+    return ", ".join(str(page) for page in page_range)
+
+
+def _detected_document_segments(
+    *,
+    ocr_text: str,
+    filename: str,
+    file_id: int | None,
+    triage_result: DocumentTriageResult | None,
+    page_results: list[OcrPageResult] | None = None,
+) -> list[DocumentPageSegment]:
+    """Return reviewer-visible document segments for the active OCR file."""
+
+    if file_id is None or triage_result is None or not triage_result.groups:
+        return []
+    page_texts = [page_result.text for page_result in page_results] if page_results else None
+    return build_document_page_segments(
+        file_id=file_id,
+        filename=filename,
+        full_text=ocr_text,
+        page_texts=page_texts,
+        page_results=page_results or [],
+        triage_result=triage_result,
+    )
+
+
+def DetectedDocumentsPanel(
+    *,
+    ocr_text: str,
+    filename: str,
+    file_id: int | None,
+    triage_result: DocumentTriageResult | None,
+    page_results: list[OcrPageResult] | None = None,
+) -> object | None:
+    """Render compact detected-document segment review controls."""
+
+    segments = _detected_document_segments(
+        ocr_text=ocr_text,
+        filename=filename,
+        file_id=file_id,
+        triage_result=triage_result,
+        page_results=page_results,
+    )
+    if not segments:
+        return None
+
+    commercial_segments = [
+        segment
+        for segment in segments
+        if segment.document_type == DocumentType.COMMERCIAL_INVOICE
+        and segment.role == DocumentRole.PRIMARY_GOODS_INVOICE
+    ]
+
+    rows = []
+    for index, segment in enumerate(segments, 1):
+        document_type_label = _document_type_label(segment.document_type)
+        document_role_label = _document_role_label(segment.role)
+        primary_default = (
+            segment.is_primary
+            or (
+                len(commercial_segments) == 1
+                and segment.document_type == DocumentType.COMMERCIAL_INVOICE
+                and segment.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            )
+        )
+        ignored_default = segment.ignored or segment.role == DocumentRole.IGNORE
+        active_default = bool(segment.page_range and 1 in segment.page_range)
+        confidence_label = f"{round(segment.confidence * 100)}%"
+        evidence = segment.evidence_snippets[0] if segment.evidence_snippets else ""
+        quality_warning = _segment_scan_quality_label(segment.quality_warnings)
+        evidence_parts = [
+            _evidence_excerpt(evidence, max_len=96),
+            _evidence_excerpt(quality_warning, max_len=96) if quality_warning else "",
+        ]
+        evidence_text = " · ".join(part for part in evidence_parts if part)
+        page_label = _page_range_text(segment.page_range)
+        jump_label = t("batch.pdf_jump_to_pages").format(pages=page_label or "1")
+        header = Div(
+            Div(
+                Button(
+                    I(cls="bi bi-eye"),
+                    Span(
+                        t("batch.segment_pages").format(pages=page_label or "1"),
+                        data_segment_page_label="true",
+                    ),
+                    type="button",
+                    cls="vibe-segment-page-link",
+                    data_action="jump-page",
+                    data_file_id="" if file_id is None else str(file_id),
+                    data_page=str(segment.page_range[0] if segment.page_range else 1),
+                    aria_label=jump_label,
+                ),
+                Span(
+                    f"{document_type_label} · {document_role_label}",
+                    cls="vibe-segment-card-title",
+                ),
+                cls="vibe-segment-card-header-main",
+            ),
+            Div(
+                Span(confidence_label, cls="vibe-segment-confidence"),
+                Span(
+                    t("batch.segment_badge_review")
+                    if segment.needs_human_review
+                    else t("batch.segment_badge_ready"),
+                    cls=(
+                        "vibe-segment-status warning"
+                        if segment.needs_human_review
+                        else "vibe-segment-status ready"
+                    ),
+                ),
+                cls="vibe-segment-card-badges",
+            ),
+            cls="vibe-segment-card-header",
+        )
+        classification_controls = Div(
+            Div(
+                Label(t("batch.evidence_type"), cls="vibe-segment-field-label"),
+                Select(
+                    *_document_type_options(segment.document_type),
+                    name=f"field_segment_{index}_document_type",
+                    cls="form-select vibe-segment-select",
+                    aria_label=t("batch.evidence_type"),
+                    disabled=ignored_default,
+                ),
+                cls="vibe-segment-field",
+            ),
+            Div(
+                Label(t("batch.evidence_role"), cls="vibe-segment-field-label"),
+                Select(
+                    *_document_role_options(segment.role),
+                    name=f"field_segment_{index}_role",
+                    cls="form-select vibe-segment-select",
+                    aria_label=t("batch.evidence_role"),
+                    disabled=ignored_default,
+                ),
+                cls="vibe-segment-field",
+            ),
+            cls="vibe-segment-classification",
+        )
+        evidence_row = (
+            Div(
+                Span(t("batch.segment_detected_name"), cls="vibe-segment-evidence-label"),
+                Span(evidence_text, cls="vibe-segment-evidence-text"),
+                cls="vibe-segment-evidence",
+            )
+            if evidence_text
+            else None
+        )
+        footer = Div(
+            Div(
+                Div(
+                    Label(t("batch.segment_primary_label"), cls="vibe-segment-field-label"),
+                    Select(
+                        Option(
+                            t("batch.segment_supporting_option"),
+                            value="",
+                            selected=not primary_default,
+                        ),
+                        Option(
+                            t("batch.segment_primary_option"),
+                            value="true",
+                            selected=primary_default,
+                        ),
+                        name=f"field_segment_{index}_primary",
+                        cls="form-select vibe-segment-select compact",
+                        aria_label=t("batch.segment_primary_label"),
+                        disabled=ignored_default,
+                    ),
+                    cls="vibe-segment-field",
+                ),
+                Div(
+                    Label(t("batch.status_header"), cls="vibe-segment-field-label"),
+                    Select(
+                        Option(
+                            t("batch.segment_include_option"),
+                            value="",
+                            selected=not ignored_default,
+                        ),
+                        Option(
+                            t("batch.segment_ignore_option"),
+                            value="true",
+                            selected=ignored_default,
+                        ),
+                        name=f"field_segment_{index}_ignore",
+                        cls="form-select vibe-segment-select compact",
+                        aria_label=t("batch.status_header"),
+                        data_segment_ignore_select="true",
+                    ),
+                    cls="vibe-segment-field",
+                ),
+                cls="vibe-segment-footer-fields",
+            ),
+            Div(
+                Button(
+                    I(cls="bi bi-scissors"),
+                    type="button",
+                    cls="vibe-segment-icon-btn",
+                    aria_label=t("batch.segment_split_action"),
+                    title=t("batch.segment_split_action"),
+                    onclick="window.splitBatchDocumentSegment&&window.splitBatchDocumentSegment(this)",
+                ),
+                Button(
+                    I(cls="bi bi-arrows-collapse"),
+                    type="button",
+                    cls="vibe-segment-icon-btn",
+                    aria_label=t("batch.segment_merge_action"),
+                    title=t("batch.segment_merge_action"),
+                    onclick="window.mergeBatchDocumentSegment&&window.mergeBatchDocumentSegment(this)",
+                ),
+                cls="vibe-segment-actions",
+            ),
+            cls="vibe-segment-footer",
+        )
+        rows.append(
+            Div(
+                Input(
+                    type="hidden",
+                    name=f"field_segment_{index}_segment_id",
+                    value=segment.segment_id,
+                ),
+                Input(
+                    type="hidden",
+                    name=f"field_segment_{index}_page_range",
+                    value=page_label,
+                ),
+                header,
+                Div(
+                    classification_controls,
+                    evidence_row,
+                    footer,
+                    cls="vibe-segment-card-body",
+                ),
+                cls=(
+                    "vibe-segment-row"
+                    f"{' active' if active_default else ''}"
+                    f"{' ignored' if ignored_default else ''}"
+                ),
+                data_document_segment_row="true",
+                data_segment_id=segment.segment_id,
+                data_file_id="" if file_id is None else str(file_id),
+                data_page_start=str(segment.page_range[0] if segment.page_range else 1),
+                data_page_range=page_label,
+                data_segment_type=document_type_label,
+                data_segment_role=document_role_label,
+            )
+        )
+
+    return Div(
+        Div(
+            Div(t("batch.detected_documents"), cls="vibe-doc-evidence-section-title"),
+            Span(
+                _segment_count_label(len(segments)),
+                cls="vibe-segment-count",
+            ),
+            cls="vibe-segment-header",
+        ),
+        Div(*rows, cls="vibe-segment-card-list", data_document_segment_list="true"),
+        cls="vibe-doc-evidence-section vibe-segment-review",
+    )
+
+
 def _evidence_excerpt(text: str, max_len: int = 140) -> str:
     """Return compact evidence excerpt text."""
 
@@ -7011,6 +7539,36 @@ def _evidence_excerpt(text: str, max_len: int = 140) -> str:
     if len(cleaned) <= max_len:
         return cleaned
     return cleaned[: max_len - 1].rstrip() + "..."
+
+
+def _segment_scan_quality_label(warnings: list[str]) -> str:
+    """Return reviewer-facing scan quality text without provider details."""
+
+    if not warnings:
+        return ""
+    combined = " ".join(warnings).lower().replace("_", " ")
+    if any(token in combined for token in ["ocr empty", "no text", "empty text"]):
+        return t("batch.segment_scan_quality_empty")
+    if any(
+        token in combined
+        for token in [
+            "low text density",
+            "low contrast",
+            "garbage text",
+            "table fragmented",
+            "possible rotation",
+            "skew detected",
+        ]
+    ):
+        return t("batch.segment_scan_quality_low")
+    return t("batch.segment_scan_quality_review")
+
+
+def _segment_count_label(count: int) -> str:
+    """Return localized segment count with basic singular/plural handling."""
+
+    key = "batch.segment_count_one" if count == 1 else "batch.segment_count_many"
+    return t(key).format(count=count)
 
 
 def _candidate_field_key(index: int) -> str:
@@ -7085,7 +7643,7 @@ def _fact_excerpt(fact: DeclarationFact | None) -> str:
 def _normalize_amount_token(token: str) -> str:
     """Normalize a localized OCR amount token to decimal-compatible text."""
 
-    compact = re.sub(r"\s+", "", token or "")
+    compact = re.sub(r"\s+", "", token or "").strip(".,")
     if "," in compact and "." in compact:
         if compact.rfind(",") > compact.rfind("."):
             return compact.replace(".", "").replace(",", ".")
@@ -7095,6 +7653,14 @@ def _normalize_amount_token(token: str) -> str:
         if len(fraction) == 2:
             return compact.replace(".", "").replace(",", ".")
         return compact.replace(",", "")
+    if "." in compact:
+        parts = compact.split(".")
+        if len(parts) > 2 and all(len(part) == 3 for part in parts[1:]):
+            return "".join(parts)
+        if len(parts) == 2:
+            before, after = parts
+            if len(after) == 3 and 1 <= len(before.lstrip("+-")) <= 3:
+                return before + after
     return compact
 
 
@@ -7397,9 +7963,15 @@ def _schema_summary_grid(
     optional_drawer = Details(
         Summary(
             Span(
+                _lucide_svg("plus", cls="vibe-doc-summary-optional-plus"),
+                cls="vibe-doc-summary-optional-icon",
+                aria_hidden="true",
+            ),
+            Span(
                 t("batch.optional_fields_count").format(count=len(optional_missing))
                 if optional_missing
-                else t("batch.optional_fields_empty_title")
+                else t("batch.optional_fields_empty_title"),
+                cls="vibe-doc-summary-optional-title",
             ),
             Span(
                 I(cls="bi bi-info-circle", aria_hidden="true"),
@@ -7409,7 +7981,6 @@ def _schema_summary_grid(
                 role="img",
                 tabindex="0",
             ),
-            I(cls="bi bi-chevron-right", aria_hidden="true"),
             cls="vibe-doc-summary-optional-summary",
         ),
         Div(*optional_missing, cls="vibe-doc-summary-grid")
@@ -7428,16 +7999,42 @@ def _schema_summary_grid(
     )
 
 
+def _line_missing_information_label(raw: str) -> str:
+    """Return localized reviewer copy for canonical missing-data markers."""
+
+    text = " ".join(str(raw or "").strip().split())
+    key = text.casefold().rstrip(".")
+    mapping = {
+        "commercial_invoice_value": t("batch.line_warning_commercial_invoice_value"),
+        "commercial invoice value": t("batch.line_warning_commercial_invoice_value"),
+        "commercial invoice value missing": t("batch.line_warning_commercial_invoice_value"),
+        "commercial invoice value missing; product detected from transport/freight document": t(
+            "batch.line_warning_supporting_goods_value"
+        ),
+        "review commercial invoice, quantity, and goods value before valuation": t(
+            "batch.line_warning_review_invoice_goods_value"
+        ),
+        "origin_country": t("batch.line_warning_origin_country"),
+        "origin country": t("batch.line_warning_origin_country"),
+        "goods_value": t("batch.line_warning_goods_value"),
+        "goods value": t("batch.line_warning_goods_value"),
+        "quantity": t("batch.line_warning_quantity"),
+    }
+    if key in mapping:
+        return mapping[key]
+    label = text.replace("_", " ").strip()
+    return label[0].upper() + label[1:] if label else t("batch.review_required")
+
+
 def _line_warning_messages(candidate: GoodsLineCandidate) -> list[str]:
     """Return deduplicated row-level warning messages for one goods line."""
 
     warnings: list[str] = []
     seen: set[str] = set()
     for missing in candidate.missing_information:
-        label = missing.replace("_", " ").strip()
+        label = _line_missing_information_label(missing)
         if not label:
             continue
-        label = label[0].upper() + label[1:]
         key = label.casefold()
         if key not in seen:
             warnings.append(label)
@@ -7459,7 +8056,6 @@ def _line_warning_node(candidate: GoodsLineCandidate) -> object:
     return Span(
         I(cls="bi bi-exclamation-triangle-fill", aria_hidden="true"),
         cls="vibe-doc-line-warning-icon",
-        title=tooltip,
         data_tooltip=tooltip,
         aria_label=tooltip,
         role="img",
@@ -7619,6 +8215,230 @@ def _line_items_grid(goods_rows: list[object], raw_text_has_content: bool) -> ob
         ),
         cls="vibe-doc-evidence-section",
     )
+
+
+def _document_detail_sections(
+    bundle: DocumentBundle,
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+    normalized_text: str,
+) -> list[object]:
+    """Render editable review sections for one active OCR document."""
+
+    raw_text_has_content = bool(normalized_text.strip())
+    display_candidates = _display_goods_candidates(bundle)
+    goods_rows = [
+        _line_item_grid_item(idx, candidate)
+        for idx, candidate in enumerate(display_candidates, 1)
+    ]
+    show_line_items = bool(schema.line_item_columns or goods_rows)
+    show_totals = schema.document_type == DocumentType.COMMERCIAL_INVOICE
+
+    freight_rows = []
+    for fact in bundle.valuation_evidence.freight_amounts[:3]:
+        excerpt = fact.provenance[0].excerpt if fact.provenance else ""
+        freight_rows.append(
+            Div(
+                Div(str(fact.value), cls="vibe-doc-evidence-main"),
+                Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+
+    origin_context = bundle.origin_supporting_context()
+    origin_rows = []
+    if origin_context.get("claimed_origin_country"):
+        origin_rows.append(
+            Div(
+                Div(
+                    f"{t('batch.claimed_origin')}: {origin_context['claimed_origin_country']}",
+                    cls="vibe-doc-evidence-main",
+                ),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+    if origin_context.get("country_of_dispatch"):
+        origin_rows.append(
+            Div(
+                Div(
+                    f"{t('batch.dispatch_country')}: {origin_context['country_of_dispatch']}",
+                    cls="vibe-doc-evidence-main",
+                ),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+    certificates = origin_context.get("origin_certificates")
+    if isinstance(certificates, list) and certificates:
+        proof_labels = []
+        for certificate in certificates:
+            if isinstance(certificate, dict) and certificate.get("cert_type"):
+                proof_labels.append(str(certificate["cert_type"]))
+            elif certificate:
+                proof_labels.append(str(certificate))
+        if proof_labels:
+            origin_rows.append(
+                Div(
+                    Div(
+                        f"{t('batch.proof_label')}: " + "; ".join(proof_labels),
+                        cls="vibe-doc-evidence-main",
+                    ),
+                    cls="vibe-doc-evidence-row compact",
+                )
+            )
+    bom_components = origin_context.get("bom_components")
+    if isinstance(bom_components, list) and bom_components:
+        origin_rows.append(
+            Div(
+                Div(
+                    t("batch.bom_detected").format(count=len(bom_components)),
+                    cls="vibe-doc-evidence-main",
+                ),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+    direct_transport = origin_context.get("direct_transport_evidence")
+    if isinstance(direct_transport, list) and direct_transport:
+        origin_rows.append(
+            Div(
+                Div(t("batch.direct_transport_present"), cls="vibe-doc-evidence-main"),
+                Div(_evidence_excerpt(str(direct_transport[0])), cls="vibe-doc-evidence-excerpt"),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+
+    issue_rows = []
+    for missing in bundle.missing_information:
+        issue_rows.append(
+            Div(
+                I(cls="bi bi-dot me-1"),
+                _line_missing_information_label(missing),
+                cls="vibe-doc-evidence-issue",
+            )
+        )
+    for confirmation in bundle.confirmation_requests:
+        issue_rows.append(
+            Div(
+                I(cls="bi bi-patch-question-fill me-1"),
+                confirmation.question,
+                cls="vibe-doc-evidence-issue",
+            )
+        )
+    for note in bundle.excluded_supporting_document_notes():
+        issue_rows.append(
+            Div(
+                I(cls="bi bi-shield-exclamation me-1"),
+                note,
+                cls="vibe-doc-evidence-issue",
+            )
+        )
+
+    return [
+        _schema_summary_grid(bundle, document, schema),
+        _line_items_grid(goods_rows, raw_text_has_content) if show_line_items else None,
+        _totals_reconciliation(bundle) if show_totals else None,
+        Div(
+            Div(t("batch.freight_evidence"), cls="vibe-doc-evidence-section-title"),
+            *(freight_rows or [Div(t("batch.no_freight_values"), cls="vibe-doc-evidence-empty")]),
+            cls="vibe-doc-evidence-section",
+        ),
+        Div(
+            Div(t("batch.origin_evidence"), cls="vibe-doc-evidence-section-title"),
+            *(origin_rows or [Div(t("batch.no_origin_evidence"), cls="vibe-doc-evidence-empty")]),
+            cls="vibe-doc-evidence-section",
+        ),
+        Div(
+            Div(t("batch.exceptions"), cls="vibe-doc-evidence-section-title"),
+            *(issue_rows or [Div(t("batch.no_exceptions"), cls="vibe-doc-evidence-empty")]),
+            cls="vibe-doc-evidence-section",
+        ),
+    ]
+
+
+def _segment_bundle(segment: DocumentPageSegment) -> DocumentBundle:
+    """Return a reconciled bundle scoped to one detected page segment."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        segment.text,
+        filename=segment.filename,
+        source_type="ocr_segment",
+    )
+    if not bundle.documents:
+        bundle.documents.append(
+            DocumentRecord(
+                filename=segment.filename,
+                document_type=segment.document_type,
+                role=segment.role,
+                confidence=segment.confidence,
+            )
+        )
+    document = bundle.documents[0]
+    document.filename = segment.filename
+    document.document_type = segment.document_type
+    document.role = segment.role
+    document.confidence = segment.confidence
+    document.source_file_id = segment.source_file_id
+    document.parent_filename = segment.parent_filename
+    document.segment_id = segment.segment_id
+    document.page_range = list(segment.page_range)
+    document.page_source_summary = segment.page_source_summary
+    document.quality_warnings = list(segment.quality_warnings)
+    document.quality_score = segment.quality_score
+    if segment.is_primary:
+        bundle.primary_goods_document = segment.filename
+    return bundle
+
+
+def SegmentDetailPanels(
+    *,
+    ocr_text: str,
+    filename: str,
+    file_id: int | None,
+    triage_result: DocumentTriageResult | None,
+    page_results: list[OcrPageResult] | None = None,
+) -> object | None:
+    """Render per-segment extracted fields switched by the active segment."""
+
+    segments = _detected_document_segments(
+        ocr_text=ocr_text,
+        filename=filename,
+        file_id=file_id,
+        triage_result=triage_result,
+        page_results=page_results,
+    )
+    if not segments:
+        return None
+
+    panels = []
+    active_segment_id = next(
+        (segment.segment_id for segment in segments if 1 in segment.page_range),
+        segments[0].segment_id,
+    )
+    for segment in segments:
+        segment_bundle = _segment_bundle(segment)
+        document = segment_bundle.documents[0] if segment_bundle.documents else None
+        schema = get_review_schema(segment.document_type)
+        active_default = segment.segment_id == active_segment_id
+        page_label = _page_range_text(segment.page_range)
+        inactive_attrs = (
+            {}
+            if active_default
+            else {"hidden": True, "disabled": True, "style": "display:none;"}
+        )
+        panels.append(
+            Fieldset(
+                *_document_detail_sections(segment_bundle, document, schema, segment.text),
+                cls=(
+                    "vibe-segment-detail-panel"
+                    f"{' active' if active_default else ''}"
+                ),
+                data_segment_detail_panel="true",
+                data_segment_id=segment.segment_id,
+                data_page_range=page_label,
+                **inactive_attrs,
+            )
+        )
+
+    return Div(*panels, cls="vibe-segment-detail-panels")
 
 
 def _totals_value_class(value: str) -> str:
@@ -7853,10 +8673,95 @@ def _evidence_review_status(bundle: DocumentBundle) -> tuple[str, str, str]:
     return t("batch.evidence_status_no_goods"), "secondary", "bi-info-circle-fill"
 
 
+def ValidationSummaryPanel(
+    validation_report: DocumentValidationReport | None,
+) -> object | None:
+    """Render compact validation status and issues in the OCR review panel."""
+
+    if validation_report is None:
+        return None
+
+    status_label = {
+        DocumentValidationStatus.PASS: "Validation passed",
+        DocumentValidationStatus.REVIEW_REQUIRED: "Validation review",
+        DocumentValidationStatus.BLOCKED: "Validation blocked",
+    }.get(validation_report.status, "Validation review")
+    status_class = {
+        DocumentValidationStatus.PASS: "pass",
+        DocumentValidationStatus.REVIEW_REQUIRED: "review",
+        DocumentValidationStatus.BLOCKED: "blocked",
+    }.get(validation_report.status, "review")
+
+    issue_rows = []
+    for issue in validation_report.issues[:8]:
+        severity_class = (
+            "blocking"
+            if issue.severity == DocumentValidationSeverity.BLOCKING
+            else "review"
+            if issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED
+            else "info"
+        )
+        page_label = _page_range_text(issue.page_range)
+        meta_parts = [
+            issue.document,
+            f"pages {page_label}" if page_label else "",
+            issue.field_key,
+        ]
+        issue_rows.append(
+            Div(
+                Span(
+                    issue.severity.value.replace("_", " "),
+                    cls=f"vibe-validation-severity {severity_class}",
+                ),
+                Div(
+                    Div(issue.message, cls="vibe-validation-message"),
+                    Div(
+                        " | ".join(part for part in meta_parts if part),
+                        cls="vibe-validation-meta",
+                    )
+                    if any(meta_parts)
+                    else None,
+                    Div(
+                        _evidence_excerpt(issue.evidence_snippets[0], max_len=120),
+                        cls="vibe-validation-evidence",
+                    )
+                    if issue.evidence_snippets
+                    else None,
+                    cls="vibe-validation-copy",
+                ),
+                cls="vibe-validation-issue",
+                data_validation_document=issue.document,
+                data_validation_page=page_label,
+            )
+        )
+
+    if len(validation_report.issues) > len(issue_rows):
+        issue_rows.append(
+            Div(
+                f"{len(validation_report.issues) - len(issue_rows)} more validation issues",
+                cls="vibe-validation-more",
+            )
+        )
+
+    return Div(
+        Div(
+            Div("Validation", cls="vibe-doc-evidence-section-title"),
+            Span(status_label, cls=f"vibe-validation-badge {status_class}"),
+            cls="vibe-validation-header",
+        ),
+        *(issue_rows or [Div("No validation issues", cls="vibe-doc-evidence-empty")]),
+        cls="vibe-doc-evidence-section vibe-validation-summary",
+    )
+
+
 def DocumentEvidencePanel(
     ocr_text: str,
     filename: str = "",
+    file_id: int | None = None,
     evidence_bundle: DocumentBundle | None = None,
+    triage_result: DocumentTriageResult | None = None,
+    page_results: list[OcrPageResult] | None = None,
+    validation_report: DocumentValidationReport | None = None,
 ) -> object:
     """Render compact document-intelligence review before batch processing."""
 
@@ -7872,112 +8777,20 @@ def DocumentEvidencePanel(
     if _ocr_review_flags(ocr_text):
         status_label = t("batch.extraction_needs_review")
         status_class = "warning"
-    raw_text_has_content = bool(normalized_text.strip())
     display_candidates = _display_goods_candidates(bundle)
-    goods_rows = [
-        _line_item_grid_item(idx, candidate)
-        for idx, candidate in enumerate(display_candidates, 1)
-    ]
-    show_line_items = bool(schema.line_item_columns or goods_rows)
-    show_totals = schema.document_type == DocumentType.COMMERCIAL_INVOICE
-
-    freight_rows = []
-    for fact in bundle.valuation_evidence.freight_amounts[:3]:
-        excerpt = fact.provenance[0].excerpt if fact.provenance else ""
-        freight_rows.append(
-            Div(
-                Div(str(fact.value), cls="vibe-doc-evidence-main"),
-                Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
-                cls="vibe-doc-evidence-row compact",
-            )
-        )
-
     origin_context = bundle.origin_supporting_context()
-    origin_rows = []
-    if origin_context.get("claimed_origin_country"):
-        origin_rows.append(
-            Div(
-                Div(
-                    f"{t('batch.claimed_origin')}: {origin_context['claimed_origin_country']}",
-                    cls="vibe-doc-evidence-main",
-                ),
-                cls="vibe-doc-evidence-row compact",
-            )
-        )
-    if origin_context.get("country_of_dispatch"):
-        origin_rows.append(
-            Div(
-                Div(
-                    f"{t('batch.dispatch_country')}: {origin_context['country_of_dispatch']}",
-                    cls="vibe-doc-evidence-main",
-                ),
-                cls="vibe-doc-evidence-row compact",
-            )
-        )
-    certificates = origin_context.get("origin_certificates")
-    if isinstance(certificates, list) and certificates:
-        proof_labels = []
-        for certificate in certificates:
-            if isinstance(certificate, dict) and certificate.get("cert_type"):
-                proof_labels.append(str(certificate["cert_type"]))
-            elif certificate:
-                proof_labels.append(str(certificate))
-        if proof_labels:
-            origin_rows.append(
-                Div(
-                    Div(
-                        f"{t('batch.proof_label')}: " + "; ".join(proof_labels),
-                        cls="vibe-doc-evidence-main",
-                    ),
-                    cls="vibe-doc-evidence-row compact",
-                )
-            )
-    bom_components = origin_context.get("bom_components")
-    if isinstance(bom_components, list) and bom_components:
-        origin_rows.append(
-            Div(
-                Div(
-                    t("batch.bom_detected").format(count=len(bom_components)),
-                    cls="vibe-doc-evidence-main",
-                ),
-                cls="vibe-doc-evidence-row compact",
-            )
-        )
-    direct_transport = origin_context.get("direct_transport_evidence")
-    if isinstance(direct_transport, list) and direct_transport:
-        origin_rows.append(
-            Div(
-                Div(t("batch.direct_transport_present"), cls="vibe-doc-evidence-main"),
-                Div(_evidence_excerpt(str(direct_transport[0])), cls="vibe-doc-evidence-excerpt"),
-                cls="vibe-doc-evidence-row compact",
-            )
-        )
-
-    issue_rows = []
-    for missing in bundle.missing_information:
-        issue_rows.append(
-            Div(
-                I(cls="bi bi-dot me-1"),
-                missing.replace("_", " "),
-                cls="vibe-doc-evidence-issue",
-            )
-        )
-    for confirmation in bundle.confirmation_requests:
-        issue_rows.append(
-            Div(
-                I(cls="bi bi-patch-question-fill me-1"),
-                confirmation.question,
-                cls="vibe-doc-evidence-issue",
-            )
-        )
-    for note in bundle.excluded_supporting_document_notes():
-        issue_rows.append(
-            Div(
-                I(cls="bi bi-shield-exclamation me-1"),
-                note,
-                cls="vibe-doc-evidence-issue",
-            )
-        )
+    segment_detail_panels = SegmentDetailPanels(
+        ocr_text=ocr_text,
+        filename=filename,
+        file_id=file_id,
+        triage_result=triage_result,
+        page_results=page_results,
+    )
+    detail_sections = (
+        [segment_detail_panels]
+        if segment_detail_panels is not None
+        else _document_detail_sections(bundle, document, schema, normalized_text)
+    )
 
     hidden_fields = [
         Input(
@@ -8019,24 +8832,15 @@ def DocumentEvidencePanel(
                 cls="d-flex align-items-center justify-content-between",
             ),
             _ocr_warning_banner(ocr_text),
-            _schema_summary_grid(bundle, document, schema),
-            _line_items_grid(goods_rows, raw_text_has_content) if show_line_items else None,
-            _totals_reconciliation(bundle) if show_totals else None,
-            Div(
-                Div(t("batch.freight_evidence"), cls="vibe-doc-evidence-section-title"),
-                *(freight_rows or [Div(t("batch.no_freight_values"), cls="vibe-doc-evidence-empty")]),
-                cls="vibe-doc-evidence-section",
+            ValidationSummaryPanel(validation_report),
+            DetectedDocumentsPanel(
+                ocr_text=ocr_text,
+                filename=filename,
+                file_id=file_id,
+                triage_result=triage_result,
+                page_results=page_results,
             ),
-            Div(
-                Div(t("batch.origin_evidence"), cls="vibe-doc-evidence-section-title"),
-                *(origin_rows or [Div(t("batch.no_origin_evidence"), cls="vibe-doc-evidence-empty")]),
-                cls="vibe-doc-evidence-section",
-            ),
-            Div(
-                Div(t("batch.exceptions"), cls="vibe-doc-evidence-section-title"),
-                *(issue_rows or [Div(t("batch.no_exceptions"), cls="vibe-doc-evidence-empty")]),
-                cls="vibe-doc-evidence-section",
-            ),
+            *detail_sections,
             cls=f"vibe-doc-evidence-card {status_class}",
         ),
         cls="vibe-doc-evidence-panel",
@@ -8049,6 +8853,9 @@ def OcrVerificationPanel(
     extracted_text: str = "",
     session_id: str = "",
     evidence_bundle: DocumentBundle | None = None,
+    triage_result: DocumentTriageResult | None = None,
+    page_results: list[OcrPageResult] | None = None,
+    validation_report: DocumentValidationReport | None = None,
     warning_message: str | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
@@ -8083,18 +8890,29 @@ def OcrVerificationPanel(
                     Span(f["filename"], cls="pdf-viewer-filename"),
                     Div(
                         Button(
-                            I(cls="bi bi-chevron-left", style="font-size: 0.75rem;"),
+                            _lucide_svg("chevron-left", cls="pdf-toolbar-icon"),
                             cls="pdf-zoom-btn",
                             type="button",
                             data_file_id=str(fid),
                             data_action="prev-page",
                             title=t("batch.pdf_previous_page"),
                         ),
-                        Span("1", id=f"pdf-page-num-{fid}"),
-                        Span(" / ", cls="text-slate-400 mx-1"),
-                        Span("—", id=f"pdf-page-count-{fid}"),
+                        Span(t("batch.pdf_page_label"), cls="pdf-page-label"),
+                        Input(
+                            type="text",
+                            value="1",
+                            inputmode="numeric",
+                            pattern="[0-9]*",
+                            id=f"pdf-page-input-{fid}",
+                            cls="pdf-page-input",
+                            data_file_id=str(fid),
+                            data_action="jump-page-input",
+                            aria_label=t("batch.pdf_go_to_page"),
+                        ),
+                        Span("/", cls="pdf-page-divider"),
+                        Span("—", id=f"pdf-page-count-{fid}", cls="pdf-page-count"),
                         Button(
-                            I(cls="bi bi-chevron-right", style="font-size: 0.75rem;"),
+                            _lucide_svg("chevron-right", cls="pdf-toolbar-icon"),
                             cls="pdf-zoom-btn",
                             type="button",
                             data_file_id=str(fid),
@@ -8160,6 +8978,9 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     function renderPage(num) {{
         if (!pdfDoc) return;
         if (rendering) {{ setTimeout(function() {{ renderPage(num); }}, 50); return; }}
+        if (!Number.isFinite(num)) num = 1;
+        num = Math.max(1, Math.min(num, pdfDoc.numPages || num));
+        currentPage = num;
         rendering = true;
         pdfDoc.getPage(num).then(function(page) {{
             var canvas = document.getElementById('pdf-canvas-' + fid);
@@ -8175,8 +8996,14 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             canvas.style.height = Math.round(viewport.height / dpr) + 'px';
             page.render({{ canvasContext: ctx, viewport: viewport }}).promise.then(function() {{
                 rendering = false;
-                var numEl = document.getElementById('pdf-page-num-' + fid);
-                if (numEl) numEl.textContent = num;
+                var inputEl = document.getElementById('pdf-page-input-' + fid);
+                if (inputEl) {{
+                    inputEl.value = String(num);
+                    if (pdfDoc && pdfDoc.numPages) inputEl.max = String(pdfDoc.numPages);
+                }}
+                if (window.syncBatchDetectedSegmentForPage) {{
+                    window.syncBatchDetectedSegmentForPage(fid, num);
+                }}
                 updateZoomLabel();
             }}).catch(function() {{ rendering = false; }});
         }}).catch(function() {{ rendering = false; }});
@@ -8193,6 +9020,8 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             pdfDoc = pdf;
             var pageCountEl = document.getElementById('pdf-page-count-' + fid);
             if (pageCountEl) pageCountEl.textContent = pdf.numPages;
+            var pageInputEl = document.getElementById('pdf-page-input-' + fid);
+            if (pageInputEl) pageInputEl.max = String(pdf.numPages);
             pdf.getPage(1).then(function(page) {{
                 var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
                 var cw = (wrapper && wrapper.clientWidth  > 0) ? wrapper.clientWidth  - 32 : 600;
@@ -8201,8 +9030,8 @@ window.__pdfViewers = window.__pdfViewers || {{}};
                 // Fit the full page (both dimensions) in the visible pane
                 fitScale = Math.min(cw / natural.width, ch / natural.height);
                 fitScale = Math.max(fitScale, 0.1);
-                renderPage(1);
-            }}).catch(function() {{ renderPage(1); }});
+                renderPage(currentPage);
+            }}).catch(function() {{ renderPage(currentPage); }});
         }}).catch(function(err) {{ initStarted = false; console.error('PDF.js error:', err); }});
     }}
 
@@ -8212,7 +9041,14 @@ window.__pdfViewers = window.__pdfViewers || {{}};
         zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); }},
         zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); }},
         prevPage: function() {{ if (currentPage > 1) {{ currentPage--; renderPage(currentPage); }} }},
-        nextPage: function() {{ if (pdfDoc && currentPage < pdfDoc.numPages) {{ currentPage++; renderPage(currentPage); }} }}
+        nextPage: function() {{ if (pdfDoc && currentPage < pdfDoc.numPages) {{ currentPage++; renderPage(currentPage); }} }},
+        jumpToPage: function(pageNum) {{
+            var target = parseInt(pageNum, 10);
+            if (!Number.isFinite(target) || target < 1) return;
+            currentPage = pdfDoc ? Math.min(target, pdfDoc.numPages) : target;
+            if (pdfDoc) renderPage(currentPage);
+            else initViewer();
+        }}
     }};
 
     // Active pane: defer via setTimeout(0) so the DOM is fully laid out before
@@ -8230,7 +9066,7 @@ window.__pdfViewers = window.__pdfViewers || {{}};
 if (!window.__pdfClickHandlerRegistered) {{
     window.__pdfClickHandlerRegistered = true;
     document.addEventListener('click', function(e) {{
-        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"]');
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"]');
         if (!btn) return;
         var fid = parseInt(btn.getAttribute('data-file-id'));
         var viewer = window.__pdfViewers && window.__pdfViewers[fid];
@@ -8240,6 +9076,32 @@ if (!window.__pdfClickHandlerRegistered) {{
         else if (action === 'zoom-out') viewer.zoomOut();
         else if (action === 'prev-page') viewer.prevPage();
         else if (action === 'next-page') viewer.nextPage();
+        else if (action === 'jump-page') viewer.jumpToPage(btn.getAttribute('data-page'));
+    }}, false);
+}}
+
+if (!window.__pdfPageInputHandlerRegistered) {{
+    window.__pdfPageInputHandlerRegistered = true;
+    document.addEventListener('input', function(e) {{
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var clean = String(input.value || '').replace(/[^0-9]/g, '');
+        if (input.value !== clean) input.value = clean;
+    }}, false);
+    document.addEventListener('change', function(e) {{
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
+    }}, false);
+    document.addEventListener('keydown', function(e) {{
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input || e.key !== 'Enter') return;
+        e.preventDefault();
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
     }}, false);
 }}
 
@@ -8378,6 +9240,9 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     filename=active_file["filename"],
                     file_id=active_file["id"],
                     evidence_bundle=evidence_bundle,
+                    triage_result=triage_result,
+                    page_results=page_results,
+                    validation_report=validation_report,
                 ),
                 cls="verification-split",
                 id="verification-split",

@@ -61,6 +61,18 @@ from customs_assistant.core.models import (
 
 logger = logging.getLogger(__name__)
 
+_TAX_EXEMPT_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"tax[-\s]?free|tax\s+exempt|vat\s+exempt|zero[-\s]?rated|"
+    r"steuerfrei(?:e)?|umsatzsteuer\s+befreit|befreit|vata\s+1994"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_ZERO_TAX_RATE_CONTEXT_RE = re.compile(
+    r"(?<!\d)0(?:[,.]0+)?\s*%|%\s*0(?:[,.]0+)?",
+    flags=re.IGNORECASE,
+)
+
 
 class InvoiceFactExtractorMixin:
     """Mixin for invoice declaration fact extraction helpers."""
@@ -102,7 +114,46 @@ class InvoiceFactExtractorMixin:
             line,
             group_aliases(language_codes, "total_labels"),
         )
-        is_tax = bool(re.search(r"\b(?:vat|tax|ддс)\b", line, flags=re.IGNORECASE))
+        is_tax_inclusive_total = bool(
+            re.search(
+                r"\b(?:"
+                r"vergiler\s+dahil|"
+                r"tax(?:es)?\s+included|"
+                r"including\s+vat|"
+                r"incl\.?\s*vat|"
+                r"vat\s+included|"
+                r"ttc"
+                r")\b",
+                line,
+                flags=re.IGNORECASE,
+            )
+        )
+        is_tax = bool(
+            re.search(
+                r"\b(?:vat|tax|ддс|данък|kdv|vergi|iva|tva|mwst|ust)\b",
+                line,
+                flags=re.IGNORECASE,
+            )
+        ) and not is_tax_inclusive_total
+        tax_amount_text = amount_text
+        if is_tax:
+            amount_matches = list(self._CURRENCY_RE.finditer(line))
+            if amount_matches:
+                last_amount = amount_matches[-1]
+                tax_amount_text = (
+                    f"{last_amount.group('amount')} "
+                    f"{self._normalize_currency_token(last_amount.group('currency'))}"
+                )
+            parsed_tax = self._parse_decimal_amount(tax_amount_text)
+            if (
+                parsed_tax is not None
+                and parsed_tax != 0
+                and (
+                    _TAX_EXEMPT_CONTEXT_RE.search(line)
+                    or _ZERO_TAX_RATE_CONTEXT_RE.search(line)
+                )
+            ):
+                is_tax = False
         if is_goods_value and bundle.invoice.goods_value is None:
             bundle.invoice.goods_value = self._make_declaration_fact(
                 key="invoice.goods_value",
@@ -121,7 +172,7 @@ class InvoiceFactExtractorMixin:
             bundle.invoice.tax_amount = self._make_declaration_fact(
                 key="invoice.tax_amount",
                 category=DeclarationFactCategory.INVOICE,
-                value=amount_text,
+                value=tax_amount_text,
                 label="Tax / VAT amount",
                 filename=filename,
                 source_type=source_type,

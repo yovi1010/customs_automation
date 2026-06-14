@@ -87,7 +87,12 @@ class ReconcilerMergingMixin:
     ) -> DocumentRecord | None:
         """Select the best primary commercial goods document."""
 
-        commercial = [record for record in records if record.role == DocumentRole.PRIMARY_GOODS_INVOICE]
+        commercial = [
+            record
+            for record in records
+            if record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        ]
         if len(commercial) == 1:
             self._emit_primary_selection_event(
                 "primary_selected_single_ci",
@@ -103,32 +108,29 @@ class ReconcilerMergingMixin:
                         commercial_invoice_count=len(commercial),
                     )
                     return record
-            selected = sorted(
-                commercial,
-                key=lambda record: record.confidence,
-                reverse=True,
-            )[0]
             self._emit_primary_selection_event(
-                "primary_selected_by_confidence",
+                "primary_not_found_multiple_ci_requires_review",
                 commercial_invoice_count=len(commercial),
-                selected_confidence=selected.confidence,
             )
-            return selected
+            return None
         primary_names = {document.filename for document in inputs if document.is_primary}
         for record in records:
-            if record.filename in primary_names and record.role != DocumentRole.IGNORE:
-                if record.role == DocumentRole.SUPPORTING_TRANSPORT:
-                    self._emit_primary_selection_event(
-                        "primary_not_found_only_transport_marked",
-                        commercial_invoice_count=0,
-                    )
-                    return None
+            if record.filename not in primary_names:
+                continue
+            if record.document_type == DocumentType.COMMERCIAL_INVOICE and record.role == DocumentRole.PRIMARY_GOODS_INVOICE:
                 self._emit_primary_selection_event(
                     "primary_selected_explicit_user_choice",
                     commercial_invoice_count=0,
                     selected_role=record.role.value,
                 )
                 return record
+            self._emit_primary_selection_event(
+                "primary_not_found_non_commercial_marked",
+                commercial_invoice_count=0,
+                selected_role=record.role.value,
+                selected_document_type=record.document_type.value,
+            )
+            return None
         self._emit_primary_selection_event(
             "primary_not_found_missing_ci",
             commercial_invoice_count=0,
@@ -467,6 +469,10 @@ class ReconcilerMergingMixin:
         support_goods = self._bundle_goods_tokens(support_bundle)
         shared_goods = sorted(primary_goods & support_goods)
         product_mismatch = bool(primary_goods and support_goods and not shared_goods)
+        same_parent_bundle = (
+            bool(primary_record.parent_filename)
+            and primary_record.parent_filename == support_record.parent_filename
+        )
 
         party_overlap = self._bundle_party_tokens(primary_bundle) & self._bundle_party_tokens(support_bundle)
         date_overlap = self._bundle_date_tokens(primary_bundle) & self._bundle_date_tokens(support_bundle)
@@ -486,8 +492,10 @@ class ReconcilerMergingMixin:
             reasons.append("shared party details")
         if date_overlap:
             reasons.append("matching document date")
+        if same_parent_bundle:
+            reasons.append("same bundled upload")
 
-        has_strong_link = bool(shared_refs or shared_ids)
+        has_strong_link = bool(shared_refs or shared_ids or same_parent_bundle)
         if has_strong_link and not product_mismatch:
             applicability = DocumentLinkApplicability.LINKED
             relation = "supports_primary_goods_document"
@@ -559,6 +567,9 @@ class ReconcilerMergingMixin:
             uses.append(DocumentEvidenceUse.TRANSPORT)
         if record.document_type in {
             DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.NON_MANIPULATION_STATEMENT,
             DocumentType.SUPPLIER_DECLARATION,
             DocumentType.CERTIFICATE,
         } and DocumentEvidenceUse.ORIGIN not in uses:
@@ -569,6 +580,8 @@ class ReconcilerMergingMixin:
             DocumentType.BILL_OF_LADING,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
         } and DocumentEvidenceUse.TRANSPORT not in uses:
             uses.append(DocumentEvidenceUse.TRANSPORT)
         if record.document_type == DocumentType.FREIGHT_INVOICE and DocumentEvidenceUse.VALUATION not in uses:

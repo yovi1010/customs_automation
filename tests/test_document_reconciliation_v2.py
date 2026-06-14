@@ -347,6 +347,33 @@ def test_reconciler_extracts_bulgarian_factura_table_rows_and_totals():
     assert bundle.goods_candidates[0].value == 2340.0
 
 
+def test_reconciler_extracts_turkish_zero_kdv_without_postcode_tax():
+    """Turkish KDV rows should populate tax without using address postcodes."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        e-FATURA
+        SAYIN
+        OGL Food Trade GmbH
+        Lohstrasse 25 b
+        85445 Oberding / Schwaig
+        Mal Hizmet Toplam Tutarı 22.176,00EUR
+        Toplam İskonto 0,00EUR
+        Hesaplanan KDV (%0) 0,00EUR
+        Vergiler Dahil Toplam Tutar 22.176,00EUR
+        Ödenecek Tutar 22.176,00EUR
+        """,
+        filename="1_4.pdf",
+    )
+
+    assert bundle.declaration_facts.invoice.goods_value is not None
+    assert bundle.declaration_facts.invoice.goods_value.value == "22.176,00 EUR"
+    assert bundle.declaration_facts.invoice.tax_amount is not None
+    assert bundle.declaration_facts.invoice.tax_amount.value == "0,00 EUR"
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "22.176,00 EUR"
+
+
 def test_reconciler_separates_freight_amounts_from_goods_value():
     reconciler = DocumentReconciler()
 
@@ -359,6 +386,97 @@ def test_reconciler_separates_freight_amounts_from_goods_value():
     assert bundle.valuation_evidence.goods_value is None
     assert "commercial_invoice_value" in bundle.valuation_evidence.missing_fields
     assert "commercial_invoice_value" in bundle.missing_information
+
+
+def test_reconciler_parses_ocr_currency_punctuation_and_thousands_for_freight():
+    """OCR text such as 1.700.EURO should remain 1700 EUR, not 1.70."""
+
+    reconciler = DocumentReconciler()
+
+    bundle = reconciler.reconcile_text(
+        """
+        FATURA / Invoice
+        NAVLUN BEDELI 1.700.EURO
+        NAVLUN BEDELI 675.EURO
+        TOPLAM 2.375.EURO
+        """,
+        filename="1_4.pdf",
+        document_type_override=DocumentType.FREIGHT_INVOICE,
+    )
+
+    freight_values = {fact.value for fact in bundle.valuation_evidence.freight_amounts}
+    assert reconciler._parse_decimal_amount("1.700") == 1700.0
+    assert bundle.valuation_evidence.freight_amounts[0].value == "2.375 EUR"
+    assert "1.700 EUR" in freight_values
+    assert "675 EUR" in freight_values
+
+
+def test_reconciler_treats_german_shipping_costs_as_freight_not_goods():
+    """German Versandkosten rows are freight evidence, not goods lines."""
+
+    reconciler = DocumentReconciler()
+
+    bundle = reconciler.reconcile_text(
+        """
+        Rechnung
+        Beschreibung Menge Stückpreis Zwischensumme
+        STABILO Permanent-Marker ASIN B000TKHE8C 1 13,39 EUR
+        Versandkosten 4,00 EUR 4,00 EUR
+        Gesamtpreis 17,39 EUR
+        """,
+        filename="815_10dec_17_39_invoice.pdf",
+    )
+
+    assert "4,00 EUR" in {fact.value for fact in bundle.valuation_evidence.freight_amounts}
+    assert not any("Versandkosten" in candidate.description for candidate in bundle.goods_candidates)
+
+
+def test_reconciler_merges_wrapped_german_item_before_shipping_row():
+    """Wrapped product rows should keep their own amount, not the shipping charge."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        Rechnung
+        Rechnungsdetails
+        Beschreibung Menge Stückpreis USt. % Stückpreis Zwischensumme
+        STABILO - Permanent-Marker - Write-4-all - medium - 10er Pack - schwarz
+        ASIN: B000TKHE8C 1 13,39 € 0% 13,39 € 13,39 €
+        Versandkosten 4,00 € 4,00 € 4,00 €
+        Gesamtpreis 17,39 €
+        USt. % Zwischensumme USt.
+        0% 17,39 € 0,00 €
+        USt. Gesamt 17,39 € 0,00 €
+        Zahlbetrag 17,39 €
+        """,
+        filename="815_10dec_17_39_invoice.pdf",
+    )
+
+    goods_rows = [candidate for candidate in bundle.goods_candidates if "STABILO" in candidate.description]
+    assert len(goods_rows) == 1
+    assert goods_rows[0].value == 13.39
+    assert "ASIN" in goods_rows[0].description
+    assert not any(candidate.value == 4.0 for candidate in bundle.goods_candidates)
+    assert not any("Gesamtpreis" in candidate.description for candidate in bundle.goods_candidates)
+    assert "4,00 EUR" in {fact.value for fact in bundle.valuation_evidence.freight_amounts}
+
+
+def test_reconciler_uses_tax_column_for_zero_rate_german_vat_row():
+    """A zero-rate VAT row should extract 0,00 EUR, not the taxable base."""
+
+    reconciler = DocumentReconciler()
+
+    bundle = reconciler.reconcile_text(
+        """
+        Rechnung
+        Steuerfreie Lieferung - Vereinigtes Koenigreich Gesetzgebung VATA 1994, s.30
+        USt. 0% 17,39 EUR 0,00 EUR
+        Gesamtpreis 17,39 EUR
+        """,
+        filename="815_10dec_17_39_invoice.pdf",
+    )
+
+    assert bundle.declaration_facts.invoice.tax_amount is not None
+    assert bundle.declaration_facts.invoice.tax_amount.value == "0,00 EUR"
 
 
 def test_reconciler_creates_confirmation_request_for_support_doc_goods():

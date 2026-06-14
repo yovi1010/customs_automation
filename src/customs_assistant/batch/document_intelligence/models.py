@@ -20,6 +20,7 @@ class DocumentType(StrEnum):
 
     COMMERCIAL_INVOICE = "commercial_invoice"
     FREIGHT_INVOICE = "freight_invoice"
+    SERVICE_INVOICE = "service_invoice"
     TRANSPORT_DOCUMENT = "transport_document"
     BILL_OF_LADING = "bill_of_lading"
     CMR = "cmr"
@@ -27,7 +28,16 @@ class DocumentType(StrEnum):
     PACKING_LIST = "packing_list"
     BILL_OF_MATERIALS = "bill_of_materials"
     PROOF_OF_ORIGIN = "proof_of_origin"
+    ATR_MOVEMENT_CERTIFICATE = "atr_movement_certificate"
+    CERTIFICATE_OF_ORIGIN = "certificate_of_origin"
+    NON_MANIPULATION_STATEMENT = "non_manipulation_statement"
     SUPPLIER_DECLARATION = "supplier_declaration"
+    CUSTOMS_DECLARATION = "customs_declaration"
+    TEMPORARY_STORAGE_DECLARATION = "temporary_storage_declaration"
+    TRANSIT_DECLARATION = "transit_declaration"
+    TRANSIT_ITEM_LIST = "transit_item_list"
+    INSPECTION_CERTIFICATE = "inspection_certificate"
+    PAYMENT_ORDER = "payment_order"
     CERTIFICATE = "certificate"
     TECHNICAL_SHEET = "technical_sheet"
     OTHER = "other"
@@ -95,6 +105,18 @@ class DocumentInput(BaseModel):
         file_id: Upload/cache identifier when available.
         is_primary: Whether the user marked the file as primary.
         source_type: Source label such as ocr_verified or ocr_cache.
+        source_file_id: Parent uploaded file id when this input is a page
+            segment from a bundled PDF.
+        parent_filename: Parent uploaded filename when this input is a page
+            segment from a bundled PDF.
+        segment_id: Stable segment identifier for reviewer/audit references.
+        page_range: One-based pages included in this document segment.
+        confirmed_document_type: Reviewer-confirmed document type, when set.
+        confirmed_role: Reviewer-confirmed role, when set.
+        reviewer_confirmed: Whether reviewer controls supplied this segment.
+        page_source_summary: OCR source summary for pages in this segment.
+        quality_warnings: OCR quality warnings carried from page intake.
+        quality_score: Conservative OCR quality score for the segment.
     """
 
     filename: str
@@ -102,6 +124,16 @@ class DocumentInput(BaseModel):
     file_id: int | None = None
     is_primary: bool = False
     source_type: str = "ocr"
+    source_file_id: int | None = None
+    parent_filename: str = ""
+    segment_id: str = ""
+    page_range: list[int] = Field(default_factory=list)
+    confirmed_document_type: DocumentType | None = None
+    confirmed_role: DocumentRole | None = None
+    reviewer_confirmed: bool = False
+    page_source_summary: str = ""
+    quality_warnings: list[str] = Field(default_factory=list)
+    quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class DocumentTriageDecision(BaseModel):
@@ -277,6 +309,15 @@ class DocumentRecord(BaseModel):
         facts: Key facts detected in the document.
         warnings: Reviewer-facing document warnings.
         provenance: Evidence supporting the type/role decision.
+        source_file_id: Parent uploaded file id when the record represents a
+            segment from a bundled upload.
+        parent_filename: Parent uploaded filename when the record represents a
+            segment from a bundled upload.
+        segment_id: Stable segment identifier for reviewer/audit references.
+        page_range: One-based pages represented by the record.
+        page_source_summary: OCR source summary for pages in this record.
+        quality_warnings: OCR quality warnings carried from page intake.
+        quality_score: Conservative OCR quality score for this record.
     """
 
     filename: str = ""
@@ -292,6 +333,54 @@ class DocumentRecord(BaseModel):
     applied_language_packs: list[str] = Field(default_factory=list)
     matched_alias: str | None = None
     matched_alias_span: tuple[int, int] | None = None
+    source_file_id: int | None = None
+    parent_filename: str = ""
+    segment_id: str = ""
+    page_range: list[int] = Field(default_factory=list)
+    page_source_summary: str = ""
+    quality_warnings: list[str] = Field(default_factory=list)
+    quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class DocumentPageSegment(BaseModel):
+    """Reviewer-visible page segment detected inside one uploaded file.
+
+    Args:
+        segment_id: Stable segment identifier.
+        source_file_id: Uploaded file id.
+        parent_filename: Uploaded filename.
+        filename: Segment filename used as source document in provenance.
+        text: Combined OCR text for pages in the segment.
+        page_range: One-based page numbers in the segment.
+        document_type: Detected or reviewer-confirmed document type.
+        role: Detected or reviewer-confirmed document role.
+        confidence: Detection confidence.
+        evidence_snippets: Short OCR excerpts supporting the segment decision.
+        needs_human_review: Whether reviewer confirmation is needed.
+        is_primary: Whether reviewer marked this segment as primary goods
+            invoice.
+        ignored: Whether reviewer excluded the segment from downstream use.
+        page_source_summary: OCR source summary for pages in the segment.
+        quality_warnings: OCR quality warnings carried from page intake.
+        quality_score: Conservative OCR quality score for the segment.
+    """
+
+    segment_id: str
+    source_file_id: int
+    parent_filename: str
+    filename: str
+    text: str
+    page_range: list[int] = Field(default_factory=list)
+    document_type: DocumentType = DocumentType.UNKNOWN
+    role: DocumentRole = DocumentRole.UNKNOWN
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    evidence_snippets: list[str] = Field(default_factory=list)
+    needs_human_review: bool = True
+    is_primary: bool = False
+    ignored: bool = False
+    page_source_summary: str = ""
+    quality_warnings: list[str] = Field(default_factory=list)
+    quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class GoodsLineCandidate(BaseModel):

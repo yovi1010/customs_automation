@@ -5,13 +5,23 @@ from __future__ import annotations
 from customs_assistant.batch.document_intelligence.models import DocumentType
 
 DOCUMENT_TYPE_CONFIDENCE: dict[DocumentType, float] = {
+    DocumentType.SERVICE_INVOICE: 0.78,
     DocumentType.SUPPLIER_DECLARATION: 0.82,
     DocumentType.PROOF_OF_ORIGIN: 0.82,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE: 0.88,
+    DocumentType.CERTIFICATE_OF_ORIGIN: 0.86,
+    DocumentType.NON_MANIPULATION_STATEMENT: 0.8,
     DocumentType.BILL_OF_LADING: 0.86,
     DocumentType.CMR: 0.86,
     DocumentType.AIR_WAYBILL: 0.84,
     DocumentType.PACKING_LIST: 0.82,
     DocumentType.BILL_OF_MATERIALS: 0.8,
+    DocumentType.CUSTOMS_DECLARATION: 0.84,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION: 0.78,
+    DocumentType.TRANSIT_DECLARATION: 0.82,
+    DocumentType.TRANSIT_ITEM_LIST: 0.78,
+    DocumentType.INSPECTION_CERTIFICATE: 0.82,
+    DocumentType.PAYMENT_ORDER: 0.82,
     DocumentType.TECHNICAL_SHEET: 0.74,
     DocumentType.CERTIFICATE: 0.64,
     DocumentType.UNKNOWN: 0.45,

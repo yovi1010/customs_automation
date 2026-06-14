@@ -131,7 +131,7 @@ def _ocr_review_affordances_are_stable() -> None:
     set_lang("bg")
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
     _assert(
-        ".vibe-doc-summary-optional-drawer[open] .vibe-doc-summary-optional-summary .bi-chevron-right"
+        ".vibe-doc-summary-optional-drawer[open] .vibe-doc-summary-optional-summary::after"
         in css,
         "optional drawer chevron is not controlled independently",
     )
@@ -164,7 +164,7 @@ def _ocr_review_affordances_are_stable() -> None:
         fields=[],
     )
     optional_html = to_xml(batch_routes._schema_summary_grid(bundle, bundle.documents[0], schema))
-    _assert("Няма извлечени помощни детайли" in optional_html, "optional fields drawer disappears")
+    _assert("Няма извлечени допълнителни данни" in optional_html, "optional fields drawer disappears")
 
     optional_schema = DocumentReviewSchema(
         document_type=DocumentType.TRANSPORT_DOCUMENT,
@@ -184,7 +184,10 @@ def _ocr_review_affordances_are_stable() -> None:
         ],
     )
     optional_drawer_html = to_xml(batch_routes._schema_summary_grid(bundle, bundle.documents[0], optional_schema))
-    _assert("2 помощни детайла" in optional_drawer_html, "optional drawer label does not explain supporting context")
+    _assert(
+        "Допълнителни данни (Произход, Застраховка...)" in optional_drawer_html,
+        "optional drawer label does not explain supporting context",
+    )
     _assert("field_route_from" in optional_drawer_html, "optional fields are not retained in the drawer")
     _assert(
         'class="vibe-doc-summary-optional-drawer"' in optional_drawer_html,

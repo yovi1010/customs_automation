@@ -37,6 +37,8 @@ if HAS_LINGUA:
         Language.FRENCH: "fr",
         Language.ITALIAN: "it",
         Language.SPANISH: "es",
+        Language.PORTUGUESE: "pt",
+        Language.RUSSIAN: "ru",
         Language.ROMANIAN: "ro",
         Language.POLISH: "pl",
         Language.CROATIAN: "hr",
@@ -94,7 +96,16 @@ def detect_document_languages(text: str) -> DocumentLanguageContext:
 
     hint_scores = _heuristic_scores(cleaned)
     hinted_codes = [
-        score.language for score in hint_scores[:2] if score.confidence >= 0.12
+        score.language
+        for score in hint_scores[:2]
+        if score.confidence >= 0.12
+        and _should_apply_language_hint(
+            cleaned.casefold(),
+            score.language,
+            primary_language=scores[0].language if scores else None,
+            primary_confidence=scores[0].confidence if scores else 0.0,
+            threshold=threshold,
+        )
     ]
     top_confidence = scores[0].confidence if scores else 0.0
     packs: list[str] = []
@@ -128,6 +139,73 @@ def detect_document_languages(text: str) -> DocumentLanguageContext:
         language_confidence=top_confidence,
         applied_language_packs=applied,
     )
+
+
+def _should_apply_language_hint(
+    lowered_text: str,
+    language_code: SupportedLanguageCode,
+    *,
+    primary_language: SupportedLanguageCode | None,
+    primary_confidence: float,
+    threshold: float,
+) -> bool:
+    """Return whether a heuristic language pack should supplement detection.
+
+    Args:
+        lowered_text: Case-folded OCR text.
+        language_code: Candidate dictionary pack from deterministic hints.
+        primary_language: Highest-confidence language from the main detector.
+        primary_confidence: Main detector confidence for the primary language.
+        threshold: Configured confidence threshold for direct pack selection.
+
+    Returns:
+        True when the hint has enough language-specific evidence to apply.
+    """
+
+    if (
+        primary_language in {"bg", "ru"}
+        and language_code in {"bg", "ru"}
+        and language_code != primary_language
+        and primary_confidence >= threshold
+    ):
+        return _has_distinct_cyrillic_language_marker(lowered_text, language_code)
+    return True
+
+
+def _has_distinct_cyrillic_language_marker(
+    lowered_text: str,
+    language_code: SupportedLanguageCode,
+) -> bool:
+    """Return whether text contains Bulgarian/Russian-specific labels.
+
+    Args:
+        lowered_text: Case-folded OCR text.
+        language_code: Candidate Cyrillic language pack.
+
+    Returns:
+        True when the text has markers beyond shared Cyrillic script evidence.
+    """
+
+    markers: dict[SupportedLanguageCode, tuple[str, ...]] = {
+        "bg": (
+            "фактура",
+            "купувач",
+            "продавач",
+            "обща сума",
+            "товарителница",
+            "транспортна фактура",
+        ),
+        "ru": (
+            "счет-фактура",
+            "счёт-фактура",
+            "коммерческий инвойс",
+            "покупатель",
+            "продавец",
+            "перевозчик",
+            "транспортные расходы",
+        ),
+    }
+    return any(marker in lowered_text for marker in markers.get(language_code, ()))
 
 
 @lru_cache(maxsize=1)
@@ -168,7 +246,8 @@ def _heuristic_scores(text: str) -> list[LanguageScore]:
     cyrillic = len(re.findall(r"[\u0400-\u04FF]", text))
     greek = len(re.findall(r"[\u0370-\u03FF]", text))
     if cyrillic:
-        raw_counts["bg"] += min(8.0, cyrillic / 12.0)
+        raw_counts["bg"] += min(4.0, cyrillic / 24.0)
+        raw_counts["ru"] += min(4.0, cyrillic / 24.0)
     if greek:
         raw_counts["el"] += min(8.0, greek / 12.0)
 
@@ -179,6 +258,8 @@ def _heuristic_scores(text: str) -> list[LanguageScore]:
         "fr": ("facture", "acheteur", "vendeur", "transporteur", "liste de colisage"),
         "it": ("fattura", "acquirente", "venditore", "vettore", "lista imballaggio"),
         "es": ("factura", "comprador", "vendedor", "transportista", "lista de empaque"),
+        "pt": ("fatura", "comprador", "vendedor", "transportador", "lista de embalagem"),
+        "ru": ("счет-фактура", "счёт-фактура", "покупатель", "продавец", "перевозчик"),
         "ro": ("factură", "cumpărător", "vânzător", "transportator"),
         "pl": ("faktura", "kupujący", "sprzedawca", "przewoźnik"),
         "hr": ("račun", "kupac", "prodavatelj", "prijevoznik"),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from pathlib import Path
 
 from fasthtml.core import to_xml
@@ -26,10 +27,14 @@ from app.pages.batch.fasthtml_routes import (
     review_grid_row_payload,
 )
 from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentRecord,
     DocumentReconciler,
+    DocumentReviewSchema,
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    ReviewFieldSpec,
 )
 from customs_assistant.batch.models import (
     BatchJob,
@@ -344,6 +349,20 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
     assert "verification-review-panels" in html
+    assert 'id="pdf-page-input-1"' in html
+    assert 'inputmode="numeric"' in html
+    assert 'pattern="[0-9]*"' in html
+    assert 'type="text"' in html
+    assert 'data-action="jump-page-input"' in html
+    pager_start = html.index('class="pdf-viewer-pagination"')
+    pager_end = html.index('class="pdf-zoom-controls"', pager_start)
+    pager_html = html[pager_start:pager_end]
+    assert 'class="pdf-toolbar-icon"' in pager_html
+    assert 'bi-chevron-left' not in pager_html
+    assert 'bi-chevron-right' not in pager_html
+    assert "window.__pdfPageInputHandlerRegistered" in html
+    assert "jumpToPage" in html
+    assert "syncBatchDetectedSegmentForPage" in html
 
 
 def test_ocr_verification_renders_main_invoice_required_warning(monkeypatch) -> None:
@@ -549,15 +568,42 @@ def test_ocr_line_item_warnings_render_as_single_tooltip_icon() -> None:
     html = to_xml(batch_routes._line_item_grid_item(1, candidate))
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
     tooltip_rule = _css_rule(css, ".vibe-doc-line-warning-icon::after {")
+    tooltip_arrow_rule = _css_rule(css, ".vibe-doc-line-warning-icon::before {")
 
     assert html.count("vibe-doc-line-warning-icon") == 1
-    assert "Commercial invoice value" in html
-    assert "Origin country" in html
+    assert "Commercial invoice value missing" in html
+    assert "Origin country missing" in html
     assert "Review required" in html
     assert ">commercial invoice value<" not in html
     assert "data-tooltip" in html
+    assert "title=\"Commercial invoice" not in html
     assert "color: #854D0E" in css
     assert "content: attr(data-tooltip)" in tooltip_rule
+    assert "border-top-color: #0F172A" in tooltip_arrow_rule
+
+
+def test_ocr_line_item_warning_tooltip_uses_bulgarian_copy() -> None:
+    """Canonical warning strings should render as localized reviewer copy."""
+
+    set_lang("bg")
+    candidate = GoodsLineCandidate(
+        description="Toplam Tutarı 22.",
+        value=None,
+        currency="EUR",
+        missing_information=[
+            "Commercial invoice value missing; product detected from transport/freight document.",
+            "Review commercial invoice, quantity, and goods value before valuation.",
+        ],
+        requires_confirmation=True,
+    )
+    html = to_xml(batch_routes._line_item_grid_item(1, candidate))
+
+    assert "Commercial invoice value missing" not in html
+    assert "Review commercial invoice" not in html
+    assert "транспортен или фрахтов документ" in html
+    assert "Проверете търговската фактура" in html
+    assert "Нужен е преглед" in html
+    set_lang("en")
 
 
 def test_ocr_invoice_workspace_uses_summary_grid_and_totals() -> None:
@@ -637,6 +683,14 @@ def test_ocr_totals_reconciliation_uses_design_system_typography() -> None:
     assert "text-transform: none" in missing_rule
     assert "JetBrains Mono" not in missing_rule
     assert "vibe-doc-totals-value" not in mono_group
+
+
+def test_ocr_totals_reconciliation_preserves_single_dot_thousands() -> None:
+    """OCR review totals should not display 22.176 EUR as 22.18 EUR."""
+
+    assert batch_routes._decimal_from_text("22.176 EUR") == Decimal("22176")
+    assert batch_routes._decimal_from_text("1.700.EURO") == Decimal("1700")
+    assert batch_routes._money_text(Decimal("22176"), "EUR") == "22,176.00 EUR"
 
 
 def test_ocr_totals_difference_can_be_acknowledged() -> None:
@@ -755,6 +809,88 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     assert "font-size: 12px !important;" in css
     assert ".vibe-ocr-source-drawer" in css
     assert ".vibe-doc-evidence-select:focus" in css
+    assert ".pdf-page-input" in css
+    assert ".pdf-page-input::-webkit-outer-spin-button," in css
+    assert ".pdf-toolbar-icon" in css
+    assert "background: #F1F5F9 !important;" in _css_rule(css, ".pdf-page-input {")
+    assert ".vibe-segment-jump-btn" in css
+    assert "grid-column: 1 / -1 !important;" in css
+    assert ".vibe-segment-row > :nth-child(n+6)" not in css
+    assert ".vibe-segment-row.active" in css
+    assert ".vibe-segment-page-summary" not in css
+    assert ".vibe-segment-card-body" in css
+    assert ".vibe-segment-footer" in css
+    assert ".vibe-segment-footer .vibe-segment-footer-fields" in css
+    assert ".vibe-segment-card-list:has(.vibe-segment-row.active)" in css
+    assert ".vibe-segment-row:not(.active) .vibe-segment-card-body" in css
+    assert "display: none !important;" in _css_rule(
+        css,
+        ".vibe-segment-card-list:has(.vibe-segment-row.active) .vibe-segment-row:not(.active) .vibe-segment-card-body",
+    )
+    assert ".vibe-segment-card-list .vibe-segment-row.ignored" in css
+    assert ".vibe-segment-actions-label" in css
+    assert ".vibe-segment-detail-panels" in css
+    assert ".vibe-segment-detail-panel[hidden]" in css
+    assert ".pdf-page-divider" in css
+    assert ".pdf-page-count" in css
+    assert "grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)" in _css_rule(
+        css,
+        ".pdf-viewer-toolbar {",
+    )
+    assert "border: 0 !important;" in _css_rule(css, ".pdf-viewer-pagination {")
+    assert "border: 0 !important;" in _css_rule(css, ".pdf-zoom-controls {")
+    optional_rule = _css_rule(css, ".vibe-doc-summary-optional-summary {")
+    assert "color: #334155 !important;" in optional_rule
+    assert "font-weight: 600 !important;" in optional_rule
+    assert ".vibe-doc-summary-optional-summary::after" in css
+    assert ".vibe-doc-summary-optional-icon" in css
+    assert ".vibe-doc-summary-optional-summary .bi-chevron-right" not in css
+    route_source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
+        encoding="utf-8"
+    )
+    assert "scrollIntoView" not in route_source
+
+
+def test_ocr_optional_summary_uses_prominent_additional_data_bar() -> None:
+    """Optional OCR fields should read as important additional data."""
+
+    set_lang("bg")
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="support.pdf",
+                document_type=DocumentType.TRANSPORT_DOCUMENT,
+                role=DocumentRole.SUPPORTING_TRANSPORT,
+            )
+        ]
+    )
+    schema = DocumentReviewSchema(
+        document_type=DocumentType.TRANSPORT_DOCUMENT,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Transport context",
+        fields=[
+            ReviewFieldSpec(
+                key="country.origin_country",
+                label="Origin country",
+                form_field="field_origin_country",
+            ),
+            ReviewFieldSpec(
+                key="valuation.insurance_amount",
+                label="Insurance",
+                form_field="field_insurance_amount",
+            ),
+        ],
+    )
+
+    html = to_xml(batch_routes._schema_summary_grid(bundle, bundle.documents[0], schema))
+
+    assert "Допълнителни данни (Произход, Застраховка...)" in html
+    assert "vibe-doc-summary-optional-icon" in html
+    assert "vibe-doc-summary-optional-title" in html
+    assert "bi-chevron-right" not in html
+    assert "field_origin_country" in html
+    assert "field_insurance_amount" in html
+    set_lang("en")
 
 
 def test_ocr_verify_interactions_preserve_state() -> None:
