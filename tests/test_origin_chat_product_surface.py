@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.chat.fasthtml_routes import OriginState
 from customs_assistant.core.conversation import ConversationHandler, OriginConversationHandler
 from customs_assistant.core.models import (
@@ -57,6 +58,7 @@ def test_origin_route_parser_stores_clean_partner_country() -> None:
 
 def test_origin_final_result_keeps_non_pref_and_transport_surface() -> None:
     """Final chat origin results carry Art. 60 and direct-transport evidence."""
+    set_lang("en")
     engine = MagicMock()
     engine.determine_origin = AsyncMock(
         return_value=OriginFlowResult(
@@ -95,7 +97,7 @@ def test_origin_final_result_keeps_non_pref_and_transport_surface() -> None:
 
     assert "proof of origin" in html
     assert "direct transport confirmed" in html
-    assert "non-preferential origin" in html
+    assert "non-preferential companion check" in html
     assert "japan" in html
 
 
@@ -153,3 +155,41 @@ def test_origin_no_answer_stays_in_proof_flow() -> None:
     assert session.origin_substage == OriginSubStage.ASK_CONSULT
     assert session.conversation_context.proof_of_origin_available is False
     engine.determine_origin.assert_called_once()
+
+
+def test_bg_paper_origin_declaration_counts_as_declared_chat_proof() -> None:
+    """Chat Origin should accept paper proof as advisory declared evidence."""
+
+    engine = MagicMock()
+    engine.determine_origin = AsyncMock(
+        return_value=OriginFlowResult(
+            status="direct_transport_required",
+            trade_direction="import",
+            agreement="EU-Japan Economic Partnership Agreement",
+            next_field="direct_transport",
+            next_question="Пътуваха ли стоките директно от Япония до ЕС?",
+        )
+    )
+    handler = OriginConversationHandler(engine)
+    session = _session_with_classification()
+    session.language = "bg"
+    session.conversation_context.trade_direction = "import"
+    session.conversation_context.source_country = "Япония"
+    session.origin_substage = OriginSubStage.ASK_PROOF
+
+    response = _run(
+        handler.handle_turn(
+            session,
+            "Имам REX номер и декларация за произход на хартиен носител, не е дигитален документ.",
+        )
+    )
+
+    request = engine.determine_origin.await_args.args[0]
+    assert request.proof_of_origin_available is True
+    assert request.proof_of_origin_type == "origin_declaration"
+    assert session.conversation_context.proof_of_origin_available is True
+    assert session.conversation_context.proof_of_origin_type == "origin_declaration"
+    assert session.conversation_context.origin_evidence.proofs
+    assert session.conversation_context.origin_evidence.proofs[0].status == "present"
+    assert session.origin_substage == OriginSubStage.ASK_DIRECT_TRANSPORT
+    assert "Пътуваха ли стоките директно" in (response.input_prompt or "")

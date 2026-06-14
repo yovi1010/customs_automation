@@ -214,8 +214,8 @@ async def test_batch_valuation_final_preference_zeroes_missing_duty_rate():
 
 
 @pytest.mark.asyncio
-async def test_batch_valuation_defaults_missing_incoterm_to_cpt_for_transport_cost():
-    """Batch valuation assumes CPT when invoice transport cost exists without Incoterm."""
+async def test_batch_valuation_requires_incoterm_for_transport_cost():
+    """Batch valuation requests Incoterm when transport cost exists without one."""
 
     orchestrator = _make_orchestrator("Method A")
     valuator = BatchValuator(orchestrator)
@@ -227,11 +227,11 @@ async def test_batch_valuation_defaults_missing_incoterm_to_cpt_for_transport_co
         supporting_context=SupportingDocContext(freight_total="EUR 80.00"),
     )
 
-    await valuator.valuate_item(item, job=job)
+    result = await valuator.valuate_item(item, job=job)
 
-    val_input = orchestrator.calculate.call_args.args[0]
-    assert val_input.incoterm == "CPT"
-    assert val_input.freight_to_eu_border == Decimal("80.00")
+    assert orchestrator.calculate.call_args is None
+    assert result.status == ItemStatus.REQUIRES_INPUT
+    assert "incoterm" in result.missing_information
 
 
 @pytest.mark.asyncio

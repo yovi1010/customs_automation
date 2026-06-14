@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from customs_assistant.core.models import (
     Additions,
@@ -27,7 +27,6 @@ FREIGHT_ADDITION_KEYS: set[str] = {
     "transport",
     "transport_cost",
 }
-TRANSPORT_COST_DEFAULT_INCOTERM = "CPT"
 
 MONTH_NAME_ALIASES: dict[str, int] = {
     "jan": 1,
@@ -211,45 +210,6 @@ class ValuationCanonicalFacts(BaseModel):
     requires_human_review: bool = False
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
 
-    @model_validator(mode="after")
-    def default_missing_incoterm_for_invoice_transport(self) -> "ValuationCanonicalFacts":
-        """Infer CPT when invoice-level transport costs exist without an Incoterm.
-
-        Args:
-            None.
-
-        Returns:
-            Canonical valuation facts with a compliance defaulted Incoterm.
-
-        Raises:
-            None.
-        """
-
-        if self.incoterm:
-            return self
-        if self._has_invoice_transport_cost():
-            self.incoterm = TRANSPORT_COST_DEFAULT_INCOTERM
-        return self
-
-    def _has_invoice_transport_cost(self) -> bool:
-        """Return whether valuation facts include a transportation cost.
-
-        Args:
-            None.
-
-        Returns:
-            True when a transport/freight amount is present.
-
-        Raises:
-            None.
-        """
-
-        if self.freight_to_eu_border is not None:
-            return True
-        if self.freight_internal_eu is not None:
-            return True
-        return False
-
     @classmethod
     def from_invoice_analysis(cls, analysis: InvoiceAnalysis) -> "ValuationCanonicalFacts":
         """Build canonical facts from invoice analysis.
@@ -270,7 +230,11 @@ class ValuationCanonicalFacts(BaseModel):
                 "BLOCKED: Invoice date could not be determined. "
                 "Please provide the invoice date (YYYY-MM-DD)."
             )
-        if analysis.base_price is None or float(analysis.base_price) <= 0:
+        base_amount = _positive_decimal(analysis.base_price)
+        payable_amount = _positive_decimal(analysis.invoice_total_payable)
+        if base_amount is None and payable_amount is not None:
+            base_amount = payable_amount
+        if base_amount is None:
             raise ValueError(
                 "BLOCKED: Invoice base price could not be determined from the document. "
                 "Please provide the total invoice value manually."
@@ -281,11 +245,20 @@ class ValuationCanonicalFacts(BaseModel):
                 "Please provide the invoice currency."
             )
 
-        additions, freight_to_eu_border, insurance_cost = _addition_facts(analysis.detected_additions)
+        additions_directly_stated = _invoice_total_equals_base_plus_additions(analysis)
+        base_amount = _effective_invoice_base_price(
+            analysis,
+            base_amount,
+            additions_directly_stated=additions_directly_stated,
+        )
+        additions, freight_to_eu_border, insurance_cost = _addition_facts(
+            analysis.detected_additions,
+            direct_to_additions=additions_directly_stated,
+        )
         deductions, freight_internal_eu = _deduction_facts(analysis.detected_deductions)
 
         return cls(
-            base_price=Decimal(str(analysis.base_price)),
+            base_price=base_amount,
             currency=analysis.currency,
             invoice_date=invoice_date,
             incoterm=analysis.incoterm,
@@ -446,7 +419,55 @@ def parse_valuation_date(value: object) -> date | None:
         return None
 
 
-def _addition_facts(values: dict[str, float]) -> tuple[Additions, Decimal | None, Decimal | None]:
+def _positive_decimal(value: object) -> Decimal | None:
+    """Return a positive Decimal for numeric invoice values."""
+
+    if value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if amount <= 0:
+        return None
+    return amount
+
+
+def _effective_invoice_base_price(
+    analysis: InvoiceAnalysis,
+    base_amount: Decimal,
+    *,
+    additions_directly_stated: bool,
+) -> Decimal:
+    """Choose the transaction value when LLM extraction splits unit and total prices."""
+
+    payable_amount = _positive_decimal(analysis.invoice_total_payable)
+    if (
+        payable_amount is None
+        or analysis.invoice_total_includes_tax is True
+        or additions_directly_stated
+        or payable_amount <= base_amount
+    ):
+        return base_amount
+
+    quantity = _positive_decimal(analysis.quantity)
+    if quantity is not None and abs(payable_amount - (base_amount * quantity)) <= Decimal("0.01"):
+        return payable_amount
+
+    if base_amount and payable_amount / base_amount >= Decimal("10"):
+        return payable_amount
+
+    if not analysis.detected_additions:
+        return payable_amount
+
+    return base_amount
+
+
+def _addition_facts(
+    values: dict[str, float],
+    *,
+    direct_to_additions: bool = False,
+) -> tuple[Additions, Decimal | None, Decimal | None]:
     additions = Additions()
     freight_to_eu_border: Decimal | None = None
     insurance_cost: Decimal | None = None
@@ -455,12 +476,42 @@ def _addition_facts(values: dict[str, float]) -> tuple[Additions, Decimal | None
             continue
         normalized = _normalize_key(key)
         if normalized in FREIGHT_ADDITION_KEYS:
-            freight_to_eu_border = Decimal(str(value))
+            if direct_to_additions:
+                additions.transport_to_border = Decimal(str(value))
+            else:
+                freight_to_eu_border = Decimal(str(value))
         elif normalized == "insurance":
-            insurance_cost = Decimal(str(value))
+            if direct_to_additions:
+                additions.insurance = Decimal(str(value))
+            else:
+                insurance_cost = Decimal(str(value))
         elif hasattr(additions, normalized):
             setattr(additions, normalized, Decimal(str(value)))
     return additions, freight_to_eu_border, insurance_cost
+
+
+def _invoice_total_equals_base_plus_additions(analysis: InvoiceAnalysis) -> bool:
+    """Return whether invoice total confirms separately stated additions."""
+
+    if (
+        analysis.base_price is None
+        or analysis.invoice_total_payable is None
+        or analysis.invoice_total_includes_tax is True
+        or not analysis.detected_additions
+    ):
+        return False
+    base = Decimal(str(analysis.base_price))
+    payable = Decimal(str(analysis.invoice_total_payable))
+    additions_total = Decimal("0")
+    for value in analysis.detected_additions.values():
+        if value is None:
+            continue
+        amount = Decimal(str(value))
+        if amount > 0:
+            additions_total += amount
+    if additions_total <= 0:
+        return False
+    return abs(payable - (base + additions_total)) <= Decimal("0.01")
 
 
 def _deduction_facts(values: dict[str, float]) -> tuple[Deductions, Decimal | None]:

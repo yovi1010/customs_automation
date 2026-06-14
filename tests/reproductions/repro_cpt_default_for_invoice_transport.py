@@ -1,4 +1,4 @@
-"""Reproduce missing CPT default when invoice transport costs are present.
+"""Reproduce chat/batch freight handling without implied CPT.
 
 Run:
     python tests/reproductions/repro_cpt_default_for_invoice_transport.py
@@ -27,7 +27,7 @@ from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis, Valu
 
 
 def reproduce_chat_canonical_gap() -> None:
-    """Commercial invoice freight with no Incoterm should canonicalize as CPT."""
+    """Commercial invoice freight with no Incoterm should stay unresolved."""
 
     analysis = InvoiceAnalysis(
         base_price=1200.0,
@@ -39,15 +39,15 @@ def reproduce_chat_canonical_gap() -> None:
     )
 
     val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
-    if val_input.incoterm != "CPT":
+    if val_input.incoterm is not None:
         raise SystemExit(
-            "REPRODUCED: chat valuation did not default missing Incoterm to CPT "
-            f"when transport cost was present; got {val_input.incoterm!r}"
+            "REPRODUCED: chat valuation inferred an Incoterm from transport cost; "
+            f"got {val_input.incoterm!r}"
         )
 
 
 async def reproduce_batch_gap() -> None:
-    """Batch supporting freight with no Incoterm should send CPT to valuation."""
+    """Batch supporting freight with no Incoterm should not send CPT."""
 
     recorder = MagicMock()
     recorder.calculate = AsyncMock(
@@ -76,13 +76,16 @@ async def reproduce_batch_gap() -> None:
         supporting_context=SupportingDocContext(freight_total="EUR 80.00"),
     )
 
-    await valuator.valuate_item(item, job=job)
+    processed = await valuator.valuate_item(item, job=job)
 
-    val_input = recorder.calculate.call_args.args[0]
-    if val_input.incoterm != "CPT":
+    if recorder.calculate.call_args is not None:
         raise SystemExit(
-            "REPRODUCED: batch valuation did not default missing Incoterm to CPT "
-            f"when transport cost was present; got {val_input.incoterm!r}"
+            "REPRODUCED: batch valuation calculated despite missing explicit Incoterm."
+        )
+    if "incoterm" not in processed.missing_information:
+        raise SystemExit(
+            "REPRODUCED: batch valuation did not request explicit Incoterm; "
+            f"missing_information={processed.missing_information!r}"
         )
 
 
@@ -91,7 +94,7 @@ async def main() -> None:
 
     reproduce_chat_canonical_gap()
     await reproduce_batch_gap()
-    print("PASS: transport-cost invoices without Incoterms default to CPT")
+    print("PASS: transport-cost invoices without Incoterms do not infer CPT")
 
 
 if __name__ == "__main__":

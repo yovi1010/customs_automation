@@ -518,11 +518,40 @@ class ValuationService:
             blockers.append("invoice currency is required")
         if val_input.invoice_date is None:
             blockers.append("invoice date is required")
+        if not val_input.incoterm and self._requires_incoterm_for_delivery_costs(val_input):
+            blockers.append("Incoterm is required to determine freight and insurance treatment")
         if self._text_attr(item_info, "taric_code") and not self._text_attr(item_info, "country_of_origin"):
             blockers.append("country of origin is required for duty calculation")
         if val_input.buyer_seller_related and not val_input.relationship_justified:
             blockers.append("related-party price requires transfer-pricing justification")
         return blockers
+
+    @staticmethod
+    def _requires_incoterm_for_delivery_costs(val_input: ValuationInput) -> bool:
+        """Return whether delivery-cost facts need explicit Incoterm treatment.
+
+        Args:
+            val_input: Valuation input being checked.
+
+        Returns:
+            True when freight or insurance values are present and no Incoterm
+            was supplied to explain whether those amounts are included.
+
+        Raises:
+            None.
+        """
+
+        return any(
+            amount is not None and amount > 0
+            for amount in (
+                val_input.freight_to_eu_border,
+                val_input.freight_internal_eu,
+                val_input.insurance_cost,
+                val_input.additions.transport_to_border,
+                val_input.additions.insurance,
+                val_input.deductions.transport_internal_eu,
+            )
+        )
 
     def _create_valuation_input_from_analysis(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Build valuation input when a wrapped test double has no builder.
@@ -567,6 +596,7 @@ class ValuationService:
             ("invoice value", "invoice_value"),
             ("currency", "currency"),
             ("invoice date", "invoice_date"),
+            ("incoterm", "incoterm"),
             ("related-party", "related_party_justification"),
             ("transfer-pricing", "related_party_justification"),
             ("country of origin", "country_of_origin"),

@@ -217,6 +217,19 @@ def _clean_numeric_map(raw_values: object) -> dict[str, float]:
     return cleaned
 
 
+def _has_delivery_costs(raw_values: dict[str, float]) -> bool:
+    """Return whether extracted additions include freight or insurance costs."""
+
+    delivery_keys = ("transport", "freight", "shipping", "carriage", "delivery", "insurance")
+    for key, value in raw_values.items():
+        if value <= 0:
+            continue
+        lowered = key.casefold()
+        if any(marker in lowered for marker in delivery_keys):
+            return True
+    return False
+
+
 def _optional_float(raw_value: object) -> float | None:
     """Return a positive/zero float from a scalar extraction value."""
 
@@ -467,6 +480,9 @@ class ValuationOrchestrator:
 
             if not currency and "Currency" not in missing_fields:
                 missing_fields.append("Currency")
+
+            if not incoterm and _has_delivery_costs(detected_additions) and "Incoterm" not in missing_fields:
+                missing_fields.append("Incoterm")
 
             if is_related and "Relationship Justification" not in str(missing_fields):
                 missing_fields.append("Relationship Justification (e.g. transfer pricing study, arm's length evidence)")

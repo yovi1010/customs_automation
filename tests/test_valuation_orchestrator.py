@@ -312,6 +312,44 @@ async def test_calculate_normalizes_country_name_before_duty_lookup(
 
 
 @pytest.mark.asyncio
+async def test_calculate_uses_japan_origin_for_lithium_battery_duty_lookup(
+    orchestrator,
+    mock_calculator,
+    mock_duty_service,
+):
+    """CHAT-Valuation should use the current item origin when fetching duty."""
+
+    input_data = ValuationInput(base_price=Decimal("10750"), currency="EUR", invoice_date=date(2026, 6, 12))
+    item_info = MagicMock()
+    item_info.taric_code = "8507600018"
+    item_info.country_of_origin = "Япония"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("10750.0"),
+        currency="EUR",
+        customs_value=Decimal("10750.0"),
+        valuation_method="Transaction Value",
+        exchange_rate_used=Decimal("1.0"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("10750.0"),
+            additions_eur=Decimal("0.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("10750.0"),
+        ),
+    )
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=0.0, warnings=[])
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    mock_duty_service.get_duty_rate_with_warnings.assert_called_with("8507600018", "JP")
+    assert result.duty_rate == Decimal("0.0")
+    assert result.landed_cost_confidence is not None
+    assert result.landed_cost_confidence.duty_rate_source is not None
+    assert result.landed_cost_confidence.duty_rate_source.taric_code == "8507600018"
+    assert result.landed_cost_confidence.duty_rate_source.origin_country == "JP"
+
+
+@pytest.mark.asyncio
 async def test_calculate_missing_origin_blocks_duty(orchestrator, mock_calculator):
     """When country_of_origin is missing, duty must be None (not 0) with a BLOCKED note."""
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())

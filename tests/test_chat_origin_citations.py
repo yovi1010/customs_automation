@@ -83,7 +83,7 @@ def test_origin_state_renders_citations_and_non_preferential_result() -> None:
     assert "non-manipulation evidence is available" in html
     assert "annex 3-b" in html
     assert "https://example.test/annex-3-b" in html
-    assert "non-preferential origin" in html
+    assert "non-preferential companion check" in html
     assert "germany" in html
     assert "art. 60" in html
 
@@ -194,7 +194,7 @@ def test_origin_state_renders_evidence_checklist_statuses() -> None:
 
     assert "origin evidence checklist" in html
     assert "bilateral cumulation supplier proof" in html
-    assert "present" in html
+    assert "declared" in html
     assert "missing" in html
     assert "needs review" in html
 
@@ -233,8 +233,8 @@ def test_origin_state_renders_proof_transport_missing_and_coverage_banners() -> 
     assert "only invoice pages were reviewed" in html
 
 
-def test_origin_state_renders_corpus_coverage_and_vector_diagnostics() -> None:
-    """OriginState shows structured corpus status and vector fallback diagnostics."""
+def test_origin_state_hides_corpus_coverage_and_vector_diagnostics() -> None:
+    """Chat Origin should not expose retrieval/corpus diagnostics to users."""
     html = to_xml(
         OriginState(
             {
@@ -264,12 +264,48 @@ def test_origin_state_renders_corpus_coverage_and_vector_diagnostics() -> None:
         )
     ).lower()
 
-    assert "partial origin corpus" in html
-    assert "fixture-v1" in html
-    assert "core_rules" in html
-    assert "origin diagnostics" in html
-    assert "origin vector retrieval disabled" in html
-    assert "origin corpus coverage" in html
+    assert "partial origin corpus" not in html
+    assert "fixture-v1" not in html
+    assert "core_rules" not in html
+    assert "origin diagnostics" not in html
+    assert "origin vector retrieval disabled" not in html
+    assert "origin corpus coverage" not in html
+
+
+def test_origin_state_hides_status_only_legal_citations() -> None:
+    """Proof and transport statuses should not be rendered as legal citations."""
+
+    html = to_xml(
+        OriginState(
+            {
+                "origin": {
+                    "status": "likely_qualifies",
+                    "confidence": "medium",
+                    "explanation": "Origin is supported by supplied evidence.",
+                    "proof_of_origin": {
+                        "accepted_proofs": ["Origin Declaration"],
+                        "recommended_proof": "Origin Declaration",
+                    },
+                    "direct_transport": {
+                        "status": "present",
+                    },
+                    "citations": [
+                        {
+                            "title": "Internal proof status",
+                            "source": "Origin agreement",
+                            "text": "present",
+                        }
+                    ],
+                }
+            }
+        )
+    ).lower()
+
+    assert "proof of origin" in html
+    assert "direct transport confirmed" in html
+    assert "legal citations" not in html
+    assert "original text" not in html
+    assert "internal proof status" not in html
 
 
 def test_origin_state_ignores_missing_or_malformed_citations() -> None:

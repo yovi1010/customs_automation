@@ -65,6 +65,7 @@ def _valuation_missing_fields_from_error(message: str) -> list[str]:
     mappings = (
         ("freight_to_eu_border", ("freight_to_eu_border", "freight cost to the eu border", "freight to the eu border")),
         ("insurance_cost", ("insurance_cost", "insurance cost")),
+        ("incoterm", ("incoterm",)),
         ("incoterm_named_place", ("incoterm_named_place", "incoterm named place", "destination port", "destination place")),
         ("country_of_origin", ("country_of_origin", "country of origin")),
         ("duty_rate", ("duty_rate", "duty rate")),
@@ -203,7 +204,7 @@ Return a JSON object with these fields (use null if not found):
 }}
 
 Language instruction: {language_instruction}
-If the commercial invoice includes a line item or charge for transportation, freight, shipping, carriage, or delivery costs but no Incoterm is explicitly stated, return "CPT" in incoterm_mentioned.
+If the commercial invoice includes a line item or charge for transportation, freight, shipping, carriage, or delivery costs but no Incoterm is explicitly stated, return null in incoterm_mentioned. Do not infer CPT or any other Incoterm from freight alone.
 JSON ONLY. No markdown."""
 
         try:

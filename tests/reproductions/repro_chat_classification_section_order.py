@@ -99,8 +99,8 @@ def test_bulgarian_classification_sections_are_ordered_after_confidence(monkeypa
     assert "Източници и решения" not in html
 
     assert "Дървен материал и изделия от дървен материал; дървени въглища" in html
-    assert "Wood and articles of wood; wood charcoal" in html
     assert "Опаковъчни каси, кутии, щайги" in html
-    assert "Packing cases, boxes, crates" in html
     assert "Палети, бокс-палети и други товарни платформи" in html
-    assert "Pallets, box pallets and other load boards" in html
+    assert "Wood and articles of wood; wood charcoal" not in html
+    assert "Packing cases, boxes, crates" not in html
+    assert "Pallets, box pallets and other load boards" not in html

@@ -334,6 +334,22 @@ _DISPLAY_NAME_OVERRIDES: dict[str, str] = {
     "supplier_declaration": "Supplier Declaration",
 }
 
+_BG_DISPLAY_NAME_OVERRIDES: dict[str, str] = {
+    "atr": "A.TR",
+    "eur1": "EUR.1",
+    "eur_1": "EUR.1",
+    "eur-med": "EUR-MED",
+    "eur_med": "EUR-MED",
+    "form_a": "Form A",
+    "invoice_declaration": "Декларация върху фактура",
+    "non_alteration": "Неманипулация",
+    "origin_declaration": "Декларация за произход",
+    "rex": "REX",
+    "statement_on_invoice": "Декларация върху фактура",
+    "statement_on_origin": "Изявление за произход",
+    "supplier_declaration": "Декларация от доставчика",
+}
+
 
 def _display_name(value: object) -> str:
     """Return a human-readable label for enum-like backend values."""
@@ -342,6 +358,8 @@ def _display_name(value: object) -> str:
     if not text:
         return ""
     normalized = text.casefold().replace(" ", "_")
+    if _is_bg() and normalized in _BG_DISPLAY_NAME_OVERRIDES:
+        return _BG_DISPLAY_NAME_OVERRIDES[normalized]
     if normalized in _DISPLAY_NAME_OVERRIDES:
         return _DISPLAY_NAME_OVERRIDES[normalized]
     if "_" not in text and not re.fullmatch(r"[a-z0-9_-]+", text):
@@ -404,6 +422,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "high_confidence": "Висока увереност",
     "justification": "Обосновка: ",
     "legal_notes_used": "Използвани правни бележки",
+    "legal_citations": "Правни цитати",
     "low_confidence": "Ниска увереност",
     "manual_review_recommended": "Подобни ОТИ прецеденти сочат към различни кандидат-кодове. Препоръчва се ръчен преглед.",
     "medium_confidence": "Средна увереност",
@@ -413,6 +432,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "no_calculation_steps": "Няма записани стъпки на изчисление.",
     "no_explanation": "Няма предоставено обяснение.",
     "official": "официален",
+    "origin_evidence_checklist": "Списък с доказателства за произход",
     "origin_diagnostics": "Диагностика на произхода",
     "pending": "Чака се",
     "post_classification_display_only": "само визуално обогатяване след класификация",
@@ -437,9 +457,16 @@ _BG_UI_TEXT: dict[str, str] = {
     "ucc_valuation_method": "Метод за митническа стойност по МКС",
     "valuation_citation": "Цитат за митническа стойност",
     "valuation_sources": "Източници за митническата стойност",
+    "view_less": "Виж по-малко",
+    "view_more": "Виж повече",
     "view_taric_database": "Отвори в базата данни TARIC на ЕС",
     "copy_taric_code": "Копирай TARIC кода",
     "warning_aria": "Предупреждение: {title}",
+    "non_preferential_companion": "Непреференциална съпътстваща проверка",
+    "non_preferential_companion_note": "Това е отделна проверка по чл. 60 и не отменя преференциалния статус по-горе.",
+    "annex_22_01_review_required": "Нужен е преглед по списъчните правила на Приложение 22-01",
+    "annex_22_02_certificate_may_be_required": "Може да е нужен сертификат по Приложение 22-02",
+    "undetermined": "Неопределено",
 }
 
 
@@ -476,6 +503,8 @@ def _localized_status_text(status: object) -> str:
     labels = {
         "selected": "Избрано",
         "present": "Налично",
+        "declared": "Декларирано",
+        "confirmed": "Потвърдено",
         "attempted": "Проверено",
         "awaiting_data": "Очакват се данни",
         "needs_review": "Нужен е преглед",
@@ -520,7 +549,28 @@ def _localized_origin_panel_text(value: object) -> str:
     if not text or not _is_bg():
         return text
     lowered = text.casefold()
+    if (
+        "proof of origin is available under eu-japan economic partnership agreement" in lowered
+        and "goods travelled directly from" in lowered
+    ):
+        return (
+            "Налично е доказателство за произход по Споразумението за икономическо "
+            "партньорство ЕС-Япония и стоките са транспортирани директно от Япония. "
+            "Преференциалното тарифно третиране е приложимо, ако изявлението или "
+            "декларацията за произход е валидна, идентификаторът на износителя е "
+            "валиден, когато се изисква, и записите за произход са съхранени."
+        )
+    if "direct transport was confirmed by the user" in lowered:
+        return "Директният транспорт е потвърден от потребителя."
+    if lowered.startswith("authoritative origin corpus:"):
+        return (
+            "Авторитетният корпус за произход съдържа текстове на споразумението, "
+            "продуктово-специфични правила и основни правила за произход."
+        )
     mappings = (
+        ("accepted:", "Прието:"),
+        ("recommended:", "Препоръчано:"),
+        ("approved exporter status may be required.", "Може да се изисква статус на одобрен износител."),
         (
             "bill of materials with component origin and value breakdown",
             "BOM/списък на материалите с произход и стойност на компонентите",
@@ -561,7 +611,17 @@ def _localized_origin_panel_text(value: object) -> str:
         translated = re.sub(re.escape(raw), friendly, translated, flags=re.IGNORECASE)
     if translated != text:
         return translated
-    if any(marker in lowered for marker in ("missing", "preference claim", "mfn", "supplier evidence")):
+    if any(
+        marker in lowered
+        for marker in (
+            "authoritative origin corpus",
+            "direct transport",
+            "missing",
+            "preference claim",
+            "mfn",
+            "supplier evidence",
+        )
+    ):
         return "Нужно е допълнително доказателство за произход преди преференциално третиране."
     return text
 
@@ -633,6 +693,55 @@ def _clean_panel_place(value: object) -> str:
 
 
 _BG_HIERARCHY_DESCRIPTION_OVERRIDES: dict[str, str] = {
+    "61": "Облекла и допълнения за облекла, трикотажни или плетени",
+    "6109": "Тениски, фланелки и други долни фланелки, трикотажни или плетени",
+    "6109.10": "От памук",
+    "610910": "От памук",
+    "87": (
+        "Автомобили, трактори, мотоциклети и други сухопътни превозни средства; "
+        "техните части и принадлежности"
+    ),
+    "8703": (
+        "Автомобили и други моторни превозни средства, предназначени главно за "
+        "превоз на хора, включително автомобили тип break и състезателни автомобили"
+    ),
+    "8703.21": (
+        "С бутален двигател с искрово запалване и работен обем на цилиндрите "
+        "не повече от 1 000 cm3"
+    ),
+    "870321": (
+        "С бутален двигател с искрово запалване и работен обем на цилиндрите "
+        "не повече от 1 000 cm3"
+    ),
+    "8703.22": (
+        "С бутален двигател с искрово запалване и работен обем на цилиндрите "
+        "над 1 000 cm3, но не повече от 1 500 cm3"
+    ),
+    "870322": (
+        "С бутален двигател с искрово запалване и работен обем на цилиндрите "
+        "над 1 000 cm3, но не повече от 1 500 cm3"
+    ),
+    "8703.22.90": "Употребявани",
+    "87032290": "Употребявани",
+    "8703.23": (
+        "С бутален двигател с искрово запалване и работен обем на цилиндрите "
+        "над 1 500 cm3, но не повече от 3 000 cm3"
+    ),
+    "870323": (
+        "С бутален двигател с искрово запалване и работен обем на цилиндрите "
+        "над 1 500 cm3, но не повече от 3 000 cm3"
+    ),
+    "8703.23.90": "Употребявани",
+    "87032390": "Употребявани",
+    "85": (
+        "Електрически машини и апарати, електроматериали и техните части; "
+        "апарати за записване или възпроизвеждане на звук, апарати за записване "
+        "или възпроизвеждане на телевизионно изображение и звук и части и "
+        "принадлежности за тези апарати"
+    ),
+    "8507": "Електрически акумулатори, включително техните сепаратори, дори с квадратна или правоъгълна форма",
+    "8507.60": "Литиево-йонни",
+    "850760": "Литиево-йонни",
     "44": "Дървен материал и изделия от дървен материал; дървени въглища",
     "4415": (
         "Опаковъчни каси, кутии, щайги, барабани и подобни опаковки от дърво; "
@@ -641,6 +750,29 @@ _BG_HIERARCHY_DESCRIPTION_OVERRIDES: dict[str, str] = {
     ),
     "4415.20": "Палети, бокс-палети и други товарни платформи; палетни надставки",
     "441520": "Палети, бокс-палети и други товарни платформи; палетни надставки",
+}
+
+_BG_TARIC_LEAF_DESCRIPTION_OVERRIDES: dict[str, str] = {
+    "8703229000": "Употребявани",
+    "8703239000": "Употребявани",
+    "8506500000": "Литиеви първични елементи и батерии",
+    "8507600010": "Предназначени за гражданската авиация",
+    "8507600018": (
+        "Блок от литиевойонни полимерни акумулатори, оборудван със система за "
+        "управление на акумулаторната батерия и интерфейс от тип шина CAN, с: "
+        "- с 6 модула с 90 клетки или повече, но не повече от 192 клетки, "
+        "- номинално напрежение 280 V или повече, но не повече от 400 V, "
+        "- номинален капацитет 9,7 Ah или повече, но не повече от 120 Ah, "
+        "- напрежение на зареждане 110 V или повече, но не повече от 495 V, и "
+        "метална обвивка с: "
+        "- дължина не повече от 1 723 mm, "
+        "- широчина не повече от 1 162,23 mm, "
+        "- височина не по-голяма от 395 mm, "
+        "- за използване в производството на превозни средства, които могат да "
+        "бъдат зареждани чрез включване към външен източник на електроенергия "
+        "от позиция 8703"
+    ),
+    "8507600090": "Други",
 }
 
 
@@ -691,7 +823,7 @@ def _localized_hierarchy_value(node: object, field: str) -> str:
 
 
 def _hierarchy_display_description(code: str, english_value: object, node: object, field: str) -> str:
-    """Return hierarchy description text, bilingual for Bulgarian UI when possible."""
+    """Return hierarchy description text in the active UI language."""
 
     english = _present_text(english_value).rstrip(".")
     if not _is_bg():
@@ -704,10 +836,132 @@ def _hierarchy_display_description(code: str, english_value: object, node: objec
         or _BG_HIERARCHY_DESCRIPTION_OVERRIDES.get(normalized_code)
     )
     if not bulgarian:
-        return english
-    if not english or english.casefold() == bulgarian.casefold():
-        return bulgarian
-    return f"{bulgarian} / {english}"
+        return _hide_unlocalized_hierarchy_description(english)
+    return bulgarian
+
+
+def _bg_taric_leaf_description_override(code: object) -> str:
+    """Return known Bulgarian final-code text for leaf TARIC codes."""
+
+    digits = "".join(character for character in str(code or "") if character.isdigit())
+    if not digits:
+        return ""
+    return _BG_TARIC_LEAF_DESCRIPTION_OVERRIDES.get(digits) or ""
+
+
+_taric_leaf_description_cache: dict[str, str] | None = None
+
+
+def _find_taric_leaf_cache_json() -> Path | None:
+    """Return the processed TARIC leaf cache path when present."""
+
+    candidates = [
+        Path.cwd() / "src/customs_assistant/data/taric_cache/processed_taric_level_10.json",
+        Path(__file__).resolve().parents[3]
+        / "src/customs_assistant/data/taric_cache/processed_taric_level_10.json",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _load_taric_leaf_descriptions() -> dict[str, str]:
+    """Load leaf TARIC descriptions indexed by digit-only code."""
+
+    global _taric_leaf_description_cache
+    if _taric_leaf_description_cache is not None:
+        return _taric_leaf_description_cache
+
+    descriptions: dict[str, str] = {}
+    cache_path = _find_taric_leaf_cache_json()
+    if cache_path is None:
+        _taric_leaf_description_cache = descriptions
+        return descriptions
+
+    try:
+        with open(cache_path, encoding="utf-8") as handle:
+            rows = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        _taric_leaf_description_cache = descriptions
+        return descriptions
+
+    if not isinstance(rows, list):
+        _taric_leaf_description_cache = descriptions
+        return descriptions
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        description = _ui_multiline_text(row.get("description"))
+        if not description:
+            continue
+        for key in ("short_code", "code"):
+            code = "".join(character for character in str(row.get(key) or "") if character.isdigit())
+            if code:
+                descriptions.setdefault(code, description)
+
+    _taric_leaf_description_cache = descriptions
+    return descriptions
+
+
+def _taric_leaf_description(code: object) -> str:
+    """Return a leaf-code description from the processed TARIC cache."""
+
+    digits = "".join(character for character in str(code or "") if character.isdigit())
+    if not digits:
+        return ""
+    descriptions = _load_taric_leaf_descriptions()
+    return descriptions.get(digits) or ""
+
+
+def _leaf_code_description_text(value: object) -> str:
+    """Return only the most specific trailing description from inherited text."""
+
+    text = _ui_multiline_text(value)
+    if not text:
+        return ""
+    for separator in (":", "—"):
+        if separator in text:
+            candidates = [part.strip(" \t\r\n.-") for part in text.split(separator)]
+            leaf = next((part for part in reversed(candidates) if part), "")
+            if leaf:
+                return leaf
+    return text
+
+
+def _description_looks_like_parent(text: str) -> bool:
+    """Return whether text is a broad inherited chapter or heading label."""
+
+    normalized = text.casefold()
+    broad_markers = (
+        "електрически машини и апарати",
+        "електроматериали и техните части",
+        "electrical machinery and equipment",
+        "parts thereof",
+        "части за записване или възпроизвеждане",
+    )
+    return any(marker in normalized for marker in broad_markers)
+
+
+def _display_description_for_code(code: object, provided: object) -> str:
+    """Return the most specific display description available for a code."""
+
+    if _is_bg():
+        override = _bg_taric_leaf_description_override(code)
+        if override:
+            return override
+    provided_leaf = _leaf_code_description_text(provided)
+    if _is_bg() and provided_leaf and not re.search(r"[\u0400-\u04FF]", provided_leaf):
+        provided_leaf = ""
+    if provided_leaf and not _description_looks_like_parent(provided_leaf):
+        return provided_leaf
+    cached = _taric_leaf_description(code)
+    if _is_bg() and cached and not re.search(r"[\u0400-\u04FF]", cached):
+        cached = ""
+    if cached:
+        return cached
+    return provided_leaf
 
 
 def _localized_source_excerpt(value: object) -> str:
@@ -767,20 +1021,23 @@ def SuggestedActionChips(data):
             "valuation_upload_more",
             "valuation_upload_correct",
         } and str(target_tab) in {"origin", "valuation"}
+        starts_new_session = action_id in {"start_new_session", "new_session"}
+        if starts_new_session:
+            onclick = "vibeStartNewSession()"
+        elif opens_upload:
+            onclick = f"vibeOpenUploadForTab({json.dumps(str(target_tab))})"
+        else:
+            onclick = (
+                "vibeSendSuggestedAction("
+                f"{json.dumps(str(message))}, {json.dumps(str(target_tab))}"
+                ")"
+            )
         chips.append(
             Button(
                 label,
                 type="button",
                 cls="vibe-suggested-action",
-                onclick=(
-                    f"vibeOpenUploadForTab({json.dumps(str(target_tab))})"
-                    if opens_upload
-                    else (
-                        "vibeSendSuggestedAction("
-                        f"{json.dumps(str(message))}, {json.dumps(str(target_tab))}"
-                        ")"
-                    )
-                ),
+                onclick=onclick,
             )
         )
         if len(chips) >= 5:
@@ -873,7 +1130,13 @@ def _is_suppressed_chat_action(action: dict) -> bool:
     )
 
 
-def _compact_classification_chat_summary(data: dict, classification: dict, fallback: object) -> str:
+def _compact_classification_chat_summary(
+    data: dict,
+    classification: dict,
+    fallback: object,
+    *,
+    code: object = None,
+) -> str:
     """Return the short product summary shown in the left chat result card."""
 
     candidate_keys = (
@@ -890,6 +1153,10 @@ def _compact_classification_chat_summary(data: dict, classification: dict, fallb
             text = _present_text(source.get(key)) if isinstance(source, dict) else ""
             if text:
                 return _truncate_chat_summary(text)
+
+    final_description = _display_description_for_code(code, fallback) if code else ""
+    if final_description:
+        return final_description
 
     text = _present_text(fallback)
     if not text:
@@ -925,7 +1192,7 @@ def _parse_reasoning(reasoning_data):
         data = reasoning_data
     elif isinstance(reasoning_data, str):
         if not reasoning_data:
-            return P("No reasoning provided.", cls="text-muted fst-italic")
+            return None if _is_bg() else P("No reasoning provided.", cls="text-muted fst-italic")
         stripped = reasoning_data.strip()
         try:
             data = json.loads(stripped)
@@ -933,13 +1200,19 @@ def _parse_reasoning(reasoning_data):
                 raise ValueError("Expected a JSON object")
         except (json.JSONDecodeError, ValueError):
             if stripped.startswith(("{", "[")):
-                return P(
-                    "Reasoning details are unavailable in a readable format.",
-                    cls="text-muted fst-italic",
+                return (
+                    None
+                    if _is_bg()
+                    else P(
+                        "Reasoning details are unavailable in a readable format.",
+                        cls="text-muted fst-italic",
+                    )
                 )
+            if _is_bg() and not re.search(r"[\u0400-\u04FF]", stripped):
+                return None
             return Div(NotStr(_render_markdown(reasoning_data)), cls="vibe-reasoning-text")
     else:
-        return P("No reasoning provided.", cls="text-muted fst-italic")
+        return None if _is_bg() else P("No reasoning provided.", cls="text-muted fst-italic")
 
     reasoning_body = (
         data.get("confidence_reasoning")
@@ -948,14 +1221,17 @@ def _parse_reasoning(reasoning_data):
         or data.get("explanation")
     )
     if not reasoning_body:
-        return P(
+        return None if _is_bg() else P(
             "No reasoning narrative provided.",
             cls="text-muted fst-italic",
         )
 
+    reasoning_text = str(reasoning_body)
+    if _is_bg() and not re.search(r"[\u0400-\u04FF]", reasoning_text):
+        return None
     return Div(
         Div(
-            NotStr(_render_markdown(str(reasoning_body))),
+            NotStr(_render_markdown(reasoning_text)),
             cls="vibe-reasoning-body",
         ),
         cls="vibe-reasoning-structured",
@@ -1371,6 +1647,385 @@ def ChatHistoryContent(module: str = "classification", session_id: str = ""):
     )
 
 
+def _analysis_value(analysis: Mapping[str, object], *keys: str) -> str:
+    """Return the first displayable invoice-analysis value for a form field."""
+
+    for key in keys:
+        value = _present_text(analysis.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _analysis_addition_value(analysis: Mapping[str, object], *keys: str) -> str:
+    """Return a detected addition amount from an invoice-analysis payload."""
+
+    additions = _as_dict(analysis.get("detected_additions")) or {}
+    for key in keys:
+        value = _present_text(additions.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _valuation_prefill_amount_pattern() -> str:
+    """Return the amount regex used for invoice prefill only."""
+
+    return r"\d{1,3}(?:[\s,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
+
+
+def _valuation_prefill_parse_amount(value: str) -> str:
+    """Return a normalized decimal-like amount string for form prefill."""
+
+    cleaned = re.sub(r"\s+", "", value.strip())
+    if "," in cleaned and "." in cleaned:
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    elif "," in cleaned:
+        parts = cleaned.split(",")
+        cleaned = "".join(parts) if len(parts[-1]) == 3 else cleaned.replace(",", ".")
+    return cleaned
+
+
+def _valuation_prefill_currency(text: str) -> str:
+    """Return a currency code found in extracted document text."""
+
+    aliases = {
+        "€": "EUR",
+        "euro": "EUR",
+        "euros": "EUR",
+        "евро": "EUR",
+        "eur": "EUR",
+        "usd": "USD",
+        "dollar": "USD",
+        "dollars": "USD",
+        "cad": "CAD",
+        "gbp": "GBP",
+        "bgn": "BGN",
+        "лв": "BGN",
+    }
+    for raw, code in aliases.items():
+        if re.search(rf"(?<![A-Za-zА-Яа-я]){re.escape(raw)}(?![A-Za-zА-Яа-я])", text, flags=re.IGNORECASE):
+            return code
+    return ""
+
+
+def _valuation_prefill_amount_for_terms(text: str, terms: tuple[str, ...]) -> str:
+    """Return the first amount on a line or clause containing one of ``terms``."""
+
+    amount_pattern = _valuation_prefill_amount_pattern()
+    currency_pattern = r"(?:EUR|USD|CAD|GBP|BGN|CHF|JPY|CNY|€|евро|лв)"
+    for clause in re.split(r"[;\n]+", text):
+        normalized = clause.casefold()
+        if not any(term in normalized for term in terms):
+            continue
+        patterns = (
+            rf"(?:{currency_pattern})\s*(?P<amount>{amount_pattern})",
+            rf"(?P<amount>{amount_pattern})\s*(?:{currency_pattern})?",
+        )
+        for pattern in patterns:
+            match = re.search(pattern, clause, flags=re.IGNORECASE)
+            if match:
+                return _valuation_prefill_parse_amount(match.group("amount"))
+    return ""
+
+
+def _valuation_prefill_date(text: str) -> str:
+    """Return an invoice date from extracted document text when it is explicit."""
+
+    label = r"(?:invoice\s+date|date\s+of\s+invoice|дата\s+на\s+фактура|дата\s+на\s+фактурата)"
+    labelled = re.search(
+        rf"{label}\s*(?:is|е|=|:|-|–|—)?\s*(?P<date>20\d{{2}}-\d{{2}}-\d{{2}}|\d{{2}}/\d{{2}}/20\d{{2}})",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if labelled:
+        raw = labelled.group("date")
+    else:
+        generic = re.search(r"\b(20\d{2}-\d{2}-\d{2}|\d{2}/\d{2}/20\d{2})\b", text)
+        raw = generic.group(1) if generic else ""
+    if not raw or "-" in raw:
+        return raw
+    day, month, year = raw.split("/")
+    return f"{year}-{month}-{day}"
+
+
+def _valuation_prefill_incoterm(text: str) -> tuple[str, str]:
+    """Return an Incoterm and named place from extracted document text."""
+
+    incoterms = ("EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP")
+    incoterm = ""
+    place = ""
+    for candidate in incoterms:
+        match = re.search(
+            rf"\b{candidate}\b\s*(?:-|–|—|:|,)?\s*(?P<place>[A-Za-zА-Яа-я][A-Za-zА-Яа-я .'/:-]+)?",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            continue
+        incoterm = candidate
+        raw_place = (match.group("place") or "").strip(" \t\r\n.,;:")
+        raw_place = re.sub(
+            r"\b(?:invoice|total|amount|value|currency|date|сума|стойност|валута|дата|количество)\b.*$",
+            "",
+            raw_place,
+            flags=re.IGNORECASE,
+        ).strip(" \t\r\n.,;:")
+        if raw_place and len(raw_place) <= 80 and not re.search(r"\d", raw_place):
+            place = raw_place
+        break
+
+    labelled_place = re.search(
+        (
+            r"\b(?:destination\s+port|port\s+of\s+destination|named\s+place|"
+            r"пристанище|порт|местоназначение)\s*(?:is|е|=|:|-|–|—)?\s*"
+            r"(?P<place>[A-Za-zА-Яа-я][A-Za-zА-Яа-я .'/:-]+)"
+        ),
+        text,
+        flags=re.IGNORECASE,
+    )
+    if labelled_place:
+        place = labelled_place.group("place").strip(" \t\r\n.,;:")
+    return incoterm, place
+
+
+def valuation_prefill_from_source_text(source_text: object) -> dict[str, object]:
+    """Return light-form prefill facts from recognized valuation documents."""
+
+    text = _present_text(source_text)
+    if not text:
+        return {}
+
+    incoterm, named_place = _valuation_prefill_incoterm(text)
+    analysis: dict[str, object] = {}
+    additions: dict[str, float] = {}
+    base_price = _valuation_prefill_amount_for_terms(
+        text,
+        (
+            "invoice value",
+            "total invoice",
+            "total amount",
+            "amount due",
+            "commercial invoice",
+            "goods value",
+            "сума за плащане",
+            "стойност по фактура",
+            "фактурна стойност",
+            "обща стойност",
+        ),
+    )
+    if base_price:
+        analysis["base_price"] = base_price
+    currency = _valuation_prefill_currency(text)
+    if currency:
+        analysis["currency"] = currency
+    invoice_date = _valuation_prefill_date(text)
+    if invoice_date:
+        analysis["invoice_date"] = invoice_date
+    if incoterm:
+        analysis["incoterm"] = incoterm
+    if named_place:
+        analysis["incoterm_named_place"] = named_place
+
+    freight = _valuation_prefill_amount_for_terms(
+        text,
+        ("freight", "transport", "shipping", "транспорт", "навло", "превоз"),
+    )
+    if freight:
+        additions["transport_to_border"] = float(freight)
+    insurance = _valuation_prefill_amount_for_terms(text, ("insurance", "застраховка"))
+    if insurance:
+        additions["insurance"] = float(insurance)
+    if additions:
+        analysis["detected_additions"] = additions
+    return analysis
+
+
+def _merged_valuation_form_analysis(payload: Mapping[str, object]) -> dict[str, object]:
+    """Return invoice analysis plus non-authoritative UI prefill facts."""
+
+    prefill = _as_dict(payload.get("valuation_prefill")) or {}
+    analysis = dict(prefill)
+    existing = _as_dict(payload.get("invoice_analysis")) or {}
+    additions = dict(_as_dict(prefill.get("detected_additions")) or {})
+    additions.update(_as_dict(existing.get("detected_additions")) or {})
+    analysis.update({key: value for key, value in existing.items() if value not in (None, "", [])})
+    if additions:
+        analysis["detected_additions"] = additions
+    return analysis
+
+
+def _ValuationStructuredInputCard(
+    data: Mapping[str, object] | None,
+    *,
+    force_empty: bool = False,
+) -> object | None:
+    """Render a compact valuation form that submits normalized chat text."""
+
+    payload = _as_dict(data) or {}
+    analysis = _merged_valuation_form_analysis(payload)
+    missing = {_present_text(field).casefold() for field in _as_list(analysis.get("missing_fields")) if field}
+    if not missing and not force_empty:
+        return None
+
+    relevant_missing = {
+        "incoterm",
+        "incoterm_named_place",
+        "invoice value",
+        "invoice_value",
+        "base_price",
+        "currency",
+        "invoice date",
+        "invoice_date",
+        "freight",
+        "transport",
+        "insurance",
+        "quantity",
+        "unit",
+        "commercial level",
+        "commercial_level",
+    }
+    if missing and not (missing & relevant_missing):
+        return None
+
+    is_bg = _is_bg()
+    incoterm = _analysis_value(analysis, "incoterm")
+    currency = _analysis_value(analysis, "currency") or "EUR"
+    commercial_level = _analysis_value(analysis, "commercial_level")
+    incoterms = ("", "EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP")
+    currencies = ("EUR", "USD", "GBP", "JPY", "CNY", "CHF", "CAD", "BGN")
+
+    def field(label: str, name: str, value: str = "", *, placeholder: str = "", input_type: str = "text") -> object:
+        return Label(
+            Span(label, cls="vibe-rich-form-label"),
+            Input(
+                value=value,
+                name=name,
+                type=input_type,
+                placeholder=placeholder,
+                cls="vibe-rich-form-input",
+            ),
+            cls="vibe-rich-form-field",
+        )
+
+    def select_field(label: str, name: str, value: str, options: tuple[str, ...]) -> object:
+        return Label(
+            Span(label, cls="vibe-rich-form-label"),
+            Select(
+                *[
+                    Option(
+                        ("Изберете..." if is_bg else "Select...") if not option else option,
+                        value=option,
+                        selected=(option == value),
+                    )
+                    for option in options
+                ],
+                name=name,
+                cls="vibe-rich-form-input",
+            ),
+            cls="vibe-rich-form-field",
+        )
+
+    return Div(
+        Div(
+            H6("Детайли за доставката" if is_bg else "Shipment details", cls="vibe-rich-form-title"),
+            Div(
+                select_field("Условие на доставка (Incoterm) *" if is_bg else "Incoterm *", "incoterm", incoterm, incoterms),
+                field(
+                    "Място/пристанище *" if is_bg else "Named place / port *",
+                    "place",
+                    _analysis_value(analysis, "incoterm_named_place"),
+                    placeholder="Бургас" if is_bg else "Burgas",
+                ),
+                cls="vibe-rich-form-grid",
+            ),
+            H6("Разходи" if is_bg else "Costs", cls="vibe-rich-form-title vibe-rich-form-subtitle"),
+            Div(
+                field(
+                    "Стойност по фактура *" if is_bg else "Invoice value *",
+                    "invoice_value",
+                    _analysis_value(analysis, "base_price", "invoice_total_payable"),
+                    input_type="number",
+                ),
+                select_field("Валута *" if is_bg else "Currency *", "currency", currency, currencies),
+                field(
+                    "Транспорт до границата на ЕС" if is_bg else "Freight to EU border",
+                    "transport",
+                    _analysis_addition_value(analysis, "transport_to_border", "freight", "freight_cost", "shipping"),
+                    input_type="number",
+                ),
+                field(
+                    "Застраховка" if is_bg else "Insurance",
+                    "insurance",
+                    _analysis_addition_value(analysis, "insurance", "insurance_cost"),
+                    input_type="number",
+                ),
+                cls="vibe-rich-form-grid",
+            ),
+            Div(
+                field(
+                    "Дата на фактура" if is_bg else "Invoice date",
+                    "invoice_date",
+                    _analysis_value(analysis, "invoice_date"),
+                    placeholder="12/06/2026",
+                ),
+                field(
+                    "Количество" if is_bg else "Quantity",
+                    "quantity",
+                    _analysis_value(analysis, "quantity"),
+                    input_type="number",
+                ),
+                field(
+                    "Мерна единица" if is_bg else "Unit",
+                    "unit",
+                    _analysis_value(analysis, "unit"),
+                    placeholder="брой" if is_bg else "pieces",
+                ),
+                field(
+                    "Търговско ниво" if is_bg else "Commercial level",
+                    "commercial_level",
+                    commercial_level,
+                    placeholder="на едро" if is_bg else "wholesale",
+                ),
+                cls="vibe-rich-form-grid",
+            ),
+            Button(
+                "Изчисли митническа стойност" if is_bg else "Calculate customs value",
+                type="button",
+                cls="vibe-rich-form-submit",
+                onclick="vibeSubmitValuationForm(this)",
+            ),
+            cls="vibe-valuation-rich-form",
+            data_lang=get_lang(),
+        ),
+        cls="vibe-rich-chat-component",
+    )
+
+
+def _valuation_message_invites_manual_input(content: object) -> bool:
+    """Return whether a valuation prompt should expose the light input form."""
+
+    text = _present_text(content).casefold()
+    if not text:
+        return False
+    invite_markers = (
+        "не виждам качени документи",
+        "стойност по фактура",
+        "митническата стойност",
+        "invoice value",
+        "customs value",
+        "incoterm",
+        "freight",
+        "insurance",
+        "транспорт",
+        "застраховка",
+    )
+    return any(marker in text for marker in invite_markers)
+
+
 def ChatMessage(msg, *, show_suggested_actions: bool = False):
     """Component to render a single message bubble following Vibe UI."""
     is_user = msg["role"] == "user"
@@ -1418,15 +2073,16 @@ def ChatMessage(msg, *, show_suggested_actions: bool = False):
         and data.get("has_new_result", True)
     ):
         c = data["classification"]
-        taric = format_taric_code(c.get("taric_code_formatted") or c.get("taric_code"))
-        desc = c.get("description")
+        raw_taric = c.get("taric_code_formatted") or c.get("taric_code")
+        taric = format_taric_code(raw_taric)
+        desc = _display_description_for_code(raw_taric, c.get("description")) or c.get("description")
         revision = data.get("revision_outcome") or {}
         card_label = (
             t("msg.classification_revised")
             if revision.get("label") == "Classification Revised"
             else t("msg.classification_complete")
         )
-        chat_summary = _compact_classification_chat_summary(data, c, desc)
+        chat_summary = _compact_classification_chat_summary(data, c, desc, code=raw_taric)
         prompt = data.get("input_prompt")
 
         # Classification Card - Ticket 5.1: Flattened structure
@@ -1471,9 +2127,21 @@ def ChatMessage(msg, *, show_suggested_actions: bool = False):
         if is_error_message
         else "vibe-bubble vibe-assistant-bubble animate-in"
     )
+    force_empty_valuation_form = (
+        message_module == "valuation"
+        and not is_error_message
+        and not ((data or {}).get("valuation") if isinstance(data, dict) else None)
+        and _valuation_message_invites_manual_input(msg.get("content"))
+    )
+    structured_input = (
+        _ValuationStructuredInputCard(data, force_empty=force_empty_valuation_form)
+        if message_module == "valuation" and not is_error_message
+        else None
+    )
     return Div(
         Div(
             NotStr(_render_markdown(msg["content"])),
+            structured_input,
             cls=bubble_cls,
         ),
         SuggestedActionChips(data) if show_suggested_actions else None,
@@ -2613,15 +3281,27 @@ def _render_origin_banners(data, origin):
         notes = proof.get("notes")
         proof_parts = []
         if accepted_proofs:
-            proof_parts.append(f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.")
+            proof_parts.append(
+                (
+                    f"Прието: {', '.join(_display_name_list(accepted_proofs))}."
+                    if _is_bg()
+                    else f"Accepted: {', '.join(_display_name_list(accepted_proofs))}."
+                )
+            )
         if recommended:
-            proof_parts.append(f"Recommended: {_display_name(recommended)}.")
+            proof_parts.append(
+                (
+                    f"Препоръчано: {_display_name(recommended)}."
+                    if _is_bg()
+                    else f"Recommended: {_display_name(recommended)}."
+                )
+            )
         if notes:
-            proof_parts.append(str(notes))
+            proof_parts.append(_localized_origin_panel_text(notes))
         if proof_parts:
             banners.append(
                 _OriginBanner(
-                    "Proof of origin",
+                    "Доказателство за произход" if _is_bg() else "Proof of origin",
                     " ".join(proof_parts),
                     icon_cls="bi-file-earmark-check",
                     tone="info",
@@ -2630,8 +3310,12 @@ def _render_origin_banners(data, origin):
     elif accepted_proofs:
         banners.append(
             _OriginBanner(
-                "Proof of origin",
-                f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.",
+                "Доказателство за произход" if _is_bg() else "Proof of origin",
+                (
+                    f"Прието: {', '.join(_display_name_list(accepted_proofs))}."
+                    if _is_bg()
+                    else f"Accepted: {', '.join(_display_name_list(accepted_proofs))}."
+                ),
                 icon_cls="bi-file-earmark-check",
                 tone="info",
             )
@@ -2700,89 +3384,6 @@ def _render_origin_banners(data, origin):
             )
         )
 
-    coverage_report = _as_dict(_origin_get(data, origin, "agreement_coverage"))
-    coverage_report_warnings = []
-    if coverage_report:
-        coverage_report_warnings = _unique_texts(_as_list(coverage_report.get("warnings")))
-        status = _present_text(coverage_report.get("status")).lower()
-        agreement = _present_text(coverage_report.get("display_name") or coverage_report.get("agreement_slug"))
-        version = _present_text(coverage_report.get("content_manifest_version"))
-        missing_categories = _unique_texts(_as_list(coverage_report.get("missing_categories")))
-        if status == "full":
-            title, tone, icon = (
-                "Авторитетен корпус за произход" if _is_bg() else "Authoritative origin corpus",
-                "success",
-                "bi-patch-check",
-            )
-            body = (
-                f"Съдържанието за {agreement or 'споразумението'} е заредено."
-                if _is_bg()
-                else f"{agreement or 'Agreement'} content is loaded{f' from corpus {version}' if version else ''}."
-            )
-        elif status == "partial":
-            title, tone, icon = (
-                "Частичен корпус за произход" if _is_bg() else "Partial origin corpus",
-                "warning",
-                "bi-exclamation-triangle",
-            )
-            missing_text = f" Missing: {', '.join(missing_categories)}." if missing_categories else ""
-            body = (
-                f"Съдържанието за {agreement or 'споразумението'} е частично заредено."
-                if _is_bg()
-                else f"{agreement or 'Agreement'} content is partially loaded"
-                f"{f' from corpus {version}' if version else ''}.{missing_text}"
-            )
-        else:
-            title, tone, icon = (
-                "Предварителен корпус за произход" if _is_bg() else "Preliminary origin corpus",
-                "warning",
-                "bi-shield-exclamation",
-            )
-            missing_text = f" Missing: {', '.join(missing_categories)}." if missing_categories else ""
-            body = (
-                f"Съдържанието за {agreement or 'споразумението'} е с ограничено покритие."
-                if _is_bg()
-                else f"{agreement or 'Agreement'} content has {status or 'limited'} "
-                f"coverage{f' in corpus {version}' if version else ''}.{missing_text}"
-            )
-        banners.append(_OriginBanner(title, _localized_origin_panel_text(body), icon_cls=icon, tone=tone))
-
-    warning_sources = []
-    origin_data = _as_dict(origin) or {}
-    page_data = _as_dict(data) or {}
-    warning_sources.extend(_as_list(origin_data.get("warnings")))
-    warning_sources.extend(_as_list(page_data.get("warnings")))
-    flow = _as_dict(page_data.get("origin_flow") or page_data.get("flow_result"))
-    if flow:
-        warning_sources.extend(_as_list(flow.get("warnings")))
-    diagnostics = [warning for warning in _unique_texts(warning_sources) if warning not in coverage_report_warnings]
-    if _origin_get(data, origin, "is_preliminary") is True and not any(
-        "preliminary" in warning.lower() for warning in diagnostics
-    ):
-        diagnostics.append(
-            (
-                "Това е предварителна оценка на произхода, докато BOM, производствените стъпки "
-                "и доказателствата от доставчика не бъдат комплектовани."
-                if _is_bg()
-                else "This is a preliminary origin assessment until BOM, production steps, and supplier evidence are complete."
-            )
-        )
-    if diagnostics:
-        diagnostic_text = "; ".join(_localized_origin_panel_text(item) for item in diagnostics)
-        tone = (
-            "warning"
-            if any(term in diagnostic_text.lower() for term in ("partial", "preliminary", "missing", "unavailable"))
-            else "info"
-        )
-        banners.append(
-            _OriginBanner(
-                _ui_text("origin_diagnostics", "Origin diagnostics"),
-                diagnostic_text,
-                icon_cls="bi-activity",
-                tone=tone,
-            )
-        )
-
     coverage = (
         _origin_get(data, origin, "coverage")
         or _origin_get(data, origin, "coverage_banner")
@@ -2806,34 +3407,82 @@ def _render_origin_banners(data, origin):
     return banners
 
 
+_STATUS_ONLY_CITATION_TEXT = {
+    "accepted",
+    "confirmed",
+    "declared",
+    "missing",
+    "needs review",
+    "needs_review",
+    "not applicable",
+    "not_applicable",
+    "present",
+    "supplied",
+    "true",
+    "false",
+}
+
+
+def _origin_citation_text_is_substantive(value: object) -> bool:
+    """Return whether text is real legal/source support, not an internal status."""
+
+    text = _present_text(value)
+    if not text:
+        return False
+    lowered = text.casefold().strip(" .;:")
+    if lowered in _STATUS_ONLY_CITATION_TEXT:
+        return False
+    if len(lowered) < 12:
+        return False
+    legal_markers = (
+        "annex",
+        "article",
+        "art.",
+        "chapter-specific rule",
+        "change of",
+        "originating products",
+        "product-specific rule",
+        "regulation",
+        "rule of origin",
+        "treaty",
+        "union customs code",
+        "ucc",
+        "приложение",
+        "правило",
+        "регламент",
+        "споразумение",
+        "член",
+    )
+    return any(marker in lowered for marker in legal_markers)
+
+
+def _origin_mapping_has_legal_citation(value: object) -> bool:
+    """Return whether a citation-like mapping contains article/rule text."""
+
+    item = _as_dict(value)
+    if item is None:
+        return _origin_citation_text_is_substantive(value)
+
+    text_fields = (
+        "excerpt",
+        "rule_text",
+        "text",
+        "summary",
+        "detail",
+        "description",
+        "original_text",
+    )
+    if any(_origin_citation_text_is_substantive(item.get(field)) for field in text_fields):
+        return True
+
+    anchor_fields = ("article_ref", "article_number", "legal_basis", "citation_anchor", "citation")
+    return any(_origin_citation_text_is_substantive(item.get(field)) for field in anchor_fields)
+
+
 def _render_origin_citations(data, origin):
     """Render citations from article, PSR, proof, and transport origin fields."""
     citation_rows = []
     origin_data = _as_dict(origin) or {}
-
-    coverage_report = _as_dict(origin_data.get("agreement_coverage"))
-    if coverage_report:
-        status = _present_text(coverage_report.get("status"))
-        agreement = _present_text(coverage_report.get("display_name") or coverage_report.get("agreement_slug"))
-        version = _present_text(coverage_report.get("content_manifest_version"))
-        missing = _unique_texts(_as_list(coverage_report.get("missing_categories")))
-        detail_parts = []
-        if version:
-            detail_parts.append(f"Corpus {version}")
-        if missing:
-            detail_parts.append(f"Missing: {', '.join(_display_name_list(missing))}")
-        citation_rows.append(
-            _compact_source_row(
-                f"Origin corpus coverage: {agreement or 'Agreement'}",
-                detail="; ".join(detail_parts),
-                meta=agreement,
-                source_family="origin_corpus",
-                citation_anchor=coverage_report.get("agreement_slug") or agreement,
-                effective_date=coverage_report.get("effective_date"),
-                coverage_status=status,
-                icon_cls="bi-database-check",
-            )
-        )
 
     for article in _as_list(origin_data.get("relevant_articles")):
         if not isinstance(article, dict):
@@ -2842,6 +3491,10 @@ def _render_origin_citations(data, origin):
         title = article.get("title") or article_number or "Agreement article"
         agreement = article.get("agreement")
         excerpt = article.get("excerpt")
+        if not _origin_citation_text_is_substantive(excerpt) and not _origin_citation_text_is_substantive(
+            article_number
+        ):
+            continue
         citation_rows.append(
             _compact_source_row(
                 f"Agreement article: {title}",
@@ -2869,6 +3522,8 @@ def _render_origin_citations(data, origin):
         label = rule.get("article_ref") or rule.get("hs_range") or "Rule of origin"
         agreement = rule.get("agreement")
         rule_text = rule.get("rule_text")
+        if not _origin_citation_text_is_substantive(rule_text) and not _origin_citation_text_is_substantive(label):
+            continue
         citation_rows.append(
             _compact_source_row(
                 f"Product-specific rule (PSR): {label}",
@@ -2887,25 +3542,22 @@ def _render_origin_citations(data, origin):
     accepted_proofs = _origin_get(data, origin_data, "accepted_proofs", [])
     if isinstance(proof, dict):
         accepted_proofs = proof.get("accepted_proofs") or accepted_proofs
-        proof_parts = []
-        if accepted_proofs:
-            proof_parts.append(f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.")
-        recommended = proof.get("recommended_proof")
-        if recommended:
-            proof_parts.append(f"Recommended: {_display_name(recommended)}.")
-        if proof.get("requires_approved_exporter"):
-            proof_parts.append("Approved exporter status may be required.")
-        threshold = proof.get("threshold_eur")
-        if threshold:
-            proof_parts.append(f"Threshold: EUR {threshold}.")
-        if proof.get("notes"):
-            proof_parts.append(str(proof.get("notes")))
-        if proof_parts:
+        legal_detail = (
+            proof.get("excerpt")
+            or proof.get("rule_text")
+            or proof.get("legal_text")
+            or proof.get("text")
+            or proof.get("citation_text")
+        )
+        legal_anchor = proof.get("article_ref") or proof.get("legal_basis") or proof.get("citation_anchor")
+        if _origin_citation_text_is_substantive(legal_detail) or _origin_citation_text_is_substantive(legal_anchor):
             citation_rows.append(
                 _compact_source_row(
-                    "Proof of origin requirements",
-                    detail=" ".join(proof_parts),
-                    meta=proof.get("article_ref") or proof.get("legal_basis") or proof.get("source"),
+                    "Изисквания за доказателство за произход"
+                    if _is_bg()
+                    else "Proof of origin requirements",
+                    detail=legal_detail,
+                    meta=legal_anchor or proof.get("source"),
                     url=proof.get("url") or proof.get("source_url"),
                     source_family=proof.get("source_family") or "origin_treaty",
                     citation_anchor=(
@@ -2917,15 +3569,6 @@ def _render_origin_citations(data, origin):
                     icon_cls="bi-file-earmark-check",
                 )
             )
-    elif accepted_proofs:
-        citation_rows.append(
-            _compact_source_row(
-                "Proof of origin requirements",
-                detail=f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.",
-                source_family="origin_treaty",
-                icon_cls="bi-file-earmark-check",
-            )
-        )
 
     direct_transport = _origin_get(data, origin_data, "direct_transport")
     transport_note = _origin_get(data, origin_data, "direct_transport_note")
@@ -2941,20 +3584,25 @@ def _render_origin_citations(data, origin):
     else:
         transport_value = direct_transport
 
-    if transport_value is not None or transport_note:
-        if transport_value is True:
-            transport_detail = "Confirmed."
-        elif transport_value is False:
-            transport_detail = "Not confirmed."
-        else:
-            transport_detail = _present_text(transport_value)
-        note_text = _present_text(transport_note)
-        if note_text:
-            transport_detail = f"{transport_detail} {note_text}".strip()
+    transport_legal_detail = None
+    if isinstance(direct_transport, dict):
+        transport_legal_detail = (
+            direct_transport.get("excerpt")
+            or direct_transport.get("rule_text")
+            or direct_transport.get("legal_text")
+            or direct_transport.get("text")
+            or direct_transport.get("citation_text")
+        )
+
+    if _origin_citation_text_is_substantive(transport_legal_detail) or _origin_citation_text_is_substantive(
+        transport_meta
+    ):
         citation_rows.append(
             _compact_source_row(
-                "Direct transport / non-manipulation",
-                detail=transport_detail,
+                "Директен транспорт / неманипулация"
+                if _is_bg()
+                else "Direct transport / non-manipulation",
+                detail=transport_legal_detail,
                 meta=transport_meta,
                 url=transport_url,
                 source_family=(
@@ -2976,6 +3624,8 @@ def _render_origin_citations(data, origin):
 
     for source_key in ("citations", "sources", "source_documents"):
         for citation in _as_list(origin_data.get(source_key)):
+            if not _origin_mapping_has_legal_citation(citation):
+                continue
             citation_rows.append(
                 _source_card_from_value(
                     citation,
@@ -2989,7 +3639,7 @@ def _render_origin_citations(data, origin):
         return None
 
     return _source_section(
-        "Legal citations",
+        _ui_text("legal_citations", "Legal citations"),
         "sec-origin-citations",
         citation_rows,
         initially_open=False,
@@ -3383,6 +4033,19 @@ def _humanized_alternative_rejection(reason):
         "more specific child",
         "selected a residual",
     )
+    if get_lang() == "bg":
+        lowered = text.casefold()
+        if any(marker in lowered for marker in developer_markers):
+            return "Отхвърлен: Този код е твърде общ. Намерена е по-специфична категория за този продукт."
+        if "explicitly described as cotton" in lowered or "6109.10" in lowered:
+            return (
+                "Отхвърлен: Продуктът е описан като памучен, затова код 6109.10 "
+                "е по-специфичен от остатъчната категория 6109.90."
+            )
+        if "more specific heading" in lowered or "more specific category" in lowered:
+            return "Отхвърлен: Избран е по-специфичен код за този продукт."
+        if not re.search(r"[\u0400-\u04FF]", text):
+            return "Отхвърлен: Алтернативният код не е най-подходящият за описания продукт."
     if any(marker in text.lower() for marker in developer_markers):
         if get_lang() == "bg":
             return "Отхвърлен: Този код е твърде общ. Намерена е по-специфична категория за този продукт."
@@ -3430,9 +4093,27 @@ def _render_valuation_sources(data, valuation):
 
     taric_code = _taric_code_from_data(data, v)
     if _present_text(taric_code):
+        landed_confidence = _as_dict(v.get("landed_cost_confidence")) or {}
+        duty_source = _as_dict(landed_confidence.get("duty_rate_source")) or {}
+        rate_choice = _as_dict(landed_confidence.get("rate_choice")) or {}
         duty_parts = []
         if v.get("duty_rate") is not None:
             duty_parts.append(f"{_ui_text('duty_rate', 'Duty rate')}: {v.get('duty_rate')}%.")
+        origin_country = _present_text(duty_source.get("origin_country"))
+        if origin_country:
+            duty_parts.append(
+                f"{'Произход' if get_lang() == 'bg' else 'Origin'}: {origin_country}."
+            )
+        source_name = _localized_valuation_duty_source_name(duty_source.get("source_name"))
+        if source_name:
+            duty_parts.append(
+                f"{'Източник' if get_lang() == 'bg' else 'Source'}: {source_name}."
+            )
+        selected_basis = _localized_valuation_rate_basis(rate_choice.get("selected_basis"))
+        if selected_basis:
+            duty_parts.append(
+                f"{'Основа' if get_lang() == 'bg' else 'Basis'}: {selected_basis}."
+            )
         duty_expression = v.get("duty_expression")
         if duty_expression:
             duty_parts.append(f"{_ui_text('duty_expression', 'Duty expression')}: {duty_expression}.")
@@ -3441,12 +4122,14 @@ def _render_valuation_sources(data, valuation):
                 _ui_text("taric_duty_measures", "TARIC duty and measures"),
                 detail=" ".join(duty_parts)
                 or _ui_text("eu_taric_source_for", "EU TARIC source for {value}.", value=taric_code),
-                url=get_taric_url(taric_code),
-                source_family="taric_official_measures",
-                citation_anchor=taric_code,
+                url=duty_source.get("source_reference") or get_taric_url(taric_code),
+                source_family=duty_source.get("source_type") or "taric_official_measures",
+                citation_anchor=duty_source.get("taric_code") or taric_code,
                 effective_date=v.get("taric_effective_date") or v.get("effective_date"),
-                confidence=v.get("duty_rate_confidence"),
-                coverage_status=v.get("taric_coverage_status") or _ui_text("official", "official"),
+                confidence=v.get("duty_rate_confidence") or landed_confidence.get("calculation_confidence"),
+                coverage_status=duty_source.get("evidence_status")
+                or v.get("taric_coverage_status")
+                or _ui_text("official", "official"),
                 icon_cls="bi-box-arrow-up-right",
             )
         )
@@ -3463,6 +4146,42 @@ def _render_valuation_sources(data, valuation):
             )
 
     return _source_section(_ui_text("valuation_sources", "Valuation sources"), "sec-valuation-sources", rows)
+
+
+def _localized_valuation_duty_source_name(value: object) -> str:
+    """Return a localized duty source label."""
+
+    text = _present_text(value)
+    if not text:
+        return ""
+    if get_lang() != "bg":
+        return text
+    lowered = text.casefold()
+    if "not attempted" in lowered:
+        return "справката за мито не е изпълнена"
+    if "failed" in lowered:
+        return "EU TARIC справката за мито е неуспешна"
+    if "returned no rate" in lowered:
+        return "EU TARIC не върна потвърдена ставка"
+    if "taric duty lookup" in lowered:
+        return "EU TARIC справка за мито"
+    return text
+
+
+def _localized_valuation_rate_basis(value: object) -> str:
+    """Return a localized duty-rate basis label."""
+
+    text = _present_text(value).casefold()
+    if not text or text == "unknown":
+        return ""
+    if get_lang() != "bg":
+        return text.upper() if text == "mfn" else text
+    labels = {
+        "mfn": "MFN/обща TARIC ставка",
+        "preferential": "преференциална ставка",
+        "quota": "тарифна квота",
+    }
+    return labels.get(text, text)
 
 
 def _render_valuation_regulatory_warnings(data, valuation):
@@ -3484,6 +4203,8 @@ def _review_status_badge(status, *, muted: bool = False):
         color = {
             "selected": ("#DCFCE7", "#166534"),
             "present": ("#DCFCE7", "#166534"),
+            "declared": ("#DCFCE7", "#166534"),
+            "confirmed": ("#DCFCE7", "#166534"),
             "attempted": ("#EFF6FF", "#1D4ED8"),
             "awaiting_data": ("#FEF9C3", "#854D0E"),
             "needs_review": ("#FEF9C3", "#854D0E"),
@@ -3588,7 +4309,7 @@ def _render_valuation_cascade_review(valuation):
                             style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
                         ),
                         Div(
-                            _present_text(method.get("article")),
+                            _localized_valuation_text(method.get("article")),
                             style="font-size:12px; color:#64748B; margin-top:4px;",
                         ),
                         Div(
@@ -3840,6 +4561,11 @@ def _humanize_valuation_panel_item(value) -> str:
             ("manual_duty_calculation", "ръчно изчисление на специфично или комбинирано мито"),
             ("specific or compound duty", "ръчно изчисление на специфично или комбинирано мито"),
             ("incoterm_named_place", "място/пристанище по Incoterm"),
+            ("total invoice value", "стойност по фактурата"),
+            ("invoice value", "стойност по фактурата"),
+            ("invoice date", "дата на фактурата"),
+            ("commercial level", "търговско ниво"),
+            ("commercial_level", "търговско ниво"),
             ("country_of_origin", "държава на произход"),
             ("invoice_date", "дата на фактурата"),
             ("invoice_value", "стойност по фактурата"),
@@ -3847,6 +4573,9 @@ def _humanize_valuation_panel_item(value) -> str:
             ("method_e_data", "данни за Метод E"),
             ("related_party_justification", "обосновка за свързани лица"),
             ("freight_to_eu_border", "транспорт до границата на ЕС"),
+            ("incoterm", "условие на доставка (Incoterm)"),
+            ("quantity", "количество"),
+            ("unit", "мерна единица"),
             ("currency", "валута"),
         )
         for token, label in bg_mappings:
@@ -3863,6 +4592,8 @@ def _humanize_valuation_panel_item(value) -> str:
         "duty_rate": "duty rate",
         "manual_duty_calculation": "manual duty calculation",
         "incoterm_named_place": "destination port or place",
+        "total invoice value": "invoice value",
+        "commercial_level": "commercial level",
         "country_of_origin": "country of origin",
         "invoice_date": "invoice date",
         "invoice_value": "invoice value",
@@ -3870,6 +4601,9 @@ def _humanize_valuation_panel_item(value) -> str:
         "method_e_data": "Method E data",
         "related_party_justification": "related-party justification",
         "freight_to_eu_border": "freight to the EU border",
+        "incoterm": "Incoterm",
+        "quantity": "quantity",
+        "unit": "unit",
     }
     cleaned = text
     for raw, friendly in replacements.items():
@@ -3925,8 +4659,16 @@ def _localized_valuation_text(value: object) -> str:
         "Requires More Information": "Нужна е още информация",
         "Failed": "Неуспешно",
         "Invoice value (transaction price)": "Стойност по фактурата (стойност на сделката)",
+        "Transport to EU border (Art. 71§1(e))": "Транспорт до границата на ЕС (чл. 71§1(e) МКС)",
+        "Insurance (Art. 71§1(e))": "Застраховка (чл. 71§1(e) МКС)",
         "Currency conversion": "Валутно преобразуване",
         "Customs value (Art. 70 UCC)": "Митническа стойност (чл. 70 МКС)",
+        "UCC Article 70": "МКС чл. 70",
+        "UCC Article 74(2)(a)": "МКС чл. 74(2)(a)",
+        "UCC Article 74(2)(b)": "МКС чл. 74(2)(b)",
+        "UCC Article 74(2)(c)": "МКС чл. 74(2)(c)",
+        "UCC Article 74(2)(d)": "МКС чл. 74(2)(d)",
+        "UCC Article 74(3)": "МКС чл. 74(3)",
         "base": "основа",
         "conversion": "преобразуване",
         "subtotal": "междинна сума",
@@ -4192,9 +4934,13 @@ def _render_draft_valuation_card(data, valuation):
         ),
         Div(
             Span("Липсващи данни:" if is_bg else "Missing data:", cls="vibe-draft-missing-title"),
-            Ul(
-                *[Li(field) for field in missing_fields[:6]],
-                cls="vibe-draft-missing-list",
+            (
+                Div(missing_fields[0], cls="vibe-draft-missing-single")
+                if len(missing_fields) == 1
+                else Ul(
+                    *[Li(field) for field in missing_fields[:6]],
+                    cls="vibe-draft-missing-list",
+                )
             ),
             cls="vibe-draft-missing",
         )
@@ -4209,20 +4955,28 @@ def _render_non_preferential_result(result):
     if not isinstance(result, dict):
         return None
 
-    country_name = result.get("origin_country_name") or "Undetermined"
+    raw_country_name = result.get("origin_country_name") or "Undetermined"
+    country_name = (
+        _ui_text("undetermined", "Undetermined")
+        if str(raw_country_name).strip().casefold() == "undetermined"
+        else _localized_origin_panel_text(raw_country_name)
+    )
     country_code = result.get("origin_country")
     confidence = str(result.get("confidence") or "unknown").upper()
-    rule = result.get("rule_applied") or "UCC Art. 60"
-    explanation = result.get("explanation") or result.get("processing_assessment")
-    assessment = result.get("confidence_reasoning")
+    rule = _localized_origin_panel_text(result.get("rule_applied") or "UCC Art. 60")
+    explanation = _localized_origin_panel_text(
+        result.get("explanation") or result.get("processing_assessment")
+    )
+    assessment = _localized_origin_panel_text(result.get("confidence_reasoning"))
     annex_warning = result.get("annex_22_01_warning")
     manual_review_required = bool(result.get("manual_review_required"))
     certificate_warning = result.get("certificate_warning")
     certificate_may_be_required = bool(
         result.get("non_preferential_certificate_may_be_required")
     )
-    warning_text = str(
-        annex_warning or "Manual review is required before finalising this non-preferential origin result."
+    warning_text = _localized_origin_panel_text(
+        annex_warning
+        or "Manual review is required before finalising this non-preferential origin result."
     )
     conf_cls = "vibe-conf-low"
     if confidence == "HIGH":
@@ -4234,7 +4988,10 @@ def _render_non_preferential_result(result):
             I(cls="bi bi-exclamation-triangle-fill", style="font-size:0.875rem; margin-top:2px;"),
             Div(
                 Strong(
-                    "Annex 22-01 list-rule review required",
+                    _ui_text(
+                        "annex_22_01_review_required",
+                        "Annex 22-01 list-rule review required",
+                    ),
                     style="display:block; font-size:0.875rem; color:#854D0E; margin-bottom:4px;",
                 ),
                 P(
@@ -4252,11 +5009,14 @@ def _render_non_preferential_result(result):
             I(cls="bi bi-file-earmark-text-fill", style="font-size:0.875rem; margin-top:2px;"),
             Div(
                 Strong(
-                    "Annex 22-02 certificate may be required",
+                    _ui_text(
+                        "annex_22_02_certificate_may_be_required",
+                        "Annex 22-02 certificate may be required",
+                    ),
                     style="display:block; font-size:0.875rem; color:#854D0E; margin-bottom:4px;",
                 ),
                 P(
-                    str(certificate_warning),
+                    _localized_origin_panel_text(certificate_warning),
                     style="font-size:0.8125rem; color:#854D0E; margin:0;",
                 ),
             ),
@@ -4265,9 +5025,38 @@ def _render_non_preferential_result(result):
         if certificate_may_be_required and certificate_warning
         else None
     )
+    is_undetermined = str(raw_country_name).strip().casefold() == "undetermined"
+
+    if is_undetermined and (warning_panel or certificate_panel):
+        return Div(
+            H6(
+                _ui_text("non_preferential_companion", "Non-preferential companion check"),
+                cls="font-semibold text-sm mb-2",
+            ),
+            P(
+                _ui_text(
+                    "non_preferential_companion_note",
+                    "This is a separate Art. 60 check and does not override the preferential-origin status above.",
+                ),
+                cls="small text-muted mb-3",
+            ),
+            warning_panel,
+            certificate_panel,
+            style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:1rem; margin-bottom:1rem;",
+        )
 
     return Div(
-        H6("Non-preferential origin", cls="font-semibold text-sm mb-2"),
+        H6(
+            _ui_text("non_preferential_companion", "Non-preferential companion check"),
+            cls="font-semibold text-sm mb-2",
+        ),
+        P(
+            _ui_text(
+                "non_preferential_companion_note",
+                "This is a separate Art. 60 check and does not override the preferential-origin status above.",
+            ),
+            cls="small text-muted mb-3",
+        ),
         warning_panel,
         certificate_panel,
         Div(
@@ -4276,7 +5065,7 @@ def _render_non_preferential_result(result):
                 Span(f" ({country_code})" if country_code else "", cls="text-muted"),
                 style="font-size:0.9375rem;",
             ),
-            Span(confidence, cls=f"vibe-reasoning-badge {conf_cls}"),
+            Span(_confidence_title(confidence), cls=f"vibe-reasoning-badge {conf_cls}"),
             style="display:flex; justify-content:space-between; align-items:center; gap:1rem;",
         ),
         P(rule, cls="small text-muted mb-2"),
@@ -4289,6 +5078,8 @@ def _render_non_preferential_result(result):
 def _origin_checklist_status(item):
     """Return UI status for an origin evidence checklist item."""
     item_data = _as_dict(item) or {}
+    if _origin_checklist_user_declared(item_data):
+        return "declared"
     explicit_status = _present_text(item_data.get("evidence_status"))
     if explicit_status:
         return explicit_status
@@ -4303,22 +5094,179 @@ def _origin_checklist_status(item):
     return status_map.get(status, "needs_review")
 
 
-def _render_origin_evidence_checklist(checklist):
+def _origin_checklist_user_declared(item: dict) -> bool:
+    """Return whether a checklist row is satisfied by user-supplied evidence."""
+
+    values = " ".join(
+        _present_text(item.get(field))
+        for field in ("evidence_summary", "supplied_value", "prompt", "label")
+        if _present_text(item.get(field))
+    ).casefold()
+    if not values:
+        return False
+    negative_markers = (
+        "not supplied",
+        "no ",
+        "missing",
+        "needs ",
+        "липс",
+        "няма",
+        "не са предоставени",
+    )
+    if any(marker in values for marker in negative_markers):
+        return False
+    positive_markers = (
+        "accepted",
+        "confirmed",
+        "declared",
+        "origin declaration",
+        "proof of origin supplied",
+        "rex",
+        "statement on invoice",
+        "statement on origin",
+        "supplied",
+        "деклар",
+        "изявление",
+        "потвърден",
+        "предостав",
+    )
+    return any(marker in values for marker in positive_markers)
+
+
+def _origin_evidence_value_present(value: object) -> bool:
+    """Return whether an origin evidence value is explicitly satisfied."""
+
+    if value is True:
+        return True
+    data = _as_dict(value)
+    if data:
+        for key in ("status", "value", "evidence_status"):
+            raw = data.get(key)
+            if raw is True:
+                return True
+            normalized = _present_text(raw).strip().casefold()
+            if normalized in {"present", "confirmed", "accepted", "declared", "yes", "true", "satisfied"}:
+                return True
+    normalized = _present_text(value).strip().casefold()
+    return normalized in {"present", "confirmed", "accepted", "declared", "yes", "true", "satisfied"}
+
+
+def _origin_has_declared_proof(data: object, origin: object) -> bool:
+    """Return whether the origin result has a user-declared proof of origin."""
+
+    page_data = _as_dict(data) or {}
+    origin_data = _as_dict(origin) or {}
+    proof = _origin_get(page_data, origin_data, "proof_of_origin")
+    proof_data = _as_dict(proof)
+    if proof_data and (
+        proof_data.get("accepted_proofs")
+        or proof_data.get("recommended_proof")
+        or _origin_evidence_value_present(proof_data.get("status"))
+    ):
+        return True
+    if _as_list(_origin_get(page_data, origin_data, "accepted_proofs")):
+        return True
+    evidence = _as_dict(origin_data.get("evidence")) or {}
+    return _origin_evidence_value_present(evidence.get("proof_of_origin"))
+
+
+def _localized_origin_checklist_label(value: object) -> str:
+    """Return localized labels for common origin checklist rows."""
+
+    text = _present_text(value)
+    if not text or not _is_bg():
+        return text
+    lowered = text.casefold()
+    mappings = (
+        ("wholly obtained", "Критерий за изцяло получени стоки"),
+        ("insufficient operations", "Проверка за недостатъчни операции"),
+        ("supplier declarations", "Декларации от доставчици за материали с произход"),
+        ("proof of origin", "Доказателство за произход"),
+        ("direct transport", "Директен транспорт / неманипулация"),
+    )
+    for token, label in mappings:
+        if token in lowered:
+            return label
+    return text
+
+
+def _localized_origin_checklist_summary(value: object) -> str:
+    """Return localized checklist subtext without backend status phrasing."""
+
+    text = _present_text(value)
+    if not text or not _is_bg():
+        return text
+    lowered = text.casefold().strip()
+    mappings = (
+        ("wholly obtained status: true", "Изцяло получени: Да."),
+        ("wholly obtained status: false", "Изцяло получени: Не."),
+        ("no manufacturing notes supplied", "Не са предоставени бележки за производство."),
+        (
+            "no originating or cumulated input materials supplied",
+            "Не са предоставени материали с произход или кумулирани материали.",
+        ),
+        (
+            "proof of origin supplied: origin_declaration",
+            "Доказателство за произход е декларирано: декларация за произход.",
+        ),
+        (
+            "proof of origin supplied: statement_on_origin",
+            "Доказателство за произход е декларирано: изявление за произход.",
+        ),
+        (
+            "direct transport/non-alteration confirmed",
+            "Директният транспорт/неманипулацията са потвърдени.",
+        ),
+    )
+    for token, label in mappings:
+        if token in lowered:
+            return label
+    if "proof of origin supplied" in lowered:
+        return "Доказателство за произход е декларирано."
+    if "direct transport" in lowered and "confirmed" in lowered:
+        return "Директният транспорт/неманипулацията са потвърдени."
+    return _localized_origin_panel_text(text)
+
+
+def _render_origin_evidence_checklist(checklist, *, origin: object | None = None, data: object | None = None):
     """Render origin checklist item statuses."""
     checklist_data = _as_dict(checklist) or {}
     raw_items = checklist_data.get("checklist_items") if checklist_data else checklist
+    page_data = _as_dict(data) or {}
+    origin_data = _as_dict(origin) or {}
+    proof_declared = _origin_has_declared_proof(page_data, origin_data)
+    direct_transport_declared = _origin_evidence_value_present(
+        _origin_get(page_data, origin_data, "direct_transport")
+    )
     rows = []
     for raw_item in _as_list(raw_items):
         item = _as_dict(raw_item) or {}
         if not item:
             continue
-        label = _present_text(item.get("label")) or _present_text(item.get("requirement_id"))
-        summary = _present_text(item.get("evidence_summary")) or _present_text(item.get("prompt"))
+        status = _origin_checklist_status(item)
+        label = _localized_origin_checklist_label(
+            _present_text(item.get("label")) or _present_text(item.get("requirement_id"))
+        )
+        summary = _localized_origin_checklist_summary(
+            _present_text(item.get("evidence_summary")) or _present_text(item.get("prompt"))
+        )
+        row_text = f"{label} {summary}".casefold()
+        if "proof of origin" in row_text or "доказателство за произход" in row_text:
+            if proof_declared or _origin_checklist_user_declared(item):
+                status = "declared"
+        elif "direct transport" in row_text or "директен транспорт" in row_text or "неманипулация" in row_text:
+            if direct_transport_declared or _origin_checklist_user_declared(item):
+                status = "declared"
+        elif "wholly obtained" in row_text or "изцяло получени" in row_text:
+            if "true" in row_text or "да" in row_text or status in {"present", "satisfied"}:
+                status = "declared"
+        if status in {"not_applicable", "skipped"}:
+            continue
         rows.append(
             Div(
                 Div(
                     Span(label, style="font-size:13px; font-weight:600; color:#0F172A;"),
-                    _review_status_badge(_origin_checklist_status(item)),
+                    _review_status_badge(status),
                     style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
                 ),
                 P(summary, style="font-size:12px; color:#64748B; margin:4px 0 0;")
@@ -4332,7 +5280,7 @@ def _render_origin_evidence_checklist(checklist):
         return None
 
     return Div(
-        H6("Origin evidence checklist", cls="font-semibold text-sm mb-2"),
+        H6(_ui_text("origin_evidence_checklist", "Origin evidence checklist"), cls="font-semibold text-sm mb-2"),
         Div(*rows, style="padding:0 16px 8px;"),
         style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:16px; margin-bottom:16px;",
     )
@@ -4410,7 +5358,7 @@ def ClassificationState(data, include_header: bool = True):
     raw_taric = c.get("taric_code_formatted") or c.get("taric_code", "N/A")
     bti_refs = _active_bti_references(c.get("bti_references", []), raw_taric)
     taric = format_taric_code(raw_taric) or "N/A"
-    desc = _ui_multiline_text(c.get("description", "N/A")) or "N/A"
+    desc = _display_description_for_code(raw_taric, c.get("description")) or "N/A"
     reasoning = c.get("reasoning", "")
     confidence = c.get("confidence", "low")
 
@@ -4438,6 +5386,10 @@ def ClassificationState(data, include_header: bool = True):
     clean_taric = "".join(filter(str.isdigit, str(raw_taric)))
     if len(clean_taric) >= 8:
         hier_descs = _get_hierarchy_descriptions(clean_taric)
+        cn_desc = _display_description_for_code(
+            clean_taric[:8],
+            _taric_leaf_description(clean_taric[:8]),
+        )
         hierarchy_items = [
             HierarchyItem(
                 f"{_ui_text('chapter', 'Chapter')} {clean_taric[:2]}",
@@ -4456,7 +5408,7 @@ def ClassificationState(data, include_header: bool = True):
             ),
             HierarchyItem(
                 f"{_ui_text('cn_code', 'CN Code')} {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}",
-                description=desc,
+                description=cn_desc,
                 is_last=len(clean_taric) < 10,
             ),
         ]
@@ -4606,7 +5558,8 @@ def ClassificationState(data, include_header: bool = True):
 
     # Reasoning body — uses structured parser for JSON, styled body text otherwise
     # Pass full classification dict so parser can extract confidence_reasoning (Ticket 3)
-    reasoning_body = Div(_parse_reasoning(c), cls="vibe-accordion-body")
+    parsed_reasoning = _parse_reasoning(c)
+    reasoning_body = Div(parsed_reasoning, cls="vibe-accordion-body") if parsed_reasoning else None
 
     # Hierarchy body
     hierarchy_body = Div(
@@ -4615,19 +5568,42 @@ def ClassificationState(data, include_header: bool = True):
     )
 
     # Alternatives body
+    def _alt_description_block(description: str):
+        if not description:
+            return None
+        preview_limit = 160
+        needs_details = len(description) > preview_limit
+        if not needs_details:
+            return P(
+                description,
+                cls="vibe-alt-description-text",
+            )
+        return Div(
+            P(description, cls="vibe-alt-description-text vibe-read-more-text is-clamped"),
+            Button(
+                Span(_ui_text("view_more", "View more"), cls="vibe-read-more-label"),
+                I(cls="bi bi-chevron-down vibe-read-more-chevron"),
+                type="button",
+                cls="vibe-read-more-toggle",
+                onclick="vibeToggleReadMore(this)",
+                aria_expanded="false",
+                data_more=_ui_text("view_more", "View more"),
+                data_less=_ui_text("view_less", "View less"),
+            ),
+            cls="vibe-read-more",
+        )
+
     def _alt_item(alt, is_last):
         border = "" if is_last else "border-bottom:1px solid #E2E8F0;"
         reason_rejected = _humanized_alternative_rejection(alt.get("reason_rejected"))
+        alt_description = _display_description_for_code(alt.get("code"), alt.get("description"))
         return Div(
             Span(
                 format_taric_code(alt.get("code")),
                 cls="vibe-taric-inline-code",
                 style="font-weight:700; display:block; margin-bottom:8px; color:#0F172A;",
             ),
-            P(
-                _ui_multiline_text(alt.get("description")),
-                style="font-size:14px; color:#334155; margin-bottom:8px; line-height:1.5;",
-            ),
+            _alt_description_block(alt_description),
             Div(
                 I(cls="bi bi-x-circle-fill"),
                 Span(reason_rejected),
@@ -4695,7 +5671,7 @@ def ClassificationState(data, include_header: bool = True):
             classification_warning_panel,
             # Collapsible: Classification Reasoning
             CollapsibleSection(t("results.classification_reasoning"), "sec-reasoning", reasoning_body)
-            if reasoning
+            if reasoning_body
             else None,
             # Collapsible: Classification Hierarchy
             CollapsibleSection(t("panel.classification_hierarchy"), "sec-hierarchy", hierarchy_body),
@@ -4879,7 +5855,9 @@ def OriginState(data, include_header: bool = True):
     )
     non_pref_panel = _render_non_preferential_result(non_preferential_result)
     evidence_checklist = _render_origin_evidence_checklist(
-        _origin_get(data, o, "evidence_checklist")
+        _origin_get(data, o, "evidence_checklist"),
+        origin=o,
+        data=data,
     )
     applicable_rules = [
         rule for rule in (_as_dict(raw_rule) for raw_rule in _as_list(o.get("applicable_rules"))) if rule
@@ -4990,7 +5968,7 @@ def ValuationState(data, include_header: bool = True):
     customs_value_cls = (
         "vibe-valuation-value text-amber-700"
         if requires_input
-        else "vibe-valuation-value text-blue-600"
+        else "vibe-valuation-value text-slate-900"
     )
     breakdown = _as_dict(v.get("breakdown")) or {}
     steps = [_as_dict(step) or {} for step in _as_list(breakdown.get("steps")) if _as_dict(step)]
@@ -5074,21 +6052,19 @@ def ValuationState(data, include_header: bool = True):
     duty_summary = (
         Div(
             Div(
-                f"{_ui_text('duty_rate', 'Duty Rate')}: {duty_rate}",
-                cls="text-sm font-semibold text-slate-700",
+                Div(_ui_text("duty_rate", "Duty Rate"), cls="vibe-duty-summary-label"),
+                Div(duty_rate, cls="vibe-duty-summary-value"),
+                cls="vibe-duty-summary-metric",
             ),
             Div(
-                (
-                    f"{_ui_text('estimated_duty', 'Estimated Duty')}: {duty_amount}"
+                Div(_ui_text("estimated_duty", "Estimated Duty"), cls="vibe-duty-summary-label"),
+                Div(
+                    duty_amount
                     if duty_amount
-                    else _ui_text(
-                        "duty_amount_pending",
-                        "Duty Amount: Pending - Duty Rate Unavailable",
-                    )
+                    else _ui_text("duty_amount_pending", "Duty Amount: Pending - Duty Rate Unavailable"),
+                    cls="vibe-duty-summary-value" if duty_amount else "vibe-duty-summary-value-muted",
                 ),
-                cls="text-sm font-bold text-green-800"
-                if duty_amount
-                else "text-sm font-bold text-amber-700",
+                cls="vibe-duty-summary-metric vibe-duty-summary-metric-right",
             ),
             cls="vibe-duty-summary-box",
         )
@@ -5570,6 +6546,51 @@ def render_chat_page(session_id: str = ""):
                 vibeSendMessage();
             }
 
+            function vibeSubmitValuationForm(btn) {
+                if (window._vibeMessageInFlight || !btn) return;
+                var form = btn.closest('.vibe-valuation-rich-form');
+                if (!form) return;
+                var isBg = (form.getAttribute('data-lang') || '').toLowerCase() === 'bg';
+                var value = function(name) {
+                    var el = form.querySelector('[name="' + name + '"]');
+                    return el && el.value ? el.value.trim() : '';
+                };
+                var currency = value('currency') || 'EUR';
+                var parts = [];
+                if (value('invoice_value')) {
+                    parts.push((isBg ? 'Стойност по фактура: ' : 'Invoice value: ') + value('invoice_value') + ' ' + currency + '.');
+                }
+                if (value('transport')) {
+                    parts.push((isBg ? 'Транспорт: ' : 'Freight: ') + value('transport') + ' ' + currency + '.');
+                }
+                if (value('insurance')) {
+                    parts.push((isBg ? 'Застраховка: ' : 'Insurance: ') + value('insurance') + ' ' + currency + '.');
+                }
+                if (value('incoterm') || value('place')) {
+                    var incotermPart = value('incoterm') ? 'Incoterm: ' + value('incoterm') : '';
+                    var placePart = value('place') ? (isBg ? 'Пристанище: ' : 'destination port: ') + value('place') : '';
+                    parts.push([incotermPart, placePart].filter(Boolean).join(', ') + '.');
+                }
+                if (value('invoice_date')) {
+                    parts.push((isBg ? 'Дата на фактура: ' : 'Invoice date: ') + value('invoice_date') + '.');
+                }
+                if (value('quantity')) {
+                    parts.push((isBg ? 'Количество: ' : 'Quantity: ') + value('quantity') + '.');
+                }
+                if (value('unit')) {
+                    parts.push((isBg ? 'Мерна единица: ' : 'Unit: ') + value('unit') + '.');
+                }
+                if (value('commercial_level')) {
+                    parts.push((isBg ? 'Продажба: ' : 'Sale level: ') + value('commercial_level') + '.');
+                }
+                var content = parts.join(' ').trim();
+                if (!content) return;
+                btn.disabled = true;
+                btn.textContent = isBg ? 'Подадени данни' : 'Submitted';
+                vibeSwitchResultTab('valuation');
+                vibeSubmitSuggestion(content);
+            }
+
             function vibeSendSuggestedAction(message, tab) {
                 if (window._vibeMessageInFlight) return;
                 var input = document.getElementById('user-input');
@@ -5594,6 +6615,16 @@ def render_chat_page(session_id: str = ""):
                 if (fileInput) {
                     window.setTimeout(function() { fileInput.click(); }, 0);
                 }
+            }
+
+            function vibeStartNewSession() {
+                if (window._vibeMessageInFlight) return;
+                window._vibeMessageInFlight = true;
+                fetch('/session/clear', { method: 'POST' })
+                    .then(function() { window.location.href = '/'; })
+                    .catch(function() {
+                        window._vibeMessageInFlight = false;
+                    });
             }
 
             // ---- Auto-scroll ----
@@ -5908,6 +6939,24 @@ def render_chat_page(session_id: str = ""):
                         btn.classList.remove('copied');
                     }, 1500);
                 });
+            }
+
+            function vibeToggleReadMore(btn) {
+                var wrap = btn.closest('.vibe-read-more');
+                if (!wrap) return;
+                var expanded = wrap.classList.toggle('is-expanded');
+                btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+                var label = btn.querySelector('.vibe-read-more-label');
+                if (label) {
+                    label.textContent = expanded
+                        ? (btn.dataset.less || 'View less')
+                        : (btn.dataset.more || 'View more');
+                }
+                var icon = btn.querySelector('.vibe-read-more-chevron');
+                if (icon) {
+                    icon.classList.toggle('bi-chevron-down', !expanded);
+                    icon.classList.toggle('bi-chevron-up', expanded);
+                }
             }
 
             function vibeFeedback(decisionId, decisionType, sentiment, widgetId) {

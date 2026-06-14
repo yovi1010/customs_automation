@@ -11,6 +11,21 @@ from customs_assistant.core.fact_builders import (
     parse_valuation_date,
 )
 from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis
+from customs_assistant.valuation.calculator import ValuationCalculator
+
+
+class _OneToOneCurrencyService:
+    """Test currency service that keeps EUR values unchanged."""
+
+    async def get_rate(self, _currency: str, _date: date) -> Decimal:
+        """Return a one-to-one rate."""
+
+        return Decimal("1")
+
+    async def to_eur(self, amount: Decimal, _currency: str, _date: date) -> Decimal:
+        """Return the supplied amount as EUR."""
+
+        return Decimal(str(amount))
 
 
 def test_valuation_fact_builder_maps_invoice_analysis_to_canonical_input() -> None:
@@ -47,8 +62,8 @@ def test_valuation_fact_builder_maps_invoice_analysis_to_canonical_input() -> No
     assert val_input.source_provenance[0].source_type == "llm_extraction"
 
 
-def test_valuation_fact_builder_defaults_cpt_when_transport_cost_present_without_incoterm() -> None:
-    """Invoice transport charges without an explicit Incoterm are treated as CPT."""
+def test_valuation_fact_builder_preserves_missing_incoterm_when_transport_cost_present() -> None:
+    """Invoice transport charges do not imply an Incoterm."""
 
     analysis = InvoiceAnalysis(
         base_price=2500.0,
@@ -61,7 +76,7 @@ def test_valuation_fact_builder_defaults_cpt_when_transport_cost_present_without
 
     val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
 
-    assert val_input.incoterm == "CPT"
+    assert val_input.incoterm is None
     assert val_input.freight_to_eu_border == Decimal("125.5")
 
 
@@ -77,6 +92,81 @@ def test_valuation_fact_builder_preserves_explicit_incoterm_when_transport_cost_
     )
 
     assert facts.to_input().incoterm == "FOB"
+
+
+def test_valuation_fact_builder_uses_separate_additions_when_payable_total_matches() -> None:
+    """Base value plus explicit charges should calculate as payable customs value."""
+
+    analysis = InvoiceAnalysis(
+        base_price=10000.0,
+        invoice_total_payable=10750.0,
+        invoice_total_includes_tax=False,
+        currency="EUR",
+        invoice_date="2026-06-12",
+        detected_additions={"transport_to_border": 500.0, "insurance": 250.0},
+        incoterm="CIF",
+        incoterm_named_place="Burgas",
+        confidence=ConfidenceLevel.HIGH,
+    )
+
+    val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
+
+    assert val_input.base_price == Decimal("10000.0")
+    assert val_input.additions.transport_to_border == Decimal("500.0")
+    assert val_input.additions.insurance == Decimal("250.0")
+    assert val_input.freight_to_eu_border is None
+    assert val_input.insurance_cost is None
+
+
+def test_valuation_fact_builder_uses_payable_total_when_base_is_unit_price() -> None:
+    """A payable invoice total should supersede an extracted unit price."""
+
+    analysis = InvoiceAnalysis(
+        base_price=1.0,
+        invoice_total_payable=9100.0,
+        invoice_total_includes_tax=False,
+        currency="CAD",
+        invoice_date="2019-06-11",
+        quantity=4,
+        unit="pcs",
+        detected_additions={},
+        incoterm="CIF",
+        incoterm_named_place="Burgas",
+        confidence=ConfidenceLevel.HIGH,
+    )
+
+    val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
+
+    assert val_input.base_price == Decimal("9100.0")
+    assert val_input.currency == "CAD"
+    assert val_input.quantity == Decimal("4")
+
+
+@pytest.mark.asyncio
+async def test_valuation_calculation_adds_confirmed_separate_transport_and_insurance() -> None:
+    """Confirmed separate transport and insurance should produce a 10,750 EUR customs value."""
+
+    analysis = InvoiceAnalysis(
+        base_price=10000.0,
+        invoice_total_payable=10750.0,
+        invoice_total_includes_tax=False,
+        currency="EUR",
+        invoice_date="2026-06-12",
+        detected_additions={"transport_to_border": 500.0, "insurance": 250.0},
+        incoterm="CIF",
+        incoterm_named_place="Burgas",
+        confidence=ConfidenceLevel.HIGH,
+    )
+    val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
+
+    result = await ValuationCalculator(_OneToOneCurrencyService()).calculate(val_input)
+
+    assert not isinstance(result, str)
+    assert result.customs_value == Decimal("10750.0")
+    assert result.breakdown is not None
+    labels = [step.label for step in result.breakdown.steps]
+    assert "Transport to EU border (Art. 71§1(e))" in labels
+    assert "Insurance (Art. 71§1(e))" in labels
 
 
 def test_valuation_fact_builder_does_not_default_cpt_for_precomputed_additions() -> None:

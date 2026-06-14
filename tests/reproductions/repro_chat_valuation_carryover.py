@@ -433,7 +433,7 @@ async def test_valuation_revision_accepts_natural_invoice_date_and_country() -> 
     assert "Valuation Revised" in response.message
     assert session.invoice_analysis.invoice_date == "2026-05-24"
     assert session.invoice_analysis.incoterm == "CIF"
-    assert session.item.country_of_origin == "Japan"
+    assert session.item.country_of_origin == "JP"
     val_input = orchestrator.calculate.await_args.args[0]
     assert val_input.invoice_date == date(2026, 5, 24)
     assert val_input.incoterm == "CIF"
@@ -464,7 +464,7 @@ async def test_valuation_revision_extracts_multiple_entities_and_named_place() -
     assert session.invoice_analysis.invoice_date == "2026-05-24"
     assert session.invoice_analysis.incoterm == "CIF"
     assert session.invoice_analysis.incoterm_named_place == "Burgas"
-    assert session.item.country_of_origin == "Japan"
+    assert session.item.country_of_origin == "JP"
     val_input = orchestrator.calculate.await_args.args[0]
     assert val_input.invoice_date == date(2026, 5, 24)
     assert val_input.incoterm == "CIF"
@@ -496,7 +496,7 @@ async def test_valuation_revision_clears_country_and_commercial_level_missing_fi
     )
 
     assert response.valuation is not None
-    assert session.item.country_of_origin == "Canada"
+    assert session.item.country_of_origin == "CA"
     assert session.invoice_analysis.commercial_level == "retail"
     assert session.invoice_analysis.missing_fields == []
 
@@ -547,7 +547,7 @@ async def test_bulgarian_valuation_revision_accepts_natural_invoice_date_and_cou
 
     assert response.valuation is not None
     assert session.invoice_analysis.invoice_date == "2026-05-24"
-    assert session.item.country_of_origin == "Япония"
+    assert session.item.country_of_origin == "JP"
     val_input = orchestrator.calculate.await_args.args[0]
     assert val_input.invoice_date == date(2026, 5, 24)
 

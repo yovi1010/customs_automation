@@ -220,7 +220,7 @@ def test_bg_country_hint_does_not_leak_into_incoterm_place() -> None:
 
     assert response.valuation is not None
     assert session.item is not None
-    assert session.item.country_of_origin == "Япония"
+    assert session.item.country_of_origin == "JP"
     assert session.invoice_analysis is not None
     assert session.invoice_analysis.incoterm_named_place is None
     val_input = orchestrator.calculate.await_args.args[0]

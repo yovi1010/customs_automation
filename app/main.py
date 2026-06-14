@@ -91,6 +91,7 @@ from app.pages.chat.fasthtml_routes import (
     get_session_messages,
     messages,
     render_chat_page,
+    valuation_prefill_from_source_text,
 )
 from app.pages.landing.routes import render_landing
 from app.pages.operations.routes import (
@@ -906,6 +907,21 @@ def _invoice_analysis_payload(session_id: str) -> dict[str, object] | None:
     return analysis.model_dump() if hasattr(analysis, "model_dump") else analysis.dict()
 
 
+def _pending_valuation_prefill_payload(session_id: str) -> dict[str, object] | None:
+    """Return non-authoritative light-form prefill facts from pending documents."""
+
+    assistant_session = assistant.get_session(session_id)
+    if assistant_session is None or assistant_session.invoice_analysis is not None:
+        return None
+    source_text = ""
+    if assistant_session.pending_valuation_documents is not None:
+        source_text = assistant_session.pending_valuation_documents.source_text
+    if not source_text.strip():
+        source_text = assistant_session.shared_document_context.source_text
+    prefill = valuation_prefill_from_source_text(source_text)
+    return prefill or None
+
+
 def _augment_chat_response_data(
     data: dict[str, object],
     session_id: str,
@@ -917,6 +933,10 @@ def _augment_chat_response_data(
     invoice_analysis = _invoice_analysis_payload(session_id)
     if invoice_analysis is not None:
         augmented["invoice_analysis"] = invoice_analysis
+    else:
+        valuation_prefill = _pending_valuation_prefill_payload(session_id)
+        if valuation_prefill is not None:
+            augmented["valuation_prefill"] = valuation_prefill
     return augmented
 
 

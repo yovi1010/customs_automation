@@ -6,7 +6,7 @@ import re
 from decimal import Decimal
 
 from customs_assistant.core.config import get_classification_config
-from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.countries import normalize_country_code, resolve_country_reference
 from customs_assistant.core.models import (
     AssistantResponse,
     ClassificationFactDelta,
@@ -354,6 +354,8 @@ VALUATION_FIELD_TERMS: dict[str, tuple[str, ...]] = {
         "страна на производство",
         "държава на производство",
     ),
+    "quantity": ("quantity", "qty", "unit count", "количество", "кол-во", "брой", "бройки", "броя"),
+    "unit": ("unit", "unit of measure", "measure unit", "мерна единица", "брой", "бройки", "броя", "kg", "кг"),
     "freight": ("freight", "transport", "shipping", "carriage", "delivery", "транспорт", "навло", "превоз", "доставка"),
     "insurance": ("insurance", "застраховка", "застрахователна премия"),
     "assists": ("assist", "assists", "tooling", "mould", "mold", "инструменти", "матрици", "шаблони", "асисти"),
@@ -854,14 +856,23 @@ class OriginConversationHandler:
             case OriginSubStage.ASK_PROOF:
                 # User answers whether they have proof
                 proof = _parse_bool(msg_lower)
+                proof_declared = self._origin_chat_proof_declared(message)
                 if proof is not None:
                     ctx.proof_of_origin_available = proof
                     changed_fields.append("proof_of_origin_available")
                 proof_type = self._parse_proof_type(message)
+                if proof_declared and ctx.proof_of_origin_available is not True:
+                    ctx.proof_of_origin_available = True
+                    changed_fields.append("proof_of_origin_available")
                 if proof_type:
                     ctx.proof_of_origin_type = proof_type
                     ctx.proof_of_origin_available = True
                     changed_fields.append("proof_of_origin_type")
+                proof_evidence = self._origin_chat_proof_evidence(message, proof_type)
+                if proof_evidence is not None:
+                    ctx.origin_evidence.proofs.append(proof_evidence)
+                    ctx.origin_evidence.review_required = True
+                    changed_fields.append("proof_evidence")
 
             case OriginSubStage.ASK_CONSULT:
                 # User answers consult question (import only)
@@ -1977,6 +1988,108 @@ class OriginConversationHandler:
                 return proof_type
         return None
 
+    def _origin_chat_proof_declared(self, message: str) -> bool:
+        """Return whether the user declares holding proof in chat."""
+
+        normalized = self._normalize_origin_intent(message)
+        proof_type = self._parse_proof_type(message)
+        proof_markers = (
+            "proof",
+            "proof of origin",
+            "origin declaration",
+            "statement on origin",
+            "invoice declaration",
+            "declaration on invoice",
+            "доказателство",
+            "доказателство за произход",
+            "декларация за произход",
+            "изявление за произход",
+            "декларация върху фактура",
+        )
+        positive_markers = (
+            "have",
+            "hold",
+            "available",
+            "possess",
+            "имам",
+            "разполагам",
+            "налично",
+            "налична",
+            "наличен",
+        )
+        physical_markers = (
+            "paper",
+            "hard copy",
+            "physical",
+            "not digital",
+            "not electronic",
+            "not scanned",
+            "хартиен",
+            "хартиен носител",
+            "на хартия",
+            "не дигитал",
+            "не е дигитал",
+            "не електрон",
+            "не е електрон",
+            "не съм ги сканирал",
+            "не е сканиран",
+        )
+        has_proof_marker = bool(proof_type and proof_type != "rex") or any(
+            marker in normalized for marker in proof_markers
+        )
+        if not has_proof_marker:
+            return False
+        has_positive_marker = any(marker in normalized for marker in positive_markers)
+        has_physical_marker = any(marker in normalized for marker in physical_markers)
+        if not has_positive_marker and not has_physical_marker:
+            return False
+        total_negative = re.search(
+            r"\b(?:do not have|don't have|dont have|without|нямам|няма|без)\b",
+            normalized,
+        )
+        if total_negative and not (
+            has_positive_marker
+            and has_physical_marker
+            and re.search(r"\b(?:but|но)\b", normalized)
+        ):
+            return False
+        return True
+
+    def _origin_chat_proof_evidence(
+        self,
+        message: str,
+        proof_type: str | None,
+    ) -> OriginEvidence | None:
+        """Build declared proof evidence from advisory chat wording."""
+
+        if not self._origin_chat_proof_declared(message):
+            return None
+        evidence_type = proof_type or "origin_declaration"
+        if evidence_type == "importers_knowledge":
+            evidence_type = "importer_knowledge"
+        allowed_types = {
+            "eur1",
+            "eur_med",
+            "rex",
+            "statement_on_origin",
+            "origin_declaration",
+            "statement_on_invoice",
+            "form_a",
+            "atr",
+            "importer_knowledge",
+        }
+        if evidence_type not in allowed_types:
+            evidence_type = "origin_declaration"
+        return OriginEvidence(
+            evidence_type=evidence_type,
+            status="present",
+            value=message.strip(),
+            notes=(
+                "Proof of origin was declared by the user in advisory chat; "
+                "document validation remains a reviewer responsibility."
+            ),
+        )
+
     def _parse_hs_codes(self, message: str) -> list[str]:
         """ORIG-017: Parse comma-separated HS codes, handling 'and' separator."""
         matches = re.findall(r"(?<!\d)\d{4}(?:[.\s]?\d{2}){0,3}(?!\d)", message)
@@ -2019,10 +2132,19 @@ class OriginConversationHandler:
             changed_fields.append("proof_of_origin_available")
 
         proof_type = self._parse_proof_type(message)
+        proof_declared = self._origin_chat_proof_declared(message)
+        if proof_declared and ctx.proof_of_origin_available is not True:
+            ctx.proof_of_origin_available = True
+            changed_fields.append("proof_of_origin_available")
         if proof_type and proof_type != ctx.proof_of_origin_type:
             ctx.proof_of_origin_type = proof_type
             ctx.proof_of_origin_available = True
             changed_fields.append("proof_of_origin_type")
+        proof_evidence = self._origin_chat_proof_evidence(message, proof_type)
+        if proof_evidence is not None:
+            ctx.origin_evidence.proofs.append(proof_evidence)
+            ctx.origin_evidence.review_required = True
+            changed_fields.append("proof_evidence")
 
         if (
             "direct transport" in normalized
@@ -3378,29 +3500,122 @@ class OriginConversationHandler:
         """Format the final origin determination message."""
         language = session.language
         agreement = result.agreement or "the relevant agreement"
+        explanation = self._localized_origin_complete_explanation(session, result)
 
         if language == "bg":
             if result.status == "preferential":
-                return f"**Преференциален произход потвърден** спрямо {agreement}.\n\n{result.explanation}"
+                return f"**Преференциален произход потвърден** спрямо {agreement}.\n\n{explanation}"
             elif result.status == "non_preferential":
-                return f"**Без преференциален произход** спрямо {agreement}.\n\n{result.explanation}"
+                return f"**Без преференциален произход** спрямо {agreement}.\n\n{explanation}"
             elif result.status == "conditions_not_met":
-                return f"**Условията не са изпълнени** спрямо {agreement}.\n\n{result.explanation}"
+                return f"**Условията не са изпълнени** спрямо {agreement}.\n\n{explanation}"
             elif result.status == "conditions_met_need_proof":
-                return f"**Условията са изпълнени**, но се изисква доказателство за произход спрямо {agreement}.\n\n{result.explanation}"
+                return f"**Условията са изпълнени**, но се изисква доказателство за произход спрямо {agreement}.\n\n{explanation}"
             else:
-                return f"Резултат от определяне на произход: {result.explanation}"
+                return f"Резултат от определяне на произход: {explanation}"
         else:
             if result.status == "preferential":
-                return f"**Preferential origin confirmed** under {agreement}.\n\n{result.explanation}"
+                return f"**Preferential origin confirmed** under {agreement}.\n\n{explanation}"
             elif result.status == "non_preferential":
-                return f"**No preferential origin** under {agreement}.\n\n{result.explanation}"
+                return f"**No preferential origin** under {agreement}.\n\n{explanation}"
             elif result.status == "conditions_not_met":
-                return f"**Conditions not met** under {agreement}.\n\n{result.explanation}"
+                return f"**Conditions not met** under {agreement}.\n\n{explanation}"
             elif result.status == "conditions_met_need_proof":
-                return f"**Conditions met**, but proof of origin required under {agreement}.\n\n{result.explanation}"
+                return f"**Conditions met**, but proof of origin required under {agreement}.\n\n{explanation}"
             else:
-                return f"Origin determination result: {result.explanation}"
+                return f"Origin determination result: {explanation}"
+
+    def _localized_origin_complete_explanation(
+        self,
+        session: SessionState,
+        result: OriginFlowResult,
+    ) -> str:
+        """Return final Origin explanation in the current chat language."""
+
+        explanation = str(result.explanation or "").strip()
+        if session.language != "bg":
+            return explanation
+        if explanation and re.search(r"[\u0400-\u04FF]", explanation):
+            return explanation
+
+        agreement = result.agreement or "избраното споразумение"
+        country = (
+            session.conversation_context.source_country
+            or session.conversation_context.target_market
+            or "държавата партньор"
+        )
+        if result.status in {"preferential", "conditions_met_need_proof"}:
+            return (
+                f"Налично е доказателство за произход по {agreement} и стоките са "
+                f"транспортирани директно от {country}. Преференциалното тарифно "
+                "третиране е приложимо, ако изявлението или декларацията за произход "
+                "е валидна, идентификаторът на износителя е валиден, когато се изисква, "
+                "и записите за произход се съхраняват."
+            )
+        if result.status in {"non_preferential", "conditions_not_met"}:
+            return (
+                "Наличната информация не е достатъчна за потвърден преференциален "
+                "произход. Добавете липсващите документи или третирайте стоките като "
+                "непреференциални до експертна проверка."
+            )
+        return explanation or "Оценката за произход е приключена."
+
+    def _origin_completion_actions(self, session: SessionState) -> list[SuggestedAction]:
+        """Return next-step quick replies after a terminal Origin consultation."""
+
+        qualifies = False
+        if session.origin is not None:
+            status = str(session.origin.status or "").casefold()
+            qualifies = status == "likely_qualifies" or session.origin.preference_eligible is True
+
+        if session.language == "bg":
+            if qualifies:
+                primary = SuggestedAction(
+                    id="continue_to_valuation",
+                    label="Продължи към митническа стойност",
+                    target_tab="valuation",
+                    message="Изчисли митническа стойност",
+                )
+            else:
+                primary = SuggestedAction(
+                    id="try_another_upload",
+                    label="Добави документи",
+                    target_tab="origin",
+                    message="Качете друг документ",
+                )
+            return [
+                primary,
+                SuggestedAction(
+                    id="start_new_session",
+                    label="Нова сесия",
+                    target_tab="classification",
+                    message="Започни нова сесия",
+                ),
+            ]
+
+        if qualifies:
+            primary = SuggestedAction(
+                id="continue_to_valuation",
+                label="Continue with customs value",
+                target_tab="valuation",
+                message="Calculate customs value",
+            )
+        else:
+            primary = SuggestedAction(
+                id="try_another_upload",
+                label="Add documents",
+                target_tab="origin",
+                message="Try another upload",
+            )
+        return [
+            primary,
+            SuggestedAction(
+                id="start_new_session",
+                label="New session",
+                target_tab="classification",
+                message="Start a new session",
+            ),
+        ]
 
     def _transition_to_valuation(
         self, session: SessionState, prefix_msg: str = ""
@@ -3420,6 +3635,9 @@ class OriginConversationHandler:
             needs_input=True,
             input_prompt=prompt,
             has_new_result=True,
+            suggested_actions=self._origin_completion_actions(session)
+            if prefix_msg and session.origin is not None
+            else [],
         )
 
 
@@ -5554,18 +5772,19 @@ class ConversationHandler:
     def _ask_for_origin(self, session: SessionState) -> AssistantResponse:
         candidate = self._valuation_origin_country_candidate(session)
         if candidate:
+            display_candidate = self._valuation_country_display_value(session, candidate)
             session.valuation_substage = ValuationSubStage.ASK_ORIGIN_COUNTRY_CONFIRM
             if session.language == "bg":
                 msg = (
                     "В анализа за произход предоставихте информация, че "
-                    f"**{candidate}** е държавата на произход.\n\n"
+                    f"**{display_candidate}** е държавата на произход.\n\n"
                     "Моля, потвърдете дали да използвам тази държава за "
                     "митническата стойност и митата."
                 )
             else:
                 msg = (
                     "In the Origin analysis, you provided information indicating that "
-                    f"**{candidate}** is the country of origin.\n\n"
+                    f"**{display_candidate}** is the country of origin.\n\n"
                     "Please confirm whether I should use this country for customs value "
                     "and duty calculation."
                 )
@@ -5583,6 +5802,44 @@ class ConversationHandler:
             )
 
         return self._ask_for_origin_country_from_scratch(session)
+
+    def _valuation_country_display_value(
+        self,
+        session: SessionState,
+        country_value: str,
+    ) -> str:
+        """Return a user-facing country name for Valuation confirmation prompts.
+
+        Args:
+            session: Current session state used for language and original context.
+            country_value: Normalized or raw country value selected for Valuation.
+
+        Returns:
+            Localized display country text where available.
+
+        Raises:
+            None.
+        """
+
+        normalized = self._normalize_country_reply_value(country_value)
+        context_values = (
+            session.conversation_context.source_country,
+            session.conversation_context.target_market,
+        )
+        for value in context_values:
+            text = str(value or "").strip(" \t\r\n'\".,;:")
+            if not text:
+                continue
+            if normalized and self._normalize_country_reply_value(text) == normalized:
+                return text
+        country = resolve_country_reference(country_value)
+        if country is None:
+            return country_value
+        if _is_bulgarian(session.language):
+            for alias in country.aliases:
+                if re.search(r"[\u0400-\u04FF]", alias):
+                    return alias
+        return country.name
 
     def _ask_for_origin_country_from_scratch(
         self,
@@ -5620,7 +5877,6 @@ class ConversationHandler:
         ctx = session.conversation_context
         candidates = [
             ctx.source_country,
-            ctx.target_market,
         ]
         if session.origin is not None and session.origin.non_preferential_result is not None:
             non_pref = session.origin.non_preferential_result
@@ -5630,9 +5886,17 @@ class ConversationHandler:
                     non_pref.origin_country,
                 ]
             )
+        if ctx.target_market:
+            candidates.append(ctx.target_market)
         for candidate in candidates:
             country = str(candidate or "").strip(" \t\r\n'\".,;:")
-            if country and country.casefold() != "undetermined":
+            lowered = country.casefold()
+            if not country or lowered in {"undetermined", "unknown", "eu", "ec", "european union", "ес"}:
+                continue
+            normalized = self._normalize_country_reply_value(country)
+            if normalized is not None:
+                return normalized
+            if country:
                 return country
         return None
 
@@ -5773,10 +6037,18 @@ class ConversationHandler:
 
         lowered = str(field or "").casefold()
         if not _is_bulgarian(language):
+            if "incoterm" in lowered and "named" not in lowered:
+                return "Please provide the Incoterm for the transaction."
+            if "quantity" in lowered:
+                return "Please provide the goods quantity."
+            if "unit" in lowered:
+                return "Please provide the unit of measure."
             cleaned = self._clean_valuation_internal_text(str(field or ""))
             return f"Please provide {cleaned or 'the missing valuation data'}."
         if "incoterm_named_place" in lowered or "named place" in lowered:
             return "Кое е мястото или пристанището, посочено към Incoterm?"
+        if "incoterm" in lowered:
+            return "Кой Incoterm е посочен за сделката?"
         if "country_of_origin" in lowered or "country of origin" in lowered:
             return "Коя е държавата на произход на стоките?"
         if "invoice_date" in lowered or "invoice date" in lowered:
@@ -5790,6 +6062,10 @@ class ConversationHandler:
             return "Каква е общата стойност по фактурата?"
         if "currency" in lowered:
             return "Каква е валутата на фактурата?"
+        if "quantity" in lowered:
+            return "Какво е количеството на стоките?"
+        if "unit" in lowered:
+            return "Каква е мерната единица?"
         if "freight" in lowered or "transport" in lowered:
             return "Каква е стойността на транспорта до границата на ЕС?"
         if "insurance" in lowered:
@@ -5891,6 +6167,12 @@ class ConversationHandler:
                     )
                 }
             )
+            updated_analysis, _changed_fields = self._merge_invoice_analysis_correction(
+                session.invoice_analysis,
+                message,
+            )
+            session.invoice_analysis = updated_analysis
+            self._sync_invoice_analysis_missing_fields(session)
             if (
                 session.invoice_analysis.base_price is None
                 or not session.invoice_analysis.currency
@@ -5974,6 +6256,12 @@ class ConversationHandler:
             session.item.taric_code = session.classification.taric_code
         if session.classification and not session.item.description:
             session.item.description = session.classification.description
+        if session.item is not None and not session.item.country_of_origin:
+            candidate = self._valuation_origin_country_candidate(session)
+            if candidate:
+                country_value = self._normalize_country_reply_value(candidate) or candidate
+                session.item.country_of_origin = country_value
+                session.conversation_context.source_country = country_value
 
     def _valuation_taric_for_session(self, session: SessionState) -> str | None:
         """Return the active TARIC code for Valuation carryover copy."""
@@ -6168,6 +6456,31 @@ class ConversationHandler:
             tokens.add(synonyms.get(token, token))
         return tokens
 
+    def _valuation_display_classified_goods(self, session: SessionState) -> str:
+        """Return a concise classified-goods label for mismatch warnings."""
+
+        item_description = str(session.item.description or "").strip() if session.item else ""
+        if item_description:
+            return item_description
+
+        classification_description = (
+            str(session.classification.description or "").strip()
+            if session.classification
+            else ""
+        )
+        lowered = classification_description.casefold()
+        broad_markers = (
+            "електрически машини и апарати",
+            "електроматериали и техните части",
+            "electrical machinery and equipment",
+            "parts thereof",
+        )
+        if classification_description and not any(marker in lowered for marker in broad_markers):
+            return classification_description
+
+        taric = self._valuation_taric_for_session(session)
+        return f"TARIC {taric}" if taric else ""
+
     def _valuation_document_mismatch(
         self,
         session: SessionState,
@@ -6177,11 +6490,7 @@ class ConversationHandler:
 
         if not pending.goods_descriptions:
             return None
-        classified_goods = ""
-        if session.classification and session.classification.description:
-            classified_goods = session.classification.description
-        elif session.item and session.item.description:
-            classified_goods = session.item.description
+        classified_goods = self._valuation_display_classified_goods(session)
         if not classified_goods:
             return None
 
@@ -6590,7 +6899,13 @@ class ConversationHandler:
             analysis_text,
             language=session.language,
         )
+        analysis, _changed_fields = self._merge_invoice_analysis_correction(
+            analysis,
+            analysis_text,
+        )
         session.invoice_analysis = analysis
+        self._sync_invoice_analysis_missing_fields(session)
+        analysis = session.invoice_analysis or analysis
         session.pending_valuation_documents = None
 
         if not analysis.missing_fields:
@@ -6724,6 +7039,10 @@ class ConversationHandler:
             satisfied.append("incoterm")
         if analysis.incoterm_named_place:
             satisfied.append("incoterm_named_place")
+        if analysis.quantity is not None:
+            satisfied.append("quantity")
+        if analysis.unit:
+            satisfied.append("unit")
         if session.item is not None and session.item.country_of_origin:
             satisfied.append("country_of_origin")
         if analysis.commercial_level:
@@ -6746,6 +7065,9 @@ class ConversationHandler:
             "invoice_date": "датата на фактурата" if is_bg else "invoice date",
             "incoterm": "Incoterm" if is_bg else "Incoterm",
             "incoterm_named_place": "мястото по Incoterm" if is_bg else "Incoterm destination place",
+            "quantity": "количеството" if is_bg else "quantity",
+            "unit": "мерната единица" if is_bg else "unit",
+            "commercial_level": "търговското ниво" if is_bg else "commercial level",
             "country_of_origin": "държавата на произход" if is_bg else "country of origin",
             "freight": "транспорта" if is_bg else "freight",
             "insurance": "застраховката" if is_bg else "insurance",
@@ -6777,6 +7099,12 @@ class ConversationHandler:
                 return "Все още ми липсва валутата на фактурата. Моля, посочете я, например `EUR`, `USD` или `JPY`."
             if "base price" in lowered or "invoice value" in lowered:
                 return "Все още ми липсва общата стойност по фактурата. Моля, посочете сумата и валутата."
+            if "incoterm" in lowered:
+                return "Все още ми липсва Incoterm, за да определя правилното третиране на транспорта и застраховката. Кой Incoterm е посочен за сделката?"
+            if "quantity" in lowered:
+                return "Все още ми липсва количеството на стоките. Моля, посочете броя или количеството."
+            if "unit" in lowered:
+                return "Все още ми липсва мерната единица за количеството, например бройки, kg или m."
             if "country_of_origin" in lowered or "country of origin" in lowered:
                 return "Все още ми липсва държавата на произход за изчисляване на митото. Къде са произведени стоките?"
             return f"Все още ми липсват данни за митническата стойност: {self._clean_valuation_internal_text(text)}"
@@ -6795,6 +7123,12 @@ class ConversationHandler:
             return "I still need the invoice currency. Please provide it, for example `EUR`, `USD`, or `JPY`."
         if "base price" in lowered or "invoice value" in lowered:
             return "I still need the total invoice value. Please provide the amount and currency."
+        if "incoterm" in lowered:
+            return "I still need the Incoterm to determine the correct freight and insurance treatment. Which Incoterm applies to the transaction?"
+        if "quantity" in lowered:
+            return "I still need the goods quantity. Please provide the count or quantity."
+        if "unit" in lowered:
+            return "I still need the unit of measure, for example pieces, kg, or m."
         if "country_of_origin" in lowered or "country of origin" in lowered:
             return "I still need the country of origin for duty calculation. Which country were the goods made in?"
         return f"I still need more valuation data: {self._clean_valuation_internal_text(text)}"
@@ -6859,6 +7193,17 @@ class ConversationHandler:
                 label = "Incoterm"
                 place = f" - {analysis.incoterm_named_place}" if analysis.incoterm_named_place else ""
                 lines.append(f"{label}: {analysis.incoterm}{place}")
+            if analysis.quantity is not None:
+                label = "количество" if is_bg else "quantity"
+                quantity_text = f"{analysis.quantity:g}" if isinstance(analysis.quantity, float) else str(analysis.quantity)
+                unit_text = f" {analysis.unit}" if analysis.unit else ""
+                lines.append(f"{label}: {quantity_text}{unit_text}")
+            elif analysis.unit:
+                label = "мерна единица" if is_bg else "unit"
+                lines.append(f"{label}: {analysis.unit}")
+            if analysis.commercial_level:
+                label = "търговско ниво" if is_bg else "commercial level"
+                lines.append(f"{label}: {self._commercial_level_display(analysis.commercial_level, session.language)}")
             transport = self._valuation_addition_amount(analysis, ("transport_to_border", "freight_to_eu_border"))
             if transport is not None:
                 label = "транспорт до границата на ЕС" if is_bg else "freight to the EU border"
@@ -6871,6 +7216,20 @@ class ConversationHandler:
             label = "държава на произход" if is_bg else "country of origin"
             lines.append(f"{label}: {session.item.country_of_origin}")
         return list(dict.fromkeys(lines))
+
+    @staticmethod
+    def _commercial_level_display(value: str, language: str) -> str:
+        """Return a localized display value for a commercial-level enum."""
+
+        is_bg = _is_bulgarian(language)
+        normalized = (value or "").strip().casefold()
+        labels = {
+            "wholesale": "на едро" if is_bg else "wholesale",
+            "retail": "на дребно" if is_bg else "retail",
+            "distributor": "дистрибутор/препродажба" if is_bg else "distributor/resale",
+            "end_user": "краен потребител" if is_bg else "end user",
+        }
+        return labels.get(normalized, value)
 
     @staticmethod
     def _valuation_addition_amount(
@@ -6923,6 +7282,12 @@ class ConversationHandler:
                 fields.append("invoice_value")
             if "currency" in lowered:
                 fields.append("currency")
+            if "incoterm" in lowered:
+                fields.append("incoterm")
+            if "quantity" in lowered:
+                fields.append("quantity")
+            if "unit" in lowered:
+                fields.append("unit")
             if "freight" in lowered or "transport" in lowered:
                 fields.append("freight")
             if "insurance" in lowered:
@@ -6944,6 +7309,12 @@ class ConversationHandler:
             return "стойност по фактурата" if is_bg else "invoice value"
         if "currency" in lowered:
             return "валута" if is_bg else "currency"
+        if "incoterm" in lowered:
+            return "Incoterm"
+        if "quantity" in lowered:
+            return "количество" if is_bg else "quantity"
+        if "unit" in lowered:
+            return "мерна единица" if is_bg else "unit of measure"
         if "freight" in lowered or "transport" in lowered:
             return "транспорт до границата на ЕС" if is_bg else "freight to the EU border"
         if "insurance" in lowered:
@@ -6960,6 +7331,8 @@ class ConversationHandler:
             "invoice_date": "invoice date",
             "invoice_value": "invoice value",
             "base_price": "invoice value",
+            "quantity": "quantity",
+            "unit": "unit of measure",
             "method_d_data": "Method D data",
             "method_e_data": "Method E data",
             "related_party_justification": "related-party justification",
@@ -6982,7 +7355,7 @@ class ConversationHandler:
         match = re.search(
             (
                 r"\b(?:country of origin|origin country|coo|държава на произход|държавата на произход|страна на произход|страната на произход|държава на производство|страна на производство)"
-                r"\s+(?:is|е|=|:)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)(?=$|[.;]|\s+\d+\.)"
+                r"\s*(?:is|е|=|:|-|–|—)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я .'()/-]+?)(?=$|[\r\n.;,]|\s+\d+\.)"
             ),
             message,
             flags=re.IGNORECASE,
@@ -6990,9 +7363,9 @@ class ConversationHandler:
         if not match:
             match = re.search(
                 (
-                    r"\b([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)\s+(?:is|е)\s+"
+                    r"\b([A-Za-zА-Яа-я][A-Za-zА-Яа-я .'-]+?)\s+(?:is|е)\s+"
                     r"(?:the\s+)?(?:country of origin|origin country|държава на произход|държавата на произход|страна на произход|страната на произход|държава на производство|страна на производство)"
-                    r"(?=$|[.;,]|\s+\d+\.)"
+                    r"(?=$|[\r\n.;,]|\s+\d+\.)"
                 ),
                 message,
                 flags=re.IGNORECASE,
@@ -7000,10 +7373,20 @@ class ConversationHandler:
         if not match:
             return False
         country = match.group(1).strip(" \t\r\n'\".,;:")
-        if country == session.item.country_of_origin:
+        country_value = self._normalize_country_reply_value(country)
+        if country_value is None:
+            country_value = self._normalize_country_reply_value(message[match.start(1) :])
+        if country_value is None and re.search(
+            r"\b(?:unit|quantity|incoterm|currency|invoice|мерна единица|количество|фактура|валута)\b",
+            country,
+            flags=re.IGNORECASE,
+        ):
             return False
-        session.item.country_of_origin = country
-        session.conversation_context.source_country = country
+        country_value = country_value or country
+        if country_value == session.item.country_of_origin:
+            return False
+        session.item.country_of_origin = country_value
+        session.conversation_context.source_country = country_value
         return True
 
     def _apply_valuation_country_reply(
@@ -7029,12 +7412,52 @@ class ConversationHandler:
         country = self._parse_bare_country_reply(message)
         if country is None:
             return False
-        country_code = normalize_country_code(country) or country
+        country_code = self._normalize_country_reply_value(country) or country
         if country_code == session.item.country_of_origin:
             return False
         session.item.country_of_origin = country_code
         session.conversation_context.source_country = country_code
         return True
+
+    @staticmethod
+    def _normalize_country_reply_value(value: str) -> str | None:
+        """Return a supported ISO country code from chat text.
+
+        Args:
+            value: Country name, code, or bilingual parenthetical value.
+
+        Returns:
+            ISO alpha-2 country code when recognized, otherwise ``None``.
+
+        Raises:
+            None.
+        """
+
+        cleaned = value.strip(" \t\r\n'\".,;:")
+        if not cleaned:
+            return None
+        candidates = [cleaned]
+        parenthetical = re.search(r"\(([^)]+)\)", cleaned)
+        if parenthetical:
+            candidates.append(parenthetical.group(1).strip())
+            before_parenthetical = cleaned[: parenthetical.start()].strip(" \t\r\n'\".,;:")
+            if before_parenthetical:
+                candidates.append(before_parenthetical)
+        for split_pattern in (r"\s*/\s*", r"\s+\|\s+"):
+            candidates.extend(part.strip() for part in re.split(split_pattern, cleaned) if part.strip())
+        for fragment in re.split(r"[\r\n.;,]+", cleaned):
+            fragment = fragment.strip(" \t\r\n'\".,;:")
+            if fragment:
+                candidates.append(fragment)
+                label_split = re.split(r"\s*(?:=|:|-|–|—)\s*", fragment, maxsplit=1)
+                if len(label_split) == 2 and label_split[1].strip():
+                    candidates.append(label_split[1].strip())
+        candidates = list(dict.fromkeys(reversed(candidates)))
+        for candidate in candidates:
+            country_code = normalize_country_code(candidate)
+            if country_code is not None:
+                return country_code
+        return None
 
     def _parse_bare_country_reply(self, message: str) -> str | None:
         """Return a country name from a compact reply, or ``None``.
@@ -7051,6 +7474,12 @@ class ConversationHandler:
         """
 
         text = message.strip(" \t\r\n'\".,;:")
+        lines = [line.strip(" \t\r\n'\".,;:") for line in message.splitlines() if line.strip(" \t\r\n'\".,;:")]
+        if len(lines) > 1:
+            last_line = lines[-1]
+            if len(last_line) <= 80 and not re.search(r"\d", last_line):
+                if self._normalize_country_reply_value(last_line) is not None:
+                    return last_line
         if not text or len(text) > 80 or re.search(r"\d", text):
             return None
         if re.search(
@@ -7068,11 +7497,11 @@ class ConversationHandler:
             match = re.search(pattern, text, flags=re.IGNORECASE)
             if match:
                 candidate = match.group(1).strip(" \t\r\n'\".,;:")
-                if normalize_country_code(candidate) is not None:
+                if self._normalize_country_reply_value(candidate) is not None:
                     return candidate
         cleaned = re.sub(r"^(?:in|from|made\s+in|произведени\s+в|произход\s+от|от|във|в)\s+", "", text, flags=re.IGNORECASE)
         cleaned = cleaned.strip(" \t\r\n'\".,;:")
-        if not cleaned or normalize_country_code(cleaned) is None:
+        if not cleaned or self._normalize_country_reply_value(cleaned) is None:
             return None
         return cleaned
 
@@ -7112,6 +7541,14 @@ class ConversationHandler:
             update_data["incoterm_named_place"] = named_place
             changed_fields.append("incoterm_named_place")
 
+        quantity, unit = self._parse_quantity_and_unit(message)
+        if quantity is not None and quantity != analysis.quantity:
+            update_data["quantity"] = quantity
+            changed_fields.append("quantity")
+        if unit is not None and unit != analysis.unit:
+            update_data["unit"] = unit
+            changed_fields.append("unit")
+
         additions = dict(analysis.detected_additions)
         for source_key, target_key in (
             ("freight", "transport_to_border"),
@@ -7125,6 +7562,23 @@ class ConversationHandler:
                 changed_fields.append(source_key)
         if additions != analysis.detected_additions:
             update_data["detected_additions"] = additions
+
+        effective_base = update_data.get("base_price", analysis.base_price)
+        effective_additions = update_data.get("detected_additions", analysis.detected_additions)
+        if (
+            analysis.invoice_total_payable is None
+            and effective_base is not None
+            and any(field in changed_fields for field in ("freight", "insurance", "assists", "royalties"))
+        ):
+            additions_total = sum(
+                float(value)
+                for value in effective_additions.values()
+                if value is not None and float(value) > 0
+            )
+            if additions_total > 0:
+                update_data["invoice_total_payable"] = round(float(effective_base) + additions_total, 2)
+                if analysis.invoice_total_includes_tax is None:
+                    update_data["invoice_total_includes_tax"] = False
 
         related_party = self._parse_related_party(message)
         if related_party is not None and related_party != analysis.is_related_party:
@@ -7212,6 +7666,7 @@ class ConversationHandler:
             "стойност на фактурата",
             "стойност на фактура",
             "обща стойност",
+            "сума",
             "сума по фактурата",
             "сума по фактура",
         )
@@ -7412,11 +7867,12 @@ class ConversationHandler:
         label_patterns = (
             r"(?:i?n?coterm[_\s-]*named[_\s-]*place|named\s+place)",
             r"(?:destination\s+(?:port|place|airport|city)|port\s+of\s+destination)",
-            r"(?:място\s+по\s+incoterm|място\s+по\s+инкотерм|посочено\s+място|местоназначение|пристанище\s+на\s+доставка|място\s+на\s+доставка)",
+            r"(?:port|airport|destination)",
+            r"(?:място\s+по\s+incoterm|място\s+по\s+инкотерм|посочено\s+място|местоназначение|пристанище\s+на\s+доставка|място\s+на\s+доставка|пристанище|порт|летище)",
         )
         for label in label_patterns:
             match = re.search(
-                rf"\b{label}\s*(?:is|е|=|:)?\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'/-]+?)(?=$|[.;]|\s+\d+\.)",
+                rf"\b{label}\s*(?:is|е|=|:|-|–|—)?\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'/-]+?)(?=$|[.;,]|\s+\d+\.)",
                 message,
                 flags=re.IGNORECASE,
             )
@@ -7435,11 +7891,30 @@ class ConversationHandler:
             if (
                 2 <= len(stripped) <= 80
                 and not re.search(r"\d", stripped)
-                and not re.search(r"\b(?:yes|no|да|не|country|origin|currency|invoice|date|incoterm)\b", stripped, flags=re.IGNORECASE)
+                and not self._looks_like_valuation_fact_reply(stripped)
                 and self._parse_bare_country_reply(stripped) is None
             ):
                 return self._clean_incoterm_place(stripped)
         return None
+
+    @staticmethod
+    def _looks_like_valuation_fact_reply(value: str) -> bool:
+        """Return whether text looks like a non-place valuation fact."""
+
+        return bool(
+            re.search(
+                (
+                    r"\b(?:yes|no|да|не|country|origin|currency|invoice|date|incoterm|"
+                    r"quantity|qty|unit|units|pieces|pcs|freight|transport|shipping|"
+                    r"insurance|value|price|amount|commercial|wholesale|retail|"
+                    r"държава|произход|валута|фактура|дата|количество|кол-во|"
+                    r"мерна\s+единица|единици|брой|бройка|бройки|броя|стоките|"
+                    r"транспорт|застраховка|стойност|сума|продажба)\b"
+                ),
+                value,
+                flags=re.IGNORECASE,
+            )
+        )
 
     def _clean_incoterm_place(self, value: str) -> str | None:
         """Return a normalized Incoterm named place, or None for non-place text."""
@@ -7449,7 +7924,8 @@ class ConversationHandler:
                 r"\b(?:country of origin|origin country|държава на произход|"
                 r"държавата на произход|страна на произход|страната на произход|"
                 r"държава на производство|страна на производство|"
-                r"invoice date|incoterm|currency)\b.*$"
+                r"invoice date|incoterm|currency|quantity|unit|freight|insurance|"
+                r"количество|мерна\s+единица|единици|транспорт|застраховка)\b.*$"
             ),
             "",
             value,
@@ -7470,7 +7946,131 @@ class ConversationHandler:
             return None
         if self._parse_bare_country_reply(cleaned) is not None:
             return None
+        if self._looks_like_valuation_fact_reply(cleaned):
+            return None
         return cleaned
+
+    def _parse_quantity_and_unit(self, message: str) -> tuple[float | None, str | None]:
+        """Parse quantity and unit from a valuation correction turn.
+
+        Args:
+            message: User message containing missing valuation facts.
+
+        Returns:
+            Tuple of quantity and unit when present.
+
+        Raises:
+            None.
+        """
+
+        quantity_terms = (
+            "quantity",
+            "qty",
+            "количество",
+            "кол-во",
+            "брой",
+            "бройки",
+            "броя",
+        )
+        unit_pattern = r"[A-Za-zА-Яа-я][A-Za-zА-Яа-я./-]*"
+        amount_pattern = self._amount_pattern()
+        quantity_label = (
+            r"(?:quantity|qty|unit\s+count|количество|кол-во|брой|бройки|броя)"
+            r"(?:\s+(?:of\s+(?:the\s+)?(?:goods|items|products)|"
+            r"на\s+(?:стоките|артикулите|продуктите)))?"
+        )
+        quantity: float | None = None
+        unit: str | None = None
+
+        match = re.search(
+            rf"\b{quantity_label}\s*(?:is|е|=|:|-|–|—)?\s*({amount_pattern})(?:\s+({unit_pattern}))?",
+            message,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            quantity = self._parse_amount_text(match.group(1))
+            unit = self._clean_valuation_unit(match.group(2)) if match.group(2) else None
+
+        unit_label = r"(?:unit\s+of\s+measure|measure\s+unit|uom|unit|units|мерна\s+единица|единици|мярка)"
+        unit_match = re.search(
+            rf"\b{unit_label}\s*(?:is|е|=|:|-|–|—)?\s*({unit_pattern})",
+            message,
+            flags=re.IGNORECASE,
+        )
+        if unit_match:
+            unit = unit or self._clean_valuation_unit(unit_match.group(1))
+
+        if quantity is not None or unit is not None:
+            return quantity, unit
+
+        unit_only_after_quantity_label = re.search(
+            rf"\b{quantity_label}\s*(?:is|е|=|:|-|–|—)\s*({unit_pattern})(?=$|[\s.;,])",
+            message,
+            flags=re.IGNORECASE,
+        )
+        if unit_only_after_quantity_label:
+            return None, self._clean_valuation_unit(unit_only_after_quantity_label.group(1))
+
+        unit_aliases = (
+            "pcs",
+            "pieces",
+            "piece",
+            "units",
+            "unit",
+            "бр",
+            "бр.",
+            "брой",
+            "бройка",
+            "броя",
+            "бройки",
+            "kg",
+            "кг",
+            "m",
+            "метра",
+        )
+        unit_alternation = "|".join(re.escape(unit) for unit in sorted(unit_aliases, key=len, reverse=True))
+        match = re.search(
+            rf"\b({amount_pattern})\s*({unit_alternation})\b",
+            message,
+            flags=re.IGNORECASE,
+        )
+        if match and any(term in _normalize_turn_text(message) for term in quantity_terms):
+            return self._parse_amount_text(match.group(1)), self._clean_valuation_unit(match.group(2))
+        return None, None
+
+    @staticmethod
+    def _clean_valuation_unit(value: str | None) -> str | None:
+        """Return a compact unit label for valuation facts.
+
+        Args:
+            value: Raw unit token from chat text.
+
+        Returns:
+            Normalized unit text when present.
+
+        Raises:
+            None.
+        """
+
+        if value is None:
+            return None
+        cleaned = value.strip(" \t\r\n'\".,;:").casefold()
+        if not cleaned:
+            return None
+        aliases = {
+            "бр": "бройки",
+            "бр.": "бройки",
+            "броя": "бройки",
+            "брой": "бройки",
+            "бройка": "бройка",
+            "бройки": "бройки",
+            "pieces": "pcs",
+            "piece": "pcs",
+            "units": "pcs",
+            "unit": "pcs",
+            "pcs.": "pcs",
+        }
+        return aliases.get(cleaned, cleaned)
 
     def _parse_amount_for_terms(
         self,
@@ -7525,10 +8125,16 @@ class ConversationHandler:
             return "end_user"
         if "търговец на дребно" in normalized or "продажба на дребно" in normalized:
             return "retail"
-        if "дистрибутор" in normalized:
+        if "дистрибутор" in normalized or "прекупвач" in normalized or "препродажба" in normalized:
             return "distributor"
-        if "търговец на едро" in normalized or "продажба на едро" in normalized:
+        if (
+            "търговец на едро" in normalized
+            or "продажба на едро" in normalized
+            or re.search(r"\bпродажба\s*(?:=|:|-|–|—)?\s*на\s+едро\b", normalized)
+        ):
             return "wholesale"
+        if re.search(r"\b(reseller|resale)\b", normalized):
+            return "distributor"
         return None
 
     def _clear_invoice_missing_fields(
@@ -7551,6 +8157,7 @@ class ConversationHandler:
             "invoice_date": ("invoice date", "date", "дата на фактура"),
             "incoterm": ("incoterm",),
             "incoterm_named_place": (
+                "incoterm_named_place",
                 "incoterm named place",
                 "named place",
                 "destination port",
@@ -7561,6 +8168,7 @@ class ConversationHandler:
                 "местоназначение",
             ),
             "country_of_origin": (
+                "country_of_origin",
                 "country of origin",
                 "origin country",
                 "държава на произход",
@@ -7568,7 +8176,19 @@ class ConversationHandler:
                 "държава на производство",
                 "страна на производство",
             ),
-            "commercial_level": ("commercial level", "market level", "sale level", "retail", "wholesale", "distributor", "end user"),
+            "quantity": ("quantity", "qty", "количество", "брой", "бройки", "броя"),
+            "unit": ("unit", "unit of measure", "measure unit", "мерна единица", "брой", "бройки", "броя"),
+            "commercial_level": (
+                "commercial level",
+                "market level",
+                "sale level",
+                "retail",
+                "wholesale",
+                "distributor",
+                "end user",
+                "прекупвач",
+                "препродажба",
+            ),
             "freight": ("freight", "transport", "транспорт", "навло", "превоз"),
             "insurance": ("insurance", "застраховка"),
             "related_party": ("relationship", "related"),
@@ -7741,7 +8361,13 @@ class ConversationHandler:
                 message,
                 language=session.language,
             )
+            analysis, _changed_fields = self._merge_invoice_analysis_correction(
+                analysis,
+                message,
+            )
             session.invoice_analysis = analysis
+            self._sync_invoice_analysis_missing_fields(session)
+            analysis = session.invoice_analysis or analysis
 
             if not analysis.missing_fields:
                 if not session.item.country_of_origin:
