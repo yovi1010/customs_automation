@@ -118,9 +118,16 @@ from customs_assistant.batch.document_intelligence import (
     DocumentInput,
     DocumentObjectExtractionAgent,
     DocumentReconciler,
+    DocumentRole,
     DocumentTriageClassifier,
     DocumentTriageResult,
+    DocumentValidationEngine,
+    DocumentValidationStatus,
     DocumentType,
+)
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
+    document_inputs_from_page_segments,
 )
 from customs_assistant.batch.models import (
     BatchReviewerOverrideRecord,
@@ -135,6 +142,7 @@ from customs_assistant.batch.models import (
     UploadedInvoice,
 )
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
+from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.audit_pack import build_batch_audit_pack_export
 from customs_assistant.declaration.compliance import (
     DeclarationComplianceProfile,
@@ -971,7 +979,7 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=2.8"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=3.1"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
@@ -1083,6 +1091,8 @@ window.handleBatchOcrReviewSubmit = function(event) {
 
 # OCR text cache: file_id → extracted text, cleared on file delete or session reset
 _ocr_cache: dict[int, str] = {}
+_ocr_page_text_cache: dict[int, list[str]] = {}
+_ocr_page_result_cache: dict[int, list[OcrPageResult]] = {}
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _document_bundle_cache: dict[int, DocumentBundle] = {}
 _session_file_map: dict[int, str] = {}
@@ -1096,6 +1106,8 @@ def _clear_session_ocr_cache(session_id: str):
     ]
     for fid in file_ids_to_clear:
         _ocr_cache.pop(fid, None)
+        _ocr_page_text_cache.pop(fid, None)
+        _ocr_page_result_cache.pop(fid, None)
         _triage_cache.pop(fid, None)
         _document_bundle_cache.pop(fid, None)
         _session_file_map.pop(fid, None)
@@ -1209,6 +1221,108 @@ def _review_state_from_form(form) -> dict[int, dict[str, object]]:
             if isinstance(key, str) and isinstance(value, (str, int, float, bool))
         }
     return state
+
+
+def _segment_review_fields_for_file(
+    file_id: int,
+    form,
+    review_state: dict[int, dict[str, object]],
+) -> dict[str, object]:
+    """Return segment review fields for one uploaded file.
+
+    Args:
+        file_id: Uploaded file id.
+        form: Submitted verification form data.
+        review_state: Cached per-file review fields from the verification UI.
+
+    Returns:
+        Segment-related reviewer fields for the file.
+    """
+
+    fields: dict[str, object] = {
+        key: value
+        for key, value in review_state.get(file_id, {}).items()
+        if key.startswith("field_segment_")
+    }
+    active_file_id = _active_document_id_from_form(form)
+    if active_file_id == file_id:
+        for key in form.keys():
+            if str(key).startswith("field_segment_"):
+                fields[str(key)] = form[key]
+    return fields
+
+
+def _segment_inputs_from_verified_context(
+    files: list[dict],
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+    ocr_page_text_cache: dict[int, list[str]],
+    ocr_page_result_cache: dict[int, list[OcrPageResult]] | None,
+    triage_cache: dict[int, DocumentTriageResult],
+    review_state: dict[int, dict[str, object]],
+    form,
+) -> tuple[list[DocumentInput], dict[str, str]]:
+    """Build segment-level document inputs and a filename-to-text map.
+
+    Args:
+        files: Uploaded batch file records.
+        active_file_id: File currently posted by the verification form.
+        active_ocr_text: OCR text posted for the active file.
+        ocr_cache: Full OCR text cache by file id.
+        ocr_page_text_cache: Page-level OCR text cache by file id.
+        ocr_page_result_cache: Page-level OCR routing and quality cache.
+        triage_cache: Cached page triage by file id.
+        review_state: Cached reviewer fields by file id.
+        form: Submitted verification form data.
+
+    Returns:
+        Tuple of reconciler inputs and segment text by segment filename.
+    """
+
+    inputs: list[DocumentInput] = []
+    segment_text_by_filename: dict[str, str] = {}
+    for file_record in files:
+        file_id = int(file_record["id"])
+        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        if not text:
+            continue
+        normalized_text = normalize_ocr_review_text(text)
+        if not normalized_text:
+            continue
+        page_texts = ocr_page_text_cache.get(file_id) or []
+        page_results = (
+            (ocr_page_result_cache or {}).get(file_id)
+            or []
+        )
+        if page_results and not page_texts:
+            page_texts = [page_result.text for page_result in page_results]
+        triage_result = triage_cache.get(file_id)
+        if page_texts or (triage_result and triage_result.groups):
+            segments = build_document_page_segments(
+                file_id=file_id,
+                filename=str(file_record["filename"]),
+                full_text=normalized_text,
+                page_texts=page_texts,
+                page_results=page_results,
+                triage_result=triage_result,
+                review_fields=_segment_review_fields_for_file(file_id, form, review_state),
+            )
+            for segment in segments:
+                segment_text_by_filename[segment.filename] = segment.text
+            inputs.extend(document_inputs_from_page_segments(segments))
+            continue
+        inputs.append(
+            DocumentInput(
+                filename=str(file_record["filename"]),
+                text=normalized_text,
+                file_id=file_id,
+                is_primary=bool(file_record.get("is_primary")),
+                source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+            )
+        )
+        segment_text_by_filename[str(file_record["filename"])] = normalized_text
+    return inputs, segment_text_by_filename
 
 
 def _document_summary_from_reconciler(filename: str, text: str) -> list[str]:
@@ -1344,8 +1458,27 @@ def _document_inputs_from_verified_context(
     active_file_id: int | None,
     active_ocr_text: str,
     ocr_cache: dict[int, str],
+    ocr_page_text_cache: dict[int, list[str]] | None = None,
+    ocr_page_result_cache: dict[int, list[OcrPageResult]] | None = None,
+    triage_cache: dict[int, DocumentTriageResult] | None = None,
+    review_state: dict[int, dict[str, object]] | None = None,
+    form=None,
 ) -> list[DocumentInput]:
     """Build document inputs from verified OCR text and cache."""
+
+    if ocr_page_text_cache is not None and triage_cache is not None and form is not None:
+        inputs, _segment_texts = _segment_inputs_from_verified_context(
+            files,
+            active_file_id,
+            active_ocr_text,
+            ocr_cache,
+            ocr_page_text_cache,
+            ocr_page_result_cache,
+            triage_cache,
+            review_state or {},
+            form,
+        )
+        return inputs
 
     inputs: list[DocumentInput] = []
     for file_record in files:
@@ -1356,13 +1489,31 @@ def _document_inputs_from_verified_context(
         normalized_text = normalize_ocr_review_text(text)
         if not normalized_text:
             continue
+        fields = dict((review_state or {}).get(file_id, {}))
+        if form is not None and file_id == active_file_id:
+            document_type_value = _form_text(form, "field_document_type")
+            document_role_value = _form_text(form, "field_document_role")
+            if document_type_value:
+                fields["field_document_type"] = document_type_value
+            if document_role_value:
+                fields["field_document_role"] = document_role_value
+        confirmed_document_type = _document_type_from_review_value(
+            str(fields.get("field_document_type") or "")
+        )
+        confirmed_role = _document_role_from_review_value(
+            str(fields.get("field_document_role") or "")
+        )
         inputs.append(
             DocumentInput(
                 filename=str(file_record["filename"]),
                 text=normalized_text,
                 file_id=file_id,
-                is_primary=bool(file_record.get("is_primary")),
+                is_primary=bool(file_record.get("is_primary"))
+                or confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE,
                 source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+                confirmed_document_type=confirmed_document_type,
+                confirmed_role=confirmed_role,
+                reviewer_confirmed=bool(confirmed_document_type or confirmed_role),
             )
         )
     return inputs
@@ -1403,6 +1554,8 @@ def _document_type_from_review_value(value: str | None) -> DocumentType | None:
                 labels.add(t("batch.doc_type_commercial_invoice").casefold())
             case DocumentType.FREIGHT_INVOICE:
                 labels.add(t("batch.doc_type_freight_invoice").casefold())
+            case DocumentType.SERVICE_INVOICE:
+                labels.add(t("batch.doc_type_service_invoice").casefold())
             case DocumentType.TRANSPORT_DOCUMENT:
                 labels.add(t("batch.doc_type_transport_document").casefold())
             case DocumentType.BILL_OF_LADING:
@@ -1415,12 +1568,63 @@ def _document_type_from_review_value(value: str | None) -> DocumentType | None:
                 labels.add(t("batch.doc_type_packing_list").casefold())
             case DocumentType.PROOF_OF_ORIGIN:
                 labels.add(t("batch.doc_type_proof_of_origin").casefold())
+            case DocumentType.ATR_MOVEMENT_CERTIFICATE:
+                labels.add(t("batch.doc_type_atr_movement_certificate").casefold())
+            case DocumentType.CERTIFICATE_OF_ORIGIN:
+                labels.add(t("batch.doc_type_certificate_of_origin").casefold())
+            case DocumentType.NON_MANIPULATION_STATEMENT:
+                labels.add(t("batch.doc_type_non_manipulation_statement").casefold())
             case DocumentType.SUPPLIER_DECLARATION:
                 labels.add(t("batch.doc_type_supplier_declaration").casefold())
+            case DocumentType.CUSTOMS_DECLARATION:
+                labels.add(t("batch.doc_type_customs_declaration").casefold())
+            case DocumentType.TEMPORARY_STORAGE_DECLARATION:
+                labels.add(t("batch.doc_type_temporary_storage_declaration").casefold())
+            case DocumentType.TRANSIT_DECLARATION:
+                labels.add(t("batch.doc_type_transit_declaration").casefold())
+            case DocumentType.TRANSIT_ITEM_LIST:
+                labels.add(t("batch.doc_type_transit_item_list").casefold())
+            case DocumentType.INSPECTION_CERTIFICATE:
+                labels.add(t("batch.doc_type_inspection_certificate").casefold())
+            case DocumentType.PAYMENT_ORDER:
+                labels.add(t("batch.doc_type_payment_order").casefold())
             case _:
                 labels.add(document_type.value.replace("_", " ").title().casefold())
         if normalized in labels:
             return document_type
+    return None
+
+
+def _document_role_from_review_value(value: str | None) -> DocumentRole | None:
+    """Return a document role from a Verify Data select value."""
+
+    if not value:
+        return None
+    normalized = " ".join(value.split()).casefold()
+    for role in DocumentRole:
+        labels = {
+            role.value.casefold(),
+            role.value.replace("_", " ").casefold(),
+        }
+        match role:
+            case DocumentRole.PRIMARY_GOODS_INVOICE:
+                labels.add(t("batch.doc_role_primary").casefold())
+            case DocumentRole.SUPPORTING_TRANSPORT:
+                labels.add(t("batch.doc_role_transport").casefold())
+            case DocumentRole.SUPPORTING_ORIGIN:
+                labels.add(t("batch.doc_role_origin").casefold())
+            case DocumentRole.SUPPORTING_PACKING:
+                labels.add(t("batch.doc_role_packing").casefold())
+            case DocumentRole.SUPPORTING_VALUATION:
+                labels.add(t("batch.doc_role_valuation").casefold())
+            case DocumentRole.SUPPORTING_GOODS_DETAIL:
+                labels.add(t("batch.doc_role_goods_detail").casefold())
+            case DocumentRole.IGNORE:
+                labels.add(t("batch.doc_role_ignored").casefold())
+            case DocumentRole.UNKNOWN:
+                labels.add(t("batch.doc_role_unknown").casefold())
+        if normalized in labels:
+            return role
     return None
 
 
@@ -1430,6 +1634,8 @@ def _build_verified_documents_context(
     active_ocr_text: str,
     ocr_cache: dict[int, str],
     triage_cache: dict[int, DocumentTriageResult] | None = None,
+    ocr_page_text_cache: dict[int, list[str]] | None = None,
+    ocr_page_result_cache: dict[int, list[OcrPageResult]] | None = None,
 ) -> tuple[str, int | None, DocumentBundle]:
     """Build shipment-level verified context from all available OCR documents.
 
@@ -1439,6 +1645,8 @@ def _build_verified_documents_context(
         active_ocr_text: OCR text from the active editable panel.
         ocr_cache: Server-side OCR cache keyed by file id.
         triage_cache: Server-side document triage cache keyed by file id.
+        ocr_page_text_cache: Server-side page-level OCR cache keyed by file id.
+        ocr_page_result_cache: Server-side page-level OCR routing and quality cache.
 
     Returns:
         Tuple of full verified context text, active file id, and shipment bundle.
@@ -1454,15 +1662,31 @@ def _build_verified_documents_context(
                 if str(file_record["filename"]) == active_filename
             ),
             None,
-        )
+    )
     submitted_summary = _form_summary_lines(form)
     review_state = _review_state_from_form(form)
-    document_inputs = _document_inputs_from_verified_context(
-        files,
-        active_file_id,
-        active_ocr_text,
-        ocr_cache,
-    )
+    if ocr_page_text_cache is not None and triage_cache is not None:
+        document_inputs, _segment_text_by_filename = _segment_inputs_from_verified_context(
+            files,
+            active_file_id,
+            active_ocr_text,
+            ocr_cache,
+            ocr_page_text_cache,
+            ocr_page_result_cache,
+            triage_cache,
+            review_state,
+            form,
+        )
+    else:
+        document_inputs = _document_inputs_from_verified_context(
+            files,
+            active_file_id,
+            active_ocr_text,
+            ocr_cache,
+            ocr_page_result_cache=ocr_page_result_cache,
+            review_state=review_state,
+            form=form,
+        )
     shipment_bundle = DocumentReconciler().reconcile_documents(document_inputs)
     shipment_origin_context = shipment_bundle.origin_supporting_context()
     sections: list[str] = ["=== Verified Shipment Documents ==="]
@@ -1483,6 +1707,25 @@ def _build_verified_documents_context(
     sections.append(
         "=== Shipment Evidence Bundle ===\n" + "\n".join(shipment_summary)
     )
+    if document_inputs:
+        segment_lines = []
+        for document_input in document_inputs:
+            page_label = (
+                ", ".join(str(page) for page in document_input.page_range)
+                if document_input.page_range
+                else "all"
+            )
+            segment_lines.append(
+                f"{document_input.filename}: pages {page_label}; "
+                f"type={document_input.confirmed_document_type or 'auto'}; "
+                f"role={document_input.confirmed_role or 'auto'}; "
+                f"primary={document_input.is_primary}; "
+                f"source={document_input.page_source_summary or 'unknown'}; "
+                f"quality={document_input.quality_score if document_input.quality_score is not None else 'unknown'}"
+            )
+            for warning in document_input.quality_warnings:
+                segment_lines.append(f"{document_input.filename}: OCR QUALITY WARNING: {warning}")
+        sections.append("=== Detected Document Segments ===\n" + "\n".join(segment_lines))
     for file_record in files:
         file_id = int(file_record["id"])
         filename = str(file_record["filename"])
@@ -1544,6 +1787,10 @@ def _primary_verified_invoice_text(
     shipment_bundle: DocumentBundle,
     review_state: dict[int, dict[str, object]] | None = None,
     submitted_summary: list[str] | None = None,
+    ocr_page_text_cache: dict[int, list[str]] | None = None,
+    ocr_page_result_cache: dict[int, list[OcrPageResult]] | None = None,
+    triage_cache: dict[int, DocumentTriageResult] | None = None,
+    form=None,
 ) -> str:
     """Return the primary goods document OCR text for batch item extraction.
 
@@ -1555,6 +1802,10 @@ def _primary_verified_invoice_text(
         shipment_bundle: Reconciled shipment document intelligence bundle.
         review_state: Per-document reviewer fields posted by the OCR UI.
         submitted_summary: Summary fields from the currently active document.
+        ocr_page_text_cache: Page-level OCR text cache by file id.
+        ocr_page_result_cache: Page-level OCR routing and quality cache.
+        triage_cache: Cached page triage by file id.
+        form: Submitted verification form data.
 
     Returns:
         Verified primary goods document context. When reviewer line-item fields
@@ -1589,6 +1840,45 @@ def _primary_verified_invoice_text(
 
     primary_name = shipment_bundle.primary_goods_document
     if primary_name:
+        if ocr_page_text_cache is not None and triage_cache is not None and form is not None:
+            segment_inputs, segment_text_by_filename = _segment_inputs_from_verified_context(
+                files,
+                active_file_id,
+                active_ocr_text,
+                ocr_cache,
+                ocr_page_text_cache,
+                ocr_page_result_cache,
+                triage_cache,
+                review_state or {},
+                form,
+            )
+            segment_text = segment_text_by_filename.get(primary_name)
+            segment_input = next(
+                (
+                    document_input
+                    for document_input in segment_inputs
+                    if document_input.filename == primary_name
+                ),
+                None,
+            )
+            if segment_text:
+                source_file_id = segment_input.source_file_id if segment_input else None
+                summary_lines = (
+                    _field_summary_lines_from_mapping(
+                        (review_state or {}).get(int(source_file_id), {})
+                    )
+                    if source_file_id is not None
+                    else []
+                )
+                if not summary_lines and source_file_id == active_file_id and submitted_summary:
+                    summary_lines = submitted_summary
+                if summary_lines:
+                    return (
+                        f"--- {primary_name} ---\n"
+                        f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
+                        f"LINE ITEMS / RAW CONTENT:\n{segment_text}"
+                    )
+                return f"--- {primary_name} ---\n{segment_text}"
         for file_record in files:
             if str(file_record["filename"]) == primary_name:
                 return verified_primary_context(file_record)
@@ -1597,8 +1887,6 @@ def _primary_verified_invoice_text(
         (file_record for file_record in files if file_record.get("is_primary")),
         None,
     )
-    if user_primary is None and len(files) == 1:
-        user_primary = files[0]
     if user_primary is None:
         return ""
     return verified_primary_context(user_primary)
@@ -1611,6 +1899,11 @@ def _linked_supporting_verified_text(
     active_ocr_text: str,
     ocr_cache: dict[int, str],
     shipment_bundle: DocumentBundle,
+    ocr_page_text_cache: dict[int, list[str]] | None = None,
+    ocr_page_result_cache: dict[int, list[OcrPageResult]] | None = None,
+    triage_cache: dict[int, DocumentTriageResult] | None = None,
+    review_state: dict[int, dict[str, object]] | None = None,
+    form=None,
 ) -> str:
     """Return verified OCR text for support documents linked to the primary.
 
@@ -1620,6 +1913,11 @@ def _linked_supporting_verified_text(
         active_ocr_text: Verified OCR text for the active file.
         ocr_cache: Server-side OCR cache keyed by file id.
         shipment_bundle: Reconciled shipment document intelligence bundle.
+        ocr_page_text_cache: Page-level OCR text cache by file id.
+        ocr_page_result_cache: Page-level OCR routing and quality cache.
+        triage_cache: Cached page triage by file id.
+        review_state: Per-document reviewer fields posted by the OCR UI.
+        form: Submitted verification form data.
 
     Returns:
         Normalized OCR text for linked supporting documents only.
@@ -1628,6 +1926,26 @@ def _linked_supporting_verified_text(
     linked_filenames = set(shipment_bundle.linked_supporting_documents())
     if not linked_filenames:
         return ""
+
+    if ocr_page_text_cache is not None and triage_cache is not None and form is not None:
+        _segment_inputs, segment_text_by_filename = _segment_inputs_from_verified_context(
+            files,
+            active_file_id,
+            active_ocr_text,
+            ocr_cache,
+            ocr_page_text_cache,
+            ocr_page_result_cache,
+            triage_cache,
+            review_state or {},
+            form,
+        )
+        segment_sections = [
+            f"--- {filename} ---\n{text}"
+            for filename, text in segment_text_by_filename.items()
+            if filename in linked_filenames and text
+        ]
+        if segment_sections:
+            return "\n\n".join(segment_sections)
 
     sections: list[str] = []
     for file_record in files:
@@ -1645,13 +1963,21 @@ def _linked_supporting_verified_text(
     return "\n\n".join(sections)
 
 
-def _shipment_has_commercial_invoice(bundle: DocumentBundle) -> bool:
-    """Return whether a shipment bundle contains a detected commercial invoice."""
+def _shipment_has_confirmed_primary_invoice(bundle: DocumentBundle) -> bool:
+    """Return whether a shipment bundle has a usable primary commercial invoice."""
 
-    return any(
+    return bool(bundle.primary_goods_document) and any(
         document.document_type == DocumentType.COMMERCIAL_INVOICE
+        and document.role.value == "primary_goods_invoice"
+        and document.filename == bundle.primary_goods_document
         for document in bundle.documents
     )
+
+
+def _shipment_has_commercial_invoice(bundle: DocumentBundle) -> bool:
+    """Return whether a shipment bundle has a usable primary commercial invoice."""
+
+    return _shipment_has_confirmed_primary_invoice(bundle)
 
 # Initialize FastHTML app.
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
@@ -3158,7 +3484,12 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     if file_id in _ocr_cache:
         text_data = _ocr_cache[file_id]
         if file_id not in _triage_cache:
-            await _triage_ocr_text_for_file(row, text_data, None, session_id)
+            await _triage_ocr_text_for_file(
+                row,
+                text_data,
+                _ocr_page_text_cache.get(file_id) or None,
+                session_id,
+            )
         if file_id not in _document_bundle_cache:
             await _build_review_document_bundle(
                 file_id=file_id,
@@ -3175,20 +3506,32 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         mime_type=_batch_file_mime_type(row),
     )
     text_data = ocr_result.text
-    if not ocr_result.success or not text_data.strip():
+    if not text_data.strip():
         logger.warning(
             "OCR verification preview could not extract text for file_id=%s: %s",
             file_id,
             ocr_result.error or "no_text_extracted",
         )
         return _ocr_preview_unavailable_text(ocr_result)
+    if not ocr_result.success:
+        logger.warning(
+            "OCR verification preview requires review for file_id=%s: %s",
+            file_id,
+            ocr_result.error or "manual_review_required",
+        )
 
     _ocr_cache[file_id] = text_data
+    page_results = list(ocr_result.page_results or [])
+    page_texts = list(ocr_result.page_texts or [])
+    if page_results and not page_texts:
+        page_texts = [page_result.text for page_result in page_results]
+    _ocr_page_text_cache[file_id] = page_texts
+    _ocr_page_result_cache[file_id] = page_results
     _session_file_map[file_id] = session_id
     await _triage_ocr_text_for_file(
         row,
         text_data,
-        ocr_result.page_texts or None,
+        page_texts or None,
         session_id,
     )
     await _build_review_document_bundle(
@@ -3311,6 +3654,8 @@ def delete(id: int, session):
     deleted_row = _get_session_batch_file(session_id, id)
     deleted_was_primary = bool(_batch_row_value(deleted_row, "is_primary", False))
     _ocr_cache.pop(id, None)
+    _ocr_page_text_cache.pop(id, None)
+    _ocr_page_result_cache.pop(id, None)
     _triage_cache.pop(id, None)
     _document_bundle_cache.pop(id, None)
     _session_file_map.pop(id, None)
@@ -3427,6 +3772,8 @@ async def get(session):
         extracted_text=text_data,
         session_id=session_id,
         evidence_bundle=_document_bundle_cache.get(int(primary_file["id"])),
+        triage_result=_triage_cache.get(int(primary_file["id"])),
+        page_results=_ocr_page_result_cache.get(int(primary_file["id"])),
     )
 
 
@@ -3457,34 +3804,57 @@ async def post(request, session):
     await _triage_ocr_text_for_file(
         active_file_for_triage,
         ocr_text,
-        None,
+        _ocr_page_text_cache.get(active_file_id_hint or -1),
         session_id,
     )
     active_file_id = _active_document_id_from_form(form)
     if active_file_id is not None:
+        previous_text = _ocr_cache.get(active_file_id)
         _ocr_cache[active_file_id] = ocr_text
+        if previous_text is not None and previous_text != ocr_text:
+            _ocr_page_text_cache.pop(active_file_id, None)
+            _ocr_page_result_cache.pop(active_file_id, None)
         _document_bundle_cache.pop(active_file_id, None)
         _session_file_map[active_file_id] = session_id
     for file_record in files:
         file_id = int(file_record["id"])
         text_for_file = ocr_text if file_id == active_file_id else _ocr_cache.get(file_id, "")
         if text_for_file:
-            await _triage_ocr_text_for_file(file_record, text_for_file, None, session_id)
+            await _triage_ocr_text_for_file(
+                file_record,
+                text_for_file,
+                _ocr_page_text_cache.get(file_id),
+                session_id,
+            )
     _context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
         files,
         form,
         ocr_text,
         _ocr_cache,
         _triage_cache,
+        _ocr_page_text_cache,
+        _ocr_page_result_cache,
     )
-    if len(files) > 1 and not _shipment_has_commercial_invoice(shipment_bundle):
+    validation_report = DocumentValidationEngine().validate(shipment_bundle)
+    if validation_report.status == DocumentValidationStatus.BLOCKED:
         active_file_id_for_panel = active_file_id or int(primary_file["id"])
+        blocking_message = next(
+            (
+                issue.message
+                for issue in validation_report.issues
+                if issue.severity.value == "blocking"
+            ),
+            t("batch.main_commercial_invoice_required"),
+        )
         return OcrVerificationPanel(
             active_file_id_for_panel,
             extracted_text=ocr_text,
             session_id=session_id,
             evidence_bundle=_document_bundle_cache.get(active_file_id_for_panel),
-            warning_message=t("batch.main_commercial_invoice_required"),
+            triage_result=_triage_cache.get(active_file_id_for_panel),
+            page_results=_ocr_page_result_cache.get(active_file_id_for_panel),
+            validation_report=validation_report,
+            warning_message=blocking_message,
         )
 
     primary_extraction_text = _primary_verified_invoice_text(
@@ -3495,6 +3865,10 @@ async def post(request, session):
         shipment_bundle=shipment_bundle,
         review_state=_review_state_from_form(form),
         submitted_summary=_form_summary_lines(form),
+        ocr_page_text_cache=_ocr_page_text_cache,
+        ocr_page_result_cache=_ocr_page_result_cache,
+        triage_cache=_triage_cache,
+        form=form,
     )
     linked_support_context_text = _linked_supporting_verified_text(
         files,
@@ -3502,6 +3876,11 @@ async def post(request, session):
         active_ocr_text=ocr_text,
         ocr_cache=_ocr_cache,
         shipment_bundle=shipment_bundle,
+        ocr_page_text_cache=_ocr_page_text_cache,
+        ocr_page_result_cache=_ocr_page_result_cache,
+        triage_cache=_triage_cache,
+        review_state=_review_state_from_form(form),
+        form=form,
     )
     invoice = UploadedInvoice(
         filename=primary_file["filename"],
@@ -3567,8 +3946,17 @@ async def post(request, session):
         )
     if file_id is not None:
         _ocr_cache[file_id] = ocr_text
+        _ocr_page_text_cache.pop(file_id, None)
+        _ocr_page_result_cache.pop(file_id, None)
         _session_file_map[file_id] = session.get("session_id") or ""
-    return DocumentEvidencePanel(ocr_text, filename=filename, evidence_bundle=bundle)
+    return DocumentEvidencePanel(
+        ocr_text,
+        filename=filename,
+        file_id=file_id,
+        evidence_bundle=bundle,
+        triage_result=_triage_cache.get(file_id or -1),
+        page_results=_ocr_page_result_cache.get(file_id or -1),
+    )
 
 
 @rt("/batch/ocr/draft")
@@ -3589,6 +3977,8 @@ async def post(request, session):
         or ""
     )
     _ocr_cache[file_id] = raw_text
+    _ocr_page_text_cache.pop(file_id, None)
+    _ocr_page_result_cache.pop(file_id, None)
     _document_bundle_cache.pop(file_id, None)
     _session_file_map[file_id] = session_id
     return Response(status_code=204)
@@ -3615,6 +4005,8 @@ async def get(file_id: int, session):
         filename=active_file["filename"],
         file_id=active_file["id"],
         evidence_bundle=_document_bundle_cache.get(file_id),
+        triage_result=_triage_cache.get(file_id),
+        page_results=_ocr_page_result_cache.get(file_id),
     )
 
 

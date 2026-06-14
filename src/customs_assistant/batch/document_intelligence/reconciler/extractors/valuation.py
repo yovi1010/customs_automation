@@ -72,6 +72,7 @@ class ValuationExtractorMixin:
         filename: str,
         source_type: str,
         language_codes: list[str] | None = None,
+        document_type: DocumentType | None = None,
     ) -> list[EvidenceFact]:
         """Extract currency amounts as freight facts from freight-like lines."""
 
@@ -79,35 +80,47 @@ class ValuationExtractorMixin:
         seen: set[str] = set()
         applied_language_codes = normalize_language_codes(language_codes or ["en"])
         freight_aliases = group_aliases(applied_language_codes, "freight_signals")
+        total_aliases = group_aliases(applied_language_codes, "total_labels")
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
-            if not self._line_has_any_label(line, freight_aliases):
+            is_freight_line = self._line_has_any_label(line, freight_aliases)
+            is_freight_total_line = (
+                document_type == DocumentType.FREIGHT_INVOICE
+                and self._line_has_any_label(line, total_aliases)
+            )
+            if not is_freight_line and not is_freight_total_line:
                 continue
             for match in self._CURRENCY_RE.finditer(line):
                 amount = f"{match.group('amount')} {self._normalize_currency_token(match.group('currency'))}"
                 if amount in seen:
                     continue
                 seen.add(amount)
-                facts.append(
-                    EvidenceFact(
-                        key="valuation.freight_amount",
-                        value=amount,
-                        label="Freight amount",
-                        confidence=reconciler_confidence("freight_amount"),
-                        provenance=[
-                            EvidenceProvenance(
-                                source_document=filename,
-                                source_type=source_type,
-                                field_path="valuation.freight_amount",
-                                excerpt=line.strip(),
-                                line_number=line_number,
-                                confidence=reconciler_confidence("freight_amount"),
-                            )
-                        ],
-                        material=True,
-                        requires_confirmation=True,
-                        notes="Freight amount separated from commercial goods value.",
-                    )
+                fact = EvidenceFact(
+                    key="valuation.freight_amount",
+                    value=amount,
+                    label="Freight amount",
+                    confidence=reconciler_confidence("freight_amount"),
+                    provenance=[
+                        EvidenceProvenance(
+                            source_document=filename,
+                            source_type=source_type,
+                            field_path="valuation.freight_amount",
+                            excerpt=line.strip(),
+                            line_number=line_number,
+                            confidence=reconciler_confidence("freight_amount"),
+                        )
+                    ],
+                    material=True,
+                    requires_confirmation=True,
+                    notes=(
+                        "Freight invoice total separated from commercial goods value."
+                        if is_freight_total_line
+                        else "Freight amount separated from commercial goods value."
+                    ),
                 )
+                if is_freight_total_line:
+                    facts.insert(0, fact)
+                else:
+                    facts.append(fact)
         return facts
 
     def _amount_text_from_line(self, line: str) -> str | None:
@@ -125,7 +138,7 @@ class ValuationExtractorMixin:
     def _parse_decimal_amount(self, value: str) -> float | None:
         """Parse common OCR decimal and thousands formats into a float."""
 
-        normalized = value.strip().replace(" ", "")
+        normalized = value.strip().replace(" ", "").strip(".,")
         if "," in normalized and "." in normalized:
             if normalized.rfind(",") > normalized.rfind("."):
                 normalized = normalized.replace(".", "").replace(",", ".")
@@ -136,6 +149,10 @@ class ValuationExtractorMixin:
             normalized = normalized.replace(",", ".") if len(decimal_part) == 2 else normalized.replace(",", "")
         elif normalized.count(".") > 1:
             normalized = normalized.replace(".", "")
+        elif "." in normalized:
+            integer_part, decimal_part = normalized.rsplit(".", 1)
+            if len(decimal_part) == 3 and 1 <= len(integer_part.lstrip("+-")) <= 3:
+                normalized = normalized.replace(".", "")
 
         try:
             return float(normalized)

@@ -50,13 +50,23 @@ audit-facing rationale and short evidence snippets copied from the OCR text.
 Classify by document structure and purpose, not by filename alone. Distinguish:
 - commercial_invoice: goods sale invoice with product lines, quantity, unit price, total goods value.
 - freight_invoice: invoice for transport/freight charges, not the commercial goods value.
+- service_invoice: customs broker/logistics/service invoice, not the commercial goods value.
 - bill_of_lading: sea/ocean transport document with vessel, port of loading/discharge, B/L number.
 - cmr: road consignment note, international freight note, CMR box layout.
 - air_waybill: air transport document with AWB/IATA/airport signals.
 - packing_list: package, carton, gross/net weight, dimensions, package count.
 - bill_of_materials: components/input materials/BOM lines, component origin/value/HS references.
 - proof_of_origin: EUR.1, EUR-MED, REX, statement on origin, certificate of origin.
+- atr_movement_certificate: A.TR / ATR movement certificate for EU-Turkey customs union goods.
+- certificate_of_origin: certificate of non-preferential origin.
+- non_manipulation_statement: bonded warehouse or non-manipulation/direct transport statement.
 - supplier_declaration: supplier or long-term supplier declaration.
+- customs_declaration: import/export customs declaration, SAD/MRN form.
+- temporary_storage_declaration: temporary storage, warehouse, or cession declaration.
+- transit_declaration: transit accompanying document or T1/T2/NCTS transit form.
+- transit_item_list: item list attached to a transit declaration.
+- inspection_certificate: inspection, quality, analysis, or material certificate.
+- payment_order: bank payment order or payment confirmation.
 - certificate: non-origin certificate or official supporting certificate.
 - technical_sheet: material/specification/technical datasheet.
 - other: recognizable but unsupported.
@@ -102,6 +112,8 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "transport invoice": DocumentType.FREIGHT_INVOICE,
     "freight invoice": DocumentType.FREIGHT_INVOICE,
     "freight_invoice": DocumentType.FREIGHT_INVOICE,
+    "service invoice": DocumentType.SERVICE_INVOICE,
+    "service_invoice": DocumentType.SERVICE_INVOICE,
     "transport document": DocumentType.TRANSPORT_DOCUMENT,
     "transport_document": DocumentType.TRANSPORT_DOCUMENT,
     "bill of lading": DocumentType.BILL_OF_LADING,
@@ -119,11 +131,32 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "bill_of_materials": DocumentType.BILL_OF_MATERIALS,
     "origin certificate": DocumentType.PROOF_OF_ORIGIN,
     "origin_certificate": DocumentType.PROOF_OF_ORIGIN,
-    "certificate of origin": DocumentType.PROOF_OF_ORIGIN,
+    "certificate of origin": DocumentType.CERTIFICATE_OF_ORIGIN,
+    "certificate_of_origin": DocumentType.CERTIFICATE_OF_ORIGIN,
     "proof of origin": DocumentType.PROOF_OF_ORIGIN,
     "proof_of_origin": DocumentType.PROOF_OF_ORIGIN,
+    "atr movement certificate": DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    "atr_movement_certificate": DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    "a.tr": DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    "a.tr.": DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    "atr": DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    "non manipulation statement": DocumentType.NON_MANIPULATION_STATEMENT,
+    "non_manipulation_statement": DocumentType.NON_MANIPULATION_STATEMENT,
     "supplier declaration": DocumentType.SUPPLIER_DECLARATION,
     "supplier_declaration": DocumentType.SUPPLIER_DECLARATION,
+    "customs declaration": DocumentType.CUSTOMS_DECLARATION,
+    "customs_declaration": DocumentType.CUSTOMS_DECLARATION,
+    "temporary storage declaration": DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    "temporary_storage_declaration": DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    "transit declaration": DocumentType.TRANSIT_DECLARATION,
+    "transit_declaration": DocumentType.TRANSIT_DECLARATION,
+    "transit item list": DocumentType.TRANSIT_ITEM_LIST,
+    "transit_item_list": DocumentType.TRANSIT_ITEM_LIST,
+    "inspection certificate": DocumentType.INSPECTION_CERTIFICATE,
+    "inspection_certificate": DocumentType.INSPECTION_CERTIFICATE,
+    "material certificate": DocumentType.INSPECTION_CERTIFICATE,
+    "payment order": DocumentType.PAYMENT_ORDER,
+    "payment_order": DocumentType.PAYMENT_ORDER,
     "certificate": DocumentType.CERTIFICATE,
     "technical sheet": DocumentType.TECHNICAL_SHEET,
     "technical_sheet": DocumentType.TECHNICAL_SHEET,
@@ -152,6 +185,7 @@ _PROFILE_ALIASES: dict[str, ExtractionProfile] = {profile.value: profile for pro
 _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.COMMERCIAL_INVOICE: ExtractionProfile.INVOICE,
     DocumentType.FREIGHT_INVOICE: ExtractionProfile.TRANSPORT,
+    DocumentType.SERVICE_INVOICE: ExtractionProfile.IGNORE,
     DocumentType.TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
     DocumentType.BILL_OF_LADING: ExtractionProfile.TRANSPORT,
     DocumentType.CMR: ExtractionProfile.TRANSPORT,
@@ -159,7 +193,16 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.PACKING_LIST: ExtractionProfile.PACKING,
     DocumentType.BILL_OF_MATERIALS: ExtractionProfile.BOM,
     DocumentType.PROOF_OF_ORIGIN: ExtractionProfile.ORIGIN,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE: ExtractionProfile.ORIGIN,
+    DocumentType.CERTIFICATE_OF_ORIGIN: ExtractionProfile.ORIGIN,
+    DocumentType.NON_MANIPULATION_STATEMENT: ExtractionProfile.ORIGIN,
     DocumentType.SUPPLIER_DECLARATION: ExtractionProfile.ORIGIN,
+    DocumentType.CUSTOMS_DECLARATION: ExtractionProfile.IGNORE,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION: ExtractionProfile.IGNORE,
+    DocumentType.TRANSIT_DECLARATION: ExtractionProfile.TRANSPORT,
+    DocumentType.TRANSIT_ITEM_LIST: ExtractionProfile.TRANSPORT,
+    DocumentType.INSPECTION_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.PAYMENT_ORDER: ExtractionProfile.IGNORE,
     DocumentType.CERTIFICATE: ExtractionProfile.GENERIC,
     DocumentType.TECHNICAL_SHEET: ExtractionProfile.TECHNICAL,
     DocumentType.OTHER: ExtractionProfile.GENERIC,
@@ -169,6 +212,7 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
 _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.COMMERCIAL_INVOICE: DocumentRole.PRIMARY_GOODS_INVOICE,
     DocumentType.FREIGHT_INVOICE: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.SERVICE_INVOICE: DocumentRole.IGNORE,
     DocumentType.TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.BILL_OF_LADING: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.CMR: DocumentRole.SUPPORTING_TRANSPORT,
@@ -176,12 +220,72 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.PACKING_LIST: DocumentRole.SUPPORTING_PACKING,
     DocumentType.BILL_OF_MATERIALS: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.PROOF_OF_ORIGIN: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.CERTIFICATE_OF_ORIGIN: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.NON_MANIPULATION_STATEMENT: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.SUPPLIER_DECLARATION: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.CUSTOMS_DECLARATION: DocumentRole.IGNORE,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION: DocumentRole.IGNORE,
+    DocumentType.TRANSIT_DECLARATION: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.TRANSIT_ITEM_LIST: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.INSPECTION_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.PAYMENT_ORDER: DocumentRole.IGNORE,
     DocumentType.CERTIFICATE: DocumentRole.UNKNOWN,
     DocumentType.TECHNICAL_SHEET: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.OTHER: DocumentRole.UNKNOWN,
     DocumentType.UNKNOWN: DocumentRole.UNKNOWN,
 }
+
+_CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
+    (
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        (
+            "a.tr movement certificate",
+            "a.tr.",
+            "a.tr",
+            "atr movement certificate",
+            "dolaşım belgesi",
+            "dolasim belgesi",
+            "warenverkehrsbescheinigung",
+        ),
+    ),
+    (
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        ("certificate of origin", "ursprungszeugnis", "сертификат за произход"),
+    ),
+    (
+        DocumentType.NON_MANIPULATION_STATEMENT,
+        ("non-manipulation", "non manipulation", "bonded warehouse", "direct transport"),
+    ),
+    (
+        DocumentType.CUSTOMS_DECLARATION,
+        ("customs declaration", "import declaration", "митническа декларация"),
+    ),
+    (
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        ("temporary storage declaration", "temporary storage", "cession declaration"),
+    ),
+    (
+        DocumentType.TRANSIT_ITEM_LIST,
+        ("transit item list", "item list for transit", "kalem listesi"),
+    ),
+    (
+        DocumentType.TRANSIT_DECLARATION,
+        ("transit accompanying document", "transit declaration", "ncts", "transit refakat belgesi"),
+    ),
+    (
+        DocumentType.INSPECTION_CERTIFICATE,
+        ("inspection certificate", "material certificate", "certificate 3.1", "en 10204"),
+    ),
+    (
+        DocumentType.PAYMENT_ORDER,
+        ("payment order", "payment confirmation", "bank transfer", "платежно нареждане"),
+    ),
+    (
+        DocumentType.SERVICE_INVOICE,
+        ("customs representation", "customs broker service", "service invoice", "митническо представителство"),
+    ),
+)
 
 
 class DocumentTriageClassifier:
@@ -775,6 +879,15 @@ class DocumentTriageClassifier:
             in_heading = index <= 6
             in_footer = len(lines) >= 8 and index > max(6, len(lines) - 4)
             body_weight = 0.25 if in_footer else 1.0
+
+            for family, aliases in _CUSTOMS_TRIAGE_MARKERS:
+                customs_match = match_any_signal(line, aliases)
+                if not customs_match:
+                    continue
+                if in_heading:
+                    add(family, 7.0, line, customs_match.alias, primary=True)
+                else:
+                    add(family, 1.5 * body_weight, line, customs_match.alias, primary=False)
 
             invoice_match = match_any_signal(
                 line,

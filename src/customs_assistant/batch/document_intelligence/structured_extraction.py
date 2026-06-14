@@ -59,6 +59,92 @@ _INCOTERM_RE = re.compile(
 )
 _COUNTRY_HINT_RE = re.compile(r"^[\w\s.,'()/&-]{2,80}$", flags=re.UNICODE)
 _AMOUNT_TOKEN_RE = re.compile(r"-?\d[\d\s.,]*")
+_MONEY_EVIDENCE_RE = re.compile(
+    r"(?:[$€£]|\b[A-Z]{3}\b|\d+[,.]\d{2}\s*(?:[A-Z]{3})?)",
+    flags=re.IGNORECASE,
+)
+_ADDRESS_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"street|str\.?|strasse|straße|road|rd\.?|avenue|ave\.?|blvd|"
+    r"boulevard|postcode|postal|zip|plz|city|town|mah\.?|mahallesi|"
+    r"cad\.?|caddesi|sok\.?|sokak|no\.?|nr\.?"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_POSTCODE_VALUE_RE = re.compile(r"^\s*\d{4,6}(?:\s+[A-Z]{3})?\s*$", flags=re.IGNORECASE)
+_POSTCODE_LINE_RE = re.compile(r"^\s*\d{4,6}\s+[\wÀ-ž].*", flags=re.UNICODE)
+_TAX_AMOUNT_LABEL_RE = re.compile(
+    r"\b(?:"
+    r"vat|tax|duty|ддс|данък|kdv|vergi(?:ler)?|iva|tva|mwst\.?|ust\.?|"
+    r"moms|btw"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_TAX_INCLUSIVE_TOTAL_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"vergiler\s+dahil|tax(?:es)?\s+included|including\s+vat|incl\.?\s*vat|"
+    r"vat\s+included|ttc|tva\s+incluse|iva\s+incluida"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_TAX_EXEMPT_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"tax[-\s]?free|tax\s+exempt|vat\s+exempt|zero[-\s]?rated|"
+    r"steuerfrei(?:e)?|umsatzsteuer\s+befreit|befreit|vata\s+1994"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_ZERO_TAX_RATE_CONTEXT_RE = re.compile(
+    r"(?<!\d)0(?:[,.]0+)?\s*%|%\s*0(?:[,.]0+)?",
+    flags=re.IGNORECASE,
+)
+_LINE_ITEM_NON_GOODS_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"freight|shipping|transport|fracht(?:kosten)?|versand(?:kosten)?|"
+    r"porto|lieferkosten|navlun|nakliye|insurance|versicherung"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_FREIGHT_AMOUNT_LABEL_RE = re.compile(
+    r"\b(?:"
+    r"freight|shipping|shipment|delivery|transport(?:ation)?|carriage|"
+    r"fracht(?:kosten)?|versand(?:kosten)?|lieferkosten|porto|"
+    r"navlun|nakliye|навло|транспорт|превоз|доставка"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_TOTAL_AMOUNT_LABEL_RE = re.compile(
+    r"\b(?:"
+    r"total|invoice\s+total|grand\s+total|amount\s+due|balance\s+due|"
+    r"gesamtpreis|zahlbetrag|zwischensumme|summe|toplam|ödenecek\s+tutar|"
+    r"общо|сума\s+за\s+плащане"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _normalize_amount_token(token: str) -> str:
+    """Normalize a localized OCR amount token to Decimal-compatible text."""
+
+    compact = re.sub(r"\s+", "", token or "").strip(".,")
+    if "," in compact and "." in compact:
+        if compact.rfind(",") > compact.rfind("."):
+            return compact.replace(".", "").replace(",", ".")
+        return compact.replace(",", "")
+    if "," in compact:
+        fraction = compact.rsplit(",", 1)[-1]
+        if len(fraction) == 2:
+            return compact.replace(".", "").replace(",", ".")
+        return compact.replace(",", "")
+    if "." in compact:
+        parts = compact.split(".")
+        if len(parts) > 2 and all(len(part) == 3 for part in parts[1:]):
+            return "".join(parts)
+        if len(parts) == 2:
+            before, after = parts
+            if len(after) == 3 and 1 <= len(before.lstrip("+-")) <= 3:
+                return before + after
+    return compact
 
 
 class DocumentObjectExtractionAgent:
@@ -369,6 +455,8 @@ Rules:
 - Do not classify goods into tariff codes.
 - Use null when a field is absent or ambiguous.
 - Every selected material field must have source_excerpt copied from OCR.
+- For invoice.tax_amount, use only explicit tax/VAT/KDV/IVA/TVA/MwSt/USt lines;
+  never use postal codes, address numbers, VAT IDs, or tax-inclusive total lines.
 - If a supporting transport/freight document contains goods names, do not treat them as commercial invoice goods lines unless the schema has line_item_columns.
 - Language instruction: {language_instruction}
 
@@ -676,16 +764,19 @@ OCR text:
             valid.fields,
             allowed_fields=allowed_fields,
             ocr_text=ocr_text,
+            schema=schema,
         )
         valid.totals, total_issues, total_alternatives = self._validated_field_values(
             valid.totals,
             allowed_fields=allowed_fields,
             ocr_text=ocr_text,
+            schema=schema,
         )
         valid.alternatives, alternative_issues, _ = self._validated_field_values(
             [*valid.alternatives, *field_alternatives, *total_alternatives],
             allowed_fields=allowed_fields,
             ocr_text=ocr_text,
+            schema=schema,
             selected=False,
         )
         issues.extend(field_issues)
@@ -708,6 +799,7 @@ OCR text:
         *,
         allowed_fields: dict[str, ReviewFieldSpec],
         ocr_text: str,
+        schema: DocumentReviewSchema,
         selected: bool = True,
     ) -> tuple[list[SchemaFieldValue], list[SchemaValidationIssue], list[SchemaFieldValue]]:
         """Validate schema field values."""
@@ -752,8 +844,98 @@ OCR text:
                     )
                 )
                 continue
+            money_issue = self._money_context_issue(value, spec, schema)
+            if money_issue is not None:
+                issues.append(money_issue)
+                continue
             valid.append(value)
         return valid, issues, alternatives
+
+    def _money_context_issue(
+        self,
+        value: SchemaFieldValue,
+        spec: ReviewFieldSpec,
+        schema: DocumentReviewSchema,
+    ) -> SchemaValidationIssue | None:
+        """Return a semantic validation issue for unsafe money candidates."""
+
+        if spec.field_type != ReviewFieldType.MONEY:
+            return None
+        if self._looks_like_address_amount(value.value, value.source_excerpt):
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message="Money value appears to come from an address or postal code.",
+                severity="review_required",
+                source_excerpt=value.source_excerpt,
+            )
+        if spec.key == "valuation.freight_amount":
+            source_excerpt = value.source_excerpt or ""
+            if _FREIGHT_AMOUNT_LABEL_RE.search(source_excerpt):
+                return None
+            if schema.document_type == DocumentType.FREIGHT_INVOICE and _TOTAL_AMOUNT_LABEL_RE.search(
+                source_excerpt
+            ):
+                return None
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message="Freight amount requires a freight, shipping, or transport label in the source excerpt.",
+                severity="review_required",
+                source_excerpt=value.source_excerpt,
+            )
+        if spec.key != "invoice.tax_amount":
+            return None
+        source_excerpt = value.source_excerpt or ""
+        parsed_amount = self._parse_decimal(str(value.value))
+        if (
+            parsed_amount is not None
+            and parsed_amount != Decimal("0")
+            and (
+                _TAX_EXEMPT_CONTEXT_RE.search(source_excerpt)
+                or _ZERO_TAX_RATE_CONTEXT_RE.search(source_excerpt)
+            )
+        ):
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message="Tax amount conflicts with zero-rated or tax-exempt source evidence.",
+                severity="review_required",
+                source_excerpt=value.source_excerpt,
+            )
+        if _TAX_INCLUSIVE_TOTAL_CONTEXT_RE.search(source_excerpt):
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message="Tax amount was taken from a tax-inclusive total line.",
+                severity="review_required",
+                source_excerpt=value.source_excerpt,
+            )
+        if not _TAX_AMOUNT_LABEL_RE.search(source_excerpt):
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message="Tax amount requires an explicit tax/VAT label in the source excerpt.",
+                severity="review_required",
+                source_excerpt=value.source_excerpt,
+            )
+        return None
+
+    def _looks_like_address_amount(
+        self,
+        value: CustomsMetadataValue,
+        source_excerpt: str,
+    ) -> bool:
+        """Return whether a money value is probably an address/postcode token."""
+
+        value_text = " ".join(str(value).split()).strip()
+        source_text = " ".join((source_excerpt or "").split()).strip()
+        if not value_text or not source_text:
+            return False
+        if not _POSTCODE_VALUE_RE.match(value_text):
+            return False
+        if _TAX_AMOUNT_LABEL_RE.search(source_text):
+            return False
+        if _MONEY_EVIDENCE_RE.search(source_text):
+            return False
+        if _ADDRESS_CONTEXT_RE.search(source_text):
+            return True
+        return bool(_POSTCODE_LINE_RE.match(source_text))
 
     def _validated_line_items(
         self,
@@ -798,17 +980,34 @@ OCR text:
                     )
                 )
                 continue
-            if item.line_value is not None and self._parse_decimal(str(item.line_value)) is None:
-                issues.append(
-                    SchemaValidationIssue(
-                        field_key="goods.line_value",
-                        message="Line item value is not a valid amount.",
-                        severity="review_required",
-                        source_excerpt=item.source_excerpt,
-                        line_index=index,
-                    )
-                )
+            context_issue = self._line_item_context_issue(item, line_index=index)
+            if context_issue is not None:
+                issues.append(context_issue)
                 continue
+            if item.line_value is not None:
+                line_value = self._parse_decimal(str(item.line_value))
+                if line_value is None:
+                    issues.append(
+                        SchemaValidationIssue(
+                            field_key="goods.line_value",
+                            message="Line item value is not a valid amount.",
+                            severity="review_required",
+                            source_excerpt=item.source_excerpt,
+                            line_index=index,
+                        )
+                    )
+                    continue
+                if not self._line_value_matches_excerpt(line_value, item.source_excerpt):
+                    issues.append(
+                        SchemaValidationIssue(
+                            field_key="goods.line_value",
+                            message="Line item value does not match the cited source row.",
+                            severity="review_required",
+                            source_excerpt=item.source_excerpt,
+                            line_index=index,
+                        )
+                    )
+                    continue
             if item.currency and not _ISO_CURRENCY_RE.match(item.currency):
                 issues.append(
                     SchemaValidationIssue(
@@ -822,6 +1021,40 @@ OCR text:
                 continue
             valid.append(item)
         return valid, issues
+
+    def _line_item_context_issue(
+        self,
+        item: SchemaLineItem,
+        *,
+        line_index: int,
+    ) -> SchemaValidationIssue | None:
+        """Return a validation issue for charge rows masquerading as goods."""
+
+        text = f"{item.description} {item.source_excerpt}"
+        if not _LINE_ITEM_NON_GOODS_CONTEXT_RE.search(text):
+            return None
+        return SchemaValidationIssue(
+            field_key="goods.description",
+            message="Line item appears to be freight, shipping, insurance, or another charge row.",
+            severity="review_required",
+            source_excerpt=item.source_excerpt,
+            line_index=line_index,
+        )
+
+    def _line_value_matches_excerpt(
+        self,
+        line_value: Decimal,
+        source_excerpt: str,
+    ) -> bool:
+        """Return whether a parsed line value is visible in the cited row."""
+
+        for match in _AMOUNT_TOKEN_RE.finditer(source_excerpt or ""):
+            parsed = self._parse_decimal(match.group(0))
+            if parsed is None:
+                continue
+            if abs(parsed - line_value) <= Decimal("0.005"):
+                return True
+        return False
 
     def _line_total_issues(
         self,
@@ -1289,7 +1522,9 @@ OCR text:
                 return bool(bundle.valuation_evidence.freight_amounts)
             case "valuation.insurance_amount":
                 return bool(bundle.valuation_evidence.insurance_amounts)
-            case "invoice.tax_amount" | "invoice.discount_amount":
+            case "invoice.tax_amount":
+                return facts.invoice.tax_amount is not None
+            case "invoice.discount_amount":
                 return any(fact.key == key for fact in facts.alternatives)
             case "reference.transport_reference":
                 return facts.reference_numbers.transport_reference is not None
@@ -1462,15 +1697,7 @@ OCR text:
         match = _AMOUNT_TOKEN_RE.search(value or "")
         if not match:
             return None
-        normalized = re.sub(r"\s+", "", match.group(0))
-        if "," in normalized and "." in normalized:
-            if normalized.rfind(",") > normalized.rfind("."):
-                normalized = normalized.replace(".", "").replace(",", ".")
-            else:
-                normalized = normalized.replace(",", "")
-        elif "," in normalized:
-            fraction = normalized.rsplit(",", 1)[-1]
-            normalized = normalized.replace(".", "").replace(",", ".") if len(fraction) == 2 else normalized.replace(",", "")
+        normalized = _normalize_amount_token(match.group(0))
         try:
             return Decimal(normalized)
         except InvalidOperation:

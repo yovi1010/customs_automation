@@ -6,6 +6,10 @@ from customs_assistant.batch.document_intelligence import (
     DocumentReconciler,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    SchemaExtractionResult,
+    SchemaFieldValue,
+)
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
@@ -21,6 +25,32 @@ Currency EUR
 Goods value 1200.00 EUR
 Invoice total 1200.00 EUR
 Fresh oranges 100 cartons 1200.00 EUR
+"""
+
+TURKISH_INVOICE_OCR = """
+e-FATURA
+SAYIN
+OGL Food Trade GmbH
+Lohstrasse 25 b
+85445 Oberding / Schwaig
+Mal Hizmet Toplam Tutarı 22.176,00EUR
+Toplam İskonto 0,00EUR
+Hesaplanan KDV (%0) 0,00EUR
+Vergiler Dahil Toplam Tutar 22.176,00EUR
+Ödenecek Tutar 22.176,00EUR
+"""
+
+AMAZON_TAX_FREE_OCR = """
+Rechnung
+Steuerfreie Lieferung - Vereinigtes Koenigreich Gesetzgebung VATA 1994, s.30
+Rechnungsnummer GB5005TAY0NEJI
+USt. 0% 17,39 EUR 0,00 EUR
+Gesamtpreis 17,39 EUR
+Zahlbetrag 17,39 EUR
+Beschreibung Menge Stückpreis Zwischensumme
+STABILO - Permanent-Marker - Write-4-all - medium - 10er Pack - schwarz ASIN: B000TKHE8C 1 13,39 EUR 0% 13,39 EUR 13,39 EUR
+Versandkosten 4,00 EUR 4,00 EUR 4,00 EUR
+(1) Umsatzsteuer befreit
 """
 
 
@@ -179,6 +209,81 @@ class FreightProvider:
                 "alternatives": [],
                 "source_notes": [],
                 "confidence": 0.8,
+            }
+        )
+
+
+class TaxFreeWrongAmountProvider(SchemaInvoiceProvider):
+    """Provider returning unsafe tax and line-item values."""
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        return json.dumps(
+            {
+                "document_type": "commercial_invoice",
+                "role": "primary_goods_invoice",
+                "fields": [
+                    {
+                        "key": "currency.transaction_currency",
+                        "value": "EUR",
+                        "source_excerpt": "Gesamtpreis 17,39 EUR",
+                        "confidence": 0.82,
+                    }
+                ],
+                "totals": [
+                    {
+                        "key": "invoice.tax_amount",
+                        "value": "17,39 EUR",
+                        "source_excerpt": "USt. 0% 17,39 EUR 0,00 EUR",
+                        "confidence": 0.82,
+                    },
+                    {
+                        "key": "valuation.freight_amount",
+                        "value": "17,39 EUR",
+                        "source_excerpt": "Zahlbetrag 17,39 EUR",
+                        "confidence": 0.82,
+                    },
+                    {
+                        "key": "invoice.total_amount",
+                        "value": "17,39 EUR",
+                        "source_excerpt": "Gesamtpreis 17,39 EUR",
+                        "confidence": 0.82,
+                    },
+                ],
+                "line_items": [
+                    {
+                        "description": "STABILO - Permanent-Marker - Write-4-all - medium - 10er Pack - schwarz ASIN: B000TKHE8C",
+                        "line_value": 4.0,
+                        "currency": "EUR",
+                        "source_excerpt": "STABILO - Permanent-Marker - Write-4-all - medium - 10er Pack - schwarz ASIN: B000TKHE8C 1 13,39 EUR 0% 13,39 EUR 13,39 EUR",
+                        "confidence": 0.78,
+                    },
+                    {
+                        "description": "Versandkosten",
+                        "line_value": 4.0,
+                        "currency": "EUR",
+                        "source_excerpt": "Versandkosten 4,00 EUR 4,00 EUR 4,00 EUR",
+                        "confidence": 0.78,
+                    },
+                    {
+                        "description": "STABILO - Permanent-Marker - Write-4-all - medium - 10er Pack - schwarz ASIN: B000TKHE8C",
+                        "line_value": 13.39,
+                        "currency": "EUR",
+                        "source_excerpt": "STABILO - Permanent-Marker - Write-4-all - medium - 10er Pack - schwarz ASIN: B000TKHE8C 1 13,39 EUR 0% 13,39 EUR 13,39 EUR",
+                        "confidence": 0.78,
+                    },
+                ],
+                "alternatives": [],
+                "source_notes": [],
+                "confidence": 0.82,
             }
         )
 
@@ -372,6 +477,61 @@ async def test_schema_agent_does_not_create_goods_lines_for_freight_schema() -> 
 
 
 @pytest.mark.asyncio
+async def test_schema_agent_rejects_tax_free_vat_and_shipping_goods_lines() -> None:
+    """Tax-exempt invoices should not use totals as VAT or shipping as goods."""
+
+    base = DocumentReconciler().reconcile_text(
+        AMAZON_TAX_FREE_OCR,
+        filename="815_10dec_17_39_invoice.pdf",
+    )
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=TaxFreeWrongAmountProvider(),
+        enabled=True,
+        repair_enabled=False,
+    ).enrich_bundle(
+        ocr_text=AMAZON_TAX_FREE_OCR,
+        base_bundle=base,
+        filename="815_10dec_17_39_invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert bundle.declaration_facts.invoice.tax_amount is not None
+    assert bundle.declaration_facts.invoice.tax_amount.value == "0,00 EUR"
+    assert len(bundle.goods_candidates) == 1
+    assert "STABILO" in bundle.goods_candidates[0].description
+    assert bundle.goods_candidates[0].value == 13.39
+    assert not any("Versandkosten" in candidate.description for candidate in bundle.goods_candidates)
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_rejects_invoice_total_as_commercial_invoice_freight() -> None:
+    """Commercial invoice totals should not become freight without freight context."""
+
+    base = DocumentReconciler().reconcile_text(
+        "Rechnung\nRechnungsnummer GB5005TAY0NEJI\nGesamtpreis 17,39 EUR",
+        filename="815_10dec_17_39_invoice.pdf",
+    )
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=TaxFreeWrongAmountProvider(),
+        enabled=True,
+        repair_enabled=False,
+    ).enrich_bundle(
+        ocr_text=AMAZON_TAX_FREE_OCR,
+        base_bundle=base,
+        filename="815_10dec_17_39_invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert not any(fact.value == "17,39 EUR" for fact in bundle.valuation_evidence.freight_amounts)
+    assert any(
+        "Freight amount requires" in item
+        for item in bundle.missing_information
+    )
+
+
+@pytest.mark.asyncio
 async def test_schema_agent_does_not_overwrite_deterministic_facts() -> None:
     """Deterministic values stay selected; agent values become alternatives."""
 
@@ -472,5 +632,39 @@ async def test_schema_validation_accepts_tax_inclusive_invoice_total() -> None:
     )
     assert any(
         fact.key == "invoice.tax_amount" and fact.value == "240.00 EUR"
+        for fact in bundle.declaration_facts.alternatives
+    )
+
+
+def test_schema_validation_rejects_postcode_as_tax_amount() -> None:
+    """Address postcodes should not be normalized into tax amounts."""
+
+    base = DocumentReconciler().reconcile_text(TURKISH_INVOICE_OCR, filename="1_4.pdf")
+    extraction = SchemaExtractionResult(
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        totals=[
+            SchemaFieldValue(
+                key="invoice.tax_amount",
+                value="85445",
+                source_excerpt="85445 Oberding / Schwaig",
+                confidence=0.86,
+            )
+        ],
+        confidence=0.86,
+    )
+
+    bundle = DocumentObjectExtractionAgent(enabled=True, repair_enabled=False).apply_extraction(
+        base_bundle=base,
+        extraction=extraction,
+        filename="1_4.pdf",
+        source_type="llm_inferred",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        ocr_text=TURKISH_INVOICE_OCR,
+    )
+
+    assert bundle.declaration_facts.invoice.tax_amount is not None
+    assert bundle.declaration_facts.invoice.tax_amount.value == "0,00 EUR"
+    assert not any(
+        fact.key == "invoice.tax_amount" and str(fact.value).startswith("85445")
         for fact in bundle.declaration_facts.alternatives
     )

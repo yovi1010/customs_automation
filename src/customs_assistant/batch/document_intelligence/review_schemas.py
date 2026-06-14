@@ -339,7 +339,13 @@ _ORIGIN_FIELDS = [
         required=True,
         material=True,
         section=ReviewUiSection.ORIGIN,
-        source_priority=[DocumentType.PROOF_OF_ORIGIN, DocumentType.SUPPLIER_DECLARATION],
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.NON_MANIPULATION_STATEMENT,
+            DocumentType.SUPPLIER_DECLARATION,
+        ],
         form_field="field_origin_proof_type",
     ),
     _field(
@@ -349,7 +355,13 @@ _ORIGIN_FIELDS = [
         required=True,
         material=True,
         section=ReviewUiSection.ORIGIN,
-        source_priority=[DocumentType.PROOF_OF_ORIGIN, DocumentType.SUPPLIER_DECLARATION],
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.NON_MANIPULATION_STATEMENT,
+            DocumentType.SUPPLIER_DECLARATION,
+        ],
         form_field="field_origin_country",
     ),
     _field(
@@ -357,7 +369,13 @@ _ORIGIN_FIELDS = [
         "Dispatch country",
         ReviewFieldType.COUNTRY,
         section=ReviewUiSection.ORIGIN,
-        source_priority=[DocumentType.PROOF_OF_ORIGIN, DocumentType.SUPPLIER_DECLARATION],
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.NON_MANIPULATION_STATEMENT,
+            DocumentType.SUPPLIER_DECLARATION,
+        ],
         form_field="field_dispatch_country",
     ),
 ]
@@ -419,6 +437,12 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         ],
         totals_policy=ReviewTotalsPolicy(mode=ReviewTotalsMode.FREIGHT),
     ),
+    DocumentType.SERVICE_INVOICE: DocumentReviewSchema(
+        document_type=DocumentType.SERVICE_INVOICE,
+        role=DocumentRole.IGNORE,
+        title="Service invoice",
+        fields=[],
+    ),
     DocumentType.TRANSPORT_DOCUMENT: DocumentReviewSchema(
         document_type=DocumentType.TRANSPORT_DOCUMENT,
         role=DocumentRole.SUPPORTING_TRANSPORT,
@@ -461,11 +485,65 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         title="Proof of origin",
         fields=_ORIGIN_FIELDS,
     ),
+    DocumentType.ATR_MOVEMENT_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_ORIGIN,
+        title="A.TR movement certificate",
+        fields=_ORIGIN_FIELDS,
+    ),
+    DocumentType.CERTIFICATE_OF_ORIGIN: DocumentReviewSchema(
+        document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+        role=DocumentRole.SUPPORTING_ORIGIN,
+        title="Certificate of origin",
+        fields=_ORIGIN_FIELDS,
+    ),
+    DocumentType.NON_MANIPULATION_STATEMENT: DocumentReviewSchema(
+        document_type=DocumentType.NON_MANIPULATION_STATEMENT,
+        role=DocumentRole.SUPPORTING_ORIGIN,
+        title="Non-manipulation statement",
+        fields=_ORIGIN_FIELDS,
+    ),
     DocumentType.SUPPLIER_DECLARATION: DocumentReviewSchema(
         document_type=DocumentType.SUPPLIER_DECLARATION,
         role=DocumentRole.SUPPORTING_ORIGIN,
         title="Supplier declaration",
         fields=_ORIGIN_FIELDS,
+    ),
+    DocumentType.CUSTOMS_DECLARATION: DocumentReviewSchema(
+        document_type=DocumentType.CUSTOMS_DECLARATION,
+        role=DocumentRole.IGNORE,
+        title="Customs declaration",
+        fields=[],
+    ),
+    DocumentType.TEMPORARY_STORAGE_DECLARATION: DocumentReviewSchema(
+        document_type=DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        role=DocumentRole.IGNORE,
+        title="Temporary storage declaration",
+        fields=[],
+    ),
+    DocumentType.TRANSIT_DECLARATION: DocumentReviewSchema(
+        document_type=DocumentType.TRANSIT_DECLARATION,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Transit declaration",
+        fields=_TRANSPORT_FIELDS,
+    ),
+    DocumentType.TRANSIT_ITEM_LIST: DocumentReviewSchema(
+        document_type=DocumentType.TRANSIT_ITEM_LIST,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Transit item list",
+        fields=_TRANSPORT_FIELDS,
+    ),
+    DocumentType.INSPECTION_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.INSPECTION_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Inspection certificate",
+        fields=[],
+    ),
+    DocumentType.PAYMENT_ORDER: DocumentReviewSchema(
+        document_type=DocumentType.PAYMENT_ORDER,
+        role=DocumentRole.IGNORE,
+        title="Payment order",
+        fields=[],
     ),
 }
 

@@ -29,6 +29,14 @@ MULTILINGUAL_CORPUS: dict[str, tuple[str, str]] = {
         "Factura comercial\nVendedor: A\nComprador: B\nDescripción Cantidad Precio unitario Precio total\nMercancía 1 10.00 10.00 EUR\nTotal factura: 10.00 EUR",
         "CMR Carta de porte\nTransportista: A\nDesde: Sofia\nA: Viena\nCamión: CB1234AB",
     ),
+    "pt": (
+        "Fatura comercial\nVendedor: A\nComprador: B\nDescrição Quantidade Preço unitário Preço total\nMercadoria 1 10.00 10.00 EUR\nTotal fatura: 10.00 EUR",
+        "CMR Carta de porte\nTransportador: A\nDe: Sofia\nPara: Viena\nCamião: CB1234AB",
+    ),
+    "ru": (
+        "Коммерческий инвойс\nПродавец: A\nПокупатель: B\nОписание Количество Цена за единицу Общая цена\nТовар 1 10.00 10.00 EUR\nОбщая сумма: 10.00 EUR",
+        "CMR Международная товарно-транспортная накладная\nПеревозчик: A\nОт: София\nДо: Вена\nГрузовик: CB1234AB",
+    ),
     "ro": (
         "Factură comercială\nVânzător: A\nCumpărător: B\nDescriere Cantitate Preț unitar Preț total\nMarfă 1 10.00 10.00 EUR\nTotal factură: 10.00 EUR",
         "CMR Scrisoare de trăsură\nTransportator: A\nDe la: Sofia\nCătre: Viena\nCamion: CB1234AB",
@@ -82,3 +90,33 @@ async def test_multilingual_invoice_and_transport_corpus_avoids_unknown(
         DocumentType.FREIGHT_INVOICE,
     }
     assert invoice.missing_signals == []
+
+
+FREIGHT_INVOICE_CORPUS: dict[str, str] = {
+    "bg": "Фактура за транспорт\nПревозвач: A\nКамион: CB1234AB\nОт: София\nДо: Виена\nТранспортни разходи: 300.00 EUR",
+    "de": "Frachtrechnung\nFrachtführer: A\nLKW: CB1234AB\nVon: Sofia\nNach: Wien\nFrachtkosten: 300.00 EUR",
+    "fr": "Facture de fret\nTransporteur: A\nCamion: CB1234AB\nDe: Sofia\nÀ: Vienne\nFrais de transport: 300.00 EUR",
+    "it": "Fattura di trasporto\nVettore: A\nCamion: CB1234AB\nDa: Sofia\nA: Vienna\nSpese di trasporto: 300.00 EUR",
+    "es": "Factura de transporte\nTransportista: A\nCamión: CB1234AB\nDesde: Sofia\nA: Viena\nGastos de transporte: 300.00 EUR",
+    "pt": "Fatura de transporte\nTransportador: A\nCamião: CB1234AB\nDe: Sofia\nPara: Viena\nDespesas de transporte: 300.00 EUR",
+    "ru": "Счет за перевозку\nПеревозчик: A\nГрузовик: CB1234AB\nОт: София\nДо: Вена\nТранспортные расходы: 300.00 EUR",
+    "el": "Τιμολόγιο μεταφοράς\nΜεταφορέας: A\nΦορτηγό: CB1234AB\nΑπό: Sofia\nΠρος: Vienna\nΈξοδα μεταφοράς: 300.00 EUR",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language_code", sorted(FREIGHT_INVOICE_CORPUS))
+async def test_requested_language_freight_invoices_do_not_merge_into_goods_invoice(
+    language_code: str,
+) -> None:
+    """Freight invoices in requested languages should stay supporting transport."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    decision = await classifier.classify_document(
+        FREIGHT_INVOICE_CORPUS[language_code],
+        filename=f"{language_code}_freight_invoice.txt",
+    )
+
+    assert decision.document_type == DocumentType.FREIGHT_INVOICE
+    assert decision.role.value == "supporting_transport"

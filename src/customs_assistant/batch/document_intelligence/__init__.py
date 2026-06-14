@@ -16,6 +16,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentLinkApplicability,
     DocumentLinkScope,
     DocumentOriginEvidence,
+    DocumentPageSegment,
     DocumentRecord,
     DocumentRole,
     DocumentTriageDecision,
@@ -62,6 +63,13 @@ from customs_assistant.batch.document_intelligence.structured_extraction import 
     DocumentObjectExtractionAgent,
 )
 from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationEngine,
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+)
 
 __all__ = [
     "CountryDeclarationFacts",
@@ -80,6 +88,7 @@ __all__ = [
     "DocumentLinkScope",
     "DocumentObjectExtractionAgent",
     "DocumentOriginEvidence",
+    "DocumentPageSegment",
     "DocumentReconciler",
     "DocumentRecord",
     "DocumentReviewSchema",
@@ -88,6 +97,11 @@ __all__ = [
     "DocumentTriageDecision",
     "DocumentTriageGroup",
     "DocumentTriageResult",
+    "DocumentValidationEngine",
+    "DocumentValidationIssue",
+    "DocumentValidationReport",
+    "DocumentValidationSeverity",
+    "DocumentValidationStatus",
     "DocumentType",
     "ExtractionProfile",
     "FactRoutingSummary",

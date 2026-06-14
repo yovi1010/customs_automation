@@ -1,4 +1,5 @@
 import base64
+import asyncio
 import io
 import json
 import logging
@@ -65,6 +66,17 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 )
 from customs_assistant.batch.language_detection import detect_document_languages
 from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.ocr_quality import (
+    ImagePreprocessor,
+    OcrIntakePlan,
+    OcrIntakePlanner,
+    OcrPageQualityIssue,
+    OcrPageResult,
+    OcrRoutingSummary,
+    OcrSelectedSource,
+    extract_single_pdf_page,
+    render_pdf_page_to_png,
+)
 from customs_assistant.batch.text_normalization import normalize_ocr_text
 from customs_assistant.batch.trade_dates import (
     TradeDocumentDateParseResult,
@@ -93,6 +105,9 @@ class OcrResult(BaseModel):
         attempts: Number of OCR attempts made.
         pages: Number of pages represented when known.
         page_texts: OCR text split per page when the provider exposes it.
+        page_results: OCR text and quality metadata split per page.
+        quality_warnings: File-level OCR quality warnings.
+        routing_summary: Aggregate page routing summary.
     """
 
     text: str = ""
@@ -103,6 +118,9 @@ class OcrResult(BaseModel):
     attempts: int = Field(default=0, ge=0)
     pages: int | None = Field(default=None, ge=0)
     page_texts: list[str] = Field(default_factory=list)
+    page_results: list[OcrPageResult] = Field(default_factory=list)
+    quality_warnings: list[str] = Field(default_factory=list)
+    routing_summary: OcrRoutingSummary | None = None
 
 
 class DocumentExtractor:
@@ -168,8 +186,19 @@ class DocumentExtractor:
         try:
             reader = pypdf.PdfReader(io.BytesIO(content))
             text_parts: list[str] = []
-            for page in reader.pages:
-                text_parts.append(page.extract_text() or "")
+            page_results: list[OcrPageResult] = []
+            for index, page in enumerate(reader.pages, 1):
+                page_text = page.extract_text() or ""
+                text_parts.append(page_text)
+                page_results.append(
+                    OcrPageResult(
+                        page_number=index,
+                        source="embedded_text",
+                        text=page_text,
+                        quality_score=0.9 if page_text.strip() else 0.0,
+                        issues=[] if page_text.strip() else [OcrPageQualityIssue.OCR_EMPTY],
+                    )
+                )
             text = "\f".join(text_parts)  # form-feed preserves page boundaries for chunker
             if not text.strip():
                 return OcrResult(
@@ -179,6 +208,13 @@ class DocumentExtractor:
                     error="no_text_extracted",
                     attempts=1,
                     pages=len(reader.pages),
+                    page_texts=text_parts,
+                    page_results=page_results,
+                    quality_warnings=["No embedded PDF text was extracted."],
+                    routing_summary=OcrRoutingSummary(
+                        embedded_text_pages=0,
+                        manual_review_pages=len(reader.pages),
+                    ),
                 )
             return OcrResult(
                 text=text,
@@ -187,6 +223,12 @@ class DocumentExtractor:
                 success=True,
                 attempts=1,
                 pages=len(reader.pages),
+                page_texts=text_parts,
+                page_results=page_results,
+                routing_summary=OcrRoutingSummary(
+                    embedded_text_pages=len(reader.pages),
+                    mixed_sources=False,
+                ),
             )
         except Exception as e:
             logger.error(f"PDF extraction failed: {e}")
@@ -674,7 +716,20 @@ class DocumentExtractor:
 
         if not bundle.goods_candidates:
             return False
-        return max(candidate.confidence for candidate in bundle.goods_candidates) >= 0.7
+        has_primary_invoice = any(
+            document.document_type.value == "commercial_invoice"
+            and document.role.value == "primary_goods_invoice"
+            for document in bundle.documents
+        )
+        if not has_primary_invoice:
+            return False
+        primary_candidates = bundle.primary_extraction_candidates()
+        if not primary_candidates:
+            return False
+        has_value = any(candidate.value is not None for candidate in primary_candidates)
+        if not has_value:
+            return False
+        return max(candidate.confidence for candidate in primary_candidates) >= 0.7
 
     def _mark_llm_fallback_items_for_review(
         self,
@@ -898,6 +953,16 @@ class DocumentExtractor:
                 text = "\n\n".join(page_texts)
                 usage = getattr(response, "usage_info", None)
                 pages_processed = getattr(usage, "pages_processed", len(pages))
+                page_results = [
+                    OcrPageResult(
+                        page_number=index,
+                        source="mistral_ocr",
+                        text=page_text,
+                        quality_score=0.82 if page_text.strip() else 0.25,
+                        issues=[] if page_text.strip() else [OcrPageQualityIssue.OCR_EMPTY],
+                    )
+                    for index, page_text in enumerate(page_texts, 1)
+                ]
 
                 if not text.strip():
                     return OcrResult(
@@ -907,6 +972,12 @@ class DocumentExtractor:
                         error="no_text_extracted",
                         attempts=attempt + 1,
                         pages=pages_processed,
+                        page_texts=page_texts,
+                        page_results=page_results,
+                        quality_warnings=["Mistral OCR returned no text."],
+                        routing_summary=OcrRoutingSummary(
+                            mistral_ocr_pages=pages_processed or len(page_texts),
+                        ),
                     )
                 return OcrResult(
                     text=text,
@@ -916,6 +987,10 @@ class DocumentExtractor:
                     attempts=attempt + 1,
                     pages=pages_processed,
                     page_texts=page_texts,
+                    page_results=page_results,
+                    routing_summary=OcrRoutingSummary(
+                        mistral_ocr_pages=pages_processed or len(page_texts),
+                    ),
                 )
 
             except Exception as e:
@@ -962,6 +1037,403 @@ class DocumentExtractor:
             attempts=max_retries,
         )
 
+    def _manual_page_result(
+        self,
+        page_number: int,
+        issues: list[OcrPageQualityIssue],
+        quality_score: float,
+        message: str,
+    ) -> OcrPageResult:
+        """Return a manual-review page result for unreadable pages.
+
+        Args:
+            page_number: One-based page number.
+            issues: Page quality issues.
+            quality_score: Conservative quality score.
+            message: Review-facing text to place in the OCR editor.
+
+        Returns:
+            Page OCR result carrying manual review metadata.
+        """
+
+        return OcrPageResult(
+            page_number=page_number,
+            source="manual",
+            text=message,
+            quality_score=quality_score,
+            issues=issues,
+        )
+
+    def _combine_preview_page_results(
+        self,
+        page_results: list[OcrPageResult],
+        *,
+        plan: OcrIntakePlan,
+        attempts: int,
+        provider_failures: int = 0,
+    ) -> OcrResult:
+        """Combine ordered page results into an `OcrResult`.
+
+        Args:
+            page_results: Per-page OCR results.
+            plan: Original intake plan.
+            attempts: OCR provider attempts made.
+            provider_failures: Count of pages where OCR provider failed.
+
+        Returns:
+            Compatibility result plus page-level quality metadata.
+        """
+
+        ordered_results = sorted(page_results, key=lambda result: result.page_number)
+        page_texts = [result.text for result in ordered_results]
+        text = "\f".join(page_texts)
+        sources = {
+            result.source
+            for result in ordered_results
+            if result.source and result.source not in {"manual", "unsupported"}
+        }
+        source = "mixed" if len(sources) > 1 else (next(iter(sources), "manual"))
+        providers = {"mistral" if result.source == "mistral_ocr" else "local" for result in ordered_results}
+        provider = "mixed" if len(providers) > 1 else next(iter(providers), "")
+        warnings = list(plan.warnings)
+        for result in ordered_results:
+            for issue in result.issues:
+                warning = f"Page {result.page_number}: {issue.value.replace('_', ' ')}"
+                if warning not in warnings:
+                    warnings.append(warning)
+        success = bool(text.strip()) and provider_failures == 0
+        error = None
+        if provider_failures:
+            error = "mistral_unavailable_or_failed_for_scanned_page"
+        elif not text.strip():
+            error = "no_text_extracted"
+        return OcrResult(
+            text=text,
+            source=source,
+            success=success,
+            error=error,
+            provider=provider,
+            attempts=attempts,
+            pages=len(ordered_results),
+            page_texts=page_texts,
+            page_results=ordered_results,
+            quality_warnings=warnings,
+            routing_summary=plan.routing_summary,
+        )
+
+    async def _mistral_page_preview_result(
+        self,
+        *,
+        page_number: int,
+        image_bytes: bytes,
+        plan_issues: list[OcrPageQualityIssue],
+        plan_actions: list[str],
+        plan_quality_score: float,
+        max_retries: int = 3,
+    ) -> tuple[OcrPageResult, int, bool]:
+        """Preprocess and OCR one rendered page image with Mistral.
+
+        Args:
+            page_number: One-based page number.
+            image_bytes: Rendered image bytes.
+            plan_issues: Issues from intake planning.
+            plan_actions: Actions from intake planning.
+            plan_quality_score: Intake quality score.
+            max_retries: Maximum Mistral attempts.
+
+        Returns:
+            Tuple of page result, provider attempts, and provider failure flag.
+        """
+
+        try:
+            preprocessed = await asyncio.to_thread(
+                ImagePreprocessor().preprocess_image,
+                image_bytes,
+                "image/png",
+            )
+        except Exception:
+            return (
+                self._manual_page_result(
+                    page_number,
+                    [*plan_issues, OcrPageQualityIssue.PROVIDER_FAILURE],
+                    min(plan_quality_score, 0.2),
+                    f"[Page {page_number} requires manual review: image preprocessing failed.]",
+                ),
+                0,
+                True,
+            )
+
+        mistral_result = await self._extract_with_mistral_ocr_result(
+            preprocessed.image_bytes,
+            max_retries=max_retries,
+            file_type="png",
+            mime_type=preprocessed.mime_type,
+        )
+        issues = list(dict.fromkeys([*plan_issues, *preprocessed.issues]))
+        if not mistral_result.success or not mistral_result.text.strip():
+            issues.append(OcrPageQualityIssue.PROVIDER_FAILURE)
+            return (
+                OcrPageResult(
+                    page_number=page_number,
+                    source="mistral_ocr",
+                    text=(
+                        f"[Page {page_number} requires manual review: "
+                        f"{mistral_result.error or 'OCR returned no text'}.]"
+                    ),
+                    quality_score=min(plan_quality_score, 0.25),
+                    preprocessing_actions=[*plan_actions, *preprocessed.preprocessing_actions],
+                    issues=list(dict.fromkeys(issues)),
+                    image_metadata=preprocessed.metadata,
+                ),
+                mistral_result.attempts,
+                True,
+            )
+
+        page_text = (
+            mistral_result.page_texts[0]
+            if mistral_result.page_texts
+            else mistral_result.text
+        )
+        page_quality = min(
+            0.82 if page_text.strip() else 0.3,
+            max(plan_quality_score, 0.3),
+        )
+        result_issues = list(dict.fromkeys([*issues, *[
+            issue for page_result in mistral_result.page_results for issue in page_result.issues
+        ]]))
+        return (
+            OcrPageResult(
+                page_number=page_number,
+                source="mistral_ocr",
+                text=page_text,
+                quality_score=page_quality,
+                preprocessing_actions=[*plan_actions, *preprocessed.preprocessing_actions],
+                issues=result_issues,
+                image_metadata=preprocessed.metadata,
+            ),
+            mistral_result.attempts,
+            False,
+        )
+
+    async def _mistral_single_pdf_page_preview_result(
+        self,
+        *,
+        page_number: int,
+        pdf_content: bytes,
+        plan_issues: list[OcrPageQualityIssue],
+        plan_actions: list[str],
+        plan_quality_score: float,
+        max_retries: int = 3,
+    ) -> tuple[OcrPageResult, int, bool]:
+        """OCR one PDF page through Mistral when image rendering fails.
+
+        Args:
+            page_number: One-based page number.
+            pdf_content: Original multi-page PDF bytes.
+            plan_issues: Issues from intake planning.
+            plan_actions: Actions from intake planning or failed rendering.
+            plan_quality_score: Intake quality score.
+            max_retries: Maximum Mistral attempts.
+
+        Returns:
+            Tuple of page result, provider attempts, and provider failure flag.
+        """
+
+        try:
+            single_page_pdf = await asyncio.to_thread(
+                extract_single_pdf_page,
+                pdf_content,
+                page_number,
+            )
+        except Exception as exc:
+            logger.warning(
+                "PDF single-page extraction fallback failed for page %s: %s",
+                page_number,
+                type(exc).__name__,
+            )
+            return (
+                self._manual_page_result(
+                    page_number,
+                    [*plan_issues, OcrPageQualityIssue.PROVIDER_FAILURE],
+                    min(plan_quality_score, 0.2),
+                    f"[Page {page_number} requires manual review: PDF page extraction failed.]",
+                ),
+                0,
+                True,
+            )
+
+        actions = list(dict.fromkeys([*plan_actions, "single_page_pdf_fallback"]))
+        mistral_result = await self._extract_with_mistral_ocr_result(
+            single_page_pdf,
+            max_retries=max_retries,
+            file_type="pdf",
+            mime_type="application/pdf",
+        )
+        mistral_issues = [
+            issue
+            for page_result in mistral_result.page_results
+            for issue in page_result.issues
+        ]
+        issues = list(dict.fromkeys([*plan_issues, *mistral_issues]))
+        if not mistral_result.success or not mistral_result.text.strip():
+            issues.append(OcrPageQualityIssue.PROVIDER_FAILURE)
+            return (
+                OcrPageResult(
+                    page_number=page_number,
+                    source="mistral_ocr",
+                    text=(
+                        f"[Page {page_number} requires manual review: "
+                        f"{mistral_result.error or 'OCR returned no text'}.]"
+                    ),
+                    quality_score=min(plan_quality_score, 0.25),
+                    preprocessing_actions=actions,
+                    issues=list(dict.fromkeys(issues)),
+                ),
+                mistral_result.attempts,
+                True,
+            )
+
+        page_text = (
+            mistral_result.page_texts[0]
+            if mistral_result.page_texts
+            else mistral_result.text
+        )
+        return (
+            OcrPageResult(
+                page_number=page_number,
+                source="mistral_ocr",
+                text=page_text,
+                quality_score=min(0.78, max(plan_quality_score, 0.3)),
+                preprocessing_actions=actions,
+                issues=list(dict.fromkeys(issues)),
+            ),
+            mistral_result.attempts,
+            False,
+        )
+
+    async def _extract_pdf_preview_with_routing(
+        self,
+        content: bytes,
+        normalized_type: str,
+        mime_type: str | None,
+    ) -> OcrResult:
+        """Extract PDF preview text using per-page balanced routing."""
+
+        plan = await asyncio.to_thread(
+            OcrIntakePlanner().plan_document,
+            content,
+            normalized_type,
+            mime_type,
+        )
+        page_results: list[OcrPageResult] = []
+        attempts = 0
+        provider_failures = 0
+        for page_plan in plan.page_plans:
+            if page_plan.selected_source is OcrSelectedSource.EMBEDDED_TEXT:
+                page_results.append(
+                    OcrPageResult(
+                        page_number=page_plan.page_number,
+                        source="embedded_text",
+                        text=page_plan.embedded_text,
+                        quality_score=page_plan.quality_score,
+                        preprocessing_actions=list(page_plan.preprocessing_actions),
+                        issues=list(page_plan.issues),
+                    )
+                )
+                continue
+            if page_plan.selected_source is OcrSelectedSource.MANUAL:
+                page_results.append(
+                    self._manual_page_result(
+                        page_plan.page_number,
+                        list(page_plan.issues),
+                        page_plan.quality_score,
+                        f"[Page {page_plan.page_number} requires manual review: no readable content detected.]",
+                    )
+                )
+                continue
+            if page_plan.selected_source is not OcrSelectedSource.MISTRAL_OCR:
+                page_results.append(
+                    self._manual_page_result(
+                        page_plan.page_number,
+                        [*page_plan.issues, OcrPageQualityIssue.PROVIDER_FAILURE],
+                        0.0,
+                        f"[Page {page_plan.page_number} requires manual review: unsupported OCR page.]",
+                    )
+                )
+                provider_failures += 1
+                continue
+            try:
+                rendered_page = await asyncio.to_thread(
+                    render_pdf_page_to_png,
+                    content,
+                    page_plan.page_number,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "PDF page rendering failed for page %s; using single-page PDF OCR fallback: %s",
+                    page_plan.page_number,
+                    type(exc).__name__,
+                )
+                result, page_attempts, failed = await self._mistral_single_pdf_page_preview_result(
+                    page_number=page_plan.page_number,
+                    pdf_content=content,
+                    plan_issues=list(page_plan.issues),
+                    plan_actions=[
+                        *page_plan.preprocessing_actions,
+                        "render_pdf_page_failed",
+                    ],
+                    plan_quality_score=page_plan.quality_score,
+                )
+                attempts += page_attempts
+                provider_failures += 1 if failed else 0
+                page_results.append(result)
+                continue
+            result, page_attempts, failed = await self._mistral_page_preview_result(
+                page_number=page_plan.page_number,
+                image_bytes=rendered_page,
+                plan_issues=list(page_plan.issues),
+                plan_actions=list(page_plan.preprocessing_actions),
+                plan_quality_score=page_plan.quality_score,
+            )
+            attempts += page_attempts
+            provider_failures += 1 if failed else 0
+            page_results.append(result)
+        return self._combine_preview_page_results(
+            page_results,
+            plan=plan,
+            attempts=attempts or 1,
+            provider_failures=provider_failures,
+        )
+
+    async def _extract_image_preview_with_routing(
+        self,
+        content: bytes,
+        normalized_type: str,
+        mime_type: str | None,
+    ) -> OcrResult:
+        """Extract image preview text with preprocessing before Mistral."""
+
+        plan = await asyncio.to_thread(
+            OcrIntakePlanner().plan_document,
+            content,
+            normalized_type,
+            mime_type,
+        )
+        first_plan = plan.page_plans[0]
+        result, attempts, failed = await self._mistral_page_preview_result(
+            page_number=1,
+            image_bytes=content,
+            plan_issues=list(first_plan.issues),
+            plan_actions=list(first_plan.preprocessing_actions),
+            plan_quality_score=first_plan.quality_score,
+        )
+        return self._combine_preview_page_results(
+            [result],
+            plan=plan,
+            attempts=attempts,
+            provider_failures=1 if failed else 0,
+        )
+
     async def extract_ocr_preview_result(
         self,
         content: bytes,
@@ -982,37 +1454,44 @@ class DocumentExtractor:
 
         normalized_type = file_type.lower().lstrip(".")
         if normalized_type == "pdf":
-            mistral_result = await self._extract_with_mistral_ocr_result(
+            routed_result = await self._extract_pdf_preview_with_routing(
                 content,
-                file_type=normalized_type,
-                mime_type=mime_type,
+                normalized_type,
+                mime_type,
             )
-            if mistral_result.success and mistral_result.text.strip():
-                return mistral_result
+            if routed_result.text.strip():
+                return routed_result
 
             local_result = self._extract_pdf_text_result(content)
             if local_result.success and local_result.text.strip():
                 return local_result
 
             return OcrResult(
-                source=mistral_result.source or local_result.source or "ocr_preview",
-                provider=mistral_result.provider or local_result.provider,
+                source=routed_result.source or local_result.source or "ocr_preview",
+                provider=routed_result.provider or local_result.provider,
                 success=False,
                 error="; ".join(
                     error
-                    for error in [mistral_result.error, local_result.error]
+                    for error in [routed_result.error, local_result.error]
                     if error
                 )
                 or "no_text_extracted",
-                attempts=mistral_result.attempts + local_result.attempts,
-                pages=mistral_result.pages or local_result.pages,
+                attempts=routed_result.attempts + local_result.attempts,
+                pages=routed_result.pages or local_result.pages,
+                page_texts=routed_result.page_texts or local_result.page_texts,
+                page_results=routed_result.page_results or local_result.page_results,
+                quality_warnings=[
+                    *routed_result.quality_warnings,
+                    *local_result.quality_warnings,
+                ],
+                routing_summary=routed_result.routing_summary or local_result.routing_summary,
             )
 
         if normalized_type in {"png", "jpg", "jpeg"}:
-            return await self._extract_with_mistral_ocr_result(
+            return await self._extract_image_preview_with_routing(
                 content,
-                file_type=normalized_type,
-                mime_type=mime_type,
+                normalized_type,
+                mime_type,
             )
 
         return OcrResult(

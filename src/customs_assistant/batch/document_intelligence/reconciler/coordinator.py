@@ -317,6 +317,8 @@ class DocumentReconciler(
         "S$": "SGD",
         "US$": "USD",
         "$": "USD",
+        "euro": "EUR",
+        "euros": "EUR",
         "yuan": "CNY",
         "renminbi": "CNY",
         "yen": "JPY",
@@ -347,7 +349,7 @@ class DocumentReconciler(
         + r")"
     )
     _CURRENCY_TOKEN_PATTERN = rf"(?:{_CURRENCY_CODE_PATTERN}|(?i:{_CURRENCY_ALIAS_PATTERN}))"
-    _CURRENCY_RE = re.compile(rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<currency>{_CURRENCY_TOKEN_PATTERN})")
+    _CURRENCY_RE = re.compile(rf"(?P<amount>{_AMOUNT_PATTERN})[\s.]*(?P<currency>{_CURRENCY_TOKEN_PATTERN})")
     _CURRENCY_PREFIX_RE = re.compile(rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})\s*(?P<amount>{_AMOUNT_PATTERN})")
     _CURRENCY_CODE_RE = re.compile(rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})")
     _PRODUCT_LABEL_RE = re.compile(
@@ -495,6 +497,7 @@ class DocumentReconciler(
         filename: str = "",
         source_type: str = "ocr",
         attach_missing_source_warnings: bool = True,
+        document_type_override: DocumentType | None = None,
     ) -> DocumentBundle:
         """Build a document bundle from OCR or user-verified text.
 
@@ -504,6 +507,8 @@ class DocumentReconciler(
             source_type: Source label, such as ocr_verified or mistral_ocr.
             attach_missing_source_warnings: Whether to evaluate completeness for
                 this single-document bundle.
+            document_type_override: Reviewer-confirmed document type to apply
+                before document-specific evidence extraction.
 
         Returns:
             Reconciled document bundle with evidence and review requests.
@@ -518,11 +523,14 @@ class DocumentReconciler(
             source_type=source_type,
             language_context=language_context,
         )
+        if document_type_override is not None:
+            document_record.document_type = document_type_override
         freight_facts = self._extract_freight_amounts(
             normalized_text,
             filename=filename,
             source_type=source_type,
             language_codes=language_codes,
+            document_type=document_record.document_type,
         )
         goods_candidates = self._extract_goods_candidates(
             normalized_text,
@@ -756,12 +764,54 @@ class DocumentReconciler(
             None.
         """
 
-        return self.reconcile_text(
+        bundle = self.reconcile_text(
             document.text,
             filename=document.filename,
             source_type=document.source_type,
             attach_missing_source_warnings=False,
+            document_type_override=document.confirmed_document_type,
         )
+        self._apply_document_input_metadata(bundle, document)
+        return bundle
+
+    def _apply_document_input_metadata(
+        self,
+        bundle: DocumentBundle,
+        document: DocumentInput,
+    ) -> None:
+        """Apply reviewer and page-segment metadata to one child bundle.
+
+        Args:
+            bundle: Reconciled child bundle.
+            document: Source document input with optional segment metadata.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        if not bundle.documents:
+            return
+        record = bundle.documents[0]
+        if document.confirmed_document_type is not None:
+            record.document_type = document.confirmed_document_type
+        if document.confirmed_role is not None:
+            record.role = document.confirmed_role
+        record.source_file_id = document.source_file_id
+        record.parent_filename = document.parent_filename
+        record.segment_id = document.segment_id
+        record.page_range = list(document.page_range)
+        record.page_source_summary = document.page_source_summary
+        record.quality_warnings = list(document.quality_warnings)
+        record.quality_score = document.quality_score
+        for warning in document.quality_warnings:
+            if warning not in record.warnings:
+                record.warnings.append(warning)
+        for provenance in record.provenance:
+            if document.page_range:
+                provenance.page_number = document.page_range[0]
 
     def normalize_text(self, text_content: str) -> str:
         """Normalize OCR HTML/markdown into line-oriented plain text.

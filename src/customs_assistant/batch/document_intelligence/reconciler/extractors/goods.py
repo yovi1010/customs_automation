@@ -446,17 +446,7 @@ class GoodsExtractorMixin:
                 if self._plain_line_item_header(row_text, language_codes):
                     break
                 if self._plain_table_block_boundary(row_text):
-                    rows.append(
-                        OcrTableRow(
-                            cells=[row_text],
-                            source_format="plain",
-                            excerpt=row_text,
-                            line_number=index + 1,
-                            row_number=len(rows) + 1,
-                        )
-                    )
-                    index += 1
-                    continue
+                    break
                 rows.append(
                     OcrTableRow(
                         cells=[row_text],
@@ -525,7 +515,15 @@ class GoodsExtractorMixin:
                 "subtotal",
                 "invoice total",
                 "grand total",
+                "gesamtpreis",
+                "zwischensumme",
+                "zahlbetrag",
                 "vat",
+                "ust.",
+                "ust ",
+                "ust gesamt",
+                "mwst",
+                "umsatzsteuer",
                 "gst",
                 "qst",
                 "discount",
@@ -764,33 +762,74 @@ class GoodsExtractorMixin:
         if not table.rows:
             return []
         header = table.rows[0].excerpt
-        has_unit_price = "unit price" in header.casefold() or any(
-            alias.casefold() in header.casefold()
-            for alias in line_item_aliases(language_codes, "unit_price")
-        )
+        unit_price_column_count = self._plain_unit_price_column_count(header, language_codes)
+        has_unit_price = unit_price_column_count > 0
         has_quantity = "quantity" in header.casefold() or "qty" in header.casefold() or any(
             alias.casefold() in header.casefold()
             for alias in line_item_aliases(language_codes, "quantity")
         )
         candidates: list[GoodsLineCandidate] = []
+        pending_rows: list[OcrTableRow] = []
         for row in table.rows[1:]:
+            effective_row = self._combined_plain_row(pending_rows, row)
             candidate = self._candidate_from_plain_row(
-                row,
+                effective_row,
                 document_type=document_type,
                 filename=filename,
                 source_type=source_type,
                 currency=currency,
                 has_unit_price=has_unit_price,
+                unit_price_column_count=unit_price_column_count,
                 has_quantity=has_quantity,
                 header=header,
                 table_id=table.table_id,
             )
             if candidate is not None:
                 candidates.append(candidate)
+                pending_rows = []
                 continue
             if candidates and self._plain_row_is_continuation(row.excerpt):
                 self._append_candidate_continuation(candidates[-1], row)
+                pending_rows = []
+                continue
+            if self._plain_row_is_continuation(row.excerpt):
+                pending_rows.append(row)
+                continue
+            pending_rows = []
         return candidates
+
+    def _plain_unit_price_column_count(
+        self,
+        header: str,
+        language_codes: list[str],
+    ) -> int:
+        """Return the number of unit-price columns suggested by a plain header."""
+
+        lowered = header.casefold()
+        aliases = {"unit price", "stueckpreis", "stückpreis", "einzelpreis", "цена"}
+        aliases.update(alias.casefold() for alias in line_item_aliases(language_codes, "unit_price"))
+        counts = [lowered.count(alias) for alias in aliases if alias]
+        return max(counts, default=0)
+
+    def _combined_plain_row(
+        self,
+        pending_rows: Sequence[OcrTableRow],
+        row: OcrTableRow,
+    ) -> OcrTableRow:
+        """Return a row with pending wrapped description text prepended."""
+
+        if not pending_rows:
+            return row
+        excerpts = [pending.excerpt.strip() for pending in pending_rows if pending.excerpt.strip()]
+        excerpts.append(row.excerpt.strip())
+        excerpt = " ".join(part for part in excerpts if part)
+        return OcrTableRow(
+            cells=[excerpt],
+            source_format=row.source_format,
+            excerpt=excerpt,
+            line_number=pending_rows[0].line_number or row.line_number,
+            row_number=pending_rows[0].row_number or row.row_number,
+        )
 
     def _candidate_from_plain_row(
         self,
@@ -801,6 +840,7 @@ class GoodsExtractorMixin:
         source_type: str,
         currency: str,
         has_unit_price: bool,
+        unit_price_column_count: int,
         has_quantity: bool,
         header: str,
         table_id: str,
@@ -851,9 +891,13 @@ class GoodsExtractorMixin:
         row_currency = self._currency_from_text(working) or currency
         working = f"{working[:amount_match.start()]} {working[amount_match.end():]}".strip()
         if has_unit_price:
-            unit_price_match = self._rightmost_amount_match(working)
-            if unit_price_match is not None:
+            for _index in range(max(1, unit_price_column_count)):
+                working = self._remove_rightmost_percent_token(working)
+                unit_price_match = self._rightmost_amount_match(working)
+                if unit_price_match is None:
+                    break
                 working = f"{working[:unit_price_match.start()]} {working[unit_price_match.end():]}".strip()
+        working = self._remove_rightmost_percent_token(working)
         quantity, unit = self._quantity_unit_from_text(working)
         if quantity is not None:
             quantity_match = self._rightmost_quantity_unit_match(working)
@@ -881,6 +925,15 @@ class GoodsExtractorMixin:
             confidence=0.78 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
             table_id=table_id,
         )
+
+    def _remove_rightmost_percent_token(self, text: str) -> str:
+        """Remove a rightmost VAT/tax percentage token from a row fragment."""
+
+        matches = list(re.finditer(r"(?<![A-Za-z0-9-])\d+(?:[.,]\d+)?\s*%(?![A-Za-z0-9-])", text))
+        if not matches:
+            return text
+        match = matches[-1]
+        return f"{text[:match.start()]} {text[match.end():]}".strip()
 
     def _candidate_from_bulgarian_plain_invoice_row(
         self,
@@ -1099,10 +1152,13 @@ class GoodsExtractorMixin:
             return sorted(matches, key=lambda match: match.start())[-1]
         bare_matches = list(
             re.finditer(
-                r"(?<![A-Za-z0-9])(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?)(?![A-Za-z0-9])",
+                r"(?<![A-Za-z0-9-])(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?)(?![A-Za-z0-9-])",
                 text,
             )
         )
+        bare_matches = [
+            match for match in bare_matches if not self._amount_match_is_percent(text, match)
+        ]
         return bare_matches[-1] if bare_matches else None
 
     def _numeric_amount_from_text(self, text: str) -> float | None:
@@ -1119,13 +1175,22 @@ class GoodsExtractorMixin:
             return self._parse_decimal_amount(prefix_match.group("amount"))
         matches = list(
             re.finditer(
-                r"(?<![A-Za-z0-9])(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?)(?![A-Za-z0-9])",
+                r"(?<![A-Za-z0-9-])(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?)(?![A-Za-z0-9-])",
                 text,
             )
         )
+        matches = [
+            match for match in matches if not self._amount_match_is_percent(text, match)
+        ]
         if not matches:
             return None
         return self._parse_decimal_amount(matches[-1].group(0))
+
+    @staticmethod
+    def _amount_match_is_percent(text: str, match: re.Match[str]) -> bool:
+        """Return whether an amount-like match is actually a percentage."""
+
+        return text[match.end() : match.end() + 1] == "%"
 
     def _quantity_unit_from_text(self, text: str) -> tuple[float | None, str | None]:
         """Extract the rightmost quantity and unit from text."""
@@ -1163,8 +1228,10 @@ class GoodsExtractorMixin:
             return True
         blocked_terms = (
             "subtotal",
+            "zwischensumme",
             "invoice total",
             "grand total",
+            "gesamtpreis",
             "total amount",
             "total charges",
             "total charge",
@@ -1172,14 +1239,25 @@ class GoodsExtractorMixin:
             "total deduction",
             "total deductions",
             "total to pay",
+            "zahlbetrag",
             "deductions",
             "packing",
             "vat",
+            "ust.",
+            "ust ",
+            "ust gesamt",
+            "mwst",
+            "umsatzsteuer",
             "gst",
             "qst",
             "discount",
             "freight",
+            "fracht",
             "shipping",
+            "versand",
+            "versandkosten",
+            "lieferkosten",
+            "porto",
             "transport",
             "insurance",
             "bank",
@@ -1309,7 +1387,7 @@ class GoodsExtractorMixin:
 
         description = re.sub(r"\s+", " ", raw_description).strip(" :-")
         description = re.sub(
-            r"\b(?:gewicht|weight|fracht|freight|betrag|amount|netto)\b.*$|"
+            r"\b(?:gewicht|weight|fracht|freight|versand|versandkosten|lieferkosten|porto|betrag|amount|netto)\b.*$|"
             r"(?:тегло|транспорт|превоз|сума).*$",
             "",
             description,
@@ -1377,7 +1455,19 @@ class GoodsExtractorMixin:
         if candidate.value is not None:
             return f"{candidate.value} {candidate.currency}"
         excerpt = candidate.provenance[0].excerpt if candidate.provenance else ""
-        if any(marker in excerpt.lower() for marker in ("freight", "fracht", "transport", "превоз", "транспорт")):
+        if any(
+            marker in excerpt.lower()
+            for marker in (
+                "freight",
+                "fracht",
+                "shipping",
+                "versand",
+                "versandkosten",
+                "transport",
+                "превоз",
+                "транспорт",
+            )
+        ):
             return None
         return self._amount_text_from_line(excerpt)
 

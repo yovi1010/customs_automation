@@ -178,6 +178,6 @@ def test_primary_selection_telemetry_branches(caplog) -> None:
     events = [getattr(record, "event", "") for record in caplog.records]
     assert "primary_selected_single_ci" in events
     assert "primary_selected_explicit_user_choice" in events
-    assert "primary_selected_by_confidence" in events
+    assert "primary_not_found_multiple_ci_requires_review" in events
     assert "primary_not_found_missing_ci" in events
-    assert "primary_not_found_only_transport_marked" in events
+    assert "primary_not_found_non_commercial_marked" in events

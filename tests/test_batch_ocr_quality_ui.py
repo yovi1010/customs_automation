@@ -1,0 +1,264 @@
+"""UI regression tests for OCR routing quality metadata."""
+
+from __future__ import annotations
+
+from fasthtml.common import to_xml
+
+from app.i18n import set_lang
+from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel, DocumentEvidencePanel
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentRole,
+    DocumentTriageGroup,
+    DocumentTriageResult,
+    DocumentType,
+    DocumentValidationIssue,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+)
+from customs_assistant.batch.ocr_quality import OcrPageQualityIssue, OcrPageResult
+
+
+def test_detected_document_cards_show_page_routing_and_quality_metadata() -> None:
+    """Segment cards should surface user-facing quality without provider noise."""
+
+    set_lang("en")
+    triage = DocumentTriageResult(
+        filename="bundle.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="bundle.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+                evidence_snippets=["Commercial invoice INV-1"],
+                needs_human_review=False,
+            ),
+            DocumentTriageGroup(
+                filename="bundle.pdf",
+                document_type=DocumentType.FREIGHT_INVOICE,
+                role=DocumentRole.SUPPORTING_TRANSPORT,
+                confidence=0.74,
+                page_range=[2],
+                evidence_snippets=["Freight invoice total"],
+                needs_human_review=True,
+            ),
+        ],
+    )
+    page_results = [
+        OcrPageResult(page_number=1, source="embedded_text", text="Commercial invoice INV-1"),
+        OcrPageResult(
+            page_number=2,
+            source="mistral_ocr",
+            text="Freight invoice total",
+            quality_score=0.41,
+            issues=[OcrPageQualityIssue.LOW_CONTRAST],
+        ),
+    ]
+
+    html = to_xml(
+        DetectedDocumentsPanel(
+            ocr_text="Commercial invoice INV-1\fFreight invoice total",
+            filename="bundle.pdf",
+            file_id=42,
+            triage_result=triage,
+            page_results=page_results,
+        )
+    )
+
+    assert "vibe-segment-card-list" in html
+    assert "vibe-segment-card-body" in html
+    assert "vibe-segment-footer" in html
+    assert "vibe-segment-footer-fields" in html
+    assert "vibe-segment-page-link" in html
+    assert "Mistral Ocr" not in html
+    assert "1 quality" not in html
+    assert "low contrast" not in html
+    assert "Scan quality: low" in html
+    assert "vibe-segment-actions-label" not in html
+
+
+def test_ignored_detected_document_card_is_dimmed_and_classification_disabled() -> None:
+    """Ignored segment cards should not invite role/type editing."""
+
+    set_lang("en")
+    triage = DocumentTriageResult(
+        filename="bundle.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="bundle.pdf",
+                document_type=DocumentType.OTHER,
+                role=DocumentRole.IGNORE,
+                confidence=0.36,
+                page_range=[3],
+                evidence_snippets=["Unclassified page"],
+                needs_human_review=True,
+            )
+        ],
+    )
+
+    html = to_xml(
+        DetectedDocumentsPanel(
+            ocr_text="Unclassified page",
+            filename="bundle.pdf",
+            file_id=42,
+            triage_result=triage,
+        )
+    )
+
+    assert 'class="vibe-segment-row ignored"' in html
+    assert 'name="field_segment_1_document_type"' in html
+    assert "disabled" in html
+    assert ">Ignore</option>" in html
+
+
+def test_detected_document_cards_use_bulgarian_review_copy() -> None:
+    """Bulgarian review surfaces should not leak English table chrome."""
+
+    set_lang("bg")
+    triage = DocumentTriageResult(
+        filename="bundle.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="bundle.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+                evidence_snippets=["Commercial invoice INV-1"],
+                needs_human_review=False,
+            )
+        ],
+    )
+
+    html = to_xml(
+        DetectedDocumentsPanel(
+            ocr_text="Commercial invoice INV-1",
+            filename="bundle.pdf",
+            file_id=42,
+            triage_result=triage,
+        )
+    )
+
+    assert "Разпознати документи" in html
+    assert "1 сегмент" in html
+    assert "Стр. 1" in html
+    assert "Тип" in html
+    assert "Роля" in html
+    assert "Основен" in html
+    assert "Включи" in html
+    assert "Detected documents" not in html
+    assert "TYPE" not in html
+    assert "Include" not in html
+    assert "ACTIONS" not in html
+    set_lang("en")
+
+
+def test_document_evidence_panel_renders_segment_scoped_detail_panels() -> None:
+    """Each detected segment should own the extracted fields shown below the cards."""
+
+    set_lang("en")
+    triage = DocumentTriageResult(
+        filename="bundle.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="bundle.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+                evidence_snippets=["Commercial invoice CI-100"],
+                needs_human_review=False,
+            ),
+            DocumentTriageGroup(
+                filename="bundle.pdf",
+                document_type=DocumentType.FREIGHT_INVOICE,
+                role=DocumentRole.SUPPORTING_TRANSPORT,
+                confidence=0.90,
+                page_range=[2],
+                evidence_snippets=["Freight invoice FR-200"],
+                needs_human_review=True,
+            ),
+        ],
+    )
+    page_results = [
+        OcrPageResult(
+            page_number=1,
+            source="embedded_text",
+            text=(
+                "COMMERCIAL INVOICE\n"
+                "Invoice Number: CI-100\n"
+                "Seller: Acme Foods\n"
+                "Buyer: Beta Market\n"
+                "Item tomatoes 10 kg 25.00 EUR\n"
+                "Invoice Total 25.00 EUR"
+            ),
+        ),
+        OcrPageResult(
+            page_number=2,
+            source="mistral_ocr",
+            text=(
+                "FREIGHT INVOICE\n"
+                "Invoice Number: FR-200\n"
+                "Carrier: Fast Truck\n"
+                "Route from Antalya to Svilengrad\n"
+                "Freight 15.00 EUR"
+            ),
+        ),
+    ]
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "\f".join(page.text for page in page_results),
+            filename="bundle.pdf",
+            file_id=42,
+            triage_result=triage,
+            page_results=page_results,
+        )
+    )
+
+    assert html.count('data-segment-detail-panel="true"') == 2
+    assert "CI-100" in html
+    assert "FR-200" in html
+    assert "vibe-segment-detail-panel active" in html
+    assert "disabled" in html
+    assert "hidden" in html
+    assert 'data-segment-page-summary="true"' not in html
+
+
+def test_document_evidence_panel_renders_validation_summary() -> None:
+    """Blocked validation should return inside the existing evidence panel."""
+
+    set_lang("en")
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="missing_primary_goods_invoice",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="document.primary_goods_document",
+                message="No confirmed seller-to-buyer goods commercial invoice is selected.",
+                suggested_action="Mark exactly one goods commercial invoice segment as primary.",
+            )
+        ],
+        blocking_issue_count=1,
+        review_issue_count=0,
+        can_process=False,
+        requires_primary_invoice_confirmation=True,
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "FREIGHT INVOICE\nTransport service only",
+            filename="freight.pdf",
+            file_id=7,
+            evidence_bundle=DocumentBundle(),
+            validation_report=report,
+        )
+    )
+
+    assert "Validation blocked" in html
+    assert "No confirmed seller-to-buyer goods commercial invoice" in html
+    assert "vibe-validation-summary" in html
