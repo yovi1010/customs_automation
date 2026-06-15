@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -83,6 +84,72 @@ def test_draft_valuation_rows_strip_conversational_incoterm_place() -> None:
 
     assert "CIF - Какви данни липсват?" not in values
     assert "CIF" in values
+
+
+def test_bg_draft_valuation_rows_show_non_preferential_duty_totals() -> None:
+    """Draft valuation ledger should show duty rate and estimated duty in amber."""
+
+    set_lang("bg")
+    rows = _draft_valuation_rows(
+        {
+            "base_price": 10000,
+            "currency": "EUR",
+            "invoice_total_payable": 10624,
+            "invoice_date": "2026-06-12",
+            "incoterm": "CIF",
+            "incoterm_named_place": "Varna",
+            "quantity": 5,
+            "unit": "бройки",
+            "detected_additions": {
+                "transport_to_border": 500,
+                "insurance": 124,
+            },
+            "is_related_party": False,
+        },
+        {
+            "customs_value": 10624,
+            "finality": "requires_review",
+            "duty_rate": 2.7,
+            "duty_amount": 286.848,
+            "landed_cost_confidence": {
+                "rate_choice": {
+                    "selected_basis": "mfn",
+                    "preferential_claimed": False,
+                },
+            },
+        },
+    )
+
+    row_map = {label: (value, state) for label, value, state in rows}
+
+    assert row_map["Непреференциална митническа ставка"] == ("2.70%", "pending")
+    assert row_map["Прогнозно мито"] == ("€286.85", "pending")
+
+
+def test_bg_draft_valuation_rows_label_preferential_duty_rate() -> None:
+    """Preferential rate choices should be explicit in the draft valuation ledger."""
+
+    set_lang("bg")
+    rows = _draft_valuation_rows(
+        {"base_price": 10000, "currency": "EUR"},
+        {
+            "customs_value": 10000,
+            "finality": "requires_review",
+            "duty_rate": 0,
+            "duty_amount": 0,
+            "landed_cost_confidence": {
+                "rate_choice": {
+                    "selected_basis": "preferential",
+                    "preferential_claimed": True,
+                },
+            },
+        },
+    )
+
+    row_map = {label: (value, state) for label, value, state in rows}
+
+    assert row_map["Преференциална митническа ставка"] == ("0.00%", "pending")
+    assert row_map["Прогнозно мито"] == ("€0.00", "pending")
 
 
 def test_valuation_bare_country_reply_is_not_incoterm_named_place() -> None:
@@ -831,6 +898,132 @@ def test_valuation_light_form_prefills_from_pending_invoice_text() -> None:
     assert "value=\"500.0\"" in html
     assert "value=\"250.0\"" in html
     assert "value=\"CIF\" selected" in html
+    assert "Разпознах търговска фактура" not in html
+    assert "Моля, попълнете липсващата информация във формата по-долу." in html
+    assert "vibe-rich-form-help-icon" in html
+
+
+def test_valuation_sale_for_export_prompt_does_not_render_invoice_form() -> None:
+    """Completed invoice facts should not re-open the form for Method A blockers."""
+
+    set_lang("bg")
+    handler = _conversation_handler()
+    prompt = handler._valuation_structural_prompt(
+        ValueError(
+            "REQUIRES_MORE_INFO: Confirm that the transaction is a sale for export "
+            "to the EU before filing Method A."
+        ),
+        "bg",
+    )
+    html = to_xml(
+        ChatMessage(
+            {
+                "id": 7,
+                "role": "assistant",
+                "content": prompt,
+                "module": "valuation",
+                "data": json.dumps(
+                    {
+                        "stage": "valuation",
+                        "needs_input": True,
+                        "input_prompt": prompt,
+                        "invoice_analysis": {
+                            "base_price": 10000,
+                            "currency": "EUR",
+                            "invoice_date": "2026-06-12",
+                            "incoterm": "CIF",
+                            "incoterm_named_place": "Varna",
+                            "quantity": 5,
+                            "unit": "бройки",
+                            "detected_additions": {
+                                "transport_to_border": 500,
+                                "insurance": 123,
+                            },
+                            "missing_fields": [],
+                            "confidence": "medium",
+                        },
+                    }
+                ),
+            }
+        )
+    )
+
+    assert "sale for export" not in prompt
+    assert "продажба за износ към ЕС" in prompt
+    assert "vibe-valuation-rich-form" not in html
+    assert "За да изчисля финалната митническа стойност" not in html
+
+
+def test_bg_method_a_optional_blockers_are_localized_and_explained() -> None:
+    """Method A optional fact blockers should not leak English into Bulgarian chat."""
+
+    handler = _conversation_handler()
+    raw_blocker = (
+        "Confirm whether buyer disposition/use restrictions exist before filing Method A. "
+        "Confirm whether sale conditions with indeterminable value are present before filing Method A. "
+        "Confirm whether resale proceeds accrue to the seller before filing Method A."
+    )
+    prompt = handler._valuation_structural_prompt(ValueError(raw_blocker), "bg")
+
+    assert "Confirm whether" not in prompt
+    assert "buyer disposition" not in prompt
+    assert "indeterminable value" not in prompt
+    assert "resale proceeds" not in prompt
+    assert "Метод A" in prompt
+    assert "ограничения" in prompt
+
+    session = SessionState(
+        session_id="bg-method-a-ledger",
+        stage=SessionStage.VALUATION,
+        language="bg",
+        item=Item(
+            description="Литиево-йонни батерии",
+            taric_code="8507600018",
+            country_of_origin="JP",
+        ),
+        invoice_analysis=InvoiceAnalysis(
+            base_price=10000,
+            currency="EUR",
+            invoice_date="2026-06-12",
+            incoterm="CIF",
+            incoterm_named_place="Varna",
+            quantity=10,
+            unit="бройки",
+            commercial_level="wholesale",
+            detected_additions={"transport_to_border": 500, "insurance": 124},
+            confidence=ConfidenceLevel.HIGH,
+        ),
+    )
+    ledger = handler._valuation_fact_ledger_response(
+        session,
+        prompt,
+        blockers=[
+            raw_blocker,
+            "buyer_restrictions_present",
+            "indeterminable_conditions_present",
+            "resale_proceeds",
+            "confirmed duty rate is required before landed cost is final",
+        ],
+    )
+
+    assert "Confirm whether" not in ledger
+    assert "buyer_restrictions_present" not in ledger
+    assert "indeterminable_conditions_present" not in ledger
+    assert "resale_proceeds" not in ledger
+    assert "confirmed duty rate" not in ledger
+    assert "ограничения за използване или препродажба" in ledger
+    assert "условия на сделката без определима стойност" in ledger
+    assert "приходи от последваща препродажба" in ledger
+    assert "митническа ставка" in ledger
+
+
+def test_chat_autoscroll_targets_latest_message_not_old_form() -> None:
+    """Typing after an earlier form should not scroll back to that form."""
+
+    route_source = Path("app/pages/chat/fasthtml_routes.py").read_text(encoding="utf-8")
+
+    assert "var target = chatArea.lastElementChild;" in route_source
+    assert "querySelectorAll('.vibe-rich-chat-component')" not in route_source
 
 
 def test_bg_origin_completion_is_localized_and_has_handoff_actions() -> None:

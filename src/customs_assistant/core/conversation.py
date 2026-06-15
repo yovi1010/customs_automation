@@ -15,6 +15,7 @@ from customs_assistant.core.models import (
     ConfidenceLevel,
     InvoiceAnalysis,
     Item,
+    MethodAEligibilityFacts,
     OriginEvidence,
     OriginEvidenceBundle,
     OriginFlowResult,
@@ -5272,6 +5273,68 @@ class ConversationHandler:
             input_prompt=question,
         )
 
+    async def _handle_sale_for_export_check(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> AssistantResponse:
+        """Handle confirmation that the transaction is a sale for EU export.
+
+        Args:
+            session: Current Valuation chat session.
+            message: User reply to the sale-for-export prompt.
+
+        Returns:
+            Next Valuation response after storing the confirmation.
+
+        Raises:
+            None.
+        """
+
+        confirmed = self._parse_valuation_confirmation(message.casefold().strip())
+        if confirmed is None:
+            prompt = self._sale_for_export_prompt(session.language)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=prompt,
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
+        session.conversation_context.sale_for_export_to_eu_confirmed = confirmed
+        session.valuation_substage = None
+        if not session.item.country_of_origin:
+            return self._ask_for_origin(session)
+        val_input = self._build_val_input_with_conditions(session)
+        return await self._run_valuation_calculation(session, val_input)
+
+    @staticmethod
+    def _sale_for_export_prompt(language: str) -> str:
+        """Return the Method A sale-for-export confirmation prompt.
+
+        Args:
+            language: Current session language.
+
+        Returns:
+            Localized yes/no prompt.
+
+        Raises:
+            None.
+        """
+
+        if normalize_language_code(language) == "bg":
+            return (
+                "Моля, потвърдете дали сделката е продажба за износ към ЕС. "
+                "Отговорете с `Да` или `Не`."
+            )
+        return (
+            "Please confirm whether this transaction is a sale for export to the EU. "
+            "Reply `Yes` or `No`."
+        )
+
     async def _handle_related_party_check(
         self, session: SessionState, message: str
     ) -> AssistantResponse:
@@ -5333,6 +5396,29 @@ class ConversationHandler:
         """
         ctx = session.conversation_context
         val_input = self._get_or_create_valuation_input(session)
+        self._apply_valuation_context_to_input(session, val_input)
+
+        return val_input
+
+    def _apply_valuation_context_to_input(
+        self,
+        session: SessionState,
+        val_input: ValuationInput,
+    ) -> None:
+        """Apply collected chat valuation facts to a canonical valuation input.
+
+        Args:
+            session: Current conversation state.
+            val_input: Canonical valuation input to enrich in place.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        ctx = session.conversation_context
 
         if ctx.assists_applies and ctx.assists_value:
             val_input.additions.assists = ctx.assists_value
@@ -5343,7 +5429,18 @@ class ConversationHandler:
         val_input.buyer_seller_related = ctx.related_party or False
         val_input.relationship_justified = ctx.related_party_justified or False
 
-        return val_input
+        sale_for_export_confirmed = ctx.sale_for_export_to_eu_confirmed
+        if sale_for_export_confirmed is None and ctx.trade_direction == "import":
+            sale_for_export_confirmed = True
+            ctx.sale_for_export_to_eu_confirmed = True
+
+        if sale_for_export_confirmed is not None:
+            facts = val_input.method_a_eligibility or MethodAEligibilityFacts()
+            val_input.method_a_eligibility = facts.model_copy(
+                update={
+                    "sale_for_export_to_eu_confirmed": sale_for_export_confirmed,
+                }
+            )
 
     def _populate_condition_audit(
         self, val_result: ValuationResult, session: SessionState
@@ -7049,6 +7146,10 @@ class ConversationHandler:
             satisfied.append("commercial_level")
         if analysis.is_related_party is not None:
             satisfied.append("related_party")
+        if self._valuation_addition_amount(analysis, ("transport_to_border", "freight_to_eu_border")) is not None:
+            satisfied.append("freight")
+        if self._valuation_addition_amount(analysis, ("insurance",)) is not None:
+            satisfied.append("insurance")
         if not satisfied:
             return
         missing_fields = self._clear_invoice_missing_fields(analysis.missing_fields, satisfied)
@@ -7107,7 +7208,31 @@ class ConversationHandler:
                 return "Все още ми липсва мерната единица за количеството, например бройки, kg или m."
             if "country_of_origin" in lowered or "country of origin" in lowered:
                 return "Все още ми липсва държавата на произход за изчисляване на митото. Къде са произведени стоките?"
-            return f"Все още ми липсват данни за митническата стойност: {self._clean_valuation_internal_text(text)}"
+            if "sale_for_export" in lowered or "sale for export" in lowered:
+                return self._sale_for_export_prompt(language)
+            if self._mentions_optional_article70_facts(lowered):
+                return self._optional_article70_prompt(language)
+            if (
+                "duty_rate" in lowered
+                or "confirmed duty rate" in lowered
+                or "taric duty lookup" in lowered
+            ):
+                return (
+                    "Митническата стойност е изчислена, но митническата ставка не е потвърдена. "
+                    "Проверете ставката в TARIC или въведете потвърдена ставка, за да изчислим митото."
+                )
+            missing_costs = []
+            if "freight" in lowered or "transport" in lowered:
+                missing_costs.append("транспорт до границата на ЕС")
+            if "insurance" in lowered:
+                missing_costs.append("застраховката")
+            if missing_costs:
+                return (
+                    "Все още ми липсват разходите за "
+                    f"{' и '.join(dict.fromkeys(missing_costs))}. "
+                    "Моля, попълнете ги във формата по-долу."
+                )
+            return f"Все още ми липсват данни за митническата стойност: {self._valuation_blocker_label(text, language)}"
 
         if "incoterm_named_place" in lowered or "named place" in lowered:
             return (
@@ -7131,7 +7256,60 @@ class ConversationHandler:
             return "I still need the unit of measure, for example pieces, kg, or m."
         if "country_of_origin" in lowered or "country of origin" in lowered:
             return "I still need the country of origin for duty calculation. Which country were the goods made in?"
+        if "sale_for_export" in lowered or "sale for export" in lowered:
+            return self._sale_for_export_prompt(language)
+        if self._mentions_optional_article70_facts(lowered):
+            return self._optional_article70_prompt(language)
+        if "duty_rate" in lowered or "confirmed duty rate" in lowered or "taric duty lookup" in lowered:
+            return (
+                "The customs value is calculated, but the duty rate is not confirmed. "
+                "Check TARIC or provide a confirmed duty rate so I can calculate duty."
+            )
+        missing_costs = []
+        if "freight" in lowered or "transport" in lowered:
+            missing_costs.append("freight to the EU border")
+        if "insurance" in lowered:
+            missing_costs.append("insurance")
+        if missing_costs:
+            return f"I still need {' and '.join(dict.fromkeys(missing_costs))}. Please fill them in below."
         return f"I still need more valuation data: {self._clean_valuation_internal_text(text)}"
+
+    @staticmethod
+    def _mentions_optional_article70_facts(lowered_text: str) -> bool:
+        """Return whether text references optional Article 70 Method A checks."""
+
+        return any(
+            marker in lowered_text
+            for marker in (
+                "buyer_restrictions_present",
+                "buyer restrictions",
+                "buyer disposition/use restrictions",
+                "restrictions_present",
+                "restrictions_permissible",
+                "indeterminable_conditions",
+                "indeterminable conditions",
+                "indeterminable value",
+                "resale_proceeds",
+                "resale proceeds",
+            )
+        )
+
+    @staticmethod
+    def _optional_article70_prompt(language: str) -> str:
+        """Return a plain-language prompt for optional Article 70 checks."""
+
+        if normalize_language_code(language) == "bg":
+            return (
+                "За Метод A трябва да потвърдим дали има необичайни условия по сделката: "
+                "ограничения от продавача върху използването или препродажбата, условия без "
+                "определима стойност, или част от приходите от последваща препродажба за продавача. "
+                "Ако няма такива условия, отговорете `Няма такива условия`; ако има, опишете кои."
+            )
+        return (
+            "For Method A, I need to confirm whether there are unusual sale terms: seller restrictions "
+            "on the buyer's use or resale, conditions with no determinable value, or resale proceeds "
+            "that go back to the seller. If none apply, reply `None of these`; otherwise describe which apply."
+        )
 
     def _valuation_fact_ledger_response(
         self,
@@ -7146,9 +7324,9 @@ class ConversationHandler:
         known = self._valuation_known_fact_lines(session)
         missing = self._valuation_missing_fact_lines(session, blockers or [])
         blocker_lines = [
-            self._clean_valuation_internal_text(blocker)
+            self._valuation_blocker_label(blocker, session.language)
             for blocker in blockers or []
-            if self._clean_valuation_internal_text(blocker)
+            if self._valuation_blocker_label(blocker, session.language)
         ]
         blocker_lines = list(dict.fromkeys(blocker_lines))
         lines: list[str] = []
@@ -7292,6 +7470,22 @@ class ConversationHandler:
                 fields.append("freight")
             if "insurance" in lowered:
                 fields.append("insurance")
+            if (
+                "duty_rate" in lowered
+                or "confirmed duty rate" in lowered
+                or "taric duty lookup" in lowered
+            ):
+                fields.append("duty_rate")
+            if (
+                "buyer_restrictions_present" in lowered
+                or "buyer disposition/use restrictions" in lowered
+                or "buyer restrictions" in lowered
+            ):
+                fields.append("buyer_restrictions_present")
+            if "indeterminable_conditions" in lowered or "indeterminable value" in lowered:
+                fields.append("indeterminable_conditions_present")
+            if "resale_proceeds" in lowered or "resale proceeds" in lowered:
+                fields.append("resale_proceeds")
         return fields
 
     def _valuation_missing_field_label(self, field: str, language: str) -> str:
@@ -7319,7 +7513,71 @@ class ConversationHandler:
             return "транспорт до границата на ЕС" if is_bg else "freight to the EU border"
         if "insurance" in lowered:
             return "застраховка" if is_bg else "insurance"
+        if "duty_rate" in lowered or "confirmed duty rate" in lowered or "taric duty lookup" in lowered:
+            return "митническа ставка" if is_bg else "duty rate"
+        if "buyer_restrictions_present" in lowered or "buyer restrictions" in lowered:
+            return (
+                "ограничения за използване или препродажба от купувача"
+                if is_bg
+                else "buyer use or resale restrictions"
+            )
+        if "indeterminable_conditions" in lowered or "indeterminable value" in lowered:
+            return (
+                "условия на сделката без определима стойност"
+                if is_bg
+                else "sale conditions with indeterminable value"
+            )
+        if "resale_proceeds" in lowered or "resale proceeds" in lowered:
+            return (
+                "приходи от последваща препродажба към продавача"
+                if is_bg
+                else "resale proceeds accruing to the seller"
+            )
         return self._clean_valuation_internal_text(str(field or ""))
+
+    def _valuation_blocker_label(self, blocker: str, language: str) -> str:
+        """Return a localized user-facing label for a valuation blocker."""
+
+        is_bg = _is_bulgarian(language)
+        lowered = str(blocker or "").casefold()
+        if (
+            "duty_rate" in lowered
+            or "confirmed duty rate" in lowered
+            or "taric duty lookup" in lowered
+        ):
+            return "митническа ставка" if is_bg else "duty rate"
+        if (
+            "buyer_restrictions_present" in lowered
+            or "buyer disposition/use restrictions" in lowered
+            or "buyer restrictions" in lowered
+        ):
+            return (
+                "ограничения за използване или препродажба от купувача"
+                if is_bg
+                else "buyer use or resale restrictions"
+            )
+        if "restrictions_permissible" in lowered:
+            return (
+                "потвърждение, че ограниченията не влияят на митническата стойност"
+                if is_bg
+                else "confirmation that restrictions do not affect customs value"
+            )
+        if "indeterminable_conditions" in lowered or "indeterminable value" in lowered:
+            return (
+                "условия на сделката без определима стойност"
+                if is_bg
+                else "sale conditions with indeterminable value"
+            )
+        if "resale_proceeds" in lowered or "resale proceeds" in lowered:
+            return (
+                "приходи от последваща препродажба към продавача"
+                if is_bg
+                else "resale proceeds accruing to the seller"
+            )
+        cleaned = self._clean_valuation_internal_text(str(blocker or ""))
+        if is_bg and re.search(r"[A-Za-z]{4,}", cleaned):
+            return "допълнителни данни за митническата стойност"
+        return cleaned
 
     def _clean_valuation_internal_text(self, text: str) -> str:
         """Remove internal Valuation status codes and field keys from UI text."""
@@ -7938,6 +8196,12 @@ class ConversationHandler:
             "бургас": "Burgas",
             "bourgas": "Burgas",
             "burgas": "Burgas",
+            "варна": "Varna",
+            "varna": "Varna",
+            "софия": "Sofia",
+            "sofia": "Sofia",
+            "пловдив": "Plovdiv",
+            "plovdiv": "Plovdiv",
         }
         alias = normalized_aliases.get(cleaned.casefold())
         if alias:
@@ -8342,6 +8606,9 @@ class ConversationHandler:
         if current_substage == ValuationSubStage.ASK_TRANSFER_PRICING:
             return await self._handle_transfer_pricing_substage(session, message)
 
+        if current_substage == ValuationSubStage.ASK_SALE_FOR_EXPORT:
+            return await self._handle_sale_for_export_check(session, message)
+
         # MVP-207: Valuation condition substages
         if current_substage == ValuationSubStage.ASK_ASSISTS_CHECK:
             return self._handle_assists_check(session, message)
@@ -8525,6 +8792,7 @@ class ConversationHandler:
         original_price = session.invoice_analysis.base_price if session.invoice_analysis else None
         if original_price is None or float(original_price) <= 0:
             val_input.requires_human_review = True
+        self._apply_valuation_context_to_input(session, val_input)
 
         # Sync back to context for the formatter
         session.conversation_context.invoice_value = float(val_input.base_price)
@@ -8644,6 +8912,8 @@ class ConversationHandler:
         session.stage = SessionStage.VALUATION
         if self._valuation_result_needs_country(val_result):
             session.valuation_substage = ValuationSubStage.ASK_ORIGIN_COUNTRY
+        elif self._valuation_result_needs_sale_for_export(val_result):
+            session.valuation_substage = ValuationSubStage.ASK_SALE_FOR_EXPORT
         details = list(dict.fromkeys([
             *val_result.missing_information,
             *val_result.calculation_blockers,
@@ -8683,6 +8953,26 @@ class ConversationHandler:
         return any(
             "country_of_origin" in str(detail).casefold()
             or "country of origin" in str(detail).casefold()
+            for detail in details
+        )
+
+    def _valuation_result_needs_sale_for_export(self, val_result: ValuationResult) -> bool:
+        """Return whether a Valuation result needs sale-for-export confirmation.
+
+        Args:
+            val_result: Result returned from the valuation service.
+
+        Returns:
+            ``True`` when Method A sale-for-export confirmation is unresolved.
+
+        Raises:
+            None.
+        """
+
+        details = [*val_result.missing_information, *val_result.calculation_blockers]
+        return any(
+            "sale_for_export" in str(detail).casefold()
+            or "sale for export" in str(detail).casefold()
             for detail in details
         )
 

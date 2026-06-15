@@ -50,6 +50,27 @@ def test_bare_burgas_answers_satisfy_incoterm_named_place() -> None:
     assert handler._parse_incoterm_named_place("Бургас", "CIF") == "Burgas"
     assert handler._parse_incoterm_named_place("в Бургас", "CIF") == "Burgas"
     assert handler._parse_incoterm_named_place("Bourgas", "CIF") == "Burgas"
+    assert handler._parse_incoterm_named_place("Варна", "CIF") == "Varna"
+
+
+def test_bg_valuation_cost_blocker_is_localized() -> None:
+    """Strict freight and insurance blockers should not leak English in Bulgarian."""
+
+    handler = _handler()
+
+    prompt = handler._valuation_structural_prompt(
+        ValueError(
+            "BLOCKED: The valuation flow still needs explicit freight cost to the EU border "
+            "and insurance cost. Please provide these details before we calculate the customs value."
+        ),
+        "bg",
+    )
+
+    assert "freight cost to the EU border" not in prompt
+    assert "insurance cost" not in prompt
+    assert "customs value" not in prompt
+    assert "транспорт до границата на ЕС" in prompt
+    assert "застраховката" in prompt
 
 
 def test_chat_draft_panel_displays_vat_aware_values(monkeypatch: pytest.MonkeyPatch) -> None:

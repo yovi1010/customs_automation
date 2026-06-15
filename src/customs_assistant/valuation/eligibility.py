@@ -125,7 +125,11 @@ def _restriction_decision(val_input: ValuationInput, *, strict: bool) -> MethodA
         "restrictions_permissible_or_non_influencing",
         legacy_names=("restrictions_permissible",),
     )
-    if present is None and _requires_optional_article70_fact(val_input, legacy_present_names):
+    if present is None and _requires_optional_article70_fact(
+        val_input,
+        ("buyer_restrictions_present", "restrictions_permissible_or_non_influencing"),
+        legacy_present_names,
+    ):
         return _missing(
             "buyer_restrictions_present",
             "Confirm whether buyer disposition/use restrictions exist before filing Method A.",
@@ -155,7 +159,11 @@ def _conditions_decision(val_input: ValuationInput, *, strict: bool) -> MethodAE
         "conditions_value_quantified",
         legacy_names=("indeterminable_conditions_quantified",),
     )
-    if present is None and _requires_optional_article70_fact(val_input, legacy_present_names):
+    if present is None and _requires_optional_article70_fact(
+        val_input,
+        ("indeterminable_conditions_present", "conditions_value_quantified"),
+        legacy_present_names,
+    ):
         return _missing(
             "indeterminable_conditions_present",
             "Confirm whether sale conditions with indeterminable value are present before filing Method A.",
@@ -184,7 +192,11 @@ def _resale_proceeds_decision(val_input: ValuationInput, *, strict: bool) -> Met
     )
     if present is None and value is not None:
         present = True
-    if present is None and _requires_optional_article70_fact(val_input, legacy_present_names):
+    if present is None and _requires_optional_article70_fact(
+        val_input,
+        ("resale_proceeds_to_seller_present", "resale_proceeds_value"),
+        legacy_present_names,
+    ):
         return _missing(
             "resale_proceeds",
             "Confirm whether resale proceeds accrue to the seller before filing Method A.",
@@ -271,12 +283,14 @@ def _sale_for_export(val_input: ValuationInput) -> bool | None:
 
 def _requires_optional_article70_fact(
     val_input: ValuationInput,
+    structured_names: tuple[str, ...],
     legacy_names: tuple[str, ...],
 ) -> bool:
     """Return whether an optional Article 70 fact is expected on this input.
 
     Args:
         val_input: Canonical valuation input.
+        structured_names: Explicit Method A fields that imply the fact is modeled.
         legacy_names: Dynamic compatibility field names that imply the fact is modeled.
 
     Returns:
@@ -286,9 +300,10 @@ def _requires_optional_article70_fact(
         None.
     """
 
-    return val_input.method_a_eligibility is not None or any(
-        hasattr(val_input, legacy_name) for legacy_name in legacy_names
-    )
+    facts = val_input.method_a_eligibility
+    if facts is not None and any(name in facts.model_fields_set for name in structured_names):
+        return True
+    return any(hasattr(val_input, legacy_name) for legacy_name in legacy_names)
 
 
 def _fact(

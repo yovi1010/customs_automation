@@ -15,6 +15,7 @@ import pytest
 
 from customs_assistant.core.conversation import ConversationHandler
 from customs_assistant.core.models import (
+    AssistantResponse,
     ConfidenceLevel,
     ConversationContext,
     InvoiceAnalysis,
@@ -227,6 +228,33 @@ class TestHandlerYesNoParsing:
         assert resp.needs_input is True
         assert resp.input_prompt == ROYALTIES_QUESTION
 
+    @pytest.mark.asyncio
+    async def test_sale_for_export_bg_yes_recalculates(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A Bulgarian yes should store sale-for-export and resume calculation."""
+
+        handler = _make_handler()
+        session = _make_session()
+        session.valuation_substage = ValuationSubStage.ASK_SALE_FOR_EXPORT
+
+        async def fake_run_calculation(
+            current_session: SessionState,
+            val_input: object | None = None,
+        ) -> AssistantResponse:
+            assert current_session.conversation_context.sale_for_export_to_eu_confirmed is True
+            assert val_input is not None
+            assert getattr(val_input, "method_a_eligibility").sale_for_export_to_eu_confirmed is True
+            return AssistantResponse(stage=SessionStage.VALUATION, message="calculated")
+
+        monkeypatch.setattr(handler, "_run_valuation_calculation", fake_run_calculation)
+
+        response = await handler._handle_sale_for_export_check(session, "Да")
+
+        assert session.valuation_substage is None
+        assert response.message == "calculated"
+
     def test_assists_bulgarian_yes_with_value_returns_bulgarian_royalties_prompt(self) -> None:
         """'да, 5000 EUR' should be affirmative and keep the next question localized."""
 
@@ -417,6 +445,29 @@ class TestBuildValInputWithConditions:
 
         assert val_input.buyer_seller_related is True
         assert val_input.relationship_justified is True
+
+    def test_sale_for_export_confirmation_injected(self) -> None:
+        """Sale-for-export confirmation should populate Method A eligibility facts."""
+        handler = _make_handler()
+        session = _make_session()
+        session.conversation_context.sale_for_export_to_eu_confirmed = True
+
+        val_input = handler._build_val_input_with_conditions(session)
+
+        assert val_input.method_a_eligibility is not None
+        assert val_input.method_a_eligibility.sale_for_export_to_eu_confirmed is True
+
+    def test_import_workflow_injects_sale_for_export_confirmation(self) -> None:
+        """Import workflow context should satisfy Method A sale-for-export."""
+        handler = _make_handler()
+        session = _make_session()
+        session.conversation_context.trade_direction = "import"
+
+        val_input = handler._build_val_input_with_conditions(session)
+
+        assert session.conversation_context.sale_for_export_to_eu_confirmed is True
+        assert val_input.method_a_eligibility is not None
+        assert val_input.method_a_eligibility.sale_for_export_to_eu_confirmed is True
 
     def test_no_assists_or_royalties_does_not_crash(self) -> None:
         """When no conditions are set, method should return clean ValuationInput."""

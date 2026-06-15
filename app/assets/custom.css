@@ -3385,11 +3385,25 @@ button.vibe-collapsible-header {
     min-width: 0 !important;
 }
 
+.vibe-rich-form-label-row {
+    align-items: center !important;
+    display: inline-flex !important;
+    gap: 8px !important;
+    min-width: 0 !important;
+}
+
 .vibe-rich-form-label {
     color: #64748B !important;
     font-size: 12px !important;
     font-weight: 600 !important;
     line-height: 1.4 !important;
+}
+
+.vibe-rich-form-help-icon {
+    color: #64748B !important;
+    cursor: help !important;
+    font-size: 12px !important;
+    line-height: 1 !important;
 }
 
 .vibe-rich-form-input {
@@ -3419,7 +3433,7 @@ button.vibe-collapsible-header {
     font-size: 14px !important;
     font-weight: 700 !important;
     line-height: 1.4 !important;
-    margin-top: 8px !important;
+    margin-top: 24px !important;
     min-height: 40px !important;
     padding: 8px 16px !important;
     width: 100% !important;

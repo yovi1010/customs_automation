@@ -1016,19 +1016,27 @@ class ValuationOrchestrator:
 
         incoterm = val_input.incoterm.upper()
         missing: list[str] = []
+        has_freight = (
+            val_input.freight_to_eu_border is not None
+            or val_input.additions.transport_to_border > 0
+        )
+        has_insurance = (
+            val_input.insurance_cost is not None
+            or val_input.additions.insurance > 0
+        )
 
-        if incoterm in {"EXW", "FOB", "FCA", "FAS"} and val_input.freight_to_eu_border is None:
+        if incoterm in {"EXW", "FOB", "FCA", "FAS"} and not has_freight:
             missing.append("freight cost to the EU border")
 
-        if incoterm in {"EXW", "FOB", "FCA", "FAS", "CFR", "CPT"} and val_input.insurance_cost is None:
+        if incoterm in {"EXW", "FOB", "FCA", "FAS", "CFR", "CPT"} and not has_insurance:
             missing.append("insurance cost")
 
         if incoterm in {"CIF", "CIP"}:
             named_place = val_input.incoterm_named_place
             if named_place and not is_eu_location(named_place):
-                if val_input.freight_to_eu_border is None:
+                if not has_freight:
                     missing.append("freight cost to the EU border")
-                if val_input.insurance_cost is None:
+                if not has_insurance:
                     missing.append("insurance cost")
 
         return missing

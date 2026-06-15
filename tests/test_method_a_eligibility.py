@@ -190,6 +190,26 @@ async def test_batch_structured_unknown_article_70_fact_blocks_final_method_a() 
 
 
 @pytest.mark.asyncio
+async def test_batch_sale_for_export_only_does_not_request_optional_article_70_facts() -> None:
+    """Sale-for-export evidence alone should not opt into every optional Article 70 fact."""
+
+    result, calculator = await _calculate(
+        _valuation_input(
+            method_a_eligibility=MethodAEligibilityFacts(
+                sale_for_export_to_eu_confirmed=True,
+            ),
+        ),
+        strict_missing_data=True,
+    )
+
+    assert calculator.call_count == 1
+    assert result.valuation_method == "Method A - Transaction Value"
+    assert "buyer_restrictions_present" not in _result_text(result)
+    assert "indeterminable_conditions_present" not in _result_text(result)
+    assert "resale_proceeds" not in _result_text(result)
+
+
+@pytest.mark.asyncio
 async def test_batch_sale_for_export_false_makes_method_a_not_applicable() -> None:
     """If goods were not sold for export to the EU, Method A is not applicable."""
 

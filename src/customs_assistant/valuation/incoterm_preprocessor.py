@@ -9,6 +9,18 @@ from customs_assistant.valuation.eu_locations import is_eu_location
 from customs_assistant.valuation.models import ValuationInput
 
 
+def _has_direct_freight_addition(input_data: ValuationInput) -> bool:
+    """Return whether freight is already present as a direct Article 71 addition."""
+
+    return input_data.additions.transport_to_border > 0
+
+
+def _has_direct_insurance_addition(input_data: ValuationInput) -> bool:
+    """Return whether insurance is already present as a direct Article 71 addition."""
+
+    return input_data.additions.insurance > 0
+
+
 class IncotermPreprocessor:
     """
     Enriches valuation input with Incoterm-based adjustments.
@@ -55,6 +67,8 @@ class IncotermPreprocessor:
             # Add freight to EU border if provided
             if input_data.freight_to_eu_border is not None:
                 input_data.additions.transport_to_border += input_data.freight_to_eu_border
+            elif _has_direct_freight_addition(input_data):
+                pass
             else:
                 self._add_blocker(
                     input_data,
@@ -82,6 +96,8 @@ class IncotermPreprocessor:
                     )
                     if input_data.freight_to_eu_border is not None:
                         input_data.additions.transport_to_border += input_data.freight_to_eu_border
+                    elif _has_direct_freight_addition(input_data):
+                        pass
                     else:
                         self._add_blocker(
                             input_data,
@@ -182,6 +198,8 @@ class IncotermPreprocessor:
         """Handle insurance addition or estimation."""
         if input_data.insurance_cost is not None:
             input_data.additions.insurance += input_data.insurance_cost
+        elif _has_direct_insurance_addition(input_data):
+            return
         else:
             # Estimate insurance on (base price + freight) per UCC IR Article 142
             freight = input_data.additions.transport_to_border or Decimal(0)

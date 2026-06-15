@@ -474,19 +474,24 @@ def _addition_facts(
     for key, value in values.items():
         if value is None:
             continue
+        amount = Decimal(str(value))
         normalized = _normalize_key(key)
         if normalized in FREIGHT_ADDITION_KEYS:
             if direct_to_additions:
-                additions.transport_to_border = Decimal(str(value))
+                additions.transport_to_border = amount
+                if amount == 0:
+                    freight_to_eu_border = amount
             else:
-                freight_to_eu_border = Decimal(str(value))
+                freight_to_eu_border = amount
         elif normalized == "insurance":
             if direct_to_additions:
-                additions.insurance = Decimal(str(value))
+                additions.insurance = amount
+                if amount == 0:
+                    insurance_cost = amount
             else:
-                insurance_cost = Decimal(str(value))
+                insurance_cost = amount
         elif hasattr(additions, normalized):
-            setattr(additions, normalized, Decimal(str(value)))
+            setattr(additions, normalized, amount)
     return additions, freight_to_eu_border, insurance_cost
 
 

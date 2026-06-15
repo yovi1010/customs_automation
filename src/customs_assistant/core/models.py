@@ -86,6 +86,7 @@ class ValuationSubStage(StrEnum):
     ASK_TRANSFER_PRICING = "ask_transfer_pricing"
     ASK_ORIGIN_COUNTRY = "ask_origin_country"
     ASK_ORIGIN_COUNTRY_CONFIRM = "ask_origin_country_confirm"
+    ASK_SALE_FOR_EXPORT = "ask_sale_for_export"
     ASK_ASSISTS_CHECK = "ask_assists_check"  # MVP-207: Art. 71(1)(b)(ii)
     ASK_ROYALTIES_CHECK = "ask_royalties_check"  # MVP-207: Art. 71(1)(c)
     ASK_RELATED_PARTY_CHECK = "ask_related_party_check"  # MVP-207: Art. 71(1)(a)
@@ -3411,6 +3412,7 @@ class ConversationContext(BaseModel):
     assists_value: Decimal | None = None
     royalties_applies: bool | None = None
     royalties_value: Decimal | None = None
+    sale_for_export_to_eu_confirmed: bool | None = None
     related_party: bool | None = None
     related_party_justified: bool | None = None
 

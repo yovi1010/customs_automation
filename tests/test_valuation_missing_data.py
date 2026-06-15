@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis
 from customs_assistant.valuation.models import ValuationInput
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
@@ -167,6 +168,45 @@ async def test_collect_missing_data_extracts_incoterm_named_place(orchestrator, 
 
     assert result.incoterm == "CIF"
     assert result.incoterm_named_place == "Burgas"
+
+
+def test_direct_addition_costs_satisfy_strict_cost_check() -> None:
+    """Explicit direct freight and insurance additions should not remain blockers."""
+
+    analysis = InvoiceAnalysis(
+        base_price=10000.0,
+        invoice_total_payable=10623.0,
+        invoice_total_includes_tax=False,
+        currency="EUR",
+        invoice_date="2026-06-14",
+        incoterm="CIF",
+        incoterm_named_place="Singapore",
+        detected_additions={"transport_to_border": 500.0, "insurance": 123.0},
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+
+    val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
+
+    assert ValuationOrchestrator._missing_explicit_costs(val_input) == []
+
+
+def test_direct_zero_insurance_satisfies_strict_cost_check() -> None:
+    """An explicitly supplied zero insurance cost should not be treated as missing."""
+
+    analysis = InvoiceAnalysis(
+        base_price=10000.0,
+        invoice_total_payable=10500.0,
+        invoice_total_includes_tax=False,
+        currency="EUR",
+        invoice_date="2026-06-14",
+        incoterm="CFR",
+        detected_additions={"transport_to_border": 500.0, "insurance": 0.0},
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+
+    val_input = ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
+
+    assert ValuationOrchestrator._missing_explicit_costs(val_input) == []
 
 
 @pytest.mark.asyncio

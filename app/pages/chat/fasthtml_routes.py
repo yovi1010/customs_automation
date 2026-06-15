@@ -431,6 +431,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "no_alternatives_recorded": "Няма записани алтернативи.",
     "no_calculation_steps": "Няма записани стъпки на изчисление.",
     "no_explanation": "Няма предоставено обяснение.",
+    "non_preferential_duty_rate": "Непреференциална митническа ставка",
     "official": "официален",
     "origin_evidence_checklist": "Списък с доказателства за произход",
     "origin_diagnostics": "Диагностика на произхода",
@@ -439,6 +440,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "pre_classification_candidate_search": "Предварително търсене на кандидат-кодове",
     "pre_classification_bti_candidates": "ОТИ кандидати преди класификацията",
     "pre_classification_evidence": "Предварителни доказателства за класификация",
+    "preferential_duty_rate": "Преференциална митническа ставка",
     "precedent_items_before_reasoning": "{count} кандидат-елемент(а), извлечени преди обосновката",
     "candidate_search_not_final_support": "Използва се като вход към обосновката, не като окончателна правна опора.",
     "precedent_items_across": " Кандидат-кодове: {codes}.",
@@ -1904,6 +1906,7 @@ def _ValuationStructuredInputCard(
     relevant_missing = {
         "incoterm",
         "incoterm_named_place",
+        "total invoice value",
         "invoice value",
         "invoice_value",
         "base_price",
@@ -1911,8 +1914,10 @@ def _ValuationStructuredInputCard(
         "invoice date",
         "invoice_date",
         "freight",
+        "freight cost",
         "transport",
         "insurance",
+        "insurance cost",
         "quantity",
         "unit",
         "commercial level",
@@ -1928,9 +1933,29 @@ def _ValuationStructuredInputCard(
     incoterms = ("", "EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP")
     currencies = ("EUR", "USD", "GBP", "JPY", "CNY", "CHF", "CAD", "BGN")
 
-    def field(label: str, name: str, value: str = "", *, placeholder: str = "", input_type: str = "text") -> object:
+    def label_caption(label: str, help_text: str | None = None) -> object:
+        content: list[object] = [Span(label, cls="vibe-rich-form-label")]
+        if help_text:
+            content.append(
+                I(
+                    cls="bi bi-info-circle vibe-rich-form-help-icon",
+                    title=help_text,
+                    aria_label=help_text,
+                )
+            )
+        return Span(*content, cls="vibe-rich-form-label-row")
+
+    def field(
+        label: str,
+        name: str,
+        value: str = "",
+        *,
+        placeholder: str = "",
+        input_type: str = "text",
+        help_text: str | None = None,
+    ) -> object:
         return Label(
-            Span(label, cls="vibe-rich-form-label"),
+            label_caption(label, help_text),
             Input(
                 value=value,
                 name=name,
@@ -1941,9 +1966,16 @@ def _ValuationStructuredInputCard(
             cls="vibe-rich-form-field",
         )
 
-    def select_field(label: str, name: str, value: str, options: tuple[str, ...]) -> object:
+    def select_field(
+        label: str,
+        name: str,
+        value: str,
+        options: tuple[str, ...],
+        *,
+        help_text: str | None = None,
+    ) -> object:
         return Label(
-            Span(label, cls="vibe-rich-form-label"),
+            label_caption(label, help_text),
             Select(
                 *[
                     Option(
@@ -1963,7 +1995,17 @@ def _ValuationStructuredInputCard(
         Div(
             H6("Детайли за доставката" if is_bg else "Shipment details", cls="vibe-rich-form-title"),
             Div(
-                select_field("Условие на доставка (Incoterm) *" if is_bg else "Incoterm *", "incoterm", incoterm, incoterms),
+                select_field(
+                    "Условие на доставка (Incoterm) *" if is_bg else "Incoterm *",
+                    "incoterm",
+                    incoterm,
+                    incoterms,
+                    help_text=(
+                        "Определя кои разходи за транспорт и застраховка се включват в митническата стойност."
+                        if is_bg
+                        else "Determines which freight and insurance costs are included in the customs value."
+                    ),
+                ),
                 field(
                     "Място/пристанище *" if is_bg else "Named place / port *",
                     "place",
@@ -2054,6 +2096,63 @@ def _valuation_message_invites_manual_input(content: object) -> bool:
         "застраховка",
     )
     return any(marker in text for marker in invite_markers)
+
+
+def _valuation_response_allows_form(data: object) -> bool:
+    """Return whether a valuation response should render the invoice form.
+
+    Args:
+        data: Serialized assistant response payload.
+
+    Returns:
+        ``True`` for initial or invoice-field missing-data prompts.
+
+    Raises:
+        None.
+    """
+
+    payload = _as_dict(data) or {}
+    analysis = _as_dict(payload.get("invoice_analysis"))
+    if not analysis:
+        return True
+    missing = {_present_text(field).casefold() for field in _as_list(analysis.get("missing_fields")) if field}
+    if not missing:
+        return False
+    invoice_form_fields = {
+        "incoterm",
+        "incoterm_named_place",
+        "total invoice value",
+        "invoice value",
+        "invoice_value",
+        "base_price",
+        "currency",
+        "invoice date",
+        "invoice_date",
+        "freight",
+        "freight cost",
+        "transport",
+        "insurance",
+        "insurance cost",
+        "quantity",
+        "unit",
+        "commercial level",
+        "commercial_level",
+    }
+    return bool(missing & invoice_form_fields)
+
+
+def _compact_valuation_form_prompt() -> str:
+    """Return the short message shown above the valuation input form."""
+
+    if _is_bg():
+        return (
+            "За да изчисля финалната митническа стойност, имам нужда от още няколко детайла. "
+            "Моля, попълнете липсващата информация във формата по-долу."
+        )
+    return (
+        "To calculate the final customs value, I need a few more details. "
+        "Please fill in the missing information in the form below."
+    )
 
 
 def ChatMessage(msg, *, show_suggested_actions: bool = False):
@@ -2162,15 +2261,17 @@ def ChatMessage(msg, *, show_suggested_actions: bool = False):
         and not is_error_message
         and not ((data or {}).get("valuation") if isinstance(data, dict) else None)
         and _valuation_message_invites_manual_input(msg.get("content"))
+        and _valuation_response_allows_form(data)
     )
     structured_input = (
         _ValuationStructuredInputCard(data, force_empty=force_empty_valuation_form)
         if message_module == "valuation" and not is_error_message
         else None
     )
+    display_content = _compact_valuation_form_prompt() if structured_input is not None else msg["content"]
     return Div(
         Div(
-            NotStr(_render_markdown(msg["content"])),
+            NotStr(_render_markdown(display_content)),
             structured_input,
             cls=bubble_cls,
         ),
@@ -4214,6 +4315,25 @@ def _localized_valuation_rate_basis(value: object) -> str:
     return labels.get(text, text)
 
 
+def _draft_valuation_duty_rate_label(valuation_data: object) -> str:
+    """Return a draft-ledger duty rate label that reflects the selected rate basis."""
+
+    data = _as_dict(valuation_data) or {}
+    landed_confidence = _as_dict(data.get("landed_cost_confidence")) or {}
+    rate_choice = _as_dict(landed_confidence.get("rate_choice")) or {}
+    selected_basis = (
+        _present_text(rate_choice.get("selected_basis"))
+        .casefold()
+        .replace("-", "_")
+        .replace(" ", "_")
+    )
+    if selected_basis == "preferential":
+        return _ui_text("preferential_duty_rate", "Preferential Duty Rate")
+    if selected_basis in {"mfn", "non_preferential", "third_country", "erga_omnes"}:
+        return _ui_text("non_preferential_duty_rate", "Non-preferential Duty Rate")
+    return _ui_text("duty_rate", "Duty Rate")
+
+
 def _render_valuation_regulatory_warnings(data, valuation):
     """Render surfaced TARIC regulatory warnings and source links."""
     return _render_regulatory_warnings_surface(
@@ -4909,6 +5029,14 @@ def _draft_valuation_rows(invoice_analysis, valuation):
             customs_value_state,
         )
     )
+    duty_rate = _format_valuation_rate(valuation_data.get("duty_rate"))
+    if duty_rate:
+        rows.append((_draft_valuation_duty_rate_label(valuation_data), duty_rate, "pending"))
+
+    duty_amount = _format_valuation_amount(valuation_data.get("duty_amount"), fallback="")
+    if duty_amount:
+        rows.append((_ui_text("estimated_duty", "Estimated Duty"), duty_amount, "pending"))
+
     return rows
 
 
@@ -6461,6 +6589,32 @@ def render_chat_page(session_id: str = ""):
                 input.style.height = Math.min(input.scrollHeight, 120) + 'px';
             }
 
+            function vibeScrollChatToLatest(smooth) {
+                var chatArea = document.getElementById('chat-area');
+                if (!chatArea) return;
+                var target = chatArea.lastElementChild;
+                if (target && chatArea.contains(target)) {
+                    var areaRect = chatArea.getBoundingClientRect();
+                    var targetRect = target.getBoundingClientRect();
+                    var nextTop = Math.max(0, chatArea.scrollTop + targetRect.bottom - areaRect.bottom + 16);
+                    if (typeof chatArea.scrollTo === 'function') {
+                        chatArea.scrollTo({
+                            top: nextTop,
+                            behavior: smooth ? 'smooth' : 'auto'
+                        });
+                    } else {
+                        chatArea.scrollTop = nextTop;
+                    }
+                } else if (target && typeof target.scrollIntoView === 'function') {
+                    target.scrollIntoView({
+                        behavior: smooth ? 'smooth' : 'auto',
+                        block: 'end'
+                    });
+                } else {
+                    chatArea.scrollTop = chatArea.scrollHeight;
+                }
+            }
+
             document.addEventListener('input', function(evt) {
                 if (evt.target && evt.target.id === 'user-input') vibeAutosizeInput();
             });
@@ -6522,8 +6676,8 @@ def render_chat_page(session_id: str = ""):
                         inlineContent.forEach(function(node) {
                             chatArea.appendChild(node);
                         });
-                        chatArea.scrollTop = chatArea.scrollHeight;
                         htmx.process(chatArea);
+                        vibeScrollChatToLatest(true);
                         vibeUpdateMobileResultsTrigger();
                         if (!hasProcessingBubble) vibeSetMessageBusy(false);
                     })
@@ -6660,18 +6814,19 @@ def render_chat_page(session_id: str = ""):
             // ---- Auto-scroll ----
             document.addEventListener('htmx:afterSwap', function(evt) {
                 if (evt.detail.target.id === 'chat-area' || evt.detail.target.closest && evt.detail.target.closest('#chat-area')) {
-                    var chatArea = document.getElementById('chat-area');
-                    if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+                    vibeScrollChatToLatest(true);
                 }
                 var path = vibeRequestPath(evt);
                 if (path.indexOf('/chat/process/') !== -1) {
                     vibeSetMessageBusy(false);
+                    setTimeout(function() { vibeScrollChatToLatest(true); }, 50);
                 } else if (path.indexOf('/chat/message') !== -1) {
                     var target = evt.detail && evt.detail.target;
                     var hasProcessingBubble = !!(
                         target && target.querySelector && target.querySelector('[hx-get^="/chat/process/"]')
                     );
                     if (!hasProcessingBubble) vibeSetMessageBusy(false);
+                    setTimeout(function() { vibeScrollChatToLatest(true); }, 50);
                 }
                 vibeRememberClassificationFromPanel();
                 vibeUpdateMobileResultsTrigger();
@@ -6685,8 +6840,7 @@ def render_chat_page(session_id: str = ""):
             });
 
             (function() {
-                var chatArea = document.getElementById('chat-area');
-                if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+                vibeScrollChatToLatest(false);
                 vibeRememberClassificationFromPanel();
                 vibeUpdateMobileResultsTrigger();
                 vibeAutosizeInput();
@@ -6812,7 +6966,7 @@ def render_chat_page(session_id: str = ""):
                             document.body.removeEventListener('htmx:afterSwap', afterSwap);
                             var chatArea = document.getElementById('chat-area');
                             if (chatArea) {
-                                chatArea.scrollTop = chatArea.scrollHeight;
+                                vibeScrollChatToLatest(false);
                                 afterLoad(chatArea);
                             }
                         }
@@ -6835,8 +6989,7 @@ def render_chat_page(session_id: str = ""):
                     swap: 'beforeend'
                 });
                 setTimeout(function() {
-                    var chatArea = document.getElementById('chat-area');
-                    if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+                    vibeScrollChatToLatest(true);
                 }, 100);
             }
 
