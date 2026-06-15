@@ -16,12 +16,22 @@ from customs_assistant.core.models import (
     InvoiceAnalysis,
     ValuationResult,
 )
+from customs_assistant.valuation.freight_policy import UNSPLIT_FREIGHT_ASSUMPTION_CODE
 from customs_assistant.valuation.models import (
     TransportInvoiceExtraction,
     TransportLeg,
     ValuationInput,
 )
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+
+
+def _review_assumption_codes(val_input: ValuationInput) -> set[str]:
+    """Return structured review-required assumption codes from valuation input."""
+
+    codes = getattr(val_input, "review_required_assumptions", None)
+    assert codes is not None, "ValuationInput must expose review_required_assumptions"
+    return {str(code) for code in codes}
+
 
 # ============================================================================
 # Fixtures
@@ -163,6 +173,161 @@ class TestApplyTransportData:
         base_val_input.freight_split_detected = False
         result = orchestrator.apply_transport_data(base_val_input, split_transport)
         assert result.freight_split_detected is True
+
+
+class TestSharedUnsplitFreightPolicy:
+    def test_split_freight_policy_preserves_pre_eu_and_intra_eu_amounts(
+        self,
+        orchestrator,
+        base_val_input,
+        split_transport,
+    ):
+        """Split freight must preserve border and internal-EU amounts."""
+
+        result = orchestrator.apply_transport_data(base_val_input, split_transport)
+
+        assert result.freight_to_eu_border == Decimal("1200")
+        assert result.freight_internal_eu == Decimal("300")
+        assert result.freight_split_detected is True
+        assert not any("No freight split detected" in warning for warning in result.warnings)
+
+    def test_lump_sum_freight_policy_maps_total_to_border(
+        self,
+        orchestrator,
+        base_val_input,
+        unsplit_transport,
+    ):
+        """Unsplit freight total is conservatively treated as border freight."""
+
+        result = orchestrator.apply_transport_data(base_val_input, unsplit_transport)
+
+        assert result.freight_to_eu_border == Decimal("1500")
+        assert result.freight_internal_eu is None
+        assert result.freight_split_detected is False
+
+    def test_lump_sum_freight_emits_warning_and_review_required_assumption_code(
+        self,
+        orchestrator,
+        base_val_input,
+        unsplit_transport,
+    ):
+        """Unsplit freight must carry a structured review assumption."""
+
+        result = orchestrator.apply_transport_data(base_val_input, unsplit_transport)
+
+        assert any("No freight split detected" in warning for warning in result.warnings)
+        assert result.requires_human_review is True
+        assert UNSPLIT_FREIGHT_ASSUMPTION_CODE in _review_assumption_codes(result)
+        assert UNSPLIT_FREIGHT_ASSUMPTION_CODE not in result.calculation_blockers
+
+    @pytest.mark.asyncio
+    async def test_batch_lump_sum_freight_blocks_filing_readiness_until_acknowledged(self):
+        """Batch filing must require reviewer acknowledgement for lump-sum freight."""
+
+        from customs_assistant.batch.filing_readiness import evaluate_batch_line_filing_readiness
+        from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+        from customs_assistant.batch.valuation import BatchValuator
+
+        class RecordingValuationEngine:
+            """Valuation engine that records the input and returns a final value."""
+
+            def __init__(self) -> None:
+                self.last_input: ValuationInput | None = None
+
+            async def calculate(
+                self,
+                input_data: ValuationInput,
+                item_info: object,
+                strict_missing_data: bool = False,
+            ) -> ValuationResult:
+                self.last_input = input_data
+                return ValuationResult(
+                    transaction_value=input_data.base_price,
+                    currency=input_data.currency,
+                    customs_value=input_data.base_price,
+                    valuation_method="Method A - Transaction Value",
+                    confidence=ConfidenceLevel.HIGH,
+                    duty_rate=Decimal("0"),
+                    duty_amount=Decimal("0"),
+                    finality="final",
+                )
+
+        item = ProcessedLineItem(
+            line_number=1,
+            description="Machinery parts",
+            taric_code="8479907000",
+            origin_country="JP",
+            invoice_value=1000.0,
+            currency="EUR",
+            quantity=1,
+            unit="pcs",
+            incoterm="DAP",
+            classification_candidate_confirmed=True,
+            classification_confidence=ConfidenceLevel.HIGH,
+            origin_flow_status="non_preferential",
+        )
+        object.__setattr__(item, "origin_finality", "final")
+
+        engine = RecordingValuationEngine()
+        result = await BatchValuator(engine).valuate_item(
+            item,
+            job=BatchJob(
+                job_id="unsplit-freight",
+                trade_direction="import",
+                invoice_date=date(2024, 6, 1),
+                transport_data=TransportInvoiceExtraction(
+                    total_amount=Decimal("1500"),
+                    freight_split_detected=False,
+                ).model_dump(),
+            ),
+            language="en",
+        )
+
+        assert engine.last_input is not None
+        assert UNSPLIT_FREIGHT_ASSUMPTION_CODE in _review_assumption_codes(engine.last_input)
+        readiness = evaluate_batch_line_filing_readiness(result)
+        assert readiness.declaration_ready is False
+        assert any(blocker.field_key == "valuation.finality" for blocker in readiness.blockers)
+
+        object.__setattr__(
+            result,
+            "valuation_assumption_acknowledgements",
+            [UNSPLIT_FREIGHT_ASSUMPTION_CODE],
+        )
+        object.__setattr__(result, "valuation_finality", "final")
+        acknowledged = evaluate_batch_line_filing_readiness(result)
+        assert acknowledged.declaration_ready is True
+
+    @pytest.mark.asyncio
+    async def test_transport_invoice_pipeline_preserves_existing_behavior_with_review_flag(
+        self,
+        orchestrator,
+        unsplit_transport,
+    ):
+        """Reconciliation flow should still calculate while carrying review metadata."""
+
+        analysis = InvoiceAnalysis(
+            base_price=10000,
+            currency="EUR",
+            invoice_date="2024-06-01",
+            incoterm="DAP",
+            confidence=ConfidenceLevel.HIGH,
+        )
+        recon = MagicMock()
+        recon.transport_data = unsplit_transport.model_dump()
+        item = MagicMock()
+        item.taric_code = "8471300000"
+        item.country_of_origin = "CN"
+
+        await orchestrator.calculate_from_reconciliation(recon, analysis, item)
+
+        assert orchestrator.calculator.calculate.called
+        val_input = orchestrator.calculator.calculate.call_args[0][0]
+        assert val_input.freight_to_eu_border == Decimal("1500")
+        assert val_input.freight_internal_eu is None
+        assert any("No freight split detected" in warning for warning in val_input.warnings)
+        assert val_input.requires_human_review is True
+        assert UNSPLIT_FREIGHT_ASSUMPTION_CODE in _review_assumption_codes(val_input)
 
 
 # ============================================================================

@@ -46,6 +46,7 @@ from .declaration_valuation import (
     declaration_valuation_input_from_lines,
     value_declaration_lines,
 )
+from .filing_readiness import evaluate_batch_line_filing_readiness, update_filing_readiness
 from .models import BatchJob, ConfidenceLevel, ItemStatus, JobStatus, ProcessedLineItem, UploadedInvoice
 from .ocr import DocumentExtractor
 from .origin import OcrDocumentFields, OriginBatchItemResult, OriginBatchProcessor, build_ocr_fields_from_context
@@ -99,5 +100,7 @@ __all__ = [
     "declaration_export_target_contracts",
     "declaration_valuation_input_from_lines",
     "determine_declaration_origin_preference",
+    "evaluate_batch_line_filing_readiness",
+    "update_filing_readiness",
     "value_declaration_lines",
 ]

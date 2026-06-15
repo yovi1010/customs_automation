@@ -587,6 +587,10 @@ class BatchClassifier:
         item.classification_taric_version = cl_result.taric_version
         item.classification_decided_at = cl_result.decided_at
         item.classification_correlation_id = cl_result.correlation_id
+        item.classification_semantic_bti_tier = self._semantic_bti_tier_for_batch(
+            cl_result.pre_classification_evidence
+        )
+        item.classification_semantic_bti_confirmed = False
         if include_ecj:
             item.ecj_rulings = cl_result.ecj_rulings
 
@@ -638,6 +642,36 @@ class BatchClassifier:
         )
 
         return item
+
+    @staticmethod
+    def _semantic_bti_tier_for_batch(evidence_items: list[object]) -> str | None:
+        """Return the strongest semantic BTI tier from classification evidence.
+
+        Args:
+            evidence_items: Pre-classification evidence records from classifier output.
+
+        Returns:
+            ``strong_semantic``, ``warning_semantic``, or ``None``.
+
+        Raises:
+            None.
+        """
+
+        tiers: set[str] = set()
+        for evidence in evidence_items:
+            if getattr(evidence, "source_type", None) != "bti":
+                continue
+            tier = getattr(evidence, "evidence_tier", None)
+            metadata = getattr(evidence, "retrieval_metadata", {}) or {}
+            if tier not in {"strong_semantic", "warning_semantic"}:
+                tier = metadata.get("semantic_evidence_tier") or metadata.get("evidence_tier")
+            if str(tier) in {"strong_semantic", "warning_semantic"}:
+                tiers.add(str(tier))
+        if "strong_semantic" in tiers:
+            return "strong_semantic"
+        if "warning_semantic" in tiers:
+            return "warning_semantic"
+        return None
 
     async def _process_origin_batch(
         self,

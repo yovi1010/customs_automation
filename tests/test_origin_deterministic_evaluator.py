@@ -578,3 +578,14 @@ def test_unsupported_rule_returns_unsupported_contract_status() -> None:
 
     assert result.status == DeterministicOriginStatus.UNSUPPORTED_RULE
     assert result.selected_criterion == PsrCriterionType.UNSUPPORTED
+    assert "manual legal review of unsupported PSR text" in result.missing_information
+    unsupported_checks = [
+        check
+        for check in result.criterion_results
+        if check.criterion_type == PsrCriterionType.UNSUPPORTED
+    ]
+    assert unsupported_checks
+    assert unsupported_checks[0].status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    assert unsupported_checks[0].missing_information == [
+        "manual legal review of unsupported PSR text"
+    ]

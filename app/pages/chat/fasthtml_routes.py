@@ -849,6 +849,20 @@ def _bg_taric_leaf_description_override(code: object) -> str:
     return _BG_TARIC_LEAF_DESCRIPTION_OVERRIDES.get(digits) or ""
 
 
+def _bg_hierarchy_description_override(code: object) -> str:
+    """Return known Bulgarian hierarchy text for a chapter, heading, or subheading."""
+
+    text = str(code or "").strip()
+    if not text:
+        return ""
+    digits = "".join(character for character in text if character.isdigit())
+    return (
+        _BG_HIERARCHY_DESCRIPTION_OVERRIDES.get(text)
+        or _BG_HIERARCHY_DESCRIPTION_OVERRIDES.get(digits)
+        or ""
+    )
+
+
 _taric_leaf_description_cache: dict[str, str] | None = None
 
 
@@ -1371,6 +1385,22 @@ def _get_hierarchy_descriptions(clean_taric):
                 break  # no need to check further candidates
     except Exception:
         pass
+    if _is_bg():
+        digits = "".join(character for character in str(clean_taric or "") if character.isdigit())
+        if len(digits) >= 2:
+            chapter_description = _bg_hierarchy_description_override(digits[:2])
+            if chapter_description:
+                descs.setdefault("chapter", chapter_description)
+        if len(digits) >= 4:
+            heading_description = _bg_hierarchy_description_override(digits[:4])
+            if heading_description:
+                descs.setdefault("heading", heading_description)
+        if len(digits) >= 6:
+            subheading_description = _bg_hierarchy_description_override(
+                f"{digits[:4]}.{digits[4:6]}"
+            )
+            if subheading_description:
+                descs.setdefault("subheading", subheading_description)
     return descs
 
 

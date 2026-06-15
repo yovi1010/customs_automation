@@ -10,22 +10,41 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 
-from customs_assistant.classification.bti_vector_index import BTI_VECTOR_COLLECTION
 from customs_assistant.classification.bti_loader import BTIDatabase
+from customs_assistant.classification.bti_vector_index import BTI_VECTOR_COLLECTION
 from customs_assistant.core.config import EmbeddingProvider, get_config
 from customs_assistant.core.embedding_providers import (
     EmbeddingProviderError,
     get_embedding_provider,
 )
-from customs_assistant.core.models import BTIDecision, BTIRetrievalChannel, BTIRetrievalResult
+from customs_assistant.core.models import (
+    BTIDecision,
+    BTIEvidenceTier,
+    BTIRetrievalChannel,
+    BTIRetrievalResult,
+)
 
 logger = logging.getLogger(__name__)
 
 
 BTI_SOURCE_CORPUS = "ebti-daily-publications"
 BTI_RETRIEVAL_ALGORITHM_VERSION = "bti-relevance-v2"
+STRONG_SEMANTIC_EVIDENCE_THRESHOLD = 0.98
+WARNING_SEMANTIC_EVIDENCE_THRESHOLD = 0.94
+STRONG_LEXICAL_OVERLAP_THRESHOLD = 0.75
+WARNING_LEXICAL_OVERLAP_THRESHOLD = 0.5
 WEAK_PRODUCT_TERMS = {
     "permanent",
+}
+EXPLICIT_FACT_CONFLICT_TERMS = {
+    "label",
+    "labels",
+    "leaflet",
+    "manual",
+    "package",
+    "packaging",
+    "insert",
+    "retail",
 }
 _STOPWORDS = {
     "and",
@@ -430,6 +449,84 @@ class BTISearchEngine:
         )
         return merged
 
+    async def search_by_product_candidates_async(
+        self,
+        description: str,
+        *,
+        material: str | None = None,
+        intended_use: str | None = None,
+        chapter_hints: list[str] | None = None,
+        country: str | None = None,
+        language: str | None = None,
+        importer_eori: str | None = None,
+        limit: int = 10,
+        only_valid: bool = True,
+        min_issue_date: str | None = "auto",
+    ) -> list[BTIRetrievalResult]:
+        """Search BTI decisions from async callers without loop fallbacks.
+
+        Args:
+            description: User-supplied product description.
+            material: Optional material details.
+            intended_use: Optional intended-use details.
+            chapter_hints: Optional HS chapter hints from the context engine.
+            country: Optional country context used as a weak ranking boost.
+            language: Optional preferred BTI language used as a weak ranking boost.
+            importer_eori: Optional importer EORI for own-BTI binding checks.
+            limit: Maximum number of retrieval candidates returned.
+            only_valid: Whether to restrict to currently valid BTIs.
+            min_issue_date: Minimum issue date, ``"auto"`` for the default window.
+
+        Returns:
+            Gated BTI candidates with audit-only retrieval metadata.
+
+        Raises:
+            None. Vector retrieval failures are recorded as diagnostics and
+            treated as keyword-only retrieval.
+        """
+
+        terms = self._extract_search_terms(description, material, intended_use)
+        if not terms:
+            return []
+
+        keyword_candidates = await asyncio.to_thread(
+            self._search_by_product_keyword_candidates,
+            description,
+            material=material,
+            intended_use=intended_use,
+            terms=terms,
+            chapter_hints=chapter_hints or [],
+            country=country,
+            language=language,
+            importer_eori=importer_eori,
+            limit=limit,
+            only_valid=only_valid,
+            min_issue_date=min_issue_date,
+        )
+        vector_candidates = await self._search_vector_candidates_async_guarded(
+            description,
+            material=material,
+            intended_use=intended_use,
+            importer_eori=importer_eori,
+            limit=max(limit * 3, limit),
+            only_valid=only_valid,
+        )
+        merged = self._merge_retrieval_candidates(
+            keyword_candidates,
+            vector_candidates,
+            terms=terms,
+            chapter_hints=chapter_hints or [],
+            country=country,
+            language=language,
+            limit=limit,
+        )
+
+        logger.info(
+            "Found %s pre-classification BTI candidate(s) for async hybrid product search",
+            len(merged),
+        )
+        return merged
+
     def _search_by_product_keyword_candidates(
         self,
         description: str,
@@ -560,6 +657,31 @@ class BTISearchEngine:
 
         return unique
 
+    def _vector_retrieval_available(self) -> bool:
+        """Return whether vector retrieval is configured and available.
+
+        Args:
+            None.
+
+        Returns:
+            ``True`` when vector retrieval can be attempted.
+
+        Raises:
+            None.
+        """
+
+        if not self.vector_retrieval_enabled:
+            return False
+        if get_config().embedding_provider == EmbeddingProvider.DISABLED:
+            return False
+        if not self.vector_index_path.exists():
+            self._record_vector_diagnostic(
+                "missing_vector_index",
+                f"BTI vector index configured but missing: {self.vector_index_path}",
+            )
+            return False
+        return True
+
     def _search_vector_candidates_sync(
         self,
         description: str,
@@ -584,15 +706,7 @@ class BTISearchEngine:
             Vector candidates or an empty list when the sidecar is unavailable.
         """
 
-        if not self.vector_retrieval_enabled:
-            return []
-        if get_config().embedding_provider == EmbeddingProvider.DISABLED:
-            return []
-        if not self.vector_index_path.exists():
-            self._record_vector_diagnostic(
-                "missing_vector_index",
-                f"BTI vector index configured but missing: {self.vector_index_path}",
-            )
+        if not self._vector_retrieval_available():
             return []
 
         try:
@@ -616,6 +730,59 @@ class BTISearchEngine:
                     limit=limit,
                     only_valid=only_valid,
                 )
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            self._record_vector_diagnostic(
+                "vector_runtime_error",
+                "BTI vector retrieval unavailable; using keyword retrieval.",
+            )
+            logger.warning("BTI vector retrieval unavailable: %s", exc)
+            return []
+        except Exception as exc:
+            self._record_vector_diagnostic(
+                "unexpected_vector_error",
+                "Unexpected BTI vector retrieval error; using keyword retrieval.",
+            )
+            logger.warning("Unexpected BTI vector retrieval error: %s", exc)
+            return []
+
+    async def _search_vector_candidates_async_guarded(
+        self,
+        description: str,
+        *,
+        material: str | None,
+        intended_use: str | None,
+        importer_eori: str | None,
+        limit: int,
+        only_valid: bool,
+    ) -> list[BTIRetrievalResult]:
+        """Run optional vector retrieval for async callers.
+
+        Args:
+            description: User-supplied product description.
+            material: Optional material details.
+            intended_use: Optional intended-use details.
+            importer_eori: Optional importer EORI.
+            limit: Maximum vector candidates to request.
+            only_valid: Whether inactive BTIs should be discarded.
+
+        Returns:
+            Vector candidates or an empty list when unavailable.
+
+        Raises:
+            None.
+        """
+
+        if not self._vector_retrieval_available():
+            return []
+        try:
+            return await self._search_vector_candidates(
+                description,
+                material=material,
+                intended_use=intended_use,
+                importer_eori=importer_eori,
+                limit=limit,
+                only_valid=only_valid,
             )
         except (RuntimeError, ValueError, OSError) as exc:
             self._record_vector_diagnostic(
@@ -779,6 +946,10 @@ class BTISearchEngine:
                 existing.semantic_score = max(existing.semantic_score or 0.0, candidate.semantic_score)
                 existing.retrieval_metadata["semantic_score"] = existing.semantic_score
             existing.matched_terms = sorted({*existing.matched_terms, *candidate.matched_terms})
+            existing.evidence_tier = self._stronger_evidence_tier(
+                existing.evidence_tier,
+                candidate.evidence_tier,
+            )
             existing.retrieval_metadata["retrieval_channels"] = list(existing.retrieval_channels)
 
         assessed = [
@@ -797,6 +968,7 @@ class BTISearchEngine:
         ranked = sorted(
             gated,
             key=lambda candidate: (
+                self._evidence_tier_rank(candidate.evidence_tier),
                 candidate.product_overlap_score,
                 1 if "keyword" in candidate.retrieval_channels else 0,
                 candidate.keyword_score or 0.0,
@@ -873,40 +1045,74 @@ class BTISearchEngine:
         overlap_terms, overlap_score = self._product_overlap_terms(terms, decision)
         candidate.product_overlap_terms = overlap_terms
         candidate.product_overlap_score = overlap_score
+        explicit_conflict = self._explicit_fact_conflict(candidate)
 
         code = self._code_digits(decision.nomenclature_code)
         if not self.is_active_decision(decision):
             candidate.gate_outcome = "rejected"
+            candidate.evidence_tier = "rejected"
             candidate.relevance_reason = "Rejected because the BTI is not active."
+            candidate.retrieval_metadata["evidence_tier"] = candidate.evidence_tier
             return candidate
         if len(code) < 6:
             candidate.gate_outcome = "rejected"
+            candidate.evidence_tier = "rejected"
             candidate.relevance_reason = "Rejected because the BTI has no usable candidate code."
+            candidate.retrieval_metadata["evidence_tier"] = candidate.evidence_tier
             return candidate
-        deterministic_overlap = len(overlap_terms) >= 2 or overlap_score >= 0.5
-        semantic_warning = self._strong_semantic_same_chapter_candidate(
+        lexical_warning = len(overlap_terms) >= 2 or overlap_score >= WARNING_LEXICAL_OVERLAP_THRESHOLD
+        strong_lexical = (
+            (len(overlap_terms) >= 3 or overlap_score >= STRONG_LEXICAL_OVERLAP_THRESHOLD)
+            and not explicit_conflict
+        )
+        strong_semantic = self._strong_semantic_same_chapter_candidate(
+            candidate,
+            chapter_hints=chapter_hints,
+            explicit_conflict=explicit_conflict,
+        )
+        warning_semantic = self._warning_semantic_candidate(
             candidate,
             chapter_hints=chapter_hints,
         )
-        if not (deterministic_overlap or semantic_warning):
+        if not (lexical_warning or strong_semantic or warning_semantic):
             candidate.gate_outcome = "rejected"
+            candidate.evidence_tier = "rejected"
             candidate.relevance_reason = "Rejected because product comparability was not deterministically supported."
+            candidate.retrieval_metadata["evidence_tier"] = candidate.evidence_tier
             return candidate
 
-        if semantic_warning and not deterministic_overlap:
-            candidate.gate_outcome = "warning_grade_semantic"
+        if strong_lexical:
+            candidate.gate_outcome = "warning_grade"
+            candidate.evidence_tier = "strong_lexical"
             candidate.relevance_reason = (
-                "Active same-chapter BTI retained as semantic comparable-evidence only; "
+                "Active BTI for comparable goods/material/use based on strong lexical product overlap: "
+                f"{', '.join(overlap_terms[:6])}."
+            )
+        elif strong_semantic:
+            candidate.gate_outcome = "warning_grade_semantic"
+            candidate.evidence_tier = "strong_semantic"
+            candidate.relevance_reason = (
+                "Active same-heading BTI retained as strong semantic comparable evidence; "
                 "lexical product overlap was weak and the precedent must be distinguished."
             )
-        else:
+        elif lexical_warning:
             candidate.gate_outcome = "warning_grade"
+            candidate.evidence_tier = "warning_lexical"
             candidate.relevance_reason = (
                 "Active BTI for comparable goods/material/use based on matched product terms: "
                 f"{', '.join(overlap_terms[:6])}."
             )
+        else:
+            candidate.gate_outcome = "warning_grade_semantic"
+            candidate.evidence_tier = "warning_semantic"
+            candidate.relevance_reason = (
+                "Active same-chapter BTI retained as semantic comparable-evidence only; "
+                "lexical product overlap was weak and the precedent must be distinguished."
+            )
         candidate.retrieval_metadata["gate_outcome"] = candidate.gate_outcome
         candidate.retrieval_metadata["relevance_reason"] = candidate.relevance_reason
+        candidate.retrieval_metadata["evidence_tier"] = candidate.evidence_tier
+        candidate.retrieval_metadata["semantic_evidence_tier"] = candidate.evidence_tier
         return candidate
 
     def _strong_semantic_same_chapter_candidate(
@@ -914,22 +1120,96 @@ class BTISearchEngine:
         candidate: BTIRetrievalResult,
         *,
         chapter_hints: list[str],
+        explicit_conflict: bool = False,
     ) -> bool:
         """Return whether a vector-only BTI is strong enough for warning display."""
 
+        if explicit_conflict:
+            return False
         if "vector" not in candidate.retrieval_channels:
             return False
-        if candidate.semantic_score is None or candidate.semantic_score < 0.94:
+        if candidate.semantic_score is None or candidate.semantic_score < STRONG_SEMANTIC_EVIDENCE_THRESHOLD:
             return False
+        return self._semantic_candidate_compatible(candidate, chapter_hints=chapter_hints)
+
+    def _warning_semantic_candidate(
+        self,
+        candidate: BTIRetrievalResult,
+        *,
+        chapter_hints: list[str],
+    ) -> bool:
+        """Return whether semantic BTI evidence is useful but review-only."""
+
+        if "vector" not in candidate.retrieval_channels:
+            return False
+        if candidate.semantic_score is None or candidate.semantic_score < WARNING_SEMANTIC_EVIDENCE_THRESHOLD:
+            return False
+        return self._semantic_candidate_compatible(candidate, chapter_hints=chapter_hints)
+
+    def _semantic_candidate_compatible(
+        self,
+        candidate: BTIRetrievalResult,
+        *,
+        chapter_hints: list[str],
+    ) -> bool:
+        """Return whether a semantic BTI candidate is code-compatible with hints."""
+
         code = self._code_digits(candidate.decision.nomenclature_code)
         if len(code) < 2:
             return False
-        normalized_hints = {
-            self._code_digits(chapter).zfill(2)[:2]
-            for chapter in chapter_hints
-            if self._code_digits(chapter)
-        }
-        return code[:2] in normalized_hints
+        for hint in chapter_hints:
+            hint_digits = self._code_digits(hint)
+            if not hint_digits:
+                continue
+            if len(hint_digits) >= 4 and len(code) >= 4 and code[:4] == hint_digits[:4]:
+                return True
+            if len(hint_digits) >= 2 and code[:2] == hint_digits[:2]:
+                return True
+        return False
+
+    @classmethod
+    def _explicit_fact_conflict(cls, candidate: BTIRetrievalResult) -> bool:
+        """Return whether candidate text contains known false-positive conflict terms."""
+
+        terms = cls._canonical_product_terms(cls._decision_search_text(candidate.decision))
+        return bool(terms & EXPLICIT_FACT_CONFLICT_TERMS)
+
+    @staticmethod
+    def _evidence_tier_rank(tier: BTIEvidenceTier | str | None) -> int:
+        """Return ranking weight for a typed BTI evidence tier."""
+
+        return {
+            "strong_lexical": 5,
+            "strong_semantic": 4,
+            "warning_lexical": 2,
+            "warning_semantic": 1,
+            "rejected": 0,
+        }.get(str(tier or "rejected"), 0)
+
+    @classmethod
+    def _stronger_evidence_tier(
+        cls,
+        left: BTIEvidenceTier | str | None,
+        right: BTIEvidenceTier | str | None,
+    ) -> BTIEvidenceTier:
+        """Return the stronger of two BTI evidence tiers."""
+
+        left_value = str(left or "rejected")
+        right_value = str(right or "rejected")
+        stronger = (
+            left_value
+            if cls._evidence_tier_rank(left_value) >= cls._evidence_tier_rank(right_value)
+            else right_value
+        )
+        if stronger == "strong_lexical":
+            return "strong_lexical"
+        if stronger == "warning_lexical":
+            return "warning_lexical"
+        if stronger == "strong_semantic":
+            return "strong_semantic"
+        if stronger == "warning_semantic":
+            return "warning_semantic"
+        return "rejected"
 
     @staticmethod
     def _embedding_query_text(

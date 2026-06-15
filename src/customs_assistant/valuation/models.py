@@ -9,10 +9,11 @@ from customs_assistant.core.models import (  # noqa: F401  re-export
     Deductions,
     DutyExpressionParsingReport,
     DutyRateSourceReport,
-    ExchangeRateSourceReport,
     EvidenceProvenance,
+    ExchangeRateSourceReport,
     LandedCostConfidence,
     LineItemApportionment,
+    MethodAEligibilityFacts,
     ProvisionalValuation,
     QuotaAssumptionReport,
     RateChoiceReport,
@@ -22,9 +23,9 @@ from customs_assistant.core.models import (  # noqa: F401  re-export
     ValuationCascadeMethodReview,
     ValuationCascadeReview,
     ValuationIncotermReview,
+    ValuationInput,
     ValuationManualMethodInputReview,
     ValuationRelatedPartyReview,
-    ValuationInput,
     ValuationResult,
     ValuationReviewRequirement,
 )
@@ -51,6 +52,30 @@ class TransferPricingRequiredError(Exception):
 
 class MethodNotApplicable(BaseModel):
     reason: str
+
+
+class MethodCalculationError(BaseModel):
+    """Operational failure from a valuation method calculation.
+
+    Args:
+        method: Valuation method identifier.
+        error_code: Stable operational error code.
+        message: Audit-facing error summary.
+        retryable: Whether retrying the calculation may succeed.
+        exception_type: Original exception or invalid return type name.
+
+    Returns:
+        A typed operational error contract.
+
+    Raises:
+        pydantic.ValidationError: If required fields are missing.
+    """
+
+    method: str
+    error_code: str
+    message: str
+    retryable: bool = False
+    exception_type: str = ""
 
 
 class MethodDResaleDeductions(BaseModel):

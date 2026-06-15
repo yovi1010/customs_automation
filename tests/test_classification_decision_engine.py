@@ -1,0 +1,255 @@
+"""Tests for deterministic classification decision hardening."""
+
+from __future__ import annotations
+
+import pytest
+
+from customs_assistant.classification.decision_engine import ClassificationDecisionEngine
+from customs_assistant.classification.decision_models import (
+    CandidateSelectionDecision,
+    ClassificationCandidate,
+)
+from customs_assistant.core.models import Item
+
+
+def _candidate(code: str, description: str) -> ClassificationCandidate:
+    """Return an official candidate fixture."""
+
+    return ClassificationCandidate(taric_code=code, description=description)
+
+
+def _evaluate(
+    description: str,
+    candidates: list[ClassificationCandidate],
+    *,
+    selected_code: str | None = None,
+) -> CandidateSelectionDecision:
+    """Evaluate candidate fixtures for a product description."""
+
+    engine = ClassificationDecisionEngine()
+    return engine.evaluate(
+        engine.build_fact_set(Item(description=description)),
+        candidates,
+        selected_code=selected_code,
+    )
+
+
+def _validation(decision: CandidateSelectionDecision, code: str):
+    """Return the validation record for one candidate code."""
+
+    return next(result for result in decision.validation_results if result.taric_code == code)
+
+
+def test_generic_shared_tokens_do_not_allow_high_confidence_without_decisive_facts() -> None:
+    """Generic shared tokens alone should cap confidence below filing-grade certainty."""
+
+    decision = _evaluate(
+        "router apparatus for data communication",
+        [
+            _candidate("9999000010", "Data communication router apparatus"),
+            _candidate("9999000090", "Other data communication apparatus"),
+        ],
+        selected_code="9999000010",
+    )
+
+    assert decision.high_confidence_allowed is False
+    assert decision.confidence_cap == "medium"
+    assert all(
+        result.fact_matches == 0 and result.numeric_matches == 0
+        for result in decision.validation_results
+    )
+
+
+def test_explicit_product_fact_selects_correct_official_sibling_candidate() -> None:
+    """An explicit decisive product fact should select the matching official sibling."""
+
+    decision = _evaluate(
+        "diesel passenger vehicle",
+        [
+            _candidate("9901000010", "Petrol passenger vehicles"),
+            _candidate("9901000020", "Diesel passenger vehicles"),
+        ],
+        selected_code="9901000010",
+    )
+
+    assert decision.selected_code == "9901000020"
+    assert decision.needs_clarification is False
+    selected = _validation(decision, "9901000020")
+    rejected = _validation(decision, "9901000010")
+    assert selected.fact_matches > 0
+    assert rejected.passed is False
+    assert rejected.fact_conflicts
+    assert rejected.attribute_conflicts == ["fuel type"]
+
+
+def test_missing_decisive_attribute_creates_clarification_requirement() -> None:
+    """Missing sibling-distinguishing facts should create a targeted clarification."""
+
+    decision = _evaluate(
+        "passenger vehicle",
+        [
+            _candidate("9901000010", "Petrol passenger vehicles"),
+            _candidate("9901000020", "Diesel passenger vehicles"),
+        ],
+        selected_code="9901000010",
+    )
+
+    assert decision.needs_clarification is True
+    assert decision.high_confidence_allowed is False
+    assert "fuel type" in decision.clarification_blockers
+    assert decision.clarification_need is not None
+    assert "fuel type" in decision.clarification_need.question.casefold()
+
+
+def test_residual_other_code_is_deprioritized_when_specific_fact_supported_child_exists() -> None:
+    """Residual Other should yield to a sibling backed by explicit product facts."""
+
+    decision = _evaluate(
+        "plastic ferrule plug for pressure connector",
+        [
+            _candidate("3926909758", "Plastic ferrules and plugs suitable for pressure connectors"),
+            _candidate("3926909790", "Other articles of plastics"),
+        ],
+        selected_code="3926909790",
+    )
+
+    assert decision.selected_code == "3926909758"
+    specific = _validation(decision, "3926909758")
+    residual = _validation(decision, "3926909790")
+    assert specific.fact_matches > residual.fact_matches
+    assert "Material" in specific.attribute_matches
+    assert "Article form" in specific.attribute_matches
+    assert residual.residual is True
+    assert residual.score < specific.score
+
+
+def test_residual_other_code_can_be_selected_only_without_specific_candidate_support() -> None:
+    """Residual Other can remain selected when no specific sibling has fact support."""
+
+    decision = _evaluate(
+        "plastic article",
+        [
+            _candidate("3926909758", "Plastic ferrules and plugs suitable for pressure connectors"),
+            _candidate("3926909790", "Other articles of plastics"),
+        ],
+        selected_code="3926909790",
+    )
+
+    assert decision.selected_code == "3926909790"
+    assert decision.high_confidence_allowed is False
+    assert _validation(decision, "3926909758").fact_matches == 0
+    assert _validation(decision, "3926909758").numeric_matches == 0
+    assert "Article form" in _validation(decision, "3926909790").required_attributes_missing
+    assert _validation(decision, "3926909790").residual is True
+
+
+@pytest.mark.parametrize(
+    ("description", "candidates", "selected_code", "expected_code", "unit_kind"),
+    [
+        (
+            "Used diesel passenger vehicle 1550 cm3",
+            [
+                _candidate("8703319000", "Used diesel vehicles not exceeding 1500 cm3"),
+                _candidate(
+                    "8703329000",
+                    "Used diesel vehicles exceeding 1500 cm3 but not exceeding 2500 cm3",
+                ),
+            ],
+            "8703319000",
+            "8703329000",
+            "volume_cm3",
+        ),
+        (
+            "machine weighing 2 kg",
+            [
+                _candidate("9902000010", "Machines weighing not exceeding 1 kg"),
+                _candidate("9902000020", "Machines weighing exceeding 1 kg but not exceeding 5 kg"),
+            ],
+            "9902000010",
+            "9902000020",
+            "mass_kg",
+        ),
+        (
+            "panel 50 cm",
+            [
+                _candidate("9903000010", "Panels length not exceeding 30 cm"),
+                _candidate("9903000020", "Panels length exceeding 30 cm but not exceeding 100 cm"),
+            ],
+            "9903000010",
+            "9903000020",
+            "length_m",
+        ),
+        (
+            "solution 12 percent alcohol",
+            [
+                _candidate("9904000010", "Preparations alcohol strength not exceeding 10 percent"),
+                _candidate("9904000020", "Preparations alcohol strength exceeding 10 percent"),
+            ],
+            "9904000010",
+            "9904000020",
+            "percentage",
+        ),
+        (
+            "beer 0 percent",
+            [
+                _candidate("2202910000", "Non-alcoholic beer, alcohol strength not exceeding 0.5 percent"),
+                _candidate("2203000100", "Beer made from malt, alcohol strength exceeding 0.5 percent"),
+            ],
+            "2203000100",
+            "2202910000",
+            "percentage",
+        ),
+    ],
+)
+def test_numeric_facts_affect_candidate_selection(
+    description: str,
+    candidates: list[ClassificationCandidate],
+    selected_code: str,
+    expected_code: str,
+    unit_kind: str,
+) -> None:
+    """Engine capacity, weight, dimensions, percentage, and strength steer selection."""
+
+    engine = ClassificationDecisionEngine()
+    fact_set = engine.build_fact_set(Item(description=description))
+    decision = engine.evaluate(fact_set, candidates, selected_code=selected_code)
+
+    assert any(fact.unit_kind == unit_kind for fact in fact_set.numeric_facts)
+    assert decision.selected_code == expected_code
+    assert _validation(decision, expected_code).numeric_matches >= 1
+    assert _validation(decision, expected_code).numeric_evidence[0].outcome == "matched"
+    assert _validation(decision, selected_code).passed is False
+    assert _validation(decision, selected_code).numeric_evidence[0].outcome == "conflict"
+
+
+def test_multilingual_synonyms_and_bulgarian_capacity_are_preserved() -> None:
+    """Existing multilingual synonyms and Bulgarian cc extraction should still work."""
+
+    engine = ClassificationDecisionEngine()
+    fact_set = engine.build_fact_set(
+        Item(description="Употребяван бензинов автомобил 1550 кобика")
+    )
+    decision = engine.evaluate(
+        fact_set,
+        [
+            _candidate(
+                "9903000010",
+                "Spark-ignition vehicles exceeding 1500 cm3 but not exceeding 3000 cm3: New",
+            ),
+            _candidate(
+                "9903000090",
+                "Spark-ignition vehicles exceeding 1500 cm3 but not exceeding 3000 cm3: Used",
+            ),
+        ],
+        selected_code="9903000010",
+    )
+
+    assert fact_set.facts["condition"] == "used"
+    assert any(
+        fact.unit_kind == "volume_cm3" and fact.value == 1550
+        for fact in fact_set.numeric_facts
+    )
+    assert decision.selected_code == "9903000090"
+
+    synonym_fact_set = engine.build_fact_set(Item(description="gasoline passenger vehicle"))
+    assert synonym_fact_set.facts["fuel_type"] == "petrol"

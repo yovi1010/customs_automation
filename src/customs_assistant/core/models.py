@@ -484,6 +484,13 @@ BTIRetrievalGateOutcome: TypeAlias = Literal[
     "warning_grade_semantic",
     "rejected",
 ]
+BTIEvidenceTier: TypeAlias = Literal[
+    "strong_lexical",
+    "warning_lexical",
+    "strong_semantic",
+    "warning_semantic",
+    "rejected",
+]
 ClassificationEvidenceSource: TypeAlias = Literal["bti", "ecj"]
 PreClassificationMatchQuality: TypeAlias = Literal["strong", "weak", "chapter_hint", "unknown"]
 
@@ -1508,6 +1515,7 @@ class BTIRetrievalResult(BaseModel):
         product_overlap_score: Deterministic product comparability score.
         relevance_reason: Plain-language explanation safe for audit trails.
         gate_outcome: Deterministic retrieval gate outcome.
+        evidence_tier: Structured evidence tier for review and ranking.
     """
 
     decision: BTIDecision
@@ -1519,6 +1527,7 @@ class BTIRetrievalResult(BaseModel):
     product_overlap_score: float = Field(default=0.0, exclude=True)
     relevance_reason: str = ""
     gate_outcome: BTIRetrievalGateOutcome = "rejected"
+    evidence_tier: BTIEvidenceTier = "rejected"
     retrieval_metadata: dict[str, CustomsMetadataValue] = Field(default_factory=dict)
 
 
@@ -1593,6 +1602,7 @@ class PreClassificationEvidence(BaseModel):
         matched_terms: Product query terms matched by the retrieval candidate.
         match_quality: Whether the retrieval candidate had a strong, weak, or
             chapter-hint match.
+        evidence_tier: Structured BTI evidence tier when source is BTI.
         normalized_candidate_code: Normalized TARIC/CN/HS code used for conflict
             checks and display.
         bti_decision: Original BTI decision, when the source is BTI.
@@ -1619,6 +1629,7 @@ class PreClassificationEvidence(BaseModel):
     reason_may_not_apply: str
     matched_terms: list[str] = Field(default_factory=list)
     match_quality: PreClassificationMatchQuality = "unknown"
+    evidence_tier: BTIEvidenceTier | None = None
     normalized_candidate_code: str = ""
     bti_decision: BTIDecision | None = None
     ecj_ruling: ECJRuling | None = None
@@ -2899,6 +2910,38 @@ class ProvisionalValuation(BaseModel):
         return self
 
 
+class MethodAEligibilityFacts(BaseModel):
+    """UCC Article 70 eligibility facts for transaction value.
+
+    Args:
+        sale_for_export_to_eu_confirmed: Whether sale for export to the EU is confirmed.
+        buyer_restrictions_present: Whether buyer disposition/use restrictions are present.
+        restrictions_permissible_or_non_influencing: Whether restrictions are allowed or non-influencing.
+        indeterminable_conditions_present: Whether unquantifiable sale conditions are present.
+        conditions_value_quantified: Whether condition values are quantified for valuation.
+        resale_proceeds_to_seller_present: Whether resale proceeds accrue to the seller.
+        resale_proceeds_value: Quantified resale proceeds amount.
+        relationship_influenced_price: Whether relationship influenced the price.
+        evidence: Source evidence for eligibility facts.
+
+    Returns:
+        A validated Article 70 eligibility fact set.
+
+    Raises:
+        pydantic.ValidationError: If decimal values are invalid.
+    """
+
+    sale_for_export_to_eu_confirmed: bool | None = None
+    buyer_restrictions_present: bool | None = None
+    restrictions_permissible_or_non_influencing: bool | None = None
+    indeterminable_conditions_present: bool | None = None
+    conditions_value_quantified: bool | None = None
+    resale_proceeds_to_seller_present: bool | None = None
+    resale_proceeds_value: Decimal | None = Field(default=None, ge=0)
+    relationship_influenced_price: bool | None = None
+    evidence: list[EvidenceProvenance] = Field(default_factory=list)
+
+
 class ValuationInput(BaseModel):
     """Canonical input data for customs valuation calculation.
 
@@ -2919,6 +2962,8 @@ class ValuationInput(BaseModel):
         deductions: Article 72 deductions.
         buyer_seller_related: Whether buyer and seller are related.
         relationship_justified: Whether related-party price acceptability is justified.
+        method_a_eligibility: Article 70 eligibility facts for Method A.
+        valuation_execution_mode: Whether valuation runs as chat advisory or batch filing.
         manual_customs_value: Reviewer-entered customs value.
         manual_method_details: Reviewer-entered method detail.
         provisional_valuation: Optional provisional valuation marker.
@@ -2926,6 +2971,7 @@ class ValuationInput(BaseModel):
         ddp_deduction_pending: Whether DDP duty/tax exclusion facts are incomplete.
         warnings: Non-blocking reviewer warnings.
         calculation_blockers: Structured blockers preventing final valuation.
+        review_required_assumptions: Structured non-blocking assumptions requiring review.
 
     Returns:
         A validated canonical valuation input.
@@ -2952,6 +2998,8 @@ class ValuationInput(BaseModel):
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False
     relationship_justified: bool = False
+    method_a_eligibility: MethodAEligibilityFacts | None = None
+    valuation_execution_mode: Literal["chat_advisory", "batch_filing"] = "chat_advisory"
     manual_customs_value: Decimal | None = None
     manual_method_details: str | None = None
     provisional_valuation: ProvisionalValuation | None = None
@@ -2969,6 +3017,7 @@ class ValuationInput(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     calculation_blockers: list[str] = Field(default_factory=list)
     requires_human_review: bool = False
+    review_required_assumptions: list[str] = Field(default_factory=list)
     invoice_date_user_supplied: bool = False
     line_items: list[LineItemApportionment] | None = None
     apportionment_method: str | None = None

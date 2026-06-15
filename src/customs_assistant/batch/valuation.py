@@ -17,8 +17,8 @@ from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message, prompt_response_instruction, taric_web_language
+from customs_assistant.core.models import EvidenceProvenance, TaricMeasureRisk, ValuationCascadeReview, ValuationResult
 from customs_assistant.core.money import parse_money_amount
-from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview, ValuationResult
 from customs_assistant.core.services import ValuationService
 from customs_assistant.core.services.valuation_service import ValuationCalculationEngine
 from customs_assistant.core.utils import retry_async
@@ -28,9 +28,62 @@ from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationShipmentInput,
     build_declaration_valuation_line_worksheet,
 )
+from customs_assistant.valuation.freight_policy import apply_unsplit_freight_policy
 from customs_assistant.valuation.models import ValuationInput
 
 logger = logging.getLogger(__name__)
+
+_CANONICAL_ADDITION_FIELDS: set[str] = {
+    "transport_to_border",
+    "insurance",
+    "loading_charges",
+    "commissions",
+    "brokerage_fees",
+    "selling_commissions",
+    "packaging",
+    "assists",
+    "royalties",
+    "resale_proceeds",
+}
+_CANONICAL_DEDUCTION_FIELDS: set[str] = {
+    "transport_internal_eu",
+    "installation_costs",
+    "interest_charges",
+    "buying_commissions",
+    "eu_duties_taxes",
+}
+_VALUATION_ADJUSTMENT_ALIASES: dict[str, str] = {
+    "freight_to_eu_border": "transport_to_border",
+    "freight_cost": "transport_to_border",
+    "transport": "transport_to_border",
+    "transport_cost": "transport_to_border",
+    "insurance_cost": "insurance",
+    "loading": "loading_charges",
+    "loading_and_handling": "loading_charges",
+    "handling_charges": "loading_charges",
+    "brokerage": "brokerage_fees",
+    "selling_commission": "selling_commissions",
+    "packing": "packaging",
+    "tooling": "assists",
+    "assist": "assists",
+    "moulds": "assists",
+    "molds": "assists",
+    "license_fees": "royalties",
+    "licence_fees": "royalties",
+    "license_fee": "royalties",
+    "licence_fee": "royalties",
+    "royalty": "royalties",
+    "resale_proceed": "resale_proceeds",
+    "freight_internal_eu": "transport_internal_eu",
+    "internal_eu_freight": "transport_internal_eu",
+    "post_import_installation": "installation_costs",
+    "installation_after_import": "installation_costs",
+    "installation": "installation_costs",
+    "interest": "interest_charges",
+    "buying_commission": "buying_commissions",
+    "import_duties_taxes": "eu_duties_taxes",
+    "duties_taxes": "eu_duties_taxes",
+}
 
 
 def _taric_measures_url(taric_code: str | None, language: str | None = None) -> str | None:
@@ -74,6 +127,121 @@ def _valuation_missing_fields_from_error(message: str) -> list[str]:
         if any(token in lowered for token in tokens):
             fields.append(field)
     return fields or ["valuation_explicit_costs"]
+
+
+def _canonical_adjustment_field(raw_key: str, supported_fields: set[str]) -> str | None:
+    """Return a canonical Article 71/72 adjustment field key."""
+
+    normalized = _normalize_adjustment_key(raw_key)
+    canonical = _VALUATION_ADJUSTMENT_ALIASES.get(normalized, normalized)
+    if canonical in supported_fields:
+        return canonical
+    return None
+
+
+def _normalize_adjustment_key(value: str) -> str:
+    """Normalize loose supporting-document adjustment keys."""
+
+    return (
+        str(value or "")
+        .strip()
+        .casefold()
+        .replace("-", "_")
+        .replace(" ", "_")
+        .replace("/", "_")
+    )
+
+
+def _royalty_condition_confirmed(value: str) -> bool:
+    """Return whether royalty condition-of-sale treatment is confirmed."""
+
+    lowered = value.casefold()
+    positive_markers = (
+        "condition of sale confirmed",
+        "condition-of-sale confirmed",
+        "condition of the sale confirmed",
+        "reviewer confirmed",
+        "reviewer confirmation",
+        "confirmed by reviewer",
+        "confirmed condition of sale",
+        "confirmed condition-of-sale",
+        "must be paid as a condition of sale",
+        "payable as a condition of sale",
+    )
+    negative_markers = (
+        "not confirmed",
+        "unconfirmed",
+        "verify if condition",
+        "to be confirmed",
+        "needs confirmation",
+    )
+    return any(marker in lowered for marker in positive_markers) and not any(
+        marker in lowered for marker in negative_markers
+    )
+
+
+def _separately_evidenced(value: str) -> bool:
+    """Return whether an Article 72 deduction is separately evidenced."""
+
+    lowered = value.casefold()
+    return any(
+        marker in lowered
+        for marker in (
+            "separately evidenced",
+            "separately stated",
+            "separate line",
+            "separate invoice",
+            "itemized",
+            "itemised",
+        )
+    )
+
+
+def _adjustment_absent(field_key: str, value: str) -> bool:
+    """Return whether a supporting-doc adjustment field explicitly says absent."""
+
+    lowered = value.strip().casefold()
+    if lowered in {"none", "n/a", "na", "not applicable", "not applicable."}:
+        return True
+
+    absence_markers: dict[str, tuple[str, ...]] = {
+        "royalties": (
+            "no royalties",
+            "no royalty",
+            "no licence fees",
+            "no license fees",
+            "royalties: none",
+            "royalty: none",
+        ),
+        "assists": (
+            "no assists",
+            "no tooling",
+            "no moulds",
+            "no molds",
+            "assists: none",
+            "tooling: none",
+        ),
+        "installation_costs": (
+            "no installation",
+            "installation: none",
+        ),
+    }
+    return any(marker in lowered for marker in absence_markers.get(field_key, ()))
+
+
+def _string_dict(value: object) -> dict[str, str]:
+    """Return a string-only mapping from loosely parsed JSON data."""
+
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, str] = {}
+    for key, raw in value.items():
+        if not isinstance(key, str) or raw is None:
+            continue
+        text = str(raw).strip()
+        if text:
+            result[key] = text
+    return result
 
 
 class BatchValuator:
@@ -200,11 +368,31 @@ Return a JSON object with these fields (use null if not found):
     "insurance_cost": "amount + currency if mentioned, or null",
     "buyer_seller_related": true/false/null,
     "royalties_or_license_fees": "details if mentioned, or null",
-    "assists_or_tooling": "details if buyer-supplied moulds/tooling/designs, or null"
+    "assists_or_tooling": "details if buyer-supplied moulds/tooling/designs, or null",
+    "valuation_additions": {{
+        "transport_to_border": "amount + currency + citation if separately shown and not already in freight_to_eu_border",
+        "insurance": "amount + currency + citation if separately shown and not already in insurance_cost",
+        "loading_charges": "amount + currency + citation",
+        "commissions": "amount + currency + citation",
+        "brokerage_fees": "amount + currency + citation",
+        "selling_commissions": "amount + currency + citation",
+        "packaging": "amount + currency + citation",
+        "assists": "buyer-supplied assist/tooling amount + currency + citation",
+        "royalties": "royalty/licence fee amount + currency + condition-of-sale confirmation if present",
+        "resale_proceeds": "amount + currency + citation"
+    }},
+    "valuation_deductions": {{
+        "transport_internal_eu": "amount + currency + citation if separately shown and not already in freight_internal_eu",
+        "installation_costs": "post-import installation amount + currency + separate-evidence citation",
+        "interest_charges": "separately stated interest amount + currency + citation",
+        "buying_commissions": "buying commission amount + currency + citation",
+        "eu_duties_taxes": "EU duties/taxes amount + currency + citation"
+    }}
 }}
 
 Language instruction: {language_instruction}
 If the commercial invoice includes a line item or charge for transportation, freight, shipping, carriage, or delivery costs but no Incoterm is explicitly stated, return null in incoterm_mentioned. Do not infer CPT or any other Incoterm from freight alone.
+If a valuation addition or deduction is mentioned without an amount, include the best evidence text in valuation_additions or valuation_deductions instead of dropping it.
 JSON ONLY. No markdown."""
 
         try:
@@ -240,6 +428,8 @@ JSON ONLY. No markdown."""
                 buyer_seller_related=data.get("buyer_seller_related"),
                 royalties_or_license_fees=data.get("royalties_or_license_fees"),
                 assists_or_tooling=data.get("assists_or_tooling"),
+                valuation_additions=_string_dict(data.get("valuation_additions")),
+                valuation_deductions=_string_dict(data.get("valuation_deductions")),
                 raw_summary=additional_context_text[:3000],
             )
             logger.info(f"Extracted supporting context: {len(ctx.origin_certificates)} origin certs, "
@@ -685,6 +875,206 @@ JSON ONLY. No markdown."""
 
         return converted, None
 
+    async def _apply_supporting_adjustments(
+        self,
+        item: ProcessedLineItem,
+        sup: SupportingDocContext,
+        val_input: ValuationInput,
+        *,
+        invoice_currency: str,
+        invoice_date: date,
+        language: str,
+    ) -> ProcessedLineItem | None:
+        """Map supporting-document Article 71/72 facts into valuation input.
+
+        Args:
+            item: Batch line item being valued.
+            sup: Supporting-document context extracted for the job.
+            val_input: Canonical valuation input to mutate.
+            invoice_currency: Currency of the commercial invoice.
+            invoice_date: Invoice date used for currency conversion.
+            language: UI language for blocker messages.
+
+        Returns:
+            ``None`` when mapping succeeds, otherwise the blocked item.
+
+        Raises:
+            None.
+        """
+
+        legacy_additions = self._legacy_additions(sup)
+        legacy_deductions = self._legacy_deductions(sup)
+        applied_additions: set[str] = set()
+        for field_key, raw_value in [*sup.valuation_additions.items(), *legacy_additions.items()]:
+            canonical = _canonical_adjustment_field(field_key, _CANONICAL_ADDITION_FIELDS)
+            if canonical is None:
+                continue
+            if _adjustment_absent(canonical, raw_value):
+                continue
+            if canonical in applied_additions:
+                continue
+            applied_additions.add(canonical)
+            if canonical == "transport_to_border" and val_input.freight_to_eu_border is not None:
+                continue
+            if canonical == "insurance" and val_input.insurance_cost is not None:
+                continue
+            blocked = await self._apply_supporting_adjustment_amount(
+                item,
+                val_input,
+                category="additions",
+                field_key=canonical,
+                raw_value=raw_value,
+                invoice_currency=invoice_currency,
+                invoice_date=invoice_date,
+                language=language,
+            )
+            if blocked is not None:
+                return blocked
+
+        applied_deductions: set[str] = set()
+        for field_key, raw_value in [*sup.valuation_deductions.items(), *legacy_deductions.items()]:
+            canonical = _canonical_adjustment_field(field_key, _CANONICAL_DEDUCTION_FIELDS)
+            if canonical is None:
+                continue
+            if _adjustment_absent(canonical, raw_value):
+                continue
+            if canonical in applied_deductions:
+                continue
+            applied_deductions.add(canonical)
+            if canonical == "transport_internal_eu" and val_input.freight_internal_eu is not None:
+                continue
+            if canonical == "installation_costs" and not _separately_evidenced(raw_value):
+                return self._block_valuation_for_adjustment_review(
+                    item,
+                    "installation_costs_separate_evidence",
+                    language,
+                )
+            blocked = await self._apply_supporting_adjustment_amount(
+                item,
+                val_input,
+                category="deductions",
+                field_key=canonical,
+                raw_value=raw_value,
+                invoice_currency=invoice_currency,
+                invoice_date=invoice_date,
+                language=language,
+            )
+            if blocked is not None:
+                return blocked
+
+        return None
+
+    async def _apply_supporting_adjustment_amount(
+        self,
+        item: ProcessedLineItem,
+        val_input: ValuationInput,
+        *,
+        category: str,
+        field_key: str,
+        raw_value: str,
+        invoice_currency: str,
+        invoice_date: date,
+        language: str,
+    ) -> ProcessedLineItem | None:
+        """Parse and apply one supporting-document valuation adjustment.
+
+        Args:
+            item: Batch line item being valued.
+            val_input: Canonical valuation input to mutate.
+            category: ``additions`` or ``deductions``.
+            field_key: Canonical adjustment field key.
+            raw_value: Source text containing the adjustment amount.
+            invoice_currency: Currency of the commercial invoice.
+            invoice_date: Invoice date used for conversion.
+            language: UI language for blocker messages.
+
+        Returns:
+            ``None`` when applied, otherwise the blocked item.
+
+        Raises:
+            None.
+        """
+
+        if field_key == "royalties" and not _royalty_condition_confirmed(raw_value):
+            return self._block_valuation_for_adjustment_review(
+                item,
+                "royalties_condition_of_sale",
+                language,
+            )
+
+        amount, blocker = await self._parse_supporting_money(
+            raw_value,
+            field_key,
+            invoice_currency,
+            invoice_date,
+        )
+        if blocker or amount is None:
+            return self._block_valuation_for_adjustment_review(
+                item,
+                blocker or f"{field_key}_amount",
+                language,
+            )
+
+        target = val_input.additions if category == "additions" else val_input.deductions
+        current = getattr(target, field_key)
+        setattr(target, field_key, current + amount)
+        val_input.source_provenance.append(
+            EvidenceProvenance(
+                source_type="supporting_document",
+                field_path=f"valuation.{category}.{field_key}",
+                excerpt=raw_value,
+                confidence=0.8,
+            )
+        )
+        return None
+
+    @staticmethod
+    def _legacy_additions(sup: SupportingDocContext) -> dict[str, str]:
+        """Return legacy supporting-context additions keyed canonically."""
+
+        additions: dict[str, str] = {}
+        if sup.assists_or_tooling:
+            additions["assists"] = sup.assists_or_tooling
+        if sup.royalties_or_license_fees:
+            additions["royalties"] = sup.royalties_or_license_fees
+        return additions
+
+    @staticmethod
+    def _legacy_deductions(sup: SupportingDocContext) -> dict[str, str]:
+        """Return legacy supporting-context deductions keyed canonically."""
+
+        deductions: dict[str, str] = {}
+        installation_text = getattr(sup, "installation_after_import", None)
+        if isinstance(installation_text, str) and installation_text.strip():
+            deductions["installation_costs"] = installation_text
+        elif sup.raw_summary and "installation" in sup.raw_summary.casefold():
+            deductions["installation_costs"] = sup.raw_summary
+        return deductions
+
+    @staticmethod
+    def _attach_valuation_review_assumptions(
+        item: ProcessedLineItem,
+        val_input: ValuationInput,
+    ) -> None:
+        """Carry valuation review assumptions from canonical input to batch line.
+
+        Args:
+            item: Batch line item being valued.
+            val_input: Canonical valuation input after shared policy handling.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        assumptions = [
+            *item.valuation_review_required_assumptions,
+            *val_input.review_required_assumptions,
+        ]
+        item.valuation_review_required_assumptions = list(dict.fromkeys(assumptions))
+
     @staticmethod
     def _block_valuation_for_missing_money(
         item: ProcessedLineItem,
@@ -692,6 +1082,22 @@ JSON ONLY. No markdown."""
         language: str,
     ) -> ProcessedLineItem:
         """Mark valuation as requiring reviewer input for a money parsing blocker."""
+
+        item.status = ItemStatus.REQUIRES_INPUT
+        item.error_message = localized_message("valuation.currency_blocked", language)
+        item.valuation_confidence = ConfidenceLevel.LOW
+        item.customs_value = None
+        if missing_field not in item.missing_information:
+            item.missing_information.append(missing_field)
+        return item
+
+    @staticmethod
+    def _block_valuation_for_adjustment_review(
+        item: ProcessedLineItem,
+        missing_field: str,
+        language: str,
+    ) -> ProcessedLineItem:
+        """Mark valuation as requiring reviewer input for an adjustment blocker."""
 
         item.status = ItemStatus.REQUIRES_INPUT
         item.error_message = localized_message("valuation.currency_blocked", language)
@@ -736,6 +1142,7 @@ JSON ONLY. No markdown."""
         val_incoterm_named_place = None
         val_freight_to_eu = None
         val_freight_internal = None
+        val_freight_total = None
         val_freight_split = False
         val_insurance = None
         val_related = False
@@ -793,11 +1200,8 @@ JSON ONLY. No markdown."""
                     return self._block_valuation_for_missing_money(item, blocker, lang)
             val_freight_split = sup.freight_split_detected
 
-            # Fallback: if no split detected but a total freight was extracted,
-            # treat the entire amount as freight to EU border (conservative approach
-            # that may overstate customs value but avoids undervaluation risk)
-            if val_freight_to_eu is None and not val_freight_split and sup.freight_total:
-                val_freight_to_eu, blocker = await self._parse_supporting_money(
+            if sup.freight_total:
+                val_freight_total, blocker = await self._parse_supporting_money(
                     sup.freight_total,
                     "freight_total",
                     item.currency,
@@ -805,7 +1209,6 @@ JSON ONLY. No markdown."""
                 )
                 if blocker:
                     return self._block_valuation_for_missing_money(item, blocker, lang)
-                logger.info("No freight split detected; using total freight as freight_to_eu_border")
 
             if sup.insurance_cost:
                 val_insurance, blocker = await self._parse_supporting_money(
@@ -837,6 +1240,28 @@ JSON ONLY. No markdown."""
             quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
             unit=item.unit,
         ).to_input()
+        val_input.valuation_execution_mode = "batch_filing"
+        freight_policy = apply_unsplit_freight_policy(
+            freight_to_eu_border=val_input.freight_to_eu_border,
+            freight_internal_eu=val_input.freight_internal_eu,
+            freight_split_detected=val_input.freight_split_detected,
+            freight_total=val_freight_total,
+        )
+        val_input.freight_to_eu_border = freight_policy.freight_to_eu_border
+        val_input.freight_internal_eu = freight_policy.freight_internal_eu
+        if freight_policy.freight_split_detected:
+            val_input.freight_split_detected = True
+        for warning in freight_policy.warnings:
+            if warning not in val_input.warnings:
+                val_input.warnings.append(warning)
+        if freight_policy.requires_review:
+            val_input.requires_human_review = True
+            logger.info("No freight split detected; using total freight as freight_to_eu_border")
+        if (
+            freight_policy.assumption_code
+            and freight_policy.assumption_code not in val_input.review_required_assumptions
+        ):
+            val_input.review_required_assumptions.append(freight_policy.assumption_code)
 
         # Merge transport invoice data if available on the job
         if job and job.transport_data:
@@ -848,6 +1273,20 @@ JSON ONLY. No markdown."""
                 logger.info("Transport data merged into batch valuation input")
             except Exception as e:
                 logger.warning(f"Failed to merge transport data in batch: {e}")
+
+        if sup:
+            blocked = await self._apply_supporting_adjustments(
+                item,
+                sup,
+                val_input,
+                invoice_currency=item.currency,
+                invoice_date=job.invoice_date,
+                language=lang,
+            )
+            if blocked is not None:
+                return blocked
+
+        self._attach_valuation_review_assumptions(item, val_input)
 
         class BatchItemWrapper:
             def __init__(self, i):

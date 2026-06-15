@@ -8638,7 +8638,9 @@ class ConversationHandler:
             None.
         """
 
-        session.valuation = val_result
+        attach_valuation = val_result.valuation_method != "Requires More Information"
+        if attach_valuation:
+            session.valuation = val_result
         session.stage = SessionStage.VALUATION
         if self._valuation_result_needs_country(val_result):
             session.valuation_substage = ValuationSubStage.ASK_ORIGIN_COUNTRY
@@ -8659,7 +8661,7 @@ class ConversationHandler:
             classification=session.classification,
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
-            valuation=val_result,
+            valuation=val_result if attach_valuation else None,
             needs_input=True,
             input_prompt=prompt,
         )

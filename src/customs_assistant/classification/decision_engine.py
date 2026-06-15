@@ -17,6 +17,7 @@ from customs_assistant.classification.decision_models import (
     ClarificationNeed,
     ClassificationCandidate,
     ClassificationFactSet,
+    ClassificationNumericEvidence,
     ClassificationNumericFact,
 )
 from customs_assistant.core.models import Item
@@ -72,6 +73,30 @@ RESIDUAL_TERMS = {
     "nes",
     "n.e.s.",
     "други",
+}
+GENERIC_RESIDUAL_TOKENS = {
+    "article",
+    "articles",
+    "goods",
+    "product",
+    "products",
+    "item",
+    "items",
+    "material",
+    "materials",
+    "plastic",
+    "plastics",
+    "part",
+    "parts",
+    "accessory",
+    "accessories",
+    "apparatus",
+    "machine",
+    "machines",
+    "preparation",
+    "preparations",
+    "vehicle",
+    "vehicles",
 }
 
 STOPWORDS = {
@@ -331,11 +356,15 @@ class ClassificationDecisionEngine:
         if not candidates:
             return CandidateSelectionDecision(
                 selected_code=selected_code,
-                high_confidence_allowed=False,
-                confidence_cap="medium",
+                high_confidence_allowed=True,
+                confidence_cap="high",
             )
 
-        validation_results = _validate_candidates(fact_set, candidates)
+        validation_results = _validate_candidates(
+            fact_set,
+            candidates,
+            schema_registry=self.schema_registry,
+        )
         schema_missing = self._schema_missing_attributes(fact_set, candidates) if len(candidates) > 1 else []
         blockers = _missing_decisive_attributes(fact_set, candidates)
         if blockers:
@@ -363,19 +392,16 @@ class ClassificationDecisionEngine:
                 or best_direct.taric_code == selected_digits
                 or best_direct.fact_matches <= selected_validation.fact_matches
             ):
+                high_confidence_allowed = (
+                    _high_confidence_allowed(selected_validation, validation_results)
+                    and not schema_missing
+                )
                 return CandidateSelectionDecision(
                     selected_code=selected_digits,
-                    confidence_cap=(
-                        "high"
-                        if selected_validation.fact_conflicts == [] and not schema_missing
-                        else "medium"
-                    ),
+                    confidence_cap="high" if high_confidence_allowed else "medium",
                     validation_results=validation_results,
                     schema_missing_attributes=schema_missing,
-                    high_confidence_allowed=(
-                        _high_confidence_allowed(selected_validation, validation_results)
-                        and not schema_missing
-                    ),
+                    high_confidence_allowed=high_confidence_allowed,
                 )
 
         selected = _best_supported_result(validation_results)
@@ -594,7 +620,10 @@ def _facts_from_text(text: str) -> dict[str, str]:
 def _validate_candidates(
     fact_set: ClassificationFactSet,
     candidates: Sequence[ClassificationCandidate],
+    *,
+    schema_registry: AttributeSchemaRegistry | None = None,
 ) -> list[CandidateValidationResult]:
+    registry = schema_registry or AttributeSchemaRegistry()
     fact_tokens = _fact_tokens(fact_set)
     candidate_token_sets = [_canonical_tokens(candidate.description) for candidate in candidates]
     common_tokens = set.intersection(*candidate_token_sets) if candidate_token_sets else set()
@@ -604,7 +633,16 @@ def _validate_candidates(
         fact_matches = len(fact_tokens & discriminating_tokens)
         fact_matches += _priority_match_bonus(fact_tokens, discriminating_tokens)
         fact_conflicts = _fact_conflicts(fact_tokens, candidate_tokens)
-        numeric_matches, numeric_conflicts = _numeric_validation(fact_set, candidate.description)
+        attribute_conflicts = _attribute_conflicts(fact_tokens, candidate_tokens)
+        attribute_matches, required_attributes_missing = _candidate_required_attribute_coverage(
+            fact_set,
+            candidate,
+            registry,
+        )
+        numeric_matches, numeric_conflicts, numeric_evidence = _numeric_validation(
+            fact_set,
+            candidate.description,
+        )
         residual = _is_residual(candidate.description)
         score = (
             fact_matches * 10
@@ -619,9 +657,15 @@ def _validate_candidates(
         if fact_conflicts:
             reasons.append("Conflicts with: " + ", ".join(fact_conflicts))
         if numeric_matches:
-            reasons.append(f"Matched {numeric_matches} numeric range fact(s).")
+            reasons.append("Numeric product facts fit this candidate.")
         if numeric_conflicts:
-            reasons.append("Numeric conflicts: " + ", ".join(numeric_conflicts))
+            reasons.append("Numeric product facts do not fit this candidate.")
+        if required_attributes_missing:
+            reasons.append(
+                "Required product attributes still need confirmation: "
+                + ", ".join(required_attributes_missing[:4])
+                + ("." if len(required_attributes_missing) <= 4 else ", ...")
+            )
         if residual:
             reasons.append("Residual/Other candidate.")
         results.append(
@@ -632,6 +676,10 @@ def _validate_candidates(
                 fact_conflicts=fact_conflicts,
                 numeric_matches=numeric_matches,
                 numeric_conflicts=numeric_conflicts,
+                attribute_matches=attribute_matches,
+                attribute_conflicts=attribute_conflicts,
+                required_attributes_missing=required_attributes_missing,
+                numeric_evidence=numeric_evidence,
                 residual=residual,
                 score=score,
                 reasons=reasons,
@@ -667,6 +715,47 @@ def _missing_decisive_attributes(
             continue
         blockers.append(label)
     return blockers
+
+
+def _candidate_required_attribute_coverage(
+    fact_set: ClassificationFactSet,
+    candidate: ClassificationCandidate,
+    schema_registry: AttributeSchemaRegistry,
+) -> tuple[list[str], list[str]]:
+    """Return covered and missing required schema attributes for one candidate."""
+
+    code = _digits(candidate.taric_code)
+    if len(code) < 2:
+        return [], []
+    try:
+        schema = schema_registry.get_schema_for_chapter(code).attribute_schema
+    except ValueError:
+        return [], []
+
+    matches: list[str] = []
+    missing: list[str] = []
+    for attribute in schema.attributes:
+        if attribute.requirement is not AttributeRequirement.REQUIRED:
+            continue
+        if _fact_set_covers_attribute(fact_set, attribute.key):
+            matches.append(attribute.label)
+        else:
+            missing.append(attribute.label)
+    return matches, missing
+
+
+def _attribute_conflicts(fact_tokens: set[str], candidate_tokens: set[str]) -> list[str]:
+    """Return attribute labels whose fact values conflict with a candidate."""
+
+    conflicts: list[str] = []
+    for label, group, _fact_keys, _is_numeric in DISTINCTION_GROUPS:
+        fact_group = fact_tokens & group
+        candidate_group = candidate_tokens & group
+        if fact_group and candidate_group and fact_group.isdisjoint(candidate_group):
+            conflicts.append(label)
+    if "cocoa" in fact_tokens and "no_cocoa" in candidate_tokens:
+        conflicts.append("ingredient composition")
+    return conflicts
 
 
 def _fact_set_covers_attribute(
@@ -736,11 +825,15 @@ def _high_confidence_allowed(
 ) -> bool:
     if not selected.passed:
         return False
+    if selected.residual and selected.fact_matches == 0 and selected.numeric_matches == 0:
+        return False
     competing = [
         result
         for result in results
         if result.taric_code != selected.taric_code and result.passed
     ]
+    if competing and selected.required_attributes_missing:
+        return False
     if competing and selected.fact_matches == 0 and selected.numeric_matches == 0:
         return False
     return True
@@ -799,19 +892,67 @@ def _fact_conflicts(fact_tokens: set[str], candidate_tokens: set[str]) -> list[s
 def _numeric_validation(
     fact_set: ClassificationFactSet,
     description: str,
-) -> tuple[int, list[str]]:
+) -> tuple[int, list[str], list[ClassificationNumericEvidence]]:
     ranges = _numeric_ranges(description)
     matches = 0
     conflicts: list[str] = []
+    evidence: list[ClassificationNumericEvidence] = []
     for fact in fact_set.numeric_facts:
         compatible = [candidate_range for candidate_range in ranges if candidate_range[0] == fact.unit_kind]
         if not compatible:
             continue
-        if any(_range_contains(candidate_range, fact.value) for candidate_range in compatible):
+        matching_range = next(
+            (candidate_range for candidate_range in compatible if _range_contains(candidate_range, fact.value)),
+            None,
+        )
+        if matching_range is not None:
             matches += 1
+            evidence.append(
+                ClassificationNumericEvidence(
+                    unit_kind=fact.unit_kind,
+                    value=fact.value,
+                    source=fact.source,
+                    outcome="matched",
+                    candidate_range=_format_numeric_range(matching_range),
+                )
+            )
         else:
             conflicts.append(f"{fact.value:g} {fact.unit_kind}")
-    return matches, conflicts
+            evidence.append(
+                ClassificationNumericEvidence(
+                    unit_kind=fact.unit_kind,
+                    value=fact.value,
+                    source=fact.source,
+                    outcome="conflict",
+                    candidate_range=", ".join(_format_numeric_range(candidate_range) for candidate_range in compatible),
+                )
+            )
+    return matches, conflicts, evidence
+
+
+def _format_numeric_range(
+    candidate_range: tuple[str, float | None, bool, float | None, bool],
+) -> str:
+    """Return a compact range summary for numeric evidence metadata."""
+
+    unit_kind, lower, lower_inclusive, upper, upper_inclusive = candidate_range
+    unit_label = {
+        "volume_cm3": "cm3",
+        "mass_kg": "kg",
+        "length_m": "m",
+        "percentage": "%",
+    }.get(unit_kind, unit_kind)
+    if lower is not None and upper is not None:
+        lower_op = ">=" if lower_inclusive else ">"
+        upper_op = "<=" if upper_inclusive else "<"
+        return f"{lower_op} {lower:g} and {upper_op} {upper:g} {unit_label}"
+    if lower is not None:
+        lower_op = "at least" if lower_inclusive else "more than"
+        return f"{lower_op} {lower:g} {unit_label}"
+    if upper is not None:
+        upper_op = "not exceeding" if upper_inclusive else "less than"
+        return f"{upper_op} {upper:g} {unit_label}"
+    return unit_label
 
 
 def _candidate_numeric_group_varies(
@@ -964,10 +1105,19 @@ def _canonical_tokens(text: str) -> set[str]:
 
 def _is_residual(description: str) -> bool:
     leaf = _leaf_text(description)
-    return any(
-        re.search(rf"(?<![\w'-]){re.escape(term)}(?![\w'-])", leaf)
-        for term in RESIDUAL_TERMS
-    )
+    normalized_leaf = _normalize_text(leaf)
+    if any(
+        re.search(rf"(?<![\w'-]){re.escape(term)}(?![\w'-])", normalized_leaf)
+        for term in RESIDUAL_TERMS - {"other", "others", "други"}
+    ):
+        return True
+    if not re.match(r"^(other|others|други)(?:\b|$)", normalized_leaf):
+        return False
+    remainder = re.sub(r"^(other|others|други)\b", "", normalized_leaf).strip()
+    if not remainder:
+        return True
+    remainder_tokens = _canonical_tokens(remainder)
+    return not bool(remainder_tokens - GENERIC_RESIDUAL_TOKENS)
 
 
 def _majority_material(text: str) -> str | None:

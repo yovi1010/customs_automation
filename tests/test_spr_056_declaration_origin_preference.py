@@ -61,6 +61,15 @@ def _pem_cth_rule() -> DeclarationOriginPsrRule:
     )
 
 
+def _unsupported_psr_rule() -> DeclarationOriginPsrRule:
+    return DeclarationOriginPsrRule(
+        agreement_slug="uk_eu",
+        hs_range="8501",
+        rule_text="Compliance with appendix condition 7.",
+        source_citation="EU-UK TCA Annex ORIG-2, row 8501",
+    )
+
+
 def _base_context(
     *,
     rule: DeclarationOriginPsrRule | None = None,
@@ -382,25 +391,34 @@ async def test_missing_psr_rule_creates_blocking_review_action() -> None:
 async def test_unsupported_psr_rule_requires_manual_legal_review() -> None:
     """Unsupported deterministic PSR text does not become a silent pass or fail."""
 
-    unsupported_rule = DeclarationOriginPsrRule(
-        agreement_slug="uk_eu",
-        hs_range="8501",
-        rule_text="Compliance with appendix condition 7.",
-        source_citation="EU-UK TCA Annex ORIG-2, row 8501",
-    )
-
     result = await determine_declaration_origin_preference(
-        _base_context(rule=unsupported_rule)
+        _base_context(rule=_unsupported_psr_rule())
     )
 
     assert result.status == DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE
     assert result.preference_eligible is None
     assert result.deterministic_status == DeterministicOriginStatus.UNSUPPORTED_RULE
     assert "manual legal review of unsupported PSR text" in result.missing_evidence
+    assert "manual legal review of unsupported PSR text" in result.required_evidence
+    assert any(
+        "manual legal review" in reason.casefold()
+        for reason in result.blocking_reasons
+    )
     assert result.finality == "requires_review"
-    assert result.to_origin_flow_result().finality == "requires_review"
+    flow = result.to_origin_flow_result()
+    assert flow.status == "requires_more_info"
+    assert flow.finality == "requires_review"
+    assert flow.preference_eligible is None
+    assert "manual legal review of unsupported PSR text" in flow.required_evidence
+    assert (
+        flow.origin_evidence_pack is None
+        or flow.origin_evidence_pack.readiness != "filing_ready"
+    )
     assert {action.field_key for action in result.review_actions} == {
         "manual_signoff",
+    }
+    assert {action.category for action in result.review_actions} == {
+        "manual_origin_review",
     }
 
 

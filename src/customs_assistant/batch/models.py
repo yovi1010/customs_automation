@@ -12,7 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.models import (
     Alternative,
+    BTIEvidenceTier,
     ConfidenceLevel,
+    DecisionFinality,
     ECJRuling,
     EvidenceProvenance,
     TaricAdditionalCode,
@@ -68,6 +70,95 @@ REGULATORY_REVIEW_FIELD_ORDER: tuple[RegulatoryReviewField, ...] = (
     RegulatoryReviewField.MANUAL_SIGNOFF,
     RegulatoryReviewField.REVIEW_COMMENT,
 )
+
+
+class FilingReadinessStatus(StrEnum):
+    """Aggregate batch line filing readiness state.
+
+    Args:
+        None.
+
+    Returns:
+        String enum values used in serialized filing-readiness payloads.
+
+    Raises:
+        None.
+    """
+
+    FILING_READY = "filing_ready"
+    NOT_READY_FOR_FILING = "not_ready_for_filing"
+
+
+class DomainReadiness(BaseModel):
+    """Structured filing-readiness state for one compliance domain.
+
+    Args:
+        domain: Domain covered by this readiness record.
+        finality: Canonical finality state for the domain decision.
+        field_key: Stable blocker field key for reviewer/action surfaces.
+        blocking_reasons: Reasons this domain blocks filing readiness.
+        required_evidence: Evidence or reviewer actions still required.
+        warnings: Non-blocking warnings to carry forward.
+        decision_id: Decision lineage identifier for the domain, when available.
+
+    Returns:
+        A validated domain readiness record.
+
+    Raises:
+        pydantic.ValidationError: If literals or nested values are invalid.
+    """
+
+    domain: Literal["classification", "origin", "valuation", "regulatory"]
+    finality: DecisionFinality = "final"
+    field_key: str
+    blocking_reasons: list[str] = Field(default_factory=list)
+    required_evidence: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    decision_id: str | None = None
+
+    @property
+    def blocks_filing(self) -> bool:
+        """Return whether this domain prevents declaration filing.
+
+        Args:
+            None.
+
+        Returns:
+            True when the domain is not final or has blocking reasons/evidence.
+
+        Raises:
+            None.
+        """
+
+        return self.finality != "final" or bool(self.blocking_reasons or self.required_evidence)
+
+
+class FilingReadiness(BaseModel):
+    """Aggregate structured filing-readiness state for one batch line.
+
+    Args:
+        status: Aggregate readiness status.
+        declaration_ready: Whether the line can advance to declaration filing.
+        domains: Per-domain readiness records.
+        blockers: Domain records that currently block filing.
+        blocking_reasons: Flattened reviewer-facing blocker reasons.
+        required_evidence: Flattened evidence/action keys still required.
+        warnings: Flattened non-blocking warnings.
+
+    Returns:
+        A validated filing-readiness contract.
+
+    Raises:
+        pydantic.ValidationError: If nested readiness records are invalid.
+    """
+
+    status: FilingReadinessStatus
+    declaration_ready: bool
+    domains: list[DomainReadiness] = Field(default_factory=list)
+    blockers: list[DomainReadiness] = Field(default_factory=list)
+    blocking_reasons: list[str] = Field(default_factory=list)
+    required_evidence: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class BatchReviewerOverrideRecord(BaseModel):
@@ -468,6 +559,8 @@ class SupportingDocContext(BaseModel):
     buyer_seller_related: bool | None = None
     royalties_or_license_fees: str | None = None
     assists_or_tooling: str | None = None
+    valuation_additions: dict[str, str] = Field(default_factory=dict)
+    valuation_deductions: dict[str, str] = Field(default_factory=dict)
 
     # Raw summary for fallback injection
     raw_summary: str | None = None
@@ -568,6 +661,8 @@ class ProcessedLineItem(BaseModel):
     classification_taric_version: str | None = None
     classification_decided_at: datetime | None = None
     classification_correlation_id: str | None = None
+    classification_semantic_bti_tier: BTIEvidenceTier | None = None
+    classification_semantic_bti_confirmed: bool = False
 
     # Origin
     origin_country: str | None = None
@@ -641,8 +736,11 @@ class ProcessedLineItem(BaseModel):
     valuation_decided_at: datetime | None = None
     valuation_correlation_id: str | None = None
     valuation_cascade_review: ValuationCascadeReview | None = None
+    valuation_review_required_assumptions: list[str] = Field(default_factory=list)
+    valuation_assumption_acknowledgements: list[str] = Field(default_factory=list)
     declaration_valuation_worksheet: DeclarationValuationLineWorksheet | None = None
     provisional_valuation: ProvisionalValuation | None = None
+    filing_readiness: FilingReadiness | None = None
 
     # Declaration evidence lineage captured during document intake
     declaration_evidence_ids: list[str] = Field(default_factory=list)
