@@ -21,7 +21,7 @@ from customs_assistant.valuation.method_common import (
     money,
     normalize_country_of_origin,
 )
-from customs_assistant.valuation.models import MethodNotApplicable, ValuationInput
+from customs_assistant.valuation.models import MethodCalculationError, MethodNotApplicable, ValuationInput
 
 logger = logging.getLogger(__name__)
 
@@ -75,15 +75,18 @@ class TransactionValueCalculator:
         self.audit_builder = audit_builder
         self.metadata = metadata
 
-    async def calculate(self, val_input: ValuationInput) -> ValuationResult | MethodNotApplicable | None:
+    async def calculate(
+        self,
+        val_input: ValuationInput,
+    ) -> ValuationResult | MethodNotApplicable | MethodCalculationError:
         """Attempt Method 1 transaction-value calculation.
 
         Args:
             val_input: Validated valuation input after Incoterm enrichment.
 
         Returns:
-            A valuation result, a MethodNotApplicable reason, or None when an
-            exception prevents Method 1 from producing an outcome.
+            A valuation result, legal non-applicability, or an operational
+            method calculation error.
 
         Raises:
             None.
@@ -93,7 +96,13 @@ class TransactionValueCalculator:
             result = await self.calculator.calculate(val_input)
         except Exception as exc:
             logger.error("Method A calculation error: %s", exc)
-            return None
+            return MethodCalculationError(
+                method="Method A",
+                error_code="method_a_operational_error",
+                message=f"Method A calculation error: {exc}",
+                retryable=True,
+                exception_type=type(exc).__name__,
+            )
 
         if isinstance(result, ValuationResult):
             if not result.notes:
@@ -108,7 +117,13 @@ class TransactionValueCalculator:
             return result
 
         logger.warning("Method A returned unsupported result type: %s", type(result).__name__)
-        return None
+        return MethodCalculationError(
+            method="Method A",
+            error_code="method_a_unsupported_result_type",
+            message=f"Method A returned unsupported result type: {type(result).__name__}",
+            retryable=False,
+            exception_type=type(result).__name__,
+        )
 
     async def maybe_calculate_ddp_reverse_value(
         self,

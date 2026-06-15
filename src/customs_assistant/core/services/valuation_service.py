@@ -16,6 +16,7 @@ from customs_assistant.core.models import (
     ValuationInput,
     ValuationResult,
 )
+from customs_assistant.valuation.freight_policy import apply_unsplit_freight_policy
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
 
 if TYPE_CHECKING:
@@ -152,7 +153,39 @@ class ValuationService:
             Exceptions raised by the wrapped orchestrator.
         """
 
-        return self.orchestrator.apply_transport_data(val_input, transport)
+        apply_transport_data = getattr(self.orchestrator, "apply_transport_data", None)
+        if callable(apply_transport_data):
+            return apply_transport_data(val_input, transport)
+
+        policy = apply_unsplit_freight_policy(
+            freight_to_eu_border=(
+                val_input.freight_to_eu_border
+                if val_input.freight_to_eu_border is not None
+                else transport.freight_to_eu_border
+            ),
+            freight_internal_eu=(
+                val_input.freight_internal_eu
+                if val_input.freight_internal_eu is not None
+                else transport.freight_internal_eu
+            ),
+            freight_split_detected=transport.freight_split_detected,
+            freight_total=transport.total_amount,
+        )
+        val_input.freight_to_eu_border = policy.freight_to_eu_border
+        val_input.freight_internal_eu = policy.freight_internal_eu
+        if policy.freight_split_detected:
+            val_input.freight_split_detected = True
+        for warning in policy.warnings:
+            if warning not in val_input.warnings:
+                val_input.warnings.append(warning)
+        if policy.requires_review:
+            val_input.requires_human_review = True
+        if (
+            policy.assumption_code
+            and policy.assumption_code not in val_input.review_required_assumptions
+        ):
+            val_input.review_required_assumptions.append(policy.assumption_code)
+        return val_input
 
     async def convert_amount(
         self,

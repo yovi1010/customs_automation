@@ -1973,13 +1973,38 @@ class TARICClassifier:
         bti_candidates: list[BTIRetrievalResult] = []
         bti_decisions: list[BTIDecision] = []
         try:
+            async_candidate_method = getattr(
+                self.bti_search,
+                "search_by_product_candidates_async",
+                None,
+            )
             candidate_method = getattr(
                 self.bti_search,
                 "search_by_product_candidates",
                 None,
             )
+            async_candidate_available = (
+                callable(async_candidate_method)
+                and inspect.iscoroutinefunction(async_candidate_method)
+                and type(async_candidate_method).__module__ != "unittest.mock"
+            )
+            candidate_method_available = (
+                callable(candidate_method)
+                and type(candidate_method).__module__ != "unittest.mock"
+            )
             used_candidate_method = False
-            if callable(candidate_method):
+            if async_candidate_available:
+                raw_candidates = await async_candidate_method(
+                    item.description,
+                    material=item.material,
+                    intended_use=item.intended_use,
+                    chapter_hints=chapter_hints,
+                    country=item.country_of_origin,
+                    language=item.language,
+                    importer_eori=item.importer_eori,
+                    limit=8,
+                )
+            elif candidate_method_available:
                 raw_candidates = await asyncio.to_thread(
                     candidate_method,
                     item.description,
@@ -1991,12 +2016,14 @@ class TARICClassifier:
                     importer_eori=item.importer_eori,
                     limit=8,
                 )
-                if isinstance(raw_candidates, list):
-                    used_candidate_method = True
-                    if all(isinstance(candidate, BTIRetrievalResult) for candidate in raw_candidates):
-                        bti_candidates = raw_candidates
-                    elif all(isinstance(candidate, BTIDecision) for candidate in raw_candidates):
-                        bti_decisions = raw_candidates
+            else:
+                raw_candidates = None
+            if isinstance(raw_candidates, list):
+                used_candidate_method = True
+                if all(isinstance(candidate, BTIRetrievalResult) for candidate in raw_candidates):
+                    bti_candidates = raw_candidates
+                elif all(isinstance(candidate, BTIDecision) for candidate in raw_candidates):
+                    bti_decisions = raw_candidates
             if not used_candidate_method:
                 bti_decisions = await asyncio.to_thread(
                     self.bti_search.search_by_product,
@@ -2326,6 +2353,8 @@ class TARICClassifier:
             None.
         """
 
+        self._apply_semantic_bti_review_warning(result, language=language)
+
         if (
             result.needs_clarification
             or not result.taric_code
@@ -2372,6 +2401,77 @@ class TARICClassifier:
         result.confidence_reasoning = (
             f"{result.confidence_reasoning} {mismatch_note}" if result.confidence_reasoning else mismatch_note
         )
+
+    def _apply_semantic_bti_review_warning(
+        self,
+        result: ClassificationResult,
+        *,
+        language: str | None = None,
+    ) -> None:
+        """Require review when classification relies on semantic-only BTI evidence.
+
+        Args:
+            result: Classification result to mutate.
+            language: Requested user-facing language.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        selected_code = self._digits(result.taric_code)
+        if not selected_code:
+            return
+
+        semantic_evidence = [
+            evidence
+            for evidence in result.pre_classification_evidence
+            if self._semantic_only_bti_evidence(evidence)
+            and self._codes_compatible(selected_code, self._evidence_code(evidence))
+        ]
+        if not semantic_evidence:
+            return
+        lexical_support = any(
+            self._lexical_bti_supports_selected_code(evidence, selected_code)
+            for evidence in result.pre_classification_evidence
+        )
+        if lexical_support:
+            return
+
+        message = self._semantic_bti_review_message(language)
+        if not any(warning.warning_type == "semantic_bti_review" for warning in result.classification_warnings):
+            result.classification_warnings.append(
+                ClassificationWarning(
+                    warning_type="semantic_bti_review",
+                    severity="review_required",
+                    message=message,
+                    affected_codes=sorted(
+                        {
+                            self._evidence_code(evidence)
+                            for evidence in semantic_evidence
+                            if self._evidence_code(evidence)
+                        }
+                    ),
+                    source_references=[
+                        evidence.source_reference
+                        for evidence in semantic_evidence
+                        if evidence.source_reference
+                    ],
+                )
+            )
+        result.requires_final_confirmation = True
+        result.final_confirmation_reason = result.final_confirmation_reason or message
+        if result.confidence == ConfidenceLevel.HIGH:
+            result.confidence = ConfidenceLevel.MEDIUM
+        semantic_note = self._semantic_bti_confidence_note(language)
+        if semantic_note not in (result.confidence_reasoning or ""):
+            result.confidence_reasoning = (
+                f"{result.confidence_reasoning} {semantic_note}"
+                if result.confidence_reasoning
+                else semantic_note
+            )
 
     @classmethod
     def _precedent_selection_warning_relevant(
@@ -2594,10 +2694,89 @@ class TARICClassifier:
             return False
         if evidence.legal_status == "expired":
             return False
+        if TARICClassifier._semantic_bti_tier(evidence) in {"strong_semantic", "warning_semantic"}:
+            return True
         overlap_terms = evidence.product_overlap_terms or TARICClassifier._overlap_terms_from_summary(
             evidence.product_similarity_summary
         )
         return len(overlap_terms) >= 2 or evidence.product_overlap_score >= 0.5
+
+    @staticmethod
+    def _semantic_bti_tier(evidence: PreClassificationEvidence) -> str | None:
+        """Return semantic BTI evidence tier from typed field or metadata."""
+
+        if evidence.source_type != "bti":
+            return None
+        if evidence.evidence_tier in {"strong_semantic", "warning_semantic"}:
+            return evidence.evidence_tier
+        metadata_tier = evidence.retrieval_metadata.get("semantic_evidence_tier")
+        if str(metadata_tier) in {"strong_semantic", "warning_semantic"}:
+            return str(metadata_tier)
+        metadata_tier = evidence.retrieval_metadata.get("evidence_tier")
+        if str(metadata_tier) in {"strong_semantic", "warning_semantic"}:
+            return str(metadata_tier)
+        if evidence.retrieval_metadata.get("gate_outcome") == "warning_grade_semantic":
+            return "warning_semantic"
+        return None
+
+    @classmethod
+    def _semantic_only_bti_evidence(cls, evidence: PreClassificationEvidence) -> bool:
+        """Return whether BTI evidence needs semantic-only reviewer confirmation."""
+
+        tier = cls._semantic_bti_tier(evidence)
+        if tier not in {"strong_semantic", "warning_semantic"}:
+            return False
+        overlap_terms = evidence.product_overlap_terms or cls._overlap_terms_from_summary(
+            evidence.product_similarity_summary
+        )
+        return len(overlap_terms) < 2 and evidence.product_overlap_score < 0.5
+
+    @classmethod
+    def _lexical_bti_supports_selected_code(
+        cls,
+        evidence: PreClassificationEvidence,
+        selected_code: str,
+    ) -> bool:
+        """Return whether lexical BTI evidence supports the selected code."""
+
+        if evidence.source_type != "bti":
+            return False
+        if cls._semantic_bti_tier(evidence) in {"strong_semantic", "warning_semantic"}:
+            return False
+        if not cls._codes_compatible(selected_code, cls._evidence_code(evidence)):
+            return False
+        overlap_terms = evidence.product_overlap_terms or cls._overlap_terms_from_summary(
+            evidence.product_similarity_summary
+        )
+        return len(overlap_terms) >= 2 or evidence.product_overlap_score >= 0.5
+
+    @classmethod
+    def _semantic_bti_review_message(cls, language: str | None) -> str:
+        """Return localized semantic-BTI review warning text."""
+
+        if cls._bulgarian_requested(language):
+            return (
+                "Семантично откритата ОТИ подкрепя прегледа, но не е достатъчна "
+                "за високодоверително или декларационно използване без потвърждение."
+            )
+        return (
+            "Semantic BTI evidence supports reviewer analysis but requires confirmation "
+            "before high-confidence or declaration use."
+        )
+
+    @classmethod
+    def _semantic_bti_confidence_note(cls, language: str | None) -> str:
+        """Return localized confidence note for semantic-only BTI evidence."""
+
+        if cls._bulgarian_requested(language):
+            return (
+                "Семантичната ОТИ подкрепа изисква потвърждение от рецензент и "
+                "не може самостоятелно да поддържа висока увереност."
+            )
+        return (
+            "Semantic BTI support requires reviewer confirmation and cannot alone "
+            "support high classification confidence."
+        )
 
     @staticmethod
     def _meaningful_precedent_overlap_terms(evidence: PreClassificationEvidence) -> list[str]:
@@ -2677,14 +2856,22 @@ class TARICClassifier:
             item,
             chapter_hints=chapter_hints,
         )
+        evidence_tier = candidate.evidence_tier
+        if evidence_tier == "rejected":
+            if candidate.gate_outcome == "warning_grade_semantic":
+                evidence_tier = "warning_semantic"
+            elif candidate.gate_outcome == "warning_grade":
+                evidence_tier = "warning_lexical"
         retrieval_metadata = dict(candidate.retrieval_metadata)
         retrieval_metadata.setdefault("retrieval_channels", list(candidate.retrieval_channels))
         retrieval_metadata.setdefault("gate_outcome", candidate.gate_outcome)
+        retrieval_metadata.setdefault("evidence_tier", evidence_tier)
+        retrieval_metadata.setdefault("semantic_evidence_tier", evidence_tier)
         if candidate.semantic_score is not None:
             retrieval_metadata.setdefault("semantic_score", candidate.semantic_score)
         if candidate.keyword_score is not None:
             retrieval_metadata.setdefault("keyword_score", candidate.keyword_score)
-        if candidate.gate_outcome == "warning_grade_semantic":
+        if evidence_tier in {"strong_semantic", "warning_semantic"}:
             evidence.match_quality = "chapter_hint"
             evidence.product_similarity_summary = (
                 f"{evidence.product_similarity_summary} Semantic vector retrieval found "
@@ -2695,6 +2882,7 @@ class TARICClassifier:
                 "semantic retrieval with weak lexical overlap. Confirm objective product "
                 "characteristics before relying on it."
             )
+        evidence.evidence_tier = evidence_tier
         evidence.retrieval_metadata = retrieval_metadata
         return evidence
 

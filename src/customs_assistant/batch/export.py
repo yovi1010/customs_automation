@@ -9,6 +9,7 @@ Excel export uses openpyxl directly for proper .xlsx format with:
 
 import csv
 import io
+import re
 from datetime import datetime
 
 from openpyxl import Workbook
@@ -219,22 +220,160 @@ def _manual_signoff_completed(item: ProcessedLineItem) -> bool:
 def _source_provenance_summary(item: ProcessedLineItem) -> str:
     """Return compact reviewer-facing source anchors for a goods line."""
 
+    return _source_provenance_summary_for(item.source_provenance)
+
+
+def _source_provenance_summary_for(provenance_items: list[object]) -> str:
+    """Return compact reviewer-facing summaries for source anchors."""
+
     summaries: list[str] = []
-    for provenance in item.source_provenance:
-        location_parts = [provenance.source_document or provenance.source_type or "source"]
-        if provenance.page_number is not None:
-            location_parts.append(f"p.{provenance.page_number}")
-        if provenance.table_id:
-            location_parts.append(f"table {provenance.table_id}")
-        if provenance.line_number is not None:
-            location_parts.append(f"line {provenance.line_number}")
-        location = " ".join(location_parts)
-        confidence = f"confidence {provenance.confidence:.2f}"
-        excerpt = provenance.excerpt.strip()
-        summaries.append(
-            f"{location} ({confidence}){': ' + excerpt if excerpt else ''}"
+    for provenance in provenance_items:
+        summaries.append(_format_provenance_anchor(provenance))
+    return "; ".join(summary for summary in summaries if summary)
+
+
+def _format_provenance_anchor(provenance: object) -> str:
+    """Render one source provenance anchor without internal retrieval scores."""
+
+    source_document = str(getattr(provenance, "source_document", "") or "")
+    source_type = str(getattr(provenance, "source_type", "") or "")
+    location_parts = [source_document or source_type or "source"]
+    page_number = getattr(provenance, "page_number", None)
+    table_id = str(getattr(provenance, "table_id", "") or "")
+    line_number = getattr(provenance, "line_number", None)
+    if page_number is not None:
+        location_parts.append(f"p.{page_number}")
+    if table_id:
+        location_parts.append(f"table {table_id}")
+    if line_number is not None:
+        location_parts.append(f"line {line_number}")
+    location = " ".join(location_parts)
+    confidence_value = getattr(provenance, "confidence", None)
+    confidence = (
+        f"confidence {float(confidence_value):.2f}"
+        if isinstance(confidence_value, (int, float))
+        else ""
+    )
+    excerpt = _redact_internal_bti_scores(str(getattr(provenance, "excerpt", "") or "").strip())
+    details = f" ({confidence})" if confidence else ""
+    return f"{location}{details}{': ' + excerpt if excerpt else ''}"
+
+
+def _redact_internal_bti_scores(text: str) -> str:
+    """Remove internal BTI retrieval score metadata from export text."""
+
+    cleaned = text
+    patterns = (
+        r"\b(?:semantic_score|keyword_score|product_overlap_score|relevance_score|confidence_score)\s*[:=]\s*[-+]?\d+(?:\.\d+)?\b",
+        r"\bretrieval score\s*[:=]?\s*[-+]?\d+(?:\.\d+)?\b",
+    )
+    for pattern in patterns:
+        cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE)
+    parts = [part.strip(" ,;") for part in cleaned.split(";")]
+    return "; ".join(part for part in parts if part)
+
+
+def _field_source_summary(item: ProcessedLineItem, category: str) -> str:
+    """Return provenance summaries for a reviewer-facing source category."""
+
+    return _source_provenance_summary_for(
+        [
+            provenance
+            for provenance in item.source_provenance
+            if _provenance_matches_category(provenance, category)
+        ]
+    )
+
+
+def _provenance_matches_category(provenance: object, category: str) -> bool:
+    """Return whether provenance belongs in a structured export source column."""
+
+    field_path = str(getattr(provenance, "field_path", "") or "").strip().casefold()
+    source_type = str(getattr(provenance, "source_type", "") or "").strip().casefold()
+    if category == "description":
+        return field_path in {"description", "goods.description", "line.description"}
+    if category == "invoice_value":
+        return field_path in {
+            "invoice_value",
+            "commercial_invoice_value",
+            "valuation.invoice_value",
+            "valuation.base_price",
+        }
+    if category == "currency":
+        return field_path in {"currency", "valuation.currency", "invoice.currency"}
+    if category == "incoterm":
+        return field_path in {"incoterm", "valuation.incoterm", "shipment.incoterm"}
+    if category == "valuation_additions":
+        return field_path.startswith(("valuation.additions.", "additions."))
+    if category == "valuation_deductions":
+        return field_path.startswith(("valuation.deductions.", "deductions."))
+    if category == "origin_proof":
+        return field_path in {
+            "origin.proof",
+            "origin.proof_type",
+            "proof_of_origin",
+            "statement_on_origin",
+        } or ("origin" in field_path and "proof" in field_path)
+    if category == "classification_evidence":
+        return (
+            field_path in {"classification.evidence", "classification.bti", "bti"}
+            or field_path.startswith("classification.")
+            or any(token in source_type for token in ("bti", "ecj", "classification"))
         )
-    return "; ".join(summaries)
+    return False
+
+
+def _filing_readiness_status(item: ProcessedLineItem) -> str:
+    readiness = item.filing_readiness
+    if readiness is None:
+        return ""
+    status = readiness.status
+    return str(status.value if hasattr(status, "value") else status)
+
+
+def _filing_declaration_ready(item: ProcessedLineItem) -> str:
+    readiness = item.filing_readiness
+    if readiness is None:
+        return ""
+    return "Yes" if readiness.declaration_ready else "No"
+
+
+def _filing_readiness_finality(item: ProcessedLineItem) -> str:
+    readiness = item.filing_readiness
+    if readiness is None:
+        return ""
+    return "; ".join(
+        f"{domain.domain}={domain.finality}"
+        for domain in readiness.domains
+    )
+
+
+def _filing_blockers(item: ProcessedLineItem) -> str:
+    readiness = item.filing_readiness
+    if readiness is None:
+        return ""
+    reasons = list(readiness.blocking_reasons)
+    if not reasons:
+        reasons = [
+            reason
+            for blocker in readiness.blockers
+            for reason in blocker.blocking_reasons
+        ]
+    return "; ".join(_redact_internal_bti_scores(str(reason)) for reason in reasons)
+
+
+def _filing_required_evidence(item: ProcessedLineItem) -> str:
+    readiness = item.filing_readiness
+    if readiness is None:
+        return ""
+    required = list(readiness.required_evidence)
+    if not required:
+        required = [
+            evidence
+            for blocker in readiness.blockers
+            for evidence in blocker.required_evidence
+        ]
+    return "; ".join(str(evidence) for evidence in required)
 
 
 def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
@@ -260,6 +399,11 @@ def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Required Documents": "; ".join(item.required_documents) if item.required_documents else "",
             "Extraction Confidence": item.extraction_confidence,
             "Source Provenance": _source_provenance_summary(item),
+            "Filing Readiness Status": _filing_readiness_status(item),
+            "Filing Readiness Finality": _filing_readiness_finality(item),
+            "Filing Declaration Ready": _filing_declaration_ready(item),
+            "Filing Blockers": _filing_blockers(item),
+            "Filing Required Evidence": _filing_required_evidence(item),
             "Status": item.status.value if item.status else "",
             "Error Message": item.error_message or "",
         })
@@ -321,6 +465,22 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Valuation Correlation ID": item.valuation_correlation_id or "",
             "Extraction Confidence": item.extraction_confidence,
             "Source Provenance": _source_provenance_summary(item),
+            "Description Source": _field_source_summary(item, "description"),
+            "Invoice Value Source": _field_source_summary(item, "invoice_value"),
+            "Currency Source": _field_source_summary(item, "currency"),
+            "Incoterm Source": _field_source_summary(item, "incoterm"),
+            "Valuation Additions Source": _field_source_summary(item, "valuation_additions"),
+            "Valuation Deductions Source": _field_source_summary(item, "valuation_deductions"),
+            "Origin Proof Source": _field_source_summary(item, "origin_proof"),
+            "Classification Evidence Source": _field_source_summary(
+                item,
+                "classification_evidence",
+            ),
+            "Filing Readiness Status": _filing_readiness_status(item),
+            "Filing Readiness Finality": _filing_readiness_finality(item),
+            "Filing Declaration Ready": _filing_declaration_ready(item),
+            "Filing Blockers": _filing_blockers(item),
+            "Filing Required Evidence": _filing_required_evidence(item),
             "Declaration Evidence IDs": "; ".join(item.declaration_evidence_ids),
             "Declaration Source Types": "; ".join(item.declaration_source_types),
             "Declaration Lineage JSON": "\n".join(item.declaration_lineage_json),
@@ -376,7 +536,9 @@ _ITEMS_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Code Raw", "TARIC Description",
     "Confidence", "Origin Country", "Preference Eligible", "Agreement",
     "Invoice Value", "Currency", "Duty Rate (%)", "Duty Amount", "Duty Amount Override", "Customs Value",
-    "Legal Notes", "Required Documents", "Extraction Confidence", "Source Provenance", "Status", "Error Message",
+    "Legal Notes", "Required Documents", "Extraction Confidence", "Source Provenance",
+    "Filing Readiness Status", "Filing Readiness Finality", "Filing Declaration Ready",
+    "Filing Blockers", "Filing Required Evidence", "Status", "Error Message",
 ]
 
 _AUDIT_HEADER_ORDER = [
@@ -397,6 +559,11 @@ _AUDIT_HEADER_ORDER = [
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
     "Valuation Correlation ID", "Extraction Confidence", "Source Provenance",
+    "Description Source", "Invoice Value Source", "Currency Source",
+    "Incoterm Source", "Valuation Additions Source", "Valuation Deductions Source",
+    "Origin Proof Source", "Classification Evidence Source",
+    "Filing Readiness Status", "Filing Readiness Finality",
+    "Filing Declaration Ready", "Filing Blockers", "Filing Required Evidence",
     "Duty Breakdown", "Declaration Evidence IDs", "Declaration Source Types",
     "Declaration Lineage JSON", "Regulatory Warnings",
     "Regulatory Measure Risks", "ADD/CVD Exposure", "Quota Exposure",

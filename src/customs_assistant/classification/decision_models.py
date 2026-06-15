@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, computed_field
 
 
@@ -83,6 +85,30 @@ class ClassificationCandidate(BaseModel):
     selected_by_model: bool = False
 
 
+class ClassificationNumericEvidence(BaseModel):
+    """Numeric evidence check for one candidate.
+
+    Args:
+        unit_kind: Normalized numeric unit bucket.
+        value: Product numeric value in the normalized unit.
+        source: Source field that supplied the product value.
+        outcome: Whether the value matched or conflicted with candidate ranges.
+        candidate_range: Broker-readable candidate range summary.
+
+    Returns:
+        Validated numeric evidence detail.
+
+    Raises:
+        pydantic.ValidationError: If required values are invalid.
+    """
+
+    unit_kind: str = Field(min_length=1)
+    value: float
+    source: str = "description"
+    outcome: Literal["matched", "conflict"]
+    candidate_range: str = ""
+
+
 class CandidateValidationResult(BaseModel):
     """Validation outcome for one candidate.
 
@@ -93,6 +119,10 @@ class CandidateValidationResult(BaseModel):
         fact_conflicts: Conflicting fact labels.
         numeric_matches: Number of compatible numeric facts.
         numeric_conflicts: Conflicting numeric fact labels.
+        attribute_matches: Required schema attributes covered by product facts.
+        attribute_conflicts: Attribute-level conflict labels.
+        required_attributes_missing: Required schema attributes not covered by facts.
+        numeric_evidence: Per-value numeric match/conflict details.
         residual: Whether candidate is description-level residual.
         score: Deterministic ranking score.
         reasons: Human/audit-readable validation reasons.
@@ -110,6 +140,10 @@ class CandidateValidationResult(BaseModel):
     fact_conflicts: list[str] = Field(default_factory=list)
     numeric_matches: int = 0
     numeric_conflicts: list[str] = Field(default_factory=list)
+    attribute_matches: list[str] = Field(default_factory=list)
+    attribute_conflicts: list[str] = Field(default_factory=list)
+    required_attributes_missing: list[str] = Field(default_factory=list)
+    numeric_evidence: list[ClassificationNumericEvidence] = Field(default_factory=list)
     residual: bool = False
     score: float = 0.0
     reasons: list[str] = Field(default_factory=list)

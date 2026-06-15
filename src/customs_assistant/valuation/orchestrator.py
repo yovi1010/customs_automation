@@ -40,9 +40,14 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.observability import record_metric_tag
 from customs_assistant.valuation.audit import CascadeReviewer, LandedCostConfidenceBuilder
-from customs_assistant.valuation.eu_locations import is_eu_location
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
+from customs_assistant.valuation.eligibility import (
+    MethodAEligibilityDecision,
+    evaluate_method_a_eligibility,
+)
+from customs_assistant.valuation.eu_locations import is_eu_location
+from customs_assistant.valuation.freight_policy import apply_unsplit_freight_policy
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
     HistoricalGoodRecord,
@@ -66,10 +71,10 @@ from customs_assistant.valuation.method_common import (
     normalize_country_of_origin as _normalize_country_name_or_code,
 )
 from customs_assistant.valuation.models import (
-    Additions,
     ComputedValueInput,
-    Deductions,
     DeductiveValueInput,
+    MethodCalculationError,
+    MethodNotApplicable,
     TransferPricingRequiredError,
     TransportInvoiceExtraction,
     ValuationInput,
@@ -931,26 +936,34 @@ class ValuationOrchestrator:
         Only overwrites freight fields if they are not already set on val_input,
         so that manually-provided values always take precedence.
         """
-        if transport.freight_to_eu_border is not None and val_input.freight_to_eu_border is None:
-            val_input.freight_to_eu_border = transport.freight_to_eu_border
-        if transport.freight_internal_eu is not None and val_input.freight_internal_eu is None:
-            val_input.freight_internal_eu = transport.freight_internal_eu
-        if transport.freight_split_detected:
+        policy = apply_unsplit_freight_policy(
+            freight_to_eu_border=(
+                val_input.freight_to_eu_border
+                if val_input.freight_to_eu_border is not None
+                else transport.freight_to_eu_border
+            ),
+            freight_internal_eu=(
+                val_input.freight_internal_eu
+                if val_input.freight_internal_eu is not None
+                else transport.freight_internal_eu
+            ),
+            freight_split_detected=transport.freight_split_detected,
+            freight_total=transport.total_amount,
+        )
+        val_input.freight_to_eu_border = policy.freight_to_eu_border
+        val_input.freight_internal_eu = policy.freight_internal_eu
+        if policy.freight_split_detected:
             val_input.freight_split_detected = True
-
-        # If no split was detected but a total is present and no border freight set,
-        # use the total conservatively (avoids undervaluation).
+        for warning in policy.warnings:
+            if warning not in val_input.warnings:
+                val_input.warnings.append(warning)
+        if policy.requires_review:
+            val_input.requires_human_review = True
         if (
-            not transport.freight_split_detected
-            and transport.total_amount is not None
-            and transport.total_amount > 0
-            and val_input.freight_to_eu_border is None
+            policy.assumption_code
+            and policy.assumption_code not in val_input.review_required_assumptions
         ):
-            val_input.freight_to_eu_border = transport.total_amount
-            val_input.warnings.append(
-                "No freight split detected — full freight total applied to customs value. "
-                "Manual review recommended if partial intra-EU leg exists."
-            )
+            val_input.review_required_assumptions.append(policy.assumption_code)
 
         return val_input
 
@@ -1060,28 +1073,6 @@ class ValuationOrchestrator:
         else:
             val_input = input_data
 
-        if val_input.buyer_seller_related and not val_input.relationship_justified:
-            result = self._create_requires_input_result(
-                val_input,
-                [
-                    "related_party_justification",
-                ],
-                (
-                    "REQUIRES_MORE_INFO: Related-party transaction detected. "
-                    "Provide transfer-pricing documentation or other evidence that "
-                    "the relationship did not influence the price before Method A can be used."
-                ),
-            )
-            attach_valuation_cascade_review(result, val_input, item_info=item_info)
-            self._attach_landed_cost_confidence(
-                result,
-                item_info,
-                val_input,
-                duty_lookup_attempted=False,
-            )
-            self._stamp_result(result, val_input, item_info)
-            return result
-
         # VAL-106: Guard against zero/negative base_price passed directly
         # (e.g. from batch flow or conversation handler)
         if val_input.base_price is not None and val_input.base_price <= 0:
@@ -1107,6 +1098,44 @@ class ValuationOrchestrator:
                     f"{_join_missing_fields(missing_details)}. "
                     "Please provide these details before we calculate the customs value."
                 )
+
+        strict_method_a = strict_missing_data or val_input.valuation_execution_mode == "batch_filing"
+        method_a_eligibility = evaluate_method_a_eligibility(
+            val_input,
+            strict=strict_method_a,
+        )
+        if method_a_eligibility.resale_proceeds_value is not None:
+            val_input.additions.resale_proceeds = method_a_eligibility.resale_proceeds_value
+        if method_a_eligibility.status == "not_applicable":
+            result = self._create_method_a_eligibility_result(val_input, method_a_eligibility)
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
+        if method_a_eligibility.status == "requires_more_info" and strict_method_a:
+            result = self._create_requires_input_result(
+                val_input,
+                method_a_eligibility.missing_information,
+                method_a_eligibility.reason
+                or "REQUIRES_MORE_INFO: Method A eligibility must be confirmed before filing.",
+            )
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
+        for warning in method_a_eligibility.warnings:
+            if warning not in val_input.warnings:
+                val_input.warnings.append(warning)
 
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)
@@ -1187,6 +1216,40 @@ class ValuationOrchestrator:
         method_1_result = await self._method_1.calculate(val_input)
         if isinstance(method_1_result, ValuationResult):
             core_result = method_1_result
+        elif isinstance(method_1_result, MethodCalculationError):
+            result = self._create_method_calculation_error_result(val_input, method_1_result)
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
+        elif not isinstance(method_1_result, MethodNotApplicable):
+            result = self._create_method_calculation_error_result(
+                val_input,
+                MethodCalculationError(
+                    method="Method A",
+                    error_code="method_a_unsupported_result_type",
+                    message=(
+                        "Method A returned unsupported result type: "
+                        f"{type(method_1_result).__name__}"
+                    ),
+                    retryable=False,
+                    exception_type=type(method_1_result).__name__,
+                ),
+            )
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
 
         # --- Methods B/C: Identical and Similar Goods ---
         method_b_c_missing_origin = False
@@ -1237,6 +1300,21 @@ class ValuationOrchestrator:
                 "WARNING: Base price was manually provided after automated extraction failed. "
                 "Confidence level is LOW. Human validation required before declaration."
             )
+        if (
+            method_a_eligibility.status == "requires_more_info"
+            and not strict_method_a
+            and core_result.valuation_method == "Method A - Transaction Value"
+        ):
+            core_result.review_required = True
+            if core_result.finality in {None, "final"}:
+                core_result.finality = "requires_review"
+            for missing in method_a_eligibility.missing_information:
+                if missing not in core_result.missing_information:
+                    core_result.missing_information.append(missing)
+            for warning in method_a_eligibility.warnings:
+                note = f"WARNING: {warning}" if not warning.startswith("WARNING:") else warning
+                if note not in core_result.notes:
+                    core_result.notes.append(note)
 
         if core_result.next_required_method is not None:
             attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
@@ -2013,6 +2091,90 @@ class ValuationOrchestrator:
             missing_information=list(dict.fromkeys(missing_information)),
             review_required=True,
             calculation_blockers=blockers,
+        )
+
+    def _create_method_calculation_error_result(
+        self,
+        val_input: ValuationInput,
+        error: MethodCalculationError,
+    ) -> ValuationResult:
+        """Create a blocked valuation result for operational method failures.
+
+        Args:
+            val_input: Valuation input used by the failed method.
+            error: Typed method calculation error.
+
+        Returns:
+            Blocked valuation result that must not cascade to other methods.
+
+        Raises:
+            None.
+        """
+
+        reason = (
+            f"BLOCKED: {error.method} operational failure "
+            f"({error.error_code}): {error.message}"
+        )
+        blockers = [
+            "method_a_operational_error",
+            error.error_code,
+            error.exception_type,
+            error.message,
+        ]
+        return ValuationResult(
+            transaction_value=val_input.base_price,
+            currency=val_input.currency,
+            customs_value=Decimal("0"),
+            valuation_method=f"{error.method} Operational Error",
+            fallback_reason=reason,
+            confidence=ConfidenceLevel.LOW,
+            notes=[
+                reason,
+                f"Retryable: {str(error.retryable).lower()}",
+            ],
+            is_related_party=val_input.buyer_seller_related,
+            finality="blocked",
+            review_required=True,
+            calculation_blockers=[blocker for blocker in dict.fromkeys(blockers) if blocker],
+            source_provenance=list(val_input.source_provenance),
+        )
+
+    def _create_method_a_eligibility_result(
+        self,
+        val_input: ValuationInput,
+        decision: MethodAEligibilityDecision,
+    ) -> ValuationResult:
+        """Create a typed result when Method A is not legally applicable.
+
+        Args:
+            val_input: Valuation input that failed Article 70 eligibility.
+            decision: Structured Method A eligibility decision.
+
+        Returns:
+            Valuation result that blocks filing-ready Method A use.
+
+        Raises:
+            None.
+        """
+
+        reason = decision.reason or "Method A is not applicable under UCC Article 70."
+        blockers = list(dict.fromkeys([*decision.calculation_blockers, *decision.missing_information]))
+        if not blockers:
+            blockers = [reason]
+        return ValuationResult(
+            transaction_value=val_input.base_price,
+            currency=val_input.currency,
+            customs_value=Decimal("0"),
+            valuation_method="Method A Not Applicable",
+            fallback_reason=reason,
+            confidence=ConfidenceLevel.LOW,
+            notes=[reason],
+            is_related_party=val_input.buyer_seller_related,
+            finality="requires_input",
+            missing_information=list(dict.fromkeys(decision.missing_information)),
+            review_required=True,
+            calculation_blockers=blockers,
+            source_provenance=list(val_input.source_provenance),
         )
 
     def _create_method_data_required_result(

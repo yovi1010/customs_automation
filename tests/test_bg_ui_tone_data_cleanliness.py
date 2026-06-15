@@ -9,6 +9,7 @@ import pytest
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
+from app.pages.chat import fasthtml_routes as chat_routes
 from app.pages.chat.fasthtml_routes import (
     ChatMessage,
     ClassificationState,
@@ -754,6 +755,30 @@ def test_bg_vehicle_hierarchy_displays_titles_for_used_car_codes() -> None:
     assert "над 1 000 cm3" in html
     assert "КН код 8703.22.90" in html
     assert "Употребявани" in html
+
+
+def test_bg_vehicle_hierarchy_uses_overrides_without_hierarchy_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Known Bulgarian hierarchy labels should render when fixture data is absent."""
+
+    set_lang("bg")
+    monkeypatch.setattr(chat_routes, "_hierarchy_data", [])
+    html = to_xml(
+        ClassificationState(
+            {
+                "classification": {
+                    "taric_code": "8703229000",
+                    "taric_code_formatted": "8703.22.90.00",
+                    "description": "Used",
+                    "confidence": "high",
+                }
+            },
+            include_header=False,
+        )
+    )
+
+    assert "Автомобили, трактори, мотоциклети" in html
+    assert "Автомобили и други моторни превозни средства" in html
+    assert "над 1 000 cm3" in html
 
 
 def test_valuation_light_form_prefills_from_pending_invoice_text() -> None:
