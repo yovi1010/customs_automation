@@ -302,6 +302,13 @@ _TRANSPORT_FIELDS = [
 
 _PACKING_FIELDS = [
     _field(
+        "reference.invoice_number",
+        "Invoice reference",
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST],
+        form_field="field_invoice_reference",
+    ),
+    _field(
         "package.package_count",
         "Package count",
         ReviewFieldType.QUANTITY,
@@ -349,10 +356,8 @@ _ORIGIN_FIELDS = [
         form_field="field_origin_proof_type",
     ),
     _field(
-        "country.origin_country",
-        "Origin country",
-        ReviewFieldType.COUNTRY,
-        required=True,
+        "origin.proof_subtype",
+        "Origin evidence subtype",
         material=True,
         section=ReviewUiSection.ORIGIN,
         source_priority=[
@@ -362,7 +367,74 @@ _ORIGIN_FIELDS = [
             DocumentType.NON_MANIPULATION_STATEMENT,
             DocumentType.SUPPLIER_DECLARATION,
         ],
+        form_field="field_origin_proof_subtype",
+    ),
+    _field(
+        "origin.legal_function",
+        "Legal function",
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.NON_MANIPULATION_STATEMENT,
+            DocumentType.SUPPLIER_DECLARATION,
+        ],
+        form_field="field_origin_legal_function",
+    ),
+    _field(
+        "party.exporter",
+        "Exporter",
+        material=True,
+        section=ReviewUiSection.PARTIES,
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        ],
+        form_field="field_exporter",
+    ),
+    _field(
+        "party.consignee",
+        "Consignee",
+        material=True,
+        section=ReviewUiSection.PARTIES,
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        ],
+        form_field="field_consignee",
+    ),
+    _field(
+        "country.origin_country",
+        "Origin country",
+        ReviewFieldType.COUNTRY,
+        required=True,
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.NON_MANIPULATION_STATEMENT,
+            DocumentType.SUPPLIER_DECLARATION,
+        ],
         form_field="field_origin_country",
+    ),
+    _field(
+        "country.destination_country",
+        "Destination country",
+        ReviewFieldType.COUNTRY,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+        ],
+        form_field="field_destination_country",
     ),
     _field(
         "country.dispatch_country",
@@ -378,6 +450,13 @@ _ORIGIN_FIELDS = [
         ],
         form_field="field_dispatch_country",
     ),
+]
+
+
+_ATR_ORIGIN_FIELDS = [
+    field
+    for field in _ORIGIN_FIELDS
+    if field.key not in {"origin.proof_type", "country.origin_country"}
 ]
 
 
@@ -489,7 +568,7 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
         role=DocumentRole.SUPPORTING_ORIGIN,
         title="A.TR movement certificate",
-        fields=_ORIGIN_FIELDS,
+        fields=_ATR_ORIGIN_FIELDS,
     ),
     DocumentType.CERTIFICATE_OF_ORIGIN: DocumentReviewSchema(
         document_type=DocumentType.CERTIFICATE_OF_ORIGIN,

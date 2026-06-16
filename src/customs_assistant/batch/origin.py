@@ -60,6 +60,10 @@ class OcrDocumentFields(BaseModel):
     country_of_dispatch: str | None = None
     claimed_origin_country: str | None = None
     proof_type_detected: str | None = None  # "EUR.1", "EUR-MED", "REX", "Form A", etc.
+    proof_subtype: str | None = None
+    legal_function: str | None = None
+    movement_evidence: list[str] = Field(default_factory=list)
+    origin_country_evidence: list[str] = Field(default_factory=list)
     invoice_description: str | None = None
     manufacturing_notes: str | None = None
     bom_component_list: dict[str, dict[str, str] | str] | None = None
@@ -224,6 +228,21 @@ def _build_origin_evidence_bundle(
                 country=proof_country,
                 document_reference=ocr_fields.citations[0] if ocr_fields.citations else None,
                 notes="Proof of origin detected in supporting documents.",
+            )
+        )
+
+    if ocr_fields.proof_subtype == "A.TR" or ocr_fields.movement_evidence:
+        movement_notes = "; ".join(ocr_fields.movement_evidence)
+        bundle.movement_evidence.append(
+            OriginEvidence(
+                evidence_type="atr",
+                status="present",
+                value=ocr_fields.proof_subtype or "A.TR",
+                country=ocr_fields.country_of_dispatch or ocr_fields.exporter_country,
+                document_reference=ocr_fields.citations[0] if ocr_fields.citations else None,
+                notes=movement_notes
+                or ocr_fields.legal_function
+                or "A.TR movement/free-circulation evidence.",
             )
         )
 
@@ -878,6 +897,14 @@ PROOF_TYPE_PATTERNS: tuple[tuple[str, str], ...] = (
     ("Supplier Declaration", r"supplier'?s?\s+declaration|long[-\s]?term\s+supplier"),
 )
 
+ATR_LEGAL_FUNCTION = "movement/free-circulation/customs-union evidence"
+CERTIFICATE_OF_ORIGIN_LEGAL_FUNCTION = "origin-country evidence"
+NON_PREFERENTIAL_CERTIFICATE_TYPES = {
+    "certificate_of_origin",
+    "certificate of origin",
+    "certificat_origin",
+}
+
 
 def _clean_text(value: object) -> str | None:
     """Return a stripped string, or None when the value is empty."""
@@ -894,6 +921,138 @@ def _first_text(*values: object) -> str | None:
         if text:
             return text
     return None
+
+
+def _normalise_token(value: object) -> str:
+    """Normalize a document/proof token for semantic comparisons."""
+
+    text = _clean_text(value) or ""
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def _origin_certificate_text(certificate: dict[str, object]) -> str:
+    """Return searchable certificate identity text."""
+
+    return " ".join(
+        text
+        for text in (
+            _clean_text(certificate.get("cert_type")),
+            _clean_text(certificate.get("type")),
+            _clean_text(certificate.get("proof_type")),
+            _clean_text(certificate.get("document_type")),
+            _clean_text(certificate.get("details")),
+        )
+        if text
+    )
+
+
+def _is_atr_certificate(certificate: dict[str, object]) -> bool:
+    """Return whether a certificate record represents A.TR movement evidence."""
+
+    identity_text = _origin_certificate_text(certificate)
+    normalized_identity = _normalise_token(identity_text)
+    normalized_document_type = _normalise_token(certificate.get("document_type"))
+    return (
+        normalized_document_type == "atr_movement_certificate"
+        or bool(re.search(r"\bA\.?\s*T\.?\s*R\.?\b", identity_text, re.IGNORECASE))
+        or "atr_movement_certificate" in normalized_identity
+    )
+
+
+def _is_certificate_of_origin(certificate: dict[str, object]) -> bool:
+    """Return whether a certificate record is non-preferential COO evidence."""
+
+    identity_text = _origin_certificate_text(certificate)
+    normalized_identity = _normalise_token(identity_text)
+    normalized_document_type = _normalise_token(certificate.get("document_type"))
+    return (
+        normalized_document_type in NON_PREFERENTIAL_CERTIFICATE_TYPES
+        or normalized_identity in NON_PREFERENTIAL_CERTIFICATE_TYPES
+        or "certificate_of_origin" in normalized_identity
+    )
+
+
+def _origin_certificate_subtype(certificate: dict[str, object]) -> str | None:
+    """Return the origin evidence subtype, preserving A.TR and COO labels."""
+
+    if _is_atr_certificate(certificate):
+        return "A.TR"
+    if _is_certificate_of_origin(certificate):
+        return "Certificate of Origin"
+    return _first_text(
+        certificate.get("proof_subtype"),
+        certificate.get("cert_type"),
+        certificate.get("proof_type"),
+        certificate.get("document_type"),
+    )
+
+
+def _origin_certificate_legal_function(certificate: dict[str, object]) -> str | None:
+    """Return a reviewer-facing legal function for origin evidence."""
+
+    explicit = _clean_text(certificate.get("legal_function"))
+    if explicit:
+        return explicit
+    if _is_atr_certificate(certificate):
+        return ATR_LEGAL_FUNCTION
+    if _is_certificate_of_origin(certificate):
+        return CERTIFICATE_OF_ORIGIN_LEGAL_FUNCTION
+    return None
+
+
+def _parse_origin_country_from_text(value: object) -> str | None:
+    """Extract an origin-country value from a certificate detail line."""
+
+    text = _clean_text(value)
+    if not text:
+        return None
+    match = re.search(
+        r"\bcountry\s+of\s+origin\b\s*(?:is|states|:|-)?\s*(?P<country>[A-Z][A-Za-z .'-]+)",
+        text,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    country = re.split(
+        r"\b(?:issued|certificate|chamber|authority|stamp|no\.?)\b|[.;,\n]",
+        match.group("country"),
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return _clean_text(country)
+
+
+def _origin_country_from_certificate(certificate: dict[str, object]) -> str | None:
+    """Return country-of-origin evidence from eligible certificate records."""
+
+    if not _is_certificate_of_origin(certificate):
+        return None
+    return _first_text(
+        certificate.get("country"),
+        certificate.get("origin_country"),
+        certificate.get("country_of_origin"),
+        certificate.get("claimed_origin_country"),
+        _parse_origin_country_from_text(certificate.get("details")),
+    )
+
+
+def _origin_certificate_entries(supporting_context: dict | None) -> list[dict[str, object]]:
+    """Return structured origin certificate entries from supporting context."""
+
+    if not supporting_context:
+        return []
+    certs = supporting_context.get("origin_certificates")
+    if not isinstance(certs, list):
+        return []
+    entries: list[dict[str, object]] = []
+    for certificate in certs:
+        if isinstance(certificate, dict):
+            entries.append(certificate)
+        else:
+            text = _clean_text(certificate)
+            if text:
+                entries.append({"cert_type": text})
+    return entries
 
 
 def _as_text_list(value: object) -> list[str]:
@@ -994,24 +1153,21 @@ def _detect_proof_type(supporting_context: dict | None) -> str | None:
     """Detect proof type from certificate fields, declarations, evidence, or raw text."""
     if not supporting_context:
         return None
-    certs = supporting_context.get("origin_certificates")
-    if isinstance(certs, list):
-        for cert in certs:
-            if isinstance(cert, dict):
-                proof = _first_text(
-                    cert.get("cert_type"),
-                    cert.get("type"),
-                    cert.get("proof_type"),
-                    cert.get("document_type"),
-                    cert.get("details"),
-                )
-            else:
-                proof = _clean_text(cert)
-            if proof:
-                for canonical, pattern in PROOF_TYPE_PATTERNS:
-                    if re.search(pattern, proof, re.IGNORECASE):
-                        return canonical
-                return proof
+    for cert in _origin_certificate_entries(supporting_context):
+        if _is_atr_certificate(cert) or _is_certificate_of_origin(cert):
+            continue
+        proof = _first_text(
+            cert.get("cert_type"),
+            cert.get("type"),
+            cert.get("proof_type"),
+            cert.get("document_type"),
+            cert.get("details"),
+        )
+        if proof:
+            for canonical, pattern in PROOF_TYPE_PATTERNS:
+                if re.search(pattern, proof, re.IGNORECASE):
+                    return canonical
+            return proof
 
     text_parts: list[str] = []
     for key in (
@@ -1116,13 +1272,53 @@ def build_ocr_fields_from_context(
     exporter_country = _clean_text(supporting_context.get("exporter_country")) if supporting_context else None
     manufacturer_country = _clean_text(supporting_context.get("manufacturer_country")) if supporting_context else None
     claimed_origin_country = explicit_origin_country
+    certificate_entries = _origin_certificate_entries(supporting_context)
     if supporting_context:
         claimed_origin_country = claimed_origin_country or _first_text(
             supporting_context.get("claimed_origin_country"),
             supporting_context.get("country_of_origin"),
         )
+    for certificate in certificate_entries:
+        claimed_origin_country = claimed_origin_country or _origin_country_from_certificate(
+            certificate
+        )
 
     proof_type_detected = _detect_proof_type(supporting_context)
+    proof_subtype = None
+    legal_functions: list[str] = []
+    movement_evidence: list[str] = []
+    origin_country_evidence: list[str] = []
+    for certificate in certificate_entries:
+        subtype = _origin_certificate_subtype(certificate)
+        legal_function = _origin_certificate_legal_function(certificate)
+        if subtype and proof_subtype is None:
+            proof_subtype = subtype
+        if legal_function and legal_function not in legal_functions:
+            legal_functions.append(legal_function)
+        details = _first_text(
+            certificate.get("details"),
+            certificate.get("cert_type"),
+            certificate.get("number"),
+        )
+        if _is_atr_certificate(certificate):
+            movement_text = " - ".join(
+                part for part in (subtype, legal_function, details) if part
+            )
+            if movement_text and movement_text not in movement_evidence:
+                movement_evidence.append(movement_text)
+        certificate_origin_country = _origin_country_from_certificate(certificate)
+        if certificate_origin_country:
+            country_text = " - ".join(
+                part
+                for part in (
+                    subtype,
+                    legal_function,
+                    f"country {certificate_origin_country}",
+                )
+                if part
+            )
+            if country_text and country_text not in origin_country_evidence:
+                origin_country_evidence.append(country_text)
 
     # Manufacturing description from description + supporting context
     invoice_description = description or None
@@ -1240,14 +1436,34 @@ def build_ocr_fields_from_context(
             text = _clean_text(value)
             if text:
                 add_evidence(f"Excluded supporting document: {text}")
-        for cert in supporting_context.get("origin_certificates", []) or []:
-            if isinstance(cert, dict):
-                details = _first_text(cert.get("details"), cert.get("cert_type"), cert.get("number"))
-                citation = _clean_text(cert.get("citation"))
-                if details:
-                    add_evidence(details)
-                if citation:
-                    citations.append(citation)
+        for cert in certificate_entries:
+            subtype = _origin_certificate_subtype(cert)
+            legal_function = _origin_certificate_legal_function(cert)
+            details = _first_text(
+                cert.get("details"),
+                cert.get("cert_type"),
+                cert.get("number"),
+            )
+            certificate_country = _origin_country_from_certificate(cert)
+            if subtype or legal_function:
+                add_evidence(
+                    " - ".join(
+                        part
+                        for part in (
+                            subtype,
+                            legal_function,
+                            f"country {certificate_country}"
+                            if certificate_country
+                            else None,
+                        )
+                        if part
+                    )
+                )
+            if details:
+                add_evidence(details)
+            citation = _clean_text(cert.get("citation"))
+            if citation:
+                citations.append(citation)
         for component in supporting_context.get("bom_components", []) or []:
             if isinstance(component, dict):
                 name = _first_text(
@@ -1283,6 +1499,10 @@ def build_ocr_fields_from_context(
         country_of_dispatch=country_of_dispatch,
         claimed_origin_country=claimed_origin_country,
         proof_type_detected=proof_type_detected,
+        proof_subtype=proof_subtype,
+        legal_function="; ".join(legal_functions) if legal_functions else None,
+        movement_evidence=movement_evidence,
+        origin_country_evidence=origin_country_evidence,
         invoice_description=invoice_description,
         manufacturing_notes=manufacturing_notes,
         bom_component_list=bom_component_list,

@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from customs_assistant.batch.document_intelligence.models import DocumentBundle
+from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.models import (
     Alternative,
@@ -633,6 +635,8 @@ class UploadedInvoice(BaseModel):
     ocr_verified: bool = False  # Whether OCR text was verified by user
     transport_data: TransportInvoiceExtraction | None = None  # Extracted transport invoice data (from Layer 2 ingestion)
     declaration_evidence_lineage: list[DeclarationEvidenceLineage] = Field(default_factory=list)
+    document_bundle: DocumentBundle | None = None
+    document_validation_report: DocumentValidationReport | None = None
 
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
@@ -923,6 +927,8 @@ class BatchJob(BaseModel):
 
     # Structured context from supporting documents (extracted once by LLM)
     supporting_context: SupportingDocContext | None = None
+    document_bundle: DocumentBundle | None = None
+    document_validation_report: DocumentValidationReport | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: TransportInvoiceExtraction | None = None

@@ -1,14 +1,56 @@
-import base64
 import asyncio
+import base64
+import inspect
 import io
 import json
 import logging
 import re
 from datetime import date
+from html.parser import HTMLParser
 from typing import Protocol
 
 import pandas as pd
 from pydantic import BaseModel, Field
+
+from customs_assistant.batch.document_intelligence import DocumentBundle, DocumentReconciler
+from customs_assistant.batch.document_intelligence.conflicts import normalize_currency_code
+from customs_assistant.batch.document_intelligence.signal_dictionaries import (
+    line_item_aliases,
+    normalize_language_codes,
+)
+from customs_assistant.batch.language_detection import detect_document_languages
+from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.ocr_quality import (
+    ImagePreprocessor,
+    OcrBoundingBox,
+    OcrIntakePlan,
+    OcrIntakePlanner,
+    OcrLayoutArtifact,
+    OcrLayoutBlock,
+    OcrLayoutTable,
+    OcrLayoutToken,
+    OcrPageLayout,
+    OcrPageQualityIssue,
+    OcrPageResult,
+    OcrRoutingSummary,
+    OcrSelectedSource,
+    OcrTableCell,
+    detect_page_quality_issues,
+    extract_single_pdf_page,
+    render_pdf_page_to_png,
+)
+from customs_assistant.batch.text_normalization import normalize_ocr_text
+from customs_assistant.batch.trade_dates import (
+    TradeDocumentDateParseResult,
+    TradeDocumentDateStatus,
+    parse_trade_document_date,
+)
+from customs_assistant.core.config import get_settings, get_valuation_config
+from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.money import parse_money_amount
+from customs_assistant.core.utils import retry_async
+from customs_assistant.observability import record_metric_tag
 
 try:
     import pypdf
@@ -58,39 +100,48 @@ def _get_mistral_client_factory() -> _MistralClientFactory | None:
         Mistral = imported_mistral
     return Mistral
 
-from customs_assistant.batch.document_intelligence import DocumentBundle, DocumentReconciler
-from customs_assistant.batch.document_intelligence.conflicts import normalize_currency_code
-from customs_assistant.batch.document_intelligence.signal_dictionaries import (
-    line_item_aliases,
-    normalize_language_codes,
-)
-from customs_assistant.batch.language_detection import detect_document_languages
-from customs_assistant.batch.models import UploadedInvoice
-from customs_assistant.batch.ocr_quality import (
-    ImagePreprocessor,
-    OcrIntakePlan,
-    OcrIntakePlanner,
-    OcrPageQualityIssue,
-    OcrPageResult,
-    OcrRoutingSummary,
-    OcrSelectedSource,
-    extract_single_pdf_page,
-    render_pdf_page_to_png,
-)
-from customs_assistant.batch.text_normalization import normalize_ocr_text
-from customs_assistant.batch.trade_dates import (
-    TradeDocumentDateParseResult,
-    TradeDocumentDateStatus,
-    parse_trade_document_date,
-)
-from customs_assistant.core.config import get_settings, get_valuation_config
-from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.localization import prompt_response_instruction
-from customs_assistant.core.money import parse_money_amount
-from customs_assistant.core.utils import retry_async
-from customs_assistant.observability import record_metric_tag
-
 logger = logging.getLogger(__name__)
+
+
+class _HtmlTableParser(HTMLParser):
+    """Minimal HTML table parser for OCR provider table fallbacks."""
+
+    def __init__(self) -> None:
+        """Initialize empty parser state."""
+
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._current_row: list[str] | None = None
+        self._current_cell_parts: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Track row and cell starts."""
+
+        _ = attrs
+        if tag.lower() == "tr":
+            self._current_row = []
+        elif tag.lower() in {"td", "th"}:
+            self._current_cell_parts = []
+
+    def handle_data(self, data: str) -> None:
+        """Append data to the active cell."""
+
+        if self._current_cell_parts is not None:
+            self._current_cell_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Finalize cells and rows."""
+
+        lowered = tag.lower()
+        if lowered in {"td", "th"} and self._current_cell_parts is not None:
+            if self._current_row is not None:
+                cell_text = " ".join(" ".join(self._current_cell_parts).split())
+                self._current_row.append(cell_text)
+            self._current_cell_parts = None
+        elif lowered == "tr" and self._current_row is not None:
+            if any(cell.strip() for cell in self._current_row):
+                self.rows.append(self._current_row)
+            self._current_row = None
 
 
 class OcrResult(BaseModel):
@@ -108,6 +159,7 @@ class OcrResult(BaseModel):
         page_results: OCR text and quality metadata split per page.
         quality_warnings: File-level OCR quality warnings.
         routing_summary: Aggregate page routing summary.
+        layout_artifact: Optional canonical layout-aware OCR artifact.
     """
 
     text: str = ""
@@ -121,6 +173,426 @@ class OcrResult(BaseModel):
     page_results: list[OcrPageResult] = Field(default_factory=list)
     quality_warnings: list[str] = Field(default_factory=list)
     routing_summary: OcrRoutingSummary | None = None
+    layout_artifact: OcrLayoutArtifact | None = None
+
+
+class OcrProvider(Protocol):
+    """Provider-neutral OCR interface consumed by the fallback router."""
+
+    async def extract(
+        self,
+        content: bytes,
+        *,
+        filename: str,
+        file_type: str,
+        mime_type: str | None = None,
+    ) -> OcrResult:
+        """Extract canonical OCR text/layout from one document."""
+
+
+class OcrFallbackRouter:
+    """Route low-confidence OCR table/form pages to an optional fallback provider.
+
+    Args:
+        primary_provider: Current/default OCR provider object.
+        fallback_provider: Optional alternate OCR provider object.
+        fallback_enabled: Explicit fallback enablement override. Defaults to
+            ``CUSTOMS_OCR_FALLBACK_ENABLED``.
+        confidence_threshold: Page confidence threshold below which table/form
+            pages are eligible for fallback or manual review.
+        fallback_confidence_threshold: Backward-compatible alias for
+            ``confidence_threshold``.
+        current_provider: Alias for ``primary_provider``.
+        default_provider: Alias for ``primary_provider``.
+    """
+
+    def __init__(
+        self,
+        *,
+        primary_provider: object | None = None,
+        fallback_provider: object | None = None,
+        fallback_enabled: bool | None = None,
+        confidence_threshold: float | None = None,
+        fallback_confidence_threshold: float | None = None,
+        current_provider: object | None = None,
+        default_provider: object | None = None,
+    ) -> None:
+        """Initialize the fallback router.
+
+        Args:
+            primary_provider: Current/default OCR provider object.
+            fallback_provider: Optional alternate OCR provider object.
+            fallback_enabled: Explicit fallback enablement override.
+            confidence_threshold: Page confidence threshold.
+            fallback_confidence_threshold: Alias for confidence threshold.
+            current_provider: Alias for primary provider.
+            default_provider: Alias for primary provider.
+
+        Raises:
+            ValueError: If no primary provider is supplied.
+        """
+
+        settings = get_settings()
+        provider = primary_provider or current_provider or default_provider
+        if provider is None:
+            raise ValueError("primary_provider is required")
+        threshold = (
+            fallback_confidence_threshold
+            if fallback_confidence_threshold is not None
+            else confidence_threshold
+        )
+        self.primary_provider = provider
+        self.fallback_provider = fallback_provider
+        self.fallback_enabled = (
+            settings.ocr_fallback_enabled if fallback_enabled is None else fallback_enabled
+        )
+        self.confidence_threshold = (
+            settings.ocr_fallback_confidence_threshold
+            if threshold is None
+            else max(0.0, min(float(threshold), 1.0))
+        )
+
+    async def route_document(
+        self,
+        content: bytes,
+        *,
+        filename: str = "",
+        file_type: str = "pdf",
+        mime_type: str | None = None,
+    ) -> OcrResult:
+        """Return OCR result from primary provider, fallback, or manual review.
+
+        Args:
+            content: Uploaded document bytes.
+            filename: Source filename for provider calls.
+            file_type: Normalized file type such as ``pdf``.
+            mime_type: Optional MIME type for image/PDF provider routing.
+
+        Returns:
+            Canonical OCR result with layout/text fields preserved.
+        """
+
+        primary_result = await self._provider_result(
+            self.primary_provider,
+            content,
+            filename=filename,
+            file_type=file_type,
+            mime_type=mime_type,
+        )
+        candidate_pages = self._fallback_candidate_pages(primary_result)
+        if not candidate_pages:
+            return primary_result
+
+        if self.fallback_enabled and self.fallback_provider is not None:
+            fallback_result = await self._provider_result(
+                self.fallback_provider,
+                content,
+                filename=filename,
+                file_type=file_type,
+                mime_type=mime_type,
+            )
+            if fallback_result.success and self._has_canonical_layout(fallback_result):
+                return fallback_result
+            logger.warning(
+                "OCR fallback provider did not return usable canonical OCR output; manual review required",
+                extra={
+                    "event": "ocr_fallback_unusable",
+                    "fallback_provider": getattr(self.fallback_provider, "provider_name", ""),
+                    "filename_safe": filename,
+                },
+            )
+        return self._mark_manual_review_required(primary_result, candidate_pages)
+
+    async def extract(
+        self,
+        content: bytes,
+        *,
+        filename: str = "",
+        file_type: str = "pdf",
+        mime_type: str | None = None,
+    ) -> OcrResult:
+        """Compatibility alias for ``route_document``."""
+
+        return await self.route_document(
+            content,
+            filename=filename,
+            file_type=file_type,
+            mime_type=mime_type,
+        )
+
+    async def ocr_document(
+        self,
+        content: bytes,
+        *,
+        filename: str = "",
+        file_type: str = "pdf",
+        mime_type: str | None = None,
+    ) -> OcrResult:
+        """Compatibility alias for provider-like call sites."""
+
+        return await self.route_document(
+            content,
+            filename=filename,
+            file_type=file_type,
+            mime_type=mime_type,
+        )
+
+    async def run(
+        self,
+        content: bytes,
+        *,
+        filename: str = "",
+        file_type: str = "pdf",
+        mime_type: str | None = None,
+    ) -> OcrResult:
+        """Compatibility alias for generic router call sites."""
+
+        return await self.route_document(
+            content,
+            filename=filename,
+            file_type=file_type,
+            mime_type=mime_type,
+        )
+
+    async def _provider_result(
+        self,
+        provider: object,
+        content: bytes,
+        *,
+        filename: str,
+        file_type: str,
+        mime_type: str | None,
+    ) -> OcrResult:
+        """Call one provider and normalize its return into ``OcrResult``."""
+
+        result = await self._call_provider(
+            provider,
+            content,
+            filename=filename,
+            file_type=file_type,
+            mime_type=mime_type,
+        )
+        return self._normalize_provider_result(result)
+
+    async def _call_provider(
+        self,
+        provider: object,
+        content: bytes,
+        *,
+        filename: str,
+        file_type: str,
+        mime_type: str | None,
+    ) -> object:
+        """Call a provider method using the common OCR provider method names."""
+
+        for method_name in ("extract", "ocr_document", "route_document", "run"):
+            method = getattr(provider, method_name, None)
+            if callable(method):
+                return await self._call_provider_method(
+                    method,
+                    content,
+                    filename=filename,
+                    file_type=file_type,
+                    mime_type=mime_type,
+                )
+        if callable(provider):
+            return await self._call_provider_method(
+                provider,
+                content,
+                filename=filename,
+                file_type=file_type,
+                mime_type=mime_type,
+            )
+        raise TypeError("OCR provider must expose extract(), ocr_document(), route_document(), or be callable")
+
+    async def _call_provider_method(
+        self,
+        method: object,
+        content: bytes,
+        *,
+        filename: str,
+        file_type: str,
+        mime_type: str | None,
+    ) -> object:
+        """Call one provider method with supported arguments only."""
+
+        if not callable(method):
+            raise TypeError("OCR provider method is not callable")
+        signature = inspect.signature(method)
+        parameters = signature.parameters
+        accepts_kwargs = any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        )
+        kwargs: dict[str, object] = {}
+        aliases = {
+            "content": content,
+            "document_bytes": content,
+            "file_bytes": content,
+            "filename": filename,
+            "file_name": filename,
+            "file_type": file_type,
+            "mime_type": mime_type,
+        }
+        for key, value in aliases.items():
+            if accepts_kwargs or key in parameters:
+                kwargs[key] = value
+        has_content_keyword = any(key in kwargs for key in ("content", "document_bytes", "file_bytes"))
+        maybe_result = method(**kwargs) if has_content_keyword else method(content, **kwargs)
+        if inspect.isawaitable(maybe_result):
+            return await maybe_result
+        return maybe_result
+
+    @staticmethod
+    def _normalize_provider_result(result: object) -> OcrResult:
+        """Normalize provider output into the canonical OCR result model."""
+
+        if isinstance(result, OcrResult):
+            if result.layout_artifact is not None and not result.text:
+                return result.model_copy(update={"text": result.layout_artifact.normalized_text})
+            if result.layout_artifact is None:
+                return result.model_copy(
+                    update={
+                        "layout_artifact": OcrFallbackRouter._layout_artifact_from_result(result),
+                    }
+                )
+            return result
+        if isinstance(result, OcrLayoutArtifact):
+            return OcrResult(
+                text=result.normalized_text,
+                source=result.source,
+                provider=result.provider,
+                success=bool(result.normalized_text or result.pages),
+                attempts=1,
+                pages=len(result.pages),
+                page_texts=[result.normalized_text] if result.normalized_text else [],
+                layout_artifact=result,
+            )
+        if isinstance(result, dict):
+            return OcrResult.model_validate(result)
+        raise TypeError("OCR provider returned unsupported output; expected OcrResult or OcrLayoutArtifact")
+
+    @staticmethod
+    def _layout_artifact_from_result(result: OcrResult) -> OcrLayoutArtifact:
+        """Build a minimal canonical layout artifact from text-only OCR output."""
+
+        normalized_text = result.text or "\f".join(result.page_texts)
+        page_texts = result.page_texts or ([result.text] if result.text else [])
+        pages: list[OcrPageLayout] = []
+        for index, page_text in enumerate(page_texts, 1):
+            page_result = next(
+                (candidate for candidate in result.page_results if candidate.page_number == index),
+                None,
+            )
+            confidence = page_result.quality_score if page_result is not None else (0.8 if page_text.strip() else 0.0)
+            blocks = [
+                OcrLayoutBlock(
+                    block_id=f"line-{line_number}",
+                    kind="line",
+                    text=line.strip(),
+                    confidence=confidence,
+                )
+                for line_number, line in enumerate(page_text.splitlines(), 1)
+                if line.strip()
+            ]
+            pages.append(
+                OcrPageLayout(
+                    page_number=index,
+                    source_provider=result.provider,
+                    confidence=confidence,
+                    blocks=blocks,
+                    provider_metadata={"normalized_from_text_only_result": True},
+                )
+            )
+        confidence_values = [page.confidence for page in pages if page.confidence]
+        return OcrLayoutArtifact(
+            provider=result.provider,
+            source=result.source,
+            normalized_text=normalized_text,
+            pages=pages,
+            provider_metadata={"normalized_from_text_only_result": True},
+            confidence=min(confidence_values) if confidence_values else (0.8 if normalized_text.strip() else 0.0),
+        )
+
+    def _fallback_candidate_pages(self, result: OcrResult) -> set[int]:
+        """Return pages eligible for fallback or manual review."""
+
+        pages: set[int] = set()
+        for page_result in result.page_results:
+            if self._page_result_requires_fallback(page_result):
+                pages.add(page_result.page_number)
+        artifact = result.layout_artifact
+        if artifact is not None:
+            if artifact.confidence and artifact.confidence < self.confidence_threshold and artifact.pages:
+                pages.update(page.page_number for page in artifact.pages)
+            for page in artifact.pages:
+                if self._layout_page_requires_fallback(page):
+                    pages.add(page.page_number)
+        if not result.success:
+            page_count = result.pages or len(result.page_results) or 1
+            pages.update(range(1, page_count + 1))
+        return pages
+
+    def _page_result_requires_fallback(self, page_result: OcrPageResult) -> bool:
+        """Return whether page quality metadata should trigger fallback/review."""
+
+        issue_set = set(page_result.issues)
+        hard_issues = {
+            OcrPageQualityIssue.TABLE_FRAGMENTED,
+            OcrPageQualityIssue.PROVIDER_FAILURE,
+            OcrPageQualityIssue.OCR_EMPTY,
+            OcrPageQualityIssue.GARBAGE_TEXT,
+        }
+        if issue_set.intersection(hard_issues):
+            return True
+        if page_result.quality_score < self.confidence_threshold:
+            return True
+        return False
+
+    def _layout_page_requires_fallback(self, page: OcrPageLayout) -> bool:
+        """Return whether canonical layout evidence should trigger fallback/review."""
+
+        has_structured_table = any(table.cells for table in page.tables)
+        has_table_shell = bool(page.tables)
+        has_form_fields = bool(page.form_fields)
+        table_fragmented = any(
+            bool(page.provider_metadata.get(key))
+            for key in ("table_fragmented", "table_like_text_detected", "markdown_table_detected")
+        )
+        low_confidence = page.confidence < self.confidence_threshold
+        if table_fragmented and not has_structured_table:
+            return True
+        if low_confidence and (has_table_shell or has_form_fields):
+            return True
+        return False
+
+    @staticmethod
+    def _has_canonical_layout(result: OcrResult) -> bool:
+        """Return whether a provider result exposes canonical layout or text."""
+
+        return result.layout_artifact is not None
+
+    @staticmethod
+    def _mark_manual_review_required(result: OcrResult, pages: set[int]) -> OcrResult:
+        """Return a copy of an OCR result marked for manual review."""
+
+        review_pages = sorted(pages) or [1]
+        updated = result.model_copy(deep=True)
+        summary = updated.routing_summary or OcrRoutingSummary()
+        updated.routing_summary = summary.model_copy(
+            update={
+                "manual_review_pages": max(summary.manual_review_pages, len(review_pages)),
+                "mixed_sources": summary.mixed_sources
+                or bool(summary.embedded_text_pages or summary.mistral_ocr_pages),
+            }
+        )
+        warnings = list(updated.quality_warnings)
+        for page_number in review_pages:
+            warning = f"Page {page_number}: OCR fallback unavailable or disabled; manual review required."
+            if warning not in warnings:
+                warnings.append(warning)
+        updated.quality_warnings = warnings
+        return updated
 
 
 class DocumentExtractor:
@@ -287,6 +759,301 @@ class DocumentExtractor:
             )
             page_md = page_md.replace(placeholder, replacement)
         return page_md
+
+    def _page_layout_from_mistral_page(
+        self,
+        page: object,
+        *,
+        page_number: int,
+        source_provider: str,
+    ) -> OcrPageLayout:
+        """Convert one Mistral OCR page into the canonical layout model.
+
+        Args:
+            page: Provider page object.
+            page_number: One-based page number.
+            source_provider: Provider name for provenance.
+
+        Returns:
+            Provider-neutral page layout artifact.
+        """
+
+        markdown = str(getattr(page, "markdown", "") or "")
+        dimensions = getattr(page, "dimensions", None)
+        width = self._number_attr(page, "width") or self._number_attr(dimensions, "width")
+        height = self._number_attr(page, "height") or self._number_attr(dimensions, "height")
+        tables = [
+            self._layout_table_from_mistral_table(
+                table,
+                page_number=page_number,
+            )
+            for table in (getattr(page, "tables", []) or [])
+        ]
+        blocks = self._layout_blocks_from_provider_page(page, markdown)
+        tokens = self._layout_tokens_from_provider_page(page)
+        confidence_values = [
+            *[block.confidence for block in blocks if block.confidence],
+            *[token.confidence for token in tokens if token.confidence],
+            *[table.confidence for table in tables if table.confidence],
+        ]
+        confidence = min(confidence_values) if confidence_values else (0.82 if markdown.strip() else 0.25)
+        return OcrPageLayout(
+            page_number=page_number,
+            width=width,
+            height=height,
+            source_provider=source_provider,
+            confidence=confidence,
+            blocks=blocks,
+            tokens=tokens,
+            tables=tables,
+            provider_metadata={
+                "markdown_chars": len(markdown),
+                "table_count": len(tables),
+                "markdown_table_detected": self._markdown_has_table_shape(markdown),
+            },
+        )
+
+    def _layout_table_from_mistral_table(
+        self,
+        table: object,
+        *,
+        page_number: int,
+    ) -> OcrLayoutTable:
+        """Convert one provider table into structured OCR cells."""
+
+        table_id = str(getattr(table, "id", "") or "")
+        content = str(getattr(table, "content", "") or "")
+        html_rows = self._html_table_rows(content)
+        columns = self._canonical_columns_from_html_rows(html_rows)
+        provider_cells = list(getattr(table, "cells", []) or [])
+        if provider_cells:
+            cells = [
+                self._layout_cell_from_provider_cell(
+                    cell,
+                    columns=columns,
+                    page_number=page_number,
+                )
+                for cell in provider_cells
+            ]
+        else:
+            cells = self._layout_cells_from_html_rows(
+                html_rows,
+                columns=columns,
+                page_number=page_number,
+            )
+        return OcrLayoutTable(
+            table_id=table_id,
+            raw_provider_id=table_id,
+            bbox=self._bbox_from_provider(getattr(table, "bbox", None)),
+            confidence=self._confidence_from_provider(table, default=0.82),
+            columns=columns,
+            cells=cells,
+        )
+
+    def _layout_cell_from_provider_cell(
+        self,
+        cell: object,
+        *,
+        columns: list[str],
+        page_number: int,
+    ) -> OcrTableCell:
+        """Convert one provider cell object into an OCR table cell."""
+
+        row_index = self._int_attr(cell, "row_index", "row", "row_idx")
+        column_index = self._int_attr(cell, "column_index", "column", "col_index", "col")
+        column_name = self._column_name_for_index(columns, column_index, str(getattr(cell, "text", "") or ""))
+        return OcrTableCell(
+            row_index=row_index,
+            column_index=column_index,
+            column_name=column_name,
+            text=str(getattr(cell, "text", "") or ""),
+            bbox=self._bbox_from_provider(getattr(cell, "bbox", None)),
+            confidence=self._confidence_from_provider(cell, default=0.82),
+            page_number=page_number,
+        )
+
+    def _layout_cells_from_html_rows(
+        self,
+        rows: list[list[str]],
+        *,
+        columns: list[str],
+        page_number: int,
+    ) -> list[OcrTableCell]:
+        """Build structured table cells from parsed HTML rows."""
+
+        cells: list[OcrTableCell] = []
+        for row_index, row in enumerate(rows):
+            for column_index, text in enumerate(row):
+                cells.append(
+                    OcrTableCell(
+                        row_index=row_index,
+                        column_index=column_index,
+                        column_name=self._column_name_for_index(columns, column_index, text),
+                        text=text,
+                        confidence=0.8,
+                        page_number=page_number,
+                    )
+                )
+        return cells
+
+    def _layout_blocks_from_provider_page(
+        self,
+        page: object,
+        markdown: str,
+    ) -> list[OcrLayoutBlock]:
+        """Return layout blocks from provider page objects or markdown lines."""
+
+        provider_blocks = list(getattr(page, "blocks", []) or [])
+        if provider_blocks:
+            return [
+                OcrLayoutBlock(
+                    block_id=str(getattr(block, "id", "") or getattr(block, "block_id", "") or f"block-{index}"),
+                    kind=str(getattr(block, "kind", "") or getattr(block, "type", "") or "text"),
+                    text=str(getattr(block, "text", "") or ""),
+                    bbox=self._bbox_from_provider(getattr(block, "bbox", None)),
+                    confidence=self._confidence_from_provider(block, default=0.82),
+                )
+                for index, block in enumerate(provider_blocks, 1)
+            ]
+
+        blocks: list[OcrLayoutBlock] = []
+        for index, line in enumerate((line.strip() for line in markdown.splitlines()), 1):
+            if line:
+                blocks.append(
+                    OcrLayoutBlock(
+                        block_id=f"line-{index}",
+                        kind="line",
+                        text=line,
+                        confidence=0.82,
+                    )
+                )
+        return blocks
+
+    def _layout_tokens_from_provider_page(self, page: object) -> list[OcrLayoutToken]:
+        """Return OCR tokens from provider page objects when available."""
+
+        tokens: list[OcrLayoutToken] = []
+        for token in list(getattr(page, "tokens", []) or getattr(page, "words", []) or []):
+            text = str(getattr(token, "text", "") or getattr(token, "word", "") or "")
+            if not text:
+                continue
+            tokens.append(
+                OcrLayoutToken(
+                    text=text,
+                    bbox=self._bbox_from_provider(getattr(token, "bbox", None)),
+                    confidence=self._confidence_from_provider(token, default=0.82),
+                )
+            )
+        return tokens
+
+    @staticmethod
+    def _html_table_rows(content: str) -> list[list[str]]:
+        """Parse HTML table rows from provider table content."""
+
+        parser = _HtmlTableParser()
+        parser.feed(content or "")
+        return parser.rows
+
+    @staticmethod
+    def _markdown_has_table_shape(markdown: str) -> bool:
+        """Return whether provider markdown contains table-like text."""
+
+        if not markdown.strip():
+            return False
+        if re.search(r"<\s*table\b|<\s*t[dh]\b|<\s*tr\b", markdown, re.IGNORECASE):
+            return True
+        return any(
+            line.count("|") >= 3
+            for line in markdown.splitlines()
+            if line.strip()
+        )
+
+    def _canonical_columns_from_html_rows(self, rows: list[list[str]]) -> list[str]:
+        """Return canonical column names from parsed table headers."""
+
+        if not rows:
+            return []
+        return [self._canonical_column_name(cell) for cell in rows[0]]
+
+    @staticmethod
+    def _canonical_column_name(text: str) -> str:
+        """Normalize table header text to stable column keys."""
+
+        lowered = " ".join(text.casefold().split())
+        if lowered in {"description", "goods description", "product", "item", "commodity"}:
+            return "description"
+        if lowered in {"quantity", "qty", "miktar"}:
+            return "quantity"
+        if lowered in {"unit price", "price", "birim fiyat"}:
+            return "unit_price"
+        if lowered in {"amount", "total", "total price", "line total", "line value"}:
+            return "amount"
+        normalized = re.sub(r"[^a-z0-9]+", "_", lowered).strip("_")
+        return normalized or "column"
+
+    def _column_name_for_index(
+        self,
+        columns: list[str],
+        column_index: int,
+        fallback_text: str,
+    ) -> str:
+        """Return a column name for one cell."""
+
+        if 0 <= column_index < len(columns):
+            return columns[column_index]
+        return self._canonical_column_name(fallback_text) if fallback_text else f"column_{column_index + 1}"
+
+    @staticmethod
+    def _bbox_from_provider(value: object) -> OcrBoundingBox | None:
+        """Normalize provider bounding box values."""
+
+        if value is None:
+            return None
+        if isinstance(value, dict):
+            return OcrBoundingBox.model_validate(value)
+        coordinates: dict[str, float] = {}
+        for key in ("x0", "y0", "x1", "y1"):
+            raw = getattr(value, key, None)
+            if raw is None:
+                return None
+            try:
+                coordinates[key] = float(raw)
+            except (TypeError, ValueError):
+                return None
+        return OcrBoundingBox(**coordinates)
+
+    @staticmethod
+    def _number_attr(value: object, name: str) -> float:
+        """Return a numeric attribute or zero."""
+
+        raw = getattr(value, name, None)
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _int_attr(value: object, *names: str) -> int:
+        """Return the first integer-like attribute from a provider object."""
+
+        for name in names:
+            raw = getattr(value, name, None)
+            try:
+                return max(0, int(raw))
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    @staticmethod
+    def _confidence_from_provider(value: object, *, default: float) -> float:
+        """Return a normalized confidence value."""
+
+        raw = getattr(value, "confidence", default)
+        try:
+            confidence = float(raw)
+        except (TypeError, ValueError):
+            return default
+        return max(0.0, min(confidence, 1.0))
 
     def _extract_excel_text(self, content: bytes) -> str:
         """Extract text from Excel bytes as CSV-like format. Reads all sheets."""
@@ -601,6 +1368,7 @@ class DocumentExtractor:
         units: dict[str, str] = {}
         origins: dict[str, str] = {}
         decisions: dict[str, str] = {}
+        material_states: dict[str, str] = {}
         removed_all_candidates = False
         for line in text_content.splitlines():
             removed_all_match = re.match(
@@ -655,6 +1423,16 @@ class DocumentExtractor:
             if decision_match:
                 decisions[decision_match.group("idx")] = decision_match.group("value").strip().lower()
                 continue
+            material_state_match = re.match(
+                r"\s*MATERIAL GOODS CANDIDATE (?P<idx>\d+) STATE\s*:\s*(?P<value>.*?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if material_state_match:
+                material_states[material_state_match.group("idx")] = (
+                    material_state_match.group("value").strip().lower()
+                )
+                continue
             candidate_match = re.match(
                 r"\s*GOODS CANDIDATE (?P<idx>\d+)\s*:\s*(?P<value>.+?)\s*$",
                 line,
@@ -671,7 +1449,8 @@ class DocumentExtractor:
         items: list[dict[str, object]] = []
         for idx in sorted(candidates, key=lambda value: int(value)):
             decision = decisions.get(idx, "use")
-            if decision in {"ignore", "reject", "rejected", "no"}:
+            material_state = material_states.get(idx, "")
+            if decision in {"ignore", "reject", "rejected", "no"} or material_state == "unusable":
                 continue
             description = candidates[idx].strip()
             if not description:
@@ -696,6 +1475,7 @@ class DocumentExtractor:
                     "origin_country": origin_country,
                     "missing_information": missing_information,
                     "manual_signoff_required": bool(missing_information),
+                    "material_review_state": material_state or None,
                 }
             )
         return items, True
@@ -953,16 +1733,58 @@ class DocumentExtractor:
                 text = "\n\n".join(page_texts)
                 usage = getattr(response, "usage_info", None)
                 pages_processed = getattr(usage, "pages_processed", len(pages))
-                page_results = [
-                    OcrPageResult(
+                layout_pages = [
+                    self._page_layout_from_mistral_page(
+                        page,
+                        page_number=index,
+                        source_provider="mistral",
+                    )
+                    for index, page in enumerate(pages, 1)
+                ]
+                layout_artifact = OcrLayoutArtifact(
+                    provider="mistral",
+                    source="mistral_ocr",
+                    normalized_text=text,
+                    pages=layout_pages,
+                    provider_metadata={
+                        "model": "mistral-ocr-latest",
+                        "table_format": "html",
+                        "pages_processed": pages_processed,
+                    },
+                    raw_provider_payload=self._mistral_raw_payload_summary(
+                        response=response,
+                        pages=pages,
+                    ),
+                    confidence=min((page.confidence for page in layout_pages), default=0.0),
+                )
+                page_results: list[OcrPageResult] = []
+                quality_warnings: list[str] = []
+                for index, page_text in enumerate(page_texts, 1):
+                    base_page_result = OcrPageResult(
                         page_number=index,
                         source="mistral_ocr",
                         text=page_text,
                         quality_score=0.82 if page_text.strip() else 0.25,
                         issues=[] if page_text.strip() else [OcrPageQualityIssue.OCR_EMPTY],
                     )
-                    for index, page_text in enumerate(page_texts, 1)
-                ]
+                    layout_page = layout_pages[index - 1] if index <= len(layout_pages) else None
+                    quality_report = detect_page_quality_issues(
+                        page_result=base_page_result,
+                        layout_page=layout_page,
+                    )
+                    page_results.append(
+                        base_page_result.model_copy(
+                            update={
+                                "issues": quality_report.issues,
+                                "quality_score": quality_report.quality_score
+                                if quality_report.quality_score is not None
+                                else base_page_result.quality_score,
+                            }
+                        )
+                    )
+                    for warning in quality_report.warnings:
+                        if warning not in quality_warnings:
+                            quality_warnings.append(warning)
 
                 if not text.strip():
                     return OcrResult(
@@ -974,10 +1796,14 @@ class DocumentExtractor:
                         pages=pages_processed,
                         page_texts=page_texts,
                         page_results=page_results,
-                        quality_warnings=["Mistral OCR returned no text."],
+                        quality_warnings=[
+                            "Mistral OCR returned no text.",
+                            *quality_warnings,
+                        ],
                         routing_summary=OcrRoutingSummary(
                             mistral_ocr_pages=pages_processed or len(page_texts),
                         ),
+                        layout_artifact=layout_artifact,
                     )
                 return OcrResult(
                     text=text,
@@ -988,9 +1814,11 @@ class DocumentExtractor:
                     pages=pages_processed,
                     page_texts=page_texts,
                     page_results=page_results,
+                    quality_warnings=quality_warnings,
                     routing_summary=OcrRoutingSummary(
                         mistral_ocr_pages=pages_processed or len(page_texts),
                     ),
+                    layout_artifact=layout_artifact,
                 )
 
             except Exception as e:
@@ -1036,6 +1864,46 @@ class DocumentExtractor:
             error="mistral_ocr_failed",
             attempts=max_retries,
         )
+
+    def _mistral_raw_payload_summary(
+        self,
+        *,
+        response: object,
+        pages: list[object],
+    ) -> dict[str, object]:
+        """Return a bounded provider payload summary for layout replay.
+
+        Args:
+            response: Raw provider response object.
+            pages: Provider page objects.
+
+        Returns:
+            JSON-safe provider metadata without raw binary payloads.
+        """
+
+        usage = getattr(response, "usage_info", None)
+        usage_summary: dict[str, object] = {}
+        if usage is not None:
+            for name in ("pages_processed", "doc_size_bytes"):
+                value = getattr(usage, name, None)
+                if value is not None:
+                    usage_summary[name] = value
+        return {
+            "usage_info": usage_summary,
+            "pages": [
+                {
+                    "index": index - 1,
+                    "markdown_chars": len(str(getattr(page, "markdown", "") or "")),
+                    "table_ids": [
+                        str(getattr(table, "id", "") or "")
+                        for table in (getattr(page, "tables", []) or [])
+                        if str(getattr(table, "id", "") or "")
+                    ],
+                    "table_count": len(getattr(page, "tables", []) or []),
+                }
+                for index, page in enumerate(pages, 1)
+            ],
+        }
 
     def _manual_page_result(
         self,

@@ -10,6 +10,12 @@ from datetime import datetime, timedelta
 
 from customs_assistant.batch.aggregator import ResultAggregator
 from customs_assistant.batch.classification import BatchClassifier
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationEngine,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ConfidenceLevel,
@@ -153,6 +159,29 @@ def _declaration_lineage_json(lineage: list[DeclarationEvidenceLineage]) -> list
     ]
 
 
+def _blocking_validation_message(report: DocumentValidationReport) -> str:
+    """Return reviewer-facing text for a blocking document validation report.
+
+    Args:
+        report: Validation report attached to a batch invoice.
+
+    Returns:
+        First blocking issue message, or a conservative fallback.
+    """
+
+    message = next(
+        (
+            issue.message
+            for issue in report.issues
+            if issue.severity == DocumentValidationSeverity.BLOCKING
+        ),
+        "",
+    )
+    if message:
+        return f"Primary invoice required: {message}"
+    return "Batch processing requires one confirmed primary goods commercial invoice."
+
+
 class BatchProcessor:
     """
     Orchestrates batch processing of invoices.
@@ -226,6 +255,10 @@ class BatchProcessor:
             job.trade_direction = origin_config.get("trade_direction")
         if invoice.transport_data:
             job.transport_data = invoice.transport_data
+        if invoice.document_bundle is not None:
+            job.document_bundle = invoice.document_bundle
+        if invoice.document_validation_report is not None:
+            job.document_validation_report = invoice.document_validation_report
 
         with self._lock:
             self.jobs[job_id] = job
@@ -327,6 +360,32 @@ class BatchProcessor:
             job = self.jobs[job_id]
 
         try:
+            validation_report = invoice.document_validation_report
+            if validation_report is None and invoice.document_bundle is not None:
+                validation_report = DocumentValidationEngine().validate(
+                    invoice.document_bundle
+                )
+            if validation_report is not None:
+                with self._lock:
+                    job.document_bundle = invoice.document_bundle
+                    job.document_validation_report = validation_report
+                if (
+                    validation_report.status == DocumentValidationStatus.BLOCKED
+                    or not validation_report.can_process
+                ):
+                    message = _blocking_validation_message(validation_report)
+                    logger.warning(
+                        "Batch job %s blocked before item processing: %s",
+                        job_id,
+                        message,
+                    )
+                    with self._lock:
+                        job.status = JobStatus.ERROR
+                        job.error = message
+                        job.total_items = 0
+                        job.processed_items = 0
+                    return
+
             # 1. Extract Items (OCR/LLM)
             logger.info(f"Extracting items from invoice {invoice.filename}")
             raw_items, invoice_date = await self.extractor.extract_items(

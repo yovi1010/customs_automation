@@ -257,6 +257,21 @@ class GoodsExtractorMixin:
                     )
                     continue
 
+            flat_invoice_candidate = self._candidate_from_flattened_invoice_line(
+                line,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                line_number=line_number,
+            )
+            if flat_invoice_candidate is not None:
+                key = self._goods_candidate_key(flat_invoice_candidate)
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(flat_invoice_candidate)
+                continue
+
             vehicle = self._vehicle_goods_candidate_from_line(line)
             if vehicle is None:
                 continue
@@ -282,6 +297,16 @@ class GoodsExtractorMixin:
         """Return whether a product-label tail is only table header text."""
 
         lowered = text.casefold()
+        normalized = re.sub(r"[^a-zа-я0-9]+", " ", lowered).strip()
+        if normalized in {
+            "goods",
+            "of goods",
+            "description of goods",
+            "marks and numbers",
+            "marks and numbers of pkgs",
+            "number and kind of packages description of goods",
+        }:
+            return True
         header_terms = {
             "vin",
             "vehicle identification number",
@@ -685,6 +710,7 @@ class GoodsExtractorMixin:
             source_type=source_type,
             excerpt=row.excerpt or " | ".join(row.cells),
             line_number=row.line_number or row.row_number or 1,
+            page_number=row.page_number,
             confidence=confidence,
             table_id=table_id,
         )
@@ -733,18 +759,18 @@ class GoodsExtractorMixin:
 
         quantity: float | None = None
         unit: str | None = None
-        for index in roles.get("quantity", []):
-            if index < len(row.cells):
-                quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
-                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
-                    quantity = self._parse_decimal_amount(row.cells[index])
-                unit = unit or parsed_unit
-                if quantity is not None:
-                    break
         for index in roles.get("unit", []):
             if index < len(row.cells) and row.cells[index].strip():
                 unit = row.cells[index].strip()
                 break
+        for index in roles.get("quantity", []):
+            if index < len(row.cells):
+                quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
+                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
+                    quantity = self._parse_quantity_amount(row.cells[index], unit or "")
+                unit = unit or parsed_unit
+                if quantity is not None:
+                    break
         return quantity, unit
 
     def _goods_candidates_from_plain_table(
@@ -926,6 +952,53 @@ class GoodsExtractorMixin:
             table_id=table_id,
         )
 
+    def _candidate_from_flattened_invoice_line(
+        self,
+        line: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        line_number: int,
+    ) -> GoodsLineCandidate | None:
+        """Build a candidate from one OCR-flattened invoice item row."""
+
+        if document_type != DocumentType.COMMERCIAL_INVOICE:
+            return None
+        text = re.sub(r"\s+", " ", line).strip()
+        if not text or self._non_goods_description(text):
+            return None
+        if self._rightmost_amount_match(text) is None:
+            return None
+        if self._rightmost_quantity_unit_match(text) is None:
+            return None
+        if not self._currency_from_text(text):
+            return None
+        quantity_match = self._rightmost_quantity_unit_match(text)
+        if quantity_match is None or not any(char.isalpha() for char in text[: quantity_match.start()]):
+            return None
+
+        row = OcrTableRow(
+            cells=[text],
+            source_format="plain",
+            excerpt=text,
+            line_number=line_number,
+            row_number=1,
+        )
+        return self._candidate_from_plain_row(
+            row,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            currency=currency,
+            has_unit_price=True,
+            unit_price_column_count=1,
+            has_quantity=True,
+            header="description quantity unit price amount",
+            table_id="flattened-invoice-lines",
+        )
+
     def _remove_rightmost_percent_token(self, text: str) -> str:
         """Remove a rightmost VAT/tax percentage token from a row fragment."""
 
@@ -1015,6 +1088,7 @@ class GoodsExtractorMixin:
             source_type=source_type,
             excerpt=row.excerpt,
             line_number=row.line_number or row.row_number or 1,
+            page_number=row.page_number,
             confidence=0.82 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
             table_id=table_id,
         )
@@ -1070,7 +1144,8 @@ class GoodsExtractorMixin:
         source_type: str,
         excerpt: str,
         line_number: int,
-        confidence: float | None,
+        page_number: int | None = None,
+        confidence: float | None = None,
         table_id: str | None = None,
     ) -> GoodsLineCandidate:
         """Build a typed goods candidate with provenance and review flags."""
@@ -1106,6 +1181,7 @@ class GoodsExtractorMixin:
                     source_type=source_type,
                     field_path="goods.description",
                     excerpt=excerpt.strip(),
+                    page_number=page_number,
                     line_number=line_number,
                     table_id=table_id,
                     confidence=calibrated_confidence,
@@ -1198,8 +1274,9 @@ class GoodsExtractorMixin:
         match = self._rightmost_quantity_unit_match(text)
         if not match:
             return None, None
-        quantity = self._parse_decimal_amount(match.group("qty"))
-        return quantity, match.group("unit")
+        unit = match.group("unit")
+        quantity = self._parse_quantity_amount(match.group("qty"), unit)
+        return quantity, unit
 
     @staticmethod
     def _rightmost_quantity_unit_match(text: str) -> re.Match[str] | None:
@@ -1218,13 +1295,52 @@ class GoodsExtractorMixin:
         )
         return matches[-1] if matches else None
 
+    def _parse_quantity_amount(self, value: str, unit: str) -> float | None:
+        """Parse quantity text, allowing metric-ton decimal precision."""
+
+        unit_key = unit.strip().casefold()
+        normalized = value.strip()
+        if (
+            unit_key in {"mt", "t", "ton", "tons", "tonne", "tonnes"}
+            and "," in normalized
+            and "." not in normalized
+            and len(normalized.rsplit(",", 1)[-1]) == 3
+        ):
+            try:
+                return float(normalized.replace(",", "."))
+            except ValueError:
+                return None
+        if (
+            unit_key in {"mt", "t", "ton", "tons", "tonne", "tonnes"}
+            and "." in normalized
+            and "," not in normalized
+            and len(normalized.rsplit(".", 1)[-1]) == 3
+        ):
+            try:
+                return float(normalized)
+            except ValueError:
+                return None
+        return self._parse_decimal_amount(normalized)
+
     def _non_goods_description(self, description: str) -> bool:
         """Return whether text is a charge, footer, party, or payment row."""
 
         lowered = description.casefold().strip()
         if not lowered:
             return True
+        normalized = re.sub(r"[^a-zа-я0-9]+", " ", lowered).strip()
+        if normalized in {
+            "goods",
+            "of goods",
+            "description of goods",
+            "marks and numbers",
+            "marks and numbers of pkgs",
+            "number and kind of packages description of goods",
+        }:
+            return True
         if not any(char.isalpha() for char in lowered):
+            return True
+        if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
             return True
         blocked_terms = (
             "subtotal",
@@ -1387,6 +1503,12 @@ class GoodsExtractorMixin:
 
         description = re.sub(r"\s+", " ", raw_description).strip(" :-")
         description = re.sub(
+            r"(?:^|\s)/\s*(?:mt|kg|kgs|t|tons?|tonnes?|pcs?|pieces?|units?)\s*$",
+            " ",
+            description,
+            flags=re.IGNORECASE,
+        ).strip(" :-")
+        description = re.sub(
             r"\b(?:gewicht|weight|fracht|freight|versand|versandkosten|lieferkosten|porto|betrag|amount|netto)\b.*$|"
             r"(?:тегло|транспорт|превоз|сума).*$",
             "",
@@ -1437,17 +1559,20 @@ class GoodsExtractorMixin:
         """Extract quantity and unit from a goods candidate if present."""
 
         if candidate.quantity is not None:
-            return str(candidate.quantity), candidate.unit
+            return f"{candidate.quantity:g}", candidate.unit
         excerpt = candidate.provenance[0].excerpt if candidate.provenance else ""
         match = re.search(
             r"\b(?:quantity\s*)?(?P<qty>\d+(?:[.,]\d+)?)\s*"
-            r"(?P<unit>pcs|pieces|cartons?|cases?|kg|kgs|units?)\b",
+            r"(?P<unit>pcs|pieces|cartons?|cases?|kg|kgs|mt|t|tons?|tonnes?|units?)\b",
             excerpt,
             re.IGNORECASE,
         )
         if not match:
             return None, None
-        return match.group("qty").replace(",", "."), match.group("unit")
+        quantity = self._parse_quantity_amount(match.group("qty"), match.group("unit"))
+        return (
+            f"{quantity:g}" if quantity is not None else match.group("qty").replace(",", ".")
+        ), match.group("unit")
 
     def _amount_from_candidate(self, candidate: GoodsLineCandidate) -> str | None:
         """Extract a goods amount from candidate metadata or source excerpt."""

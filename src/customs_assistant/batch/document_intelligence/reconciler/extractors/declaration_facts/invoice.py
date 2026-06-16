@@ -95,7 +95,7 @@ class InvoiceFactExtractorMixin:
         amount_text = self._amount_text_from_line(line)
         if not amount_text and currency_hint:
             bare_amount = self._rightmost_amount_match(line)
-            if bare_amount:
+            if bare_amount and not self._amount_match_is_column_marker(line, bare_amount):
                 amount_text = f"{bare_amount.group(0)} {currency_hint}"
         if not amount_text:
             return
@@ -210,6 +210,16 @@ class InvoiceFactExtractorMixin:
                 material=True,
             )
 
+    @staticmethod
+    def _amount_match_is_column_marker(line: str, match: re.Match[str]) -> bool:
+        """Return whether a bare amount match is an OCR column-number marker."""
+
+        tail = line[match.end() : match.end() + 2]
+        if tail.startswith(")"):
+            return True
+        prefix = line[max(0, match.start() - 2) : match.start()]
+        return bool(prefix.strip("#")) and prefix.strip().endswith("#")
+
     def _extract_incoterm_facts(
         self,
         bundle: DeclarationFactBundle,
@@ -237,7 +247,14 @@ class InvoiceFactExtractorMixin:
             material=True,
             requires_confirmation=True,
         )
-        place = (match.group("place") or "").strip(" ,.;:-")
+        place = re.sub(
+            r"\bIncoterms?\s*20\d{2}\b",
+            "",
+            match.group("place") or "",
+            flags=re.IGNORECASE,
+        )
+        place = re.sub(r"\bIncoterms?\b", "", place, flags=re.IGNORECASE)
+        place = place.strip(" ,.;:-")
         if place:
             bundle.incoterms.named_place = self._make_declaration_fact(
                 key="incoterm.named_place",

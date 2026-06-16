@@ -1,5 +1,6 @@
 import json
 import re
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import cast
@@ -22,19 +23,18 @@ from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentPageSegment,
     DocumentReconciler,
+    DocumentRecord,
     DocumentReviewSchema,
     DocumentRole,
-    DocumentRecord,
     DocumentTriageResult,
+    DocumentType,
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
-    DocumentType,
     GoodsLineCandidate,
     ReviewFieldSpec,
     get_review_schema,
 )
-from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
 )
@@ -47,6 +47,7 @@ from customs_assistant.batch.models import (
     RegulatoryReviewField,
     determine_regulatory_review_fields,
 )
+from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.batch.review_queue import (
     BatchReviewQueueRow,
     ReviewQueueApprovalStatus,
@@ -57,11 +58,47 @@ from customs_assistant.batch.review_queue import (
 from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
 from customs_assistant.core.display import format_taric_display, normalize_taric_digits
-from customs_assistant.core.models import TaricAdditionalCode, TaricMeasureRisk
+from customs_assistant.core.models import EvidenceProvenance, TaricAdditionalCode, TaricMeasureRisk
 
 _TARIC_NOMENCLATURE_DESCRIPTIONS: dict[str, str] | None = None
 _ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT = 150
 _FILENAME_REF_RE = re.compile(r"^[\w .()\\/-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt)$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ReviewFieldView:
+    """Compact private view model for one OCR review field."""
+
+    label: str
+    value: str
+    missing: bool = False
+    confidence: float | None = None
+    page_number: int | None = None
+    table_id: str | None = None
+    source_excerpt: str = ""
+    review_state: str = ""
+
+
+@dataclass(frozen=True)
+class ReviewWarningView:
+    """Compact private view model for one reviewer-facing OCR warning."""
+
+    title: str
+    severity: str = "warning"
+    page_number: int | None = None
+    code: str = ""
+
+
+@dataclass(frozen=True)
+class DocumentPanelView:
+    """Private view model for a document-specific verification panel."""
+
+    document_type: DocumentType
+    role: DocumentRole
+    title: str
+    fields: tuple[ReviewFieldView, ...] = ()
+    warnings: tuple[ReviewWarningView, ...] = ()
+    blocker_state: str = ""
 
 
 def _lucide_svg(name: str, *, cls: str = "", aria_hidden: bool = True) -> object:
@@ -6695,6 +6732,22 @@ def OcrTextPanel(
         return !!(ignore && String(ignore.value || '').trim());
     }}
 
+    function syncSegmentPrimaryFromRole(row) {{
+        if (!row) return;
+        var role = row.querySelector('[name$="_role"]');
+        var primary = row.querySelector('[name$="_primary"]');
+        var type = row.querySelector('[name$="_document_type"]');
+        if (!role || !primary) return;
+        var isPrimaryRole = role.value === 'primary_goods_invoice';
+        if (!isPrimaryRole) {{
+            primary.value = '';
+            return;
+        }}
+        if (type && type.value === 'commercial_invoice') {{
+            primary.value = 'true';
+        }}
+    }}
+
     function updateSegmentCardPageLabel(row) {{
         if (!row) return;
         var pageInput = row.querySelector('[name$="_page_range"]');
@@ -6746,6 +6799,7 @@ def OcrTextPanel(
         var root = panelRoot || document.getElementById('document-evidence-panel');
         if (!root) return;
         Array.prototype.slice.call(root.querySelectorAll('[data-document-segment-row]')).forEach(function(row) {{
+            syncSegmentPrimaryFromRole(row);
             var ignored = segmentIsIgnored(row);
             row.classList.toggle('ignored', ignored);
             row.querySelectorAll('[name$="_document_type"],[name$="_role"],[name$="_primary"]').forEach(function(input) {{
@@ -7087,14 +7141,16 @@ def OcrTextPanel(
         }});
     }}
 
-    if (!window.__batchOcrReviewEditorBound) {{
-        window.__batchOcrReviewEditorBound = true;
-        document.addEventListener('input', function(e) {{
+    function handleBatchReviewFieldEvent(e) {{
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.hasAttribute('data-goods-candidate-input')) {{
                 window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
             }}
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
+                var segmentRow = e.target.closest('[data-document-segment-row]');
+                if (segmentRow && /_role$|_document_type$|_primary$/.test(e.target.name || '')) {{
+                    syncSegmentPrimaryFromRole(segmentRow);
+                }}
                 if (e.target.hasAttribute('data-segment-ignore-select')) {{
                     window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(e.target.closest('#document-evidence-panel'));
                 }}
@@ -7103,7 +7159,12 @@ def OcrTextPanel(
                     window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(hidden ? hidden.value : '');
                 }}
             }}
-        }});
+    }}
+
+    if (!window.__batchOcrReviewEditorBound) {{
+        window.__batchOcrReviewEditorBound = true;
+        document.addEventListener('input', handleBatchReviewFieldEvent);
+        document.addEventListener('change', handleBatchReviewFieldEvent);
 
         document.addEventListener('toggle', function(e) {{
             if (e.target && e.target.classList && e.target.classList.contains('vibe-doc-line-source-detail')) {{
@@ -7232,6 +7293,42 @@ def _document_type_label(document_type: DocumentType) -> str:
         DocumentType.UNKNOWN: t("batch.doc_type_unknown"),
     }
     return labels.get(document_type, document_type.value.replace("_", " ").title())
+
+
+def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
+    """Return reviewer-facing eligibility labels for a detected segment.
+
+    Args:
+        segment: Detected document segment shown in the review panel.
+
+    Returns:
+        Short labels explaining how downstream workflows may use the segment.
+    """
+
+    labels: list[str] = []
+    primary_ineligible_types = {
+        DocumentType.SERVICE_INVOICE,
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+        DocumentType.PAYMENT_ORDER,
+    }
+    if segment.document_type in primary_ineligible_types:
+        labels.append("Not eligible as primary goods invoice")
+    if segment.document_type in {
+        DocumentType.SERVICE_INVOICE,
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.PAYMENT_ORDER,
+    } or segment.role == DocumentRole.IGNORE:
+        labels.append("Review-only for valuation")
+    if (
+        segment.document_type == DocumentType.COMMERCIAL_INVOICE
+        and segment.role != DocumentRole.PRIMARY_GOODS_INVOICE
+    ):
+        labels.append("Requires reviewer confirmation before transaction value use")
+    return labels
 
 
 def _document_type_options(selected: DocumentType | None) -> list[object]:
@@ -7419,6 +7516,19 @@ def DetectedDocumentsPanel(
             if evidence_text
             else None
         )
+        quality_warning_row = _segment_quality_warning_row(segment.quality_warnings)
+        eligibility_labels = _segment_eligibility_labels(segment)
+        eligibility_row = (
+            Div(
+                *[
+                    Span(label, cls="vibe-segment-eligibility-badge")
+                    for label in eligibility_labels
+                ],
+                cls="vibe-segment-eligibility",
+            )
+            if eligibility_labels
+            else None
+        )
         footer = Div(
             Div(
                 Div(
@@ -7500,6 +7610,8 @@ def DetectedDocumentsPanel(
                 Div(
                     classification_controls,
                     evidence_row,
+                    quality_warning_row,
+                    eligibility_row,
                     footer,
                     cls="vibe-segment-card-body",
                 ),
@@ -7539,6 +7651,78 @@ def _evidence_excerpt(text: str, max_len: int = 140) -> str:
     if len(cleaned) <= max_len:
         return cleaned
     return cleaned[: max_len - 1].rstrip() + "..."
+
+
+def _segment_quality_warning_row(warnings: list[str]) -> object | None:
+    """Render compact, specific OCR quality warnings for a segment."""
+
+    warning_items = _quality_warning_items(warnings)
+    if not warning_items:
+        return None
+    return Div(
+        Span("OCR quality", cls="vibe-segment-evidence-label"),
+        Div(
+            *[
+                Span(warning, cls="vibe-segment-quality-warning vibe-warning-chip")
+                for warning in warning_items
+            ],
+            cls="vibe-segment-quality-warning-list",
+        ),
+        cls="vibe-segment-quality-warnings",
+    )
+
+
+def _split_quality_warning_text(warning: str) -> list[str]:
+    """Return separate page-level warning strings from provider/reviewer text."""
+
+    normalized = " ".join(str(warning or "").replace("_", " ").split())
+    if not normalized:
+        return []
+    normalized = re.sub(
+        r"(?<!^)(?=Page\s+\d+\s*:)",
+        "\n",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    chunks = re.split(r"\n|[;•]+", normalized)
+    return [chunk.strip() for chunk in chunks if chunk.strip()]
+
+
+def _quality_warning_items(warnings: list[str]) -> list[str]:
+    """Return deduplicated reviewer-facing OCR quality warning labels."""
+
+    items: list[str] = []
+    seen: set[str] = set()
+    for warning in warnings:
+        for chunk in _split_quality_warning_text(warning):
+            label = _quality_warning_display(chunk)
+            key = label.casefold()
+            if label and key not in seen:
+                items.append(label)
+                seen.add(key)
+    return items
+
+
+def _quality_warning_display(warning: str) -> str:
+    """Return reviewer-facing OCR quality warning text."""
+
+    cleaned = " ".join(str(warning or "").replace("_", " ").split())
+    if not cleaned:
+        return ""
+    normalized = cleaned.casefold()
+    prefix_match = re.match(r"^(page\s+\d+\s*:\s*)(.*)$", cleaned, flags=re.IGNORECASE)
+    prefix = prefix_match.group(1).strip() + " " if prefix_match else ""
+    body = prefix_match.group(2) if prefix_match else cleaned
+    body_normalized = body.casefold()
+    if "low text density" in body_normalized:
+        return f"{prefix}{t('ocr.quality_low_text_density')}".strip()
+    if "low contrast" in body_normalized:
+        return f"{prefix}{t('ocr.quality_low_contrast')}".strip()
+    if "table fragmented" in body_normalized or "table alignment" in body_normalized:
+        return f"{prefix}{t('ocr.quality_table_alignment')}".strip()
+    if "deskew" in normalized or "skew detected" in normalized or "possible rotation" in normalized:
+        return f"{prefix}{t('ocr.quality_skewed')}".strip()
+    return cleaned[:1].upper() + cleaned[1:]
 
 
 def _segment_scan_quality_label(warnings: list[str]) -> str:
@@ -7772,10 +7956,15 @@ def _schema_field_label(spec: ReviewFieldSpec) -> str:
         "invoice.invoice_date": t("batch.invoice_date"),
         "party.seller": t("batch.seller"),
         "party.buyer": t("batch.buyer"),
+        "party.exporter": t("batch.exporter"),
+        "party.consignee": t("batch.consignee"),
         "currency.transaction_currency": t("batch.currency"),
         "currency.freight_currency": t("batch.currency"),
         "incoterm.code": t("batch.incoterm"),
+        "incoterm.named_place": t("batch.incoterm_named_place"),
         "country.origin_country": t("batch.origin_country_label"),
+        "country.dispatch_country": t("batch.dispatch_country"),
+        "country.destination_country": t("batch.destination_country"),
         "invoice.goods_value": t("batch.goods_value"),
         "invoice.tax_amount": t("batch.tax_vat"),
         "invoice.discount_amount": t("batch.discount"),
@@ -7783,6 +7972,18 @@ def _schema_field_label(spec: ReviewFieldSpec) -> str:
         "valuation.freight_amount": t("batch.freight"),
         "valuation.insurance_amount": t("batch.insurance"),
         "origin.proof_type": t("batch.proof_label"),
+        "origin.proof_subtype": t("batch.origin_evidence_subtype"),
+        "origin.legal_function": t("batch.origin_legal_function"),
+        "reference.invoice_number": t("batch.invoice_reference"),
+        "reference.transport_reference": t("batch.transport_reference"),
+        "transport.route_from": t("batch.route_from"),
+        "transport.route_to": t("batch.route_to"),
+        "transport.carrier": t("batch.carrier"),
+        "transport.vessel_or_vehicle": t("batch.vessel_or_vehicle"),
+        "transport.container_number": t("batch.container_number"),
+        "package.package_count": t("batch.package_count"),
+        "package.gross_weight": t("batch.gross_weight"),
+        "package.net_weight": t("batch.net_weight"),
     }
     return labels.get(spec.key, spec.label)
 
@@ -7800,22 +8001,32 @@ def _schema_field_fact(bundle: DocumentBundle, key: str) -> DeclarationFact | No
             return facts.parties.seller
         case "party.buyer":
             return facts.parties.buyer
+        case "party.exporter":
+            return facts.parties.exporter
+        case "party.consignee":
+            return facts.parties.consignee
         case "currency.transaction_currency":
             return facts.currencies.transaction_currency
         case "currency.freight_currency":
             return facts.currencies.freight_currency
         case "incoterm.code":
             return facts.incoterms.incoterm
+        case "incoterm.named_place":
+            return facts.incoterms.named_place
         case "country.origin_country":
             return facts.countries.origin_country
         case "country.dispatch_country":
             return facts.countries.dispatch_country
+        case "country.destination_country":
+            return facts.countries.destination_country
         case "invoice.goods_value":
             return facts.invoice.goods_value
         case "invoice.tax_amount":
             return facts.invoice.tax_amount
         case "invoice.total_amount":
             return facts.invoice.total_amount
+        case "reference.invoice_number":
+            return facts.reference_numbers.invoice_number
         case "reference.transport_reference":
             return facts.reference_numbers.transport_reference
         case "transport.container_number":
@@ -7838,18 +8049,50 @@ def _schema_field_fact(bundle: DocumentBundle, key: str) -> DeclarationFact | No
             return None
 
 
+def _review_value_is_prompt_noise(key: str, value: str) -> bool:
+    """Return whether a field value is only OCR form-label or schema prompt noise."""
+
+    text = " ".join(str(value or "").strip().split())
+    if not text:
+        return False
+    lowered = text.casefold().strip(" :.-")
+    if _looks_like_form_label(text):
+        return True
+    if lowered in {
+        "name, address, country",
+        "name, full address, country",
+        "(name, address, country)",
+        "(name, full address, country)",
+    }:
+        return True
+    if key == "reference.transport_reference":
+        words = re.findall(r"[a-zA-Z]+", text)
+        has_reference_shape = bool(re.search(r"\d", text)) or bool(
+            re.search(r"\b(?:bl|b/l|cmr|awb|mrn|t1)\b", lowered)
+        )
+        if len(words) > 5 and not has_reference_shape:
+            return True
+    return False
+
+
 def _schema_field_value(bundle: DocumentBundle, key: str) -> tuple[str, str]:
     """Return display value and source excerpt for a schema field."""
 
     fact = _schema_field_fact(bundle, key)
     if fact is not None:
-        return _fact_text(fact), _fact_excerpt(fact)
+        value = _fact_text(fact)
+        if _review_value_is_prompt_noise(key, value):
+            return "", _fact_excerpt(fact)
+        return value, _fact_excerpt(fact)
     alternative = next(
         (candidate for candidate in bundle.declaration_facts.alternatives if candidate.key == key),
         None,
     )
     if alternative is not None:
-        return _fact_text(alternative), _fact_excerpt(alternative)
+        value = _fact_text(alternative)
+        if _review_value_is_prompt_noise(key, value):
+            return "", _fact_excerpt(alternative)
+        return value, _fact_excerpt(alternative)
     match key:
         case "valuation.freight_amount":
             if bundle.valuation_evidence.freight_amounts:
@@ -7869,6 +8112,159 @@ def _schema_field_value(bundle: DocumentBundle, key: str) -> tuple[str, str]:
     return "", ""
 
 
+def _material_field_key(key: str) -> str:
+    """Return a stable form-safe key for material field review controls."""
+
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "_", key).strip("_").lower()
+    return cleaned or "field"
+
+
+def _confidence_label(confidence: float | None) -> str:
+    """Return compact percentage confidence copy."""
+
+    if confidence is None:
+        return "unknown"
+    return f"{round(max(0.0, min(float(confidence), 1.0)) * 100)}%"
+
+
+def _source_reference_label(page_number: int | None, table_id: str | None) -> str:
+    """Return compact source provenance without leaking raw filenames."""
+
+    if page_number is not None:
+        return f"p.{page_number}"
+    return ""
+
+
+def _material_field_review_metadata(
+    *,
+    field_key: str,
+    confidence: float | None,
+    source_document: str = "",
+    source_excerpt: str = "",
+    page_number: int | None = None,
+    table_id: str | None = None,
+    material: bool = True,
+) -> object | None:
+    """Render confidence, provenance, and reviewer state for one material field."""
+
+    if not material and confidence is None and not source_excerpt:
+        return None
+    safe_key = _material_field_key(field_key)
+    provenance_label = _source_reference_label(page_number, table_id)
+    confidence_text = _confidence_label(confidence)
+    return Div(
+        Div(
+            Span(
+                confidence_text,
+                cls="vibe-material-field-chip confidence",
+                aria_label=f"Source confidence {confidence_text}",
+                title=f"Source confidence {confidence_text}",
+            ),
+            Details(
+                Summary(
+                    I(cls="bi bi-card-text", aria_hidden="true"),
+                    Span(t("batch.source_details"), cls="visually-hidden"),
+                    cls="vibe-material-field-source-summary",
+                    title=t("batch.source_details"),
+                    aria_label=t("batch.source_details"),
+                ),
+                Div(_evidence_excerpt(source_excerpt), cls="vibe-material-field-source"),
+                cls="vibe-material-field-source-detail",
+                data_source_page="" if page_number is None else str(page_number),
+                data_source_table=table_id or "",
+            )
+            if source_excerpt
+            else None,
+            cls="vibe-material-field-meta",
+        ),
+        Div(
+            Select(
+                Option(t("batch.field_state_review"), value="", selected=True),
+                Option(t("batch.field_state_verified"), value="verified"),
+                Option(t("batch.field_state_corrected"), value="corrected"),
+                Option(t("batch.field_state_unusable"), value="unusable"),
+                name=f"field_material_{safe_key}_state",
+                cls="form-select vibe-material-field-state",
+                data_material_field_state_control="true",
+                aria_label=t("batch.field_state_aria").format(field=field_key),
+            ),
+            cls="vibe-material-field-state-wrap",
+        ),
+        Input(
+            type="hidden",
+            name=f"field_material_{safe_key}_confidence",
+            value=confidence_text,
+        ),
+        Input(
+            type="hidden",
+            name=f"field_material_{safe_key}_source_document",
+            value=source_document,
+        ),
+        Input(
+            type="hidden",
+            name=f"field_material_{safe_key}_source_page",
+            value="" if page_number is None else str(page_number),
+        ),
+        Input(
+            type="hidden",
+            name=f"field_material_{safe_key}_source_table",
+            value=table_id or "",
+        ),
+        Input(
+            type="hidden",
+            name=f"field_material_{safe_key}_source_excerpt",
+            value=source_excerpt,
+        ),
+        cls="vibe-material-field-review",
+    )
+
+
+def _schema_field_review_metadata(bundle: DocumentBundle, key: str) -> object | None:
+    """Return review metadata for one schema field when source evidence exists."""
+
+    fact = _schema_field_fact(bundle, key)
+    if fact is None:
+        fact = next(
+            (candidate for candidate in bundle.declaration_facts.alternatives if candidate.key == key),
+            None,
+        )
+    if fact is None:
+        return None
+    anchor = fact.anchors[0] if fact.anchors else None
+    confidence_values = [fact.confidence]
+    if anchor is not None:
+        confidence_values.append(anchor.confidence)
+    confidence = min(confidence_values) if confidence_values else None
+    return _material_field_review_metadata(
+        field_key=key,
+        confidence=confidence,
+        source_document=anchor.source_document if anchor is not None else "",
+        source_excerpt=anchor.excerpt if anchor is not None else "",
+        page_number=anchor.page_number if anchor is not None else None,
+        table_id=anchor.table_id if anchor is not None else None,
+        material=fact.material or fact.requires_confirmation,
+    )
+
+
+def _candidate_review_metadata(index: int, candidate: GoodsLineCandidate) -> object | None:
+    """Return review metadata for one goods line candidate."""
+
+    provenance: EvidenceProvenance | None = (
+        candidate.provenance[0] if candidate.provenance else None
+    )
+    return _material_field_review_metadata(
+        field_key=f"goods_candidate_{index}",
+        confidence=candidate.confidence
+        if provenance is None
+        else min(candidate.confidence, provenance.confidence),
+        source_document=provenance.source_document if provenance is not None else "",
+        source_excerpt=provenance.excerpt if provenance is not None else "",
+        page_number=provenance.page_number if provenance is not None else None,
+        table_id=provenance.table_id if provenance is not None else None,
+        material=True,
+    )
+
+
 def _summary_field(
     label: str,
     name: str,
@@ -7878,6 +8274,7 @@ def _summary_field(
     source: str = "",
     mono: bool = False,
     multiline: bool = False,
+    review_metadata: object | None = None,
 ) -> object:
     """Render one compact editable document summary field."""
 
@@ -7906,6 +8303,7 @@ def _summary_field(
     return Div(
         Label(label, cls="vibe-doc-summary-label"),
         field_control,
+        review_metadata,
         cls="vibe-doc-summary-field",
     )
 
@@ -7946,6 +8344,9 @@ def _schema_summary_grid(
         value, source = _schema_field_value(bundle, spec.key)
         if spec.key == "currency.transaction_currency" and not value:
             value = _invoice_currency(bundle)
+        review_metadata = (
+            _schema_field_review_metadata(bundle, spec.key) if value else None
+        )
         node = _summary_field(
             _schema_field_label(spec),
             spec.form_field,
@@ -7954,6 +8355,7 @@ def _schema_summary_grid(
             mono=spec.field_type.value
             in {"money", "currency", "incoterm", "number", "quantity"},
             multiline=spec.key in {"party.seller", "party.buyer"},
+            review_metadata=review_metadata,
         )
         if spec.required or value:
             required_or_populated.append(node)
@@ -8172,6 +8574,7 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
             cls="vibe-doc-line-source-detail",
             style="display:none;height:0;overflow:hidden;",
         ),
+        _candidate_review_metadata(index, candidate),
         cls="vibe-doc-line-grid-item",
         data_goods_candidate_item="true",
     )
@@ -8217,11 +8620,743 @@ def _line_items_grid(goods_rows: list[object], raw_text_has_content: bool) -> ob
     )
 
 
+def _specific_value(bundle: DocumentBundle, key: str) -> str:
+    """Return a schema value for document-specific summary panels."""
+
+    value, _source = _schema_field_value(bundle, key)
+    return value
+
+
+def _render_review_field(view: ReviewFieldView) -> object:
+    """Render a compact field/value block for document-specific panels."""
+
+    display_value = view.value or t("batch.not_detected")
+    classes = "vibe-doc-specific-field" + (" missing" if view.missing else "")
+    return Div(
+        Span(view.label, cls="vibe-doc-specific-label"),
+        Span(display_value, cls="vibe-doc-specific-value"),
+        Div(
+            Span(_confidence_label(view.confidence), cls="vibe-material-field-chip confidence")
+            if view.confidence is not None
+            else None,
+            cls="vibe-doc-specific-field-meta",
+        )
+        if view.confidence is not None
+        else None,
+        Details(
+            Summary(
+                I(cls="bi bi-card-text", aria_hidden="true"),
+                Span(t("batch.source_details"), cls="visually-hidden"),
+                cls="vibe-material-field-source-summary",
+                title=t("batch.source_details"),
+                aria_label=t("batch.source_details"),
+            ),
+            Div(_evidence_excerpt(view.source_excerpt), cls="vibe-material-field-source"),
+            cls="vibe-material-field-source-detail",
+            data_source_page="" if view.page_number is None else str(view.page_number),
+            data_source_table=view.table_id or "",
+        )
+        if view.source_excerpt
+        else None,
+        cls=classes,
+    )
+
+
+def _specific_field(label: str, value: str, *, source: str = "") -> object:
+    """Render one document-specific display field."""
+
+    return _render_review_field(
+        ReviewFieldView(
+            label=label,
+            value=value,
+            missing=not bool(value),
+            source_excerpt=source,
+        )
+    )
+
+
+def _invoice_number_review_value(value: str, normalized_text: str) -> str:
+    """Return invoice number or a visible candidate that requires reviewer confirmation."""
+
+    if value:
+        return value
+    for line in normalized_text.splitlines():
+        if not re.search(r"\binvoice\b|faktura|no\b|number", line, re.IGNORECASE):
+            continue
+        match = re.search(r"\b[A-Z]{2,}\d{8,}\b", line)
+        if match:
+            return f"Needs review: {match.group(0)}"
+    match = re.search(r"\b[A-Z]{2,}\d{8,}\b", normalized_text)
+    return f"Needs review: {match.group(0)}" if match else ""
+
+
+def _candidate_description_needs_review(description: object) -> bool:
+    """Return whether a detected line item is likely only a table/form header."""
+
+    text = " ".join(str(description or "").replace("_", " ").split()).casefold()
+    if not text:
+        return True
+    weak_values = {
+        "goods",
+        "of goods",
+        "description of goods",
+        "item no",
+        "marks and numbers",
+    }
+    if text in weak_values:
+        return True
+    return bool(re.fullmatch(r"(?:\d+\)\s*)?(?:description\s+)?of goods", text))
+
+
+def _candidate_needs_line_review(candidate: GoodsLineCandidate) -> bool:
+    """Return whether a goods row should block balance acknowledgement."""
+
+    has_amount = _decimal_from_text(candidate.value) is not None
+    return (
+        candidate.requires_confirmation
+        or _candidate_description_needs_review(candidate.description)
+        or not has_amount
+    )
+
+
+def _line_items_need_review(candidates: list[GoodsLineCandidate]) -> bool:
+    """Return whether invoice line items need reviewer repair before totals can pass."""
+
+    return not candidates or any(_candidate_needs_line_review(candidate) for candidate in candidates)
+
+
+def _first_line_matching(text: str, pattern: str) -> str:
+    """Return the first OCR line matching a case-insensitive pattern."""
+
+    regex = re.compile(pattern, re.IGNORECASE)
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and regex.search(stripped):
+            return stripped
+    return ""
+
+
+def _unit_price_from_candidate(candidate: GoodsLineCandidate) -> str:
+    """Return a unit-price token visible in OCR provenance when present."""
+
+    excerpts = [provenance.excerpt for provenance in candidate.provenance if provenance.excerpt]
+    for excerpt in excerpts:
+        match = re.search(
+            r"\b[A-Z]{3}\s+\d[\d,]*(?:\.\d+)?\s*/\s*[A-Z]{1,5}\b",
+            excerpt,
+        )
+        if match:
+            return re.sub(r"\s*/\s*", "/", match.group(0))
+    return ""
+
+
+def _reference_from_text(text: str, pattern: str) -> str:
+    """Return the first reference matching a compiled OCR pattern."""
+
+    match = re.search(pattern, text, re.IGNORECASE)
+    return match.group(0).strip() if match else ""
+
+
+def _ocr_lines(text: str) -> list[str]:
+    """Return non-empty OCR lines with compact whitespace."""
+
+    return [re.sub(r"\s+", " ", line).strip() for line in text.splitlines() if line.strip()]
+
+
+def _looks_like_form_label(value: str) -> bool:
+    """Return whether OCR text is a form prompt rather than an extracted value."""
+
+    text = re.sub(r"\s+", " ", value or "").strip(" :.-").casefold()
+    if not text:
+        return True
+    if text.startswith("(") and text.endswith(")"):
+        return True
+    if text in {"of goods", "of the goods", "the goods"}:
+        return True
+    label_fragments = (
+        "name, full address",
+        "country of exportation",
+        "country of destination",
+        "customs endorsement",
+        "place of delivery",
+        "place and date of taking over",
+        "carrier",
+        "marks and numbers",
+        "description of goods",
+        "net weight",
+        "gross weight",
+    )
+    return any(fragment in text for fragment in label_fragments)
+
+
+def _value_after_label(
+    text: str,
+    label_pattern: str,
+    *,
+    max_lines: int = 2,
+    stop_pattern: str = "",
+) -> str:
+    """Return nearby OCR value text after a visible form label."""
+
+    label_re = re.compile(label_pattern, re.IGNORECASE)
+    stop_re = re.compile(stop_pattern, re.IGNORECASE) if stop_pattern else None
+    lines = _ocr_lines(text)
+    for index, line in enumerate(lines):
+        match = label_re.search(line)
+        if not match:
+            continue
+        tail = line[match.end() :].strip(" :.-")
+        if tail and not _looks_like_form_label(tail):
+            return tail
+        values: list[str] = []
+        for candidate in lines[index + 1 : index + 1 + max_lines + 2]:
+            if label_re.search(candidate):
+                break
+            if stop_re is not None and stop_re.search(candidate):
+                break
+            if _looks_like_form_label(candidate):
+                continue
+            values.append(candidate)
+            if len(values) >= max_lines:
+                break
+        if values:
+            return " ".join(values)
+    return ""
+
+
+def _form_value_or_fallback(value: str, fallback: str) -> str:
+    """Return a schema value unless it is empty or label-like OCR noise."""
+
+    if value and not _looks_like_form_label(value):
+        return value
+    return fallback
+
+
+def _atr_certificate_number_from_text(text: str) -> str:
+    """Return an A.TR certificate number from common OCR form layouts."""
+
+    direct_pattern = r"\b(?:ATR|A\.TR|A\.T\.R)[-/]\d[\w/-]*\b"
+    for line in _ocr_lines(text):
+        direct = re.search(direct_pattern, line, re.IGNORECASE)
+        if direct:
+            return direct.group(0)
+        match = re.search(
+            r"\bA\.?\s*T\.?\s*R\.?\s*(?:NO|NUMBER|NR|N[Oº.]?)?\s*[:#-]?\s*"
+            r"(?P<number>[A-Z]?\s*\d[\d\s/-]{2,})\b",
+            line,
+            re.IGNORECASE,
+        )
+        if match:
+            return re.sub(r"\s+", " ", match.group("number")).strip()
+    return ""
+
+
+def _ocr_country_after_label(text: str, label: str) -> str:
+    """Return a country value shown under a form country label."""
+
+    return _value_after_label(
+        text,
+        label,
+        max_lines=1,
+        stop_pattern=(
+            r"^(?:A\.?\s*T\.?\s*R|consignee|exporter|customs|"
+            r"country\s+of\s+(?:exportation|destination))\b"
+        ),
+    )
+
+
+def _format_weight_text(value: str) -> str:
+    """Normalize compact OCR weight tokens for display."""
+
+    match = re.search(
+        r"(?P<amount>\d+(?:[.,]\d{3})*(?:[.,]\d{2,3})?)\s*(?P<unit>kg|kgs|mt|t)\b",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return value.strip()
+    return f"{match.group('amount')} {match.group('unit').upper()}"
+
+
+def _weight_after_label(text: str, label_pattern: str) -> str:
+    """Return a normalized weight value after a net/gross label."""
+
+    value = _value_after_label(
+        text,
+        label_pattern,
+        max_lines=1,
+        stop_pattern=r"^(?:net|gross)\s+weight\b",
+    )
+    if value:
+        return _format_weight_text(value)
+    for line in _ocr_lines(text):
+        if re.search(label_pattern, line, re.IGNORECASE):
+            match = re.search(
+                r"\d+(?:[.,]\d{3})*(?:[.,]\d{2,3})?\s*(?:kg|kgs|mt|t)\b",
+                line,
+                re.IGNORECASE,
+            )
+            if match:
+                return _format_weight_text(match.group(0))
+    return ""
+
+
+def _last_weight_from_text(text: str) -> str:
+    """Return the last standalone OCR weight token."""
+
+    matches = re.findall(
+        r"\d+(?:[.,]\d{3})*(?:[.,]\d{2,3})?\s*(?:kg|kgs|mt|t)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return _format_weight_text(matches[-1]) if matches else ""
+
+
+def _package_count_from_text(text: str) -> str:
+    """Return compact package count evidence from OCR text."""
+
+    matches = re.findall(
+        r"\b\d+(?:[.,]\d+)?\s*(?:bags?|pallets?|packages?|boxes?|cartons?|colli|kolli)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not matches:
+        return ""
+    normalized: list[str] = []
+    for match in matches[:2]:
+        value = re.sub(r"\s+", " ", match).strip().upper()
+        if value not in normalized:
+            normalized.append(value)
+    return " / ".join(normalized)
+
+
+def _invoice_reference_from_text(text: str) -> str:
+    """Return a visible invoice-like reference from OCR text."""
+
+    labelled = _value_after_label(
+        text,
+        r"\binvoice\s*(?:no\.?|number|#)?\b",
+        max_lines=1,
+        stop_pattern=r"^(?:date|net|gross|description|goods)\b",
+    )
+    match = re.search(r"\b[A-Z]{2,}\d{8,}\b", labelled or text)
+    return match.group(0) if match else ""
+
+
+def _product_rows_from_text(text: str) -> list[str]:
+    """Return likely goods-description rows from OCR text."""
+
+    rows: list[str] = []
+    for line in _ocr_lines(text):
+        lowered = line.casefold()
+        if "description of goods" in lowered or lowered.startswith("total"):
+            continue
+        if not any(marker in lowered for marker in ("hostalen", "hdpe", "pipe")):
+            continue
+        cleaned = re.sub(
+            r"\s+\d+(?:[.,]\d+)?\s*(?:mt|kg|kgs|t|tons?)\b.*$",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        ).strip(" :-")
+        if cleaned and cleaned not in rows:
+            rows.append(cleaned)
+    return rows
+
+
+def _commercial_invoice_specific_panel(
+    bundle: DocumentBundle,
+    document: DocumentRecord | None,
+    normalized_text: str,
+) -> object:
+    """Render commercial-invoice-specific OCR review context."""
+
+    currency = _invoice_currency(bundle)
+    invoice_number = _invoice_number_review_value(
+        _specific_value(bundle, "invoice.invoice_number"),
+        normalized_text,
+    )
+    incoterm = " ".join(
+        part
+        for part in (
+            _specific_value(bundle, "incoterm.code"),
+            _specific_value(bundle, "incoterm.named_place"),
+        )
+        if part
+    )
+    line_rows = []
+    display_candidates = _display_goods_candidates(bundle)
+    line_items_blocked = _line_items_need_review(display_candidates)
+    for index, candidate in enumerate(display_candidates, 1):
+        quantity = " ".join(
+            part
+            for part in (
+                _line_item_cell_value(candidate.quantity),
+                _line_item_cell_value(candidate.unit),
+            )
+            if part
+        )
+        unit_price = _unit_price_from_candidate(candidate)
+        line_rows.append(
+            Div(
+                Span(str(index), cls="vibe-doc-specific-line-index"),
+                Span(candidate.description, cls="vibe-doc-specific-line-description"),
+                Span(quantity or t("batch.not_detected"), cls="vibe-doc-specific-line-quantity"),
+                Span("Unit price", cls="vibe-doc-specific-line-label"),
+                Span(unit_price or t("batch.not_detected"), cls="vibe-doc-specific-line-unit-price"),
+                Span(_candidate_value_text(candidate), cls="vibe-doc-specific-line-amount"),
+                _line_warning_node(candidate),
+                cls="vibe-doc-specific-line-row",
+            )
+        )
+
+    is_primary = bool(
+        document
+        and bundle.primary_goods_document
+        and document.filename == bundle.primary_goods_document
+    )
+    return Div(
+        Div("Commercial invoice verification", cls="vibe-doc-specific-title"),
+        Div(
+            _specific_field("Invoice number", invoice_number),
+            _specific_field("Invoice date", _specific_value(bundle, "invoice.invoice_date")),
+            _specific_field("Seller", _specific_value(bundle, "party.seller")),
+            _specific_field("Buyer", _specific_value(bundle, "party.buyer")),
+            _specific_field("Incoterm", incoterm),
+            cls="vibe-doc-specific-grid",
+        ),
+        Div(
+            Label("Primary goods invoice", cls="vibe-doc-specific-label"),
+            Select(
+                Option("Supporting document", value="", selected=not is_primary),
+                Option("Primary goods invoice", value="true", selected=is_primary),
+                name="field_primary_goods_invoice",
+                cls="form-select vibe-doc-summary-select",
+            ),
+            cls="vibe-doc-specific-field",
+        ),
+        Div(
+            Div("Financial line-item table", cls="vibe-doc-specific-subtitle"),
+            Div(
+                Div(
+                    Span("", cls="vibe-doc-specific-line-spacer", aria_hidden="true"),
+                    Span("Description"),
+                    Span("Quantity"),
+                    Span("Unit price"),
+                    Span("Amount"),
+                    Span("", cls="vibe-doc-specific-line-spacer", aria_hidden="true"),
+                    cls="vibe-doc-specific-line-header",
+                ),
+                *(line_rows or [Div(t("batch.no_goods_candidates"), cls="vibe-doc-evidence-empty")]),
+                cls="vibe-doc-specific-line-table",
+            ),
+            cls="vibe-doc-specific-lines",
+        ),
+        Div(
+            I(cls="bi bi-exclamation-triangle-fill", aria_hidden="true"),
+            Span("Line items need review"),
+            cls="vibe-doc-specific-warning error",
+            data_line_items_blocked="true",
+        )
+        if line_items_blocked
+        else None,
+        Div(
+            Span("Balance status", cls="vibe-doc-specific-label"),
+            Span(
+                "Line items need review before accepting totals."
+                if line_items_blocked
+                else "Review line total against invoice total below.",
+                cls="vibe-doc-specific-value",
+            ),
+            cls="vibe-doc-specific-field",
+        ),
+        cls="vibe-doc-specific-panel commercial-invoice",
+        data_document_panel="commercial_invoice",
+        data_currency=currency,
+    )
+
+
+def _atr_specific_panel(bundle: DocumentBundle, normalized_text: str) -> object:
+    """Render A.TR movement-certificate-specific review context."""
+
+    stop_labels = (
+        r"^(?:A\.?\s*T\.?\s*R|country\s+of\s+(?:exportation|destination)|"
+        r"consignee|exporter|customs)\b"
+    )
+    certificate_number = _atr_certificate_number_from_text(normalized_text)
+    exporter = _form_value_or_fallback(
+        _specific_value(bundle, "party.exporter"),
+        _value_after_label(normalized_text, r"\bexporter\b", max_lines=1, stop_pattern=stop_labels),
+    )
+    consignee = _form_value_or_fallback(
+        _specific_value(bundle, "party.consignee"),
+        _value_after_label(normalized_text, r"\bconsignee\b", max_lines=1, stop_pattern=stop_labels),
+    )
+    export_country = _form_value_or_fallback(
+        _specific_value(bundle, "country.dispatch_country"),
+        _ocr_country_after_label(normalized_text, r"\bcountry\s+of\s+exportation\b"),
+    )
+    destination_country = _form_value_or_fallback(
+        _specific_value(bundle, "country.destination_country"),
+        _ocr_country_after_label(normalized_text, r"\bcountry\s+of\s+destination\b"),
+    )
+    return Div(
+        Div("A.TR movement certificate", cls="vibe-doc-specific-title"),
+        Div(
+            _specific_field("Movement certificate number", certificate_number),
+            _specific_field("Exporter", exporter),
+            _specific_field("Consignee", consignee),
+            _specific_field("Export country", export_country),
+            _specific_field("Destination country", destination_country),
+            _specific_field("Customs endorsement", _first_line_matching(normalized_text, r"customs|stamp|endorsement") or "Stamp/signature area"),
+            cls="vibe-doc-specific-grid",
+        ),
+        Div(
+            "A.TR is movement/free-circulation evidence and is not itself country-of-origin proof.",
+            cls="vibe-doc-specific-warning",
+        ),
+        cls="vibe-doc-specific-panel atr",
+        data_document_panel="atr_movement_certificate",
+    )
+
+
+def _certificate_origin_specific_panel(bundle: DocumentBundle, normalized_text: str) -> object:
+    """Render Certificate of Origin-specific review context."""
+
+    chamber = _first_line_matching(normalized_text, r"chamber|authority|issued by")
+    return Div(
+        Div("Certificate of Origin", cls="vibe-doc-specific-title"),
+        Div(
+            _specific_field("Origin country", _specific_value(bundle, "country.origin_country")),
+            _specific_field("Exporter", _specific_value(bundle, "party.exporter")),
+            _specific_field("Consignee", _specific_value(bundle, "party.consignee")),
+            _specific_field("Issuing chamber", chamber),
+            _specific_field("Authority stamp", _first_line_matching(normalized_text, r"stamp|seal") or "Stamp/signature area"),
+            cls="vibe-doc-specific-grid",
+        ),
+        Div(
+            "Certificate of Origin is non-preferential origin evidence and does not prove preferential origin by itself.",
+            cls="vibe-doc-specific-warning",
+        ),
+        cls="vibe-doc-specific-panel certificate-origin",
+        data_document_panel="certificate_of_origin",
+    )
+
+
+def _transport_specific_panel(bundle: DocumentBundle, normalized_text: str = "") -> object:
+    """Render transport-document-specific route and equipment context."""
+
+    route_from = _form_value_or_fallback(
+        _specific_value(bundle, "transport.route_from"),
+        _value_after_label(
+            normalized_text,
+            r"\bplace\s+and\s+date\s+of\s+taking\s+over\b|"
+            r"\bplace\s+of\s+taking\s+over\b|port\s+of\s+loading",
+            max_lines=2,
+            stop_pattern=r"^(?:\d+\s*)?(?:place|carrier|marks|gross|net|weight)\b",
+        ),
+    )
+    route_to = _form_value_or_fallback(
+        _specific_value(bundle, "transport.route_to"),
+        _value_after_label(
+            normalized_text,
+            r"\bplace\s+of\s+delivery\b|port\s+of\s+discharge",
+            max_lines=1,
+            stop_pattern=r"^(?:\d+\s*)?(?:place|carrier|marks|gross|net|weight)\b",
+        ),
+    )
+    carrier = _form_value_or_fallback(
+        _specific_value(bundle, "transport.carrier"),
+        _value_after_label(
+            normalized_text,
+            r"\bcarrier\b",
+            max_lines=1,
+            stop_pattern=r"^(?:\d+\s*)?(?:carrier|reservations|marks|gross|net|weight)\b",
+        ),
+    )
+    vehicle = _form_value_or_fallback(
+        _specific_value(bundle, "transport.vessel_or_vehicle"),
+        _reference_from_text(normalized_text, r"\b\d{2}\s*[A-Z]{2,3}\s*\d{3,4}\b"),
+    )
+    container = _specific_value(bundle, "transport.container_number")
+    package_count = _form_value_or_fallback(
+        _specific_value(bundle, "package.package_count"),
+        _package_count_from_text(normalized_text),
+    )
+    gross_weight = _form_value_or_fallback(
+        _specific_value(bundle, "package.gross_weight"),
+        _weight_after_label(normalized_text, r"\bgross\s+weight\b") or _last_weight_from_text(normalized_text),
+    )
+    net_weight = _form_value_or_fallback(
+        _specific_value(bundle, "package.net_weight"),
+        _weight_after_label(normalized_text, r"\bnet\s+weight\b"),
+    )
+    route = " -> ".join(
+        part
+        for part in (
+            route_from,
+            route_to,
+        )
+        if part
+    )
+    equipment = " / ".join(
+        part
+        for part in (
+            vehicle,
+            container,
+        )
+        if part
+    )
+    packages = " / ".join(
+        part
+        for part in (
+            package_count,
+            gross_weight,
+            net_weight,
+        )
+        if part
+    )
+    return Div(
+        Div("Transport route and equipment", cls="vibe-doc-specific-title"),
+        Div(
+            _specific_field("Transport reference", _specific_value(bundle, "reference.transport_reference")),
+            _specific_field("Route", route),
+            _specific_field("Carrier", carrier),
+            _specific_field("Vehicle / vessel / container", equipment),
+            _specific_field("Packages / weights", packages),
+            cls="vibe-doc-specific-grid",
+        ),
+        cls="vibe-doc-specific-panel transport",
+        data_document_panel="transport",
+    )
+
+
+def _packing_specific_panel(bundle: DocumentBundle, normalized_text: str = "") -> object:
+    """Render packing-list-specific package and weight context."""
+
+    fallback_rows = _product_rows_from_text(normalized_text)
+    goods_rows = [
+        Div(candidate.description, cls="vibe-doc-specific-packing-good")
+        for candidate in _display_goods_candidates(bundle)
+        if not _candidate_description_needs_review(candidate.description)
+    ]
+    goods_rows.extend(
+        Div(row, cls="vibe-doc-specific-packing-good")
+        for row in fallback_rows
+        if row not in {candidate.description for candidate in _display_goods_candidates(bundle)}
+    )
+    package_count = _form_value_or_fallback(
+        _specific_value(bundle, "package.package_count"),
+        _package_count_from_text(normalized_text),
+    )
+    net_weight = _form_value_or_fallback(
+        _specific_value(bundle, "package.net_weight"),
+        _weight_after_label(normalized_text, r"\bnet\s+weight\b"),
+    )
+    gross_weight = _form_value_or_fallback(
+        _specific_value(bundle, "package.gross_weight"),
+        _weight_after_label(normalized_text, r"\bgross\s+weight\b") or _last_weight_from_text(normalized_text),
+    )
+    invoice_reference = _form_value_or_fallback(
+        _specific_value(bundle, "reference.invoice_number"),
+        _invoice_reference_from_text(normalized_text),
+    )
+    return Div(
+        Div("Packing list verification", cls="vibe-doc-specific-title"),
+        Div(
+            _specific_field("Package count", package_count),
+            _specific_field("Net weight", net_weight),
+            _specific_field("Gross weight", gross_weight),
+            _specific_field("Invoice reference", invoice_reference),
+            cls="vibe-doc-specific-grid",
+        ),
+        Div(
+            Div("Goods rows", cls="vibe-doc-specific-subtitle"),
+            *(goods_rows or [Div(t("batch.no_goods_candidates"), cls="vibe-doc-evidence-empty")]),
+            cls="vibe-doc-specific-goods",
+        ),
+        cls="vibe-doc-specific-panel packing",
+        data_document_panel="packing_list",
+    )
+
+
+def _document_specific_panel(
+    bundle: DocumentBundle,
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+    normalized_text: str,
+) -> object | None:
+    """Return a document-specific verification panel when available."""
+
+    match schema.document_type:
+        case DocumentType.COMMERCIAL_INVOICE:
+            return _commercial_invoice_specific_panel(bundle, document, normalized_text)
+        case DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return _atr_specific_panel(bundle, normalized_text)
+        case DocumentType.CERTIFICATE_OF_ORIGIN:
+            return _certificate_origin_specific_panel(bundle, normalized_text)
+        case (
+            DocumentType.TRANSPORT_DOCUMENT
+            | DocumentType.BILL_OF_LADING
+            | DocumentType.CMR
+            | DocumentType.AIR_WAYBILL
+            | DocumentType.TRANSIT_DECLARATION
+            | DocumentType.TRANSIT_ITEM_LIST
+            | DocumentType.FREIGHT_INVOICE
+        ):
+            return _transport_specific_panel(bundle, normalized_text)
+        case DocumentType.PACKING_LIST:
+            return _packing_specific_panel(bundle, normalized_text)
+        case _:
+            return None
+
+
+def _document_quality_warnings_section(document: DocumentRecord | None) -> object | None:
+    """Render document-level OCR quality warnings when available."""
+
+    warning_items = _quality_warning_items(document.quality_warnings) if document else []
+    if not warning_items:
+        return None
+    return Div(
+        Div("OCR quality warnings", cls="vibe-doc-evidence-section-title"),
+        Div(
+            *[
+                Span(warning, cls="vibe-segment-quality-warning vibe-warning-chip")
+                for warning in warning_items
+            ],
+            cls="vibe-segment-quality-warning-list",
+        ),
+        cls="vibe-doc-evidence-section vibe-doc-quality-warning-section",
+    )
+
+
+def _document_specific_hidden_panel(
+    bundle: DocumentBundle,
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+    normalized_text: str,
+) -> object | None:
+    """Retain legacy document-family evidence without showing it by default."""
+
+    panel = _document_specific_panel(bundle, document, schema, normalized_text)
+    if panel is None:
+        return None
+    return Div(
+        panel,
+        cls="vibe-doc-specific-hidden",
+        hidden=True,
+        style="display:none;",
+        aria_hidden="true",
+    )
+
+
 def _document_detail_sections(
     bundle: DocumentBundle,
     document: DocumentRecord | None,
     schema: DocumentReviewSchema,
     normalized_text: str,
+    *,
+    include_quality_warnings: bool = True,
 ) -> list[object]:
     """Render editable review sections for one active OCR document."""
 
@@ -8231,7 +9366,18 @@ def _document_detail_sections(
         _line_item_grid_item(idx, candidate)
         for idx, candidate in enumerate(display_candidates, 1)
     ]
-    show_line_items = bool(schema.line_item_columns or goods_rows)
+    line_item_document_types = {
+        DocumentType.COMMERCIAL_INVOICE,
+        DocumentType.FREIGHT_INVOICE,
+        DocumentType.UNKNOWN,
+    }
+    show_line_items = bool(
+        (
+            schema.document_type == DocumentType.COMMERCIAL_INVOICE
+            and (schema.line_item_columns or goods_rows)
+        )
+        or (schema.document_type in line_item_document_types and goods_rows)
+    )
     show_totals = schema.document_type == DocumentType.COMMERCIAL_INVOICE
 
     freight_rows = []
@@ -8272,7 +9418,11 @@ def _document_detail_sections(
         proof_labels = []
         for certificate in certificates:
             if isinstance(certificate, dict) and certificate.get("cert_type"):
-                proof_labels.append(str(certificate["cert_type"]))
+                legal_function = str(certificate.get("legal_function") or "").strip()
+                cert_type = str(certificate["cert_type"])
+                proof_labels.append(
+                    f"{cert_type} · {legal_function}" if legal_function else cert_type
+                )
             elif certificate:
                 proof_labels.append(str(certificate))
         if proof_labels:
@@ -8333,6 +9483,8 @@ def _document_detail_sections(
         )
 
     return [
+        _document_specific_hidden_panel(bundle, document, schema, normalized_text),
+        _document_quality_warnings_section(document) if include_quality_warnings else None,
         _schema_summary_grid(bundle, document, schema),
         _line_items_grid(goods_rows, raw_text_has_content) if show_line_items else None,
         _totals_reconciliation(bundle) if show_totals else None,
@@ -8426,7 +9578,13 @@ def SegmentDetailPanels(
         )
         panels.append(
             Fieldset(
-                *_document_detail_sections(segment_bundle, document, schema, segment.text),
+                *_document_detail_sections(
+                    segment_bundle,
+                    document,
+                    schema,
+                    segment.text,
+                    include_quality_warnings=False,
+                ),
                 cls=(
                     "vibe-segment-detail-panel"
                     f"{' active' if active_default else ''}"
@@ -8454,6 +9612,7 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
 
     currency = _invoice_currency(bundle)
     display_candidates = _display_goods_candidates(bundle)
+    line_items_blocked = _line_items_need_review(display_candidates)
     line_total = sum(
         (
             _decimal_from_text(candidate.value) or Decimal("0")
@@ -8509,13 +9668,19 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
     else:
         difference = None
     matches = difference is not None and difference.quantize(Decimal("0.01")) == Decimal("0.00")
-    status_cls = "success" if matches else ("error" if difference is not None else "warning")
+    status_cls = (
+        "success"
+        if matches and not line_items_blocked
+        else ("error" if difference is not None or line_items_blocked else "warning")
+    )
     status_label = (
         t("batch.math_matches")
-        if matches
+        if matches and not line_items_blocked
         else t("batch.math_difference") if difference is not None else t("batch.total_not_detected")
     )
-    can_acknowledge_difference = difference is not None and not matches
+    if line_items_blocked:
+        status_label = "Line items need review"
+    can_acknowledge_difference = difference is not None and not matches and not line_items_blocked
     rows = [
         ("line_total", t("batch.line_total"), _money_text(line_total, currency)),
         ("subtotal", t("batch.subtotal"), _money_text(goods_value, currency) if goods_value is not None else t("batch.not_detected")),
@@ -8563,6 +9728,7 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
             style="" if can_acknowledge_difference else "display:none;",
         ),
         cls=f"vibe-doc-totals-reconciliation {status_cls}",
+        data_line_items_blocked=str(line_items_blocked).lower(),
         data_currency=currency,
         data_goods_value="" if goods_value is None else str(goods_value),
         data_invoice_total="" if invoice_total is None else str(invoice_total),
@@ -8589,8 +9755,11 @@ def _ocr_warning_banner(ocr_text: str) -> object | None:
             Span(t("ocr.view_warnings")),
             cls="vibe-ocr-warning-summary",
         ),
-        Ul(
-            *[Li(_ocr_review_warning_copy(flag)) for flag in flags],
+        Div(
+            *[
+                Span(_ocr_review_warning_copy(flag), cls="vibe-warning-chip")
+                for flag in flags
+            ],
             cls="vibe-ocr-warning-list",
         ),
         cls="vibe-ocr-warning-accordion",

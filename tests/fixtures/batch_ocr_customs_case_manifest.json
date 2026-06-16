@@ -1,0 +1,369 @@
+{
+  "case_id": "TEST-001-batch-ocr-customs-case",
+  "schema_version": 1,
+  "description": "Sanitized OCR and layout fixtures for the audited customs document set. These are not customer PDFs.",
+  "documents": [
+    {
+      "filename": "commercial_invoice.pdf",
+      "expected_document_type": "commercial_invoice",
+      "expected_role": "primary_goods_invoice",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "commercial_invoice",
+          "role": "primary_goods_invoice"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "COMMERCIAL INVOICE",
+            "Shipper-Exporter: Example Plastics Export A.S.",
+            "Buyer: Example Import Ltd Sofia Bulgaria",
+            "Invoice No: TEST-INV-000118",
+            "Invoice Date: 09.02.2024",
+            "Delivery Terms: DAP Sofia Incoterms 2020",
+            "| Marks | Description of Goods | Quantity | Unit | Unit Price | Amount |",
+            "| --- | --- | --- | --- | --- | --- |",
+            "| LOT-001 | PE-HDPE PIPE - HOSTALEN CRP100 BLACK | 23.375 | MT | EUR 1,100.00/MT | EUR 25,712.50 |",
+            "TOTAL 23.375 MT EUR 25,712.50"
+          ]
+        }
+      ],
+      "expected_goods_line": {
+        "description": "PE-HDPE PIPE - HOSTALEN CRP100 BLACK",
+        "quantity": 23.375,
+        "unit": "MT",
+        "unit_price": 1100.0,
+        "line_value": 25712.5,
+        "currency": "EUR"
+      },
+      "expected_invoice": {
+        "goods_value": "25,712.50 EUR",
+        "total_amount": "25,712.50 EUR",
+        "incoterm": "DAP",
+        "incoterm_named_place": "Sofia"
+      }
+    },
+    {
+      "filename": "A_TR.pdf",
+      "expected_document_type": "atr_movement_certificate",
+      "expected_role": "supporting_origin",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "atr_movement_certificate",
+          "role": "supporting_origin"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "A.TR MOVEMENT CERTIFICATE",
+            "DOLASIM BELGESI",
+            "Exporter: Example Plastics Export A.S.",
+            "Consignee: Example Import Ltd",
+            "Country of exportation: Turkiye",
+            "Country of destination: Bulgaria",
+            "Invoice number: TEST-INV-000118"
+          ]
+        }
+      ],
+      "expected_origin_proof_type": "A.TR"
+    },
+    {
+      "filename": "A_TR_DE.pdf",
+      "expected_document_type": "atr_movement_certificate",
+      "expected_role": "supporting_origin",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "atr_movement_certificate",
+          "role": "supporting_origin"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "A.TR",
+            "WARENVERKEHRSBESCHEINIGUNG",
+            "Movement certificate",
+            "Exporter: Example DE GmbH",
+            "Consignee: Example Import Ltd",
+            "Goods released for free circulation between EU and Turkiye"
+          ]
+        }
+      ],
+      "expected_origin_proof_type": "A.TR"
+    },
+    {
+      "filename": "certificat_origin.pdf",
+      "expected_document_type": "certificate_of_origin",
+      "expected_role": "supporting_origin",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "certificate_of_origin",
+          "role": "supporting_origin"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "CERTIFICATE OF ORIGIN",
+            "Non-preferential origin certificate",
+            "Exporter: Example Chamber Exporter",
+            "Consignee: Example Import Ltd",
+            "Country of origin: Germany"
+          ]
+        }
+      ]
+    },
+    {
+      "filename": "certificat_origin__2.pdf",
+      "expected_document_type": "certificate_of_origin",
+      "expected_role": "supporting_origin",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "certificate_of_origin",
+          "role": "supporting_origin"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "CERTIFICATE OF ORIGIN",
+            "Certificate issued by chamber of commerce",
+            "Origin criterion: non-preferential",
+            "Country of origin: Germany",
+            "Invoice reference: TEST-INV-000118"
+          ]
+        }
+      ]
+    },
+    {
+      "filename": "CMR.pdf",
+      "expected_document_type": "cmr",
+      "expected_role": "supporting_transport",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "cmr",
+          "role": "supporting_transport"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "CMR INTERNATIONAL CONSIGNMENT NOTE",
+            "Sender: Example Plastics Export A.S.",
+            "Consignee: Example Import Ltd",
+            "Place of loading: Istanbul",
+            "Place of delivery: Sofia",
+            "Carrier: Example Road Carrier"
+          ]
+        }
+      ]
+    },
+    {
+      "filename": "Bill_of_Landing.pdf",
+      "expected_document_type": "bill_of_lading",
+      "expected_role": "supporting_transport",
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "BILL OF LADING",
+            "B/L No: BL-TEST-100",
+            "Port of Loading: Ambarli",
+            "Port of Discharge: Burgas",
+            "Vessel: Example Vessel"
+          ]
+        },
+        {
+          "page_number": 2,
+          "lines": [
+            "BILL OF LADING CONTINUATION",
+            "B/L No: BL-TEST-100",
+            "Container No: MSKU1234567",
+            "Marks and numbers continued"
+          ]
+        }
+      ],
+      "expected_segments": [
+        {
+          "page_range": [1, 2],
+          "document_type": "bill_of_lading",
+          "role": "supporting_transport"
+        }
+      ]
+    },
+    {
+      "filename": "packing_list.pdf",
+      "expected_document_type": "packing_list",
+      "expected_role": "supporting_packing",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "packing_list",
+          "role": "supporting_packing"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "PACKING LIST",
+            "Invoice reference: TEST-INV-000118",
+            "Goods: PE-HDPE PIPE - HOSTALEN CRP100 BLACK",
+            "Packages: 20 bundles",
+            "Gross weight: 24.100 MT",
+            "Net weight: 23.375 MT"
+          ]
+        }
+      ]
+    },
+    {
+      "filename": "inspection_certificate.pdf",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "inspection_certificate",
+          "role": "supporting_goods_detail"
+        },
+        {
+          "page_range": [2],
+          "document_type": "commercial_invoice",
+          "role": "supporting_valuation"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "INSPECTION CERTIFICATE",
+            "Quality inspection report",
+            "Material: PE-HDPE pipe resin compound",
+            "Inspection lot: TEST-LOT-001",
+            "Conformity statement: passed"
+          ]
+        },
+        {
+          "page_number": 2,
+          "lines": [
+            "SUPPORTING COMMERCIAL INVOICE",
+            "Supplier invoice for upstream materials",
+            "Invoice No: UPSTREAM-00044",
+            "Description Quantity Unit Price Total",
+            "Raw polymer compound 10 MT 900.00 EUR 9,000.00 EUR",
+            "For support only - not the buyer seller goods invoice"
+          ]
+        }
+      ]
+    },
+    {
+      "filename": "custom_import_inv.pdf",
+      "expected_document_type": "service_invoice",
+      "expected_role": "ignore",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "service_invoice",
+          "role": "ignore"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "SERVICE INVOICE",
+            "Customs representation service",
+            "Customs clearance and import formalities",
+            "Service fee: 95.00 BGN",
+            "No commercial goods sale lines"
+          ]
+        }
+      ]
+    },
+    {
+      "filename": "declaration_temp_storage.pdf",
+      "expected_document_type": "temporary_storage_declaration",
+      "expected_role": "ignore",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "temporary_storage_declaration",
+          "role": "ignore"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "TEMPORARY STORAGE DECLARATION",
+            "Warehouse cession declaration",
+            "MRN: 24BG005807TEST000",
+            "Goods received under temporary storage",
+            "Document is not a commercial invoice"
+          ]
+        }
+      ]
+    },
+    {
+      "filename": "some_helper_custom_doc.pdf",
+      "expected_segments": [
+        {
+          "page_range": [1],
+          "document_type": "transit_declaration",
+          "role": "supporting_transport"
+        },
+        {
+          "page_range": [2],
+          "document_type": "transit_item_list",
+          "role": "supporting_transport"
+        },
+        {
+          "page_range": [3],
+          "document_type": "customs_declaration",
+          "role": "ignore"
+        }
+      ],
+      "pages": [
+        {
+          "page_number": 1,
+          "lines": [
+            "TRANSIT ACCOMPANYING DOCUMENT",
+            "NCTS transit declaration",
+            "MRN: 24TR000000000001",
+            "Office of departure: TR customs office"
+          ]
+        },
+        {
+          "page_number": 2,
+          "lines": [
+            "TRANSIT ITEM LIST",
+            "Item list for transit declaration",
+            "1 PE-HDPE PIPE - HOSTALEN CRP100 BLACK",
+            "Gross mass 24.100 MT"
+          ]
+        },
+        {
+          "page_number": 3,
+          "lines": [
+            "CUSTOMS DECLARATION",
+            "Import customs declaration",
+            "MRN: 24BG005807265632R0",
+            "Importer: Example Import Ltd"
+          ]
+        }
+      ]
+    }
+  ]
+}

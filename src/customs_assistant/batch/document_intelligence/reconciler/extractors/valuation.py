@@ -126,13 +126,15 @@ class ValuationExtractorMixin:
     def _amount_text_from_line(self, line: str) -> str | None:
         """Return normalized amount text from currency/amount patterns."""
 
-        suffix_match = self._CURRENCY_RE.search(line)
-        if suffix_match:
-            return f"{suffix_match.group('amount')} {self._normalize_currency_token(suffix_match.group('currency'))}"
-
-        prefix_match = self._CURRENCY_PREFIX_RE.search(line)
-        if prefix_match:
-            return f"{prefix_match.group('amount')} {self._normalize_currency_token(prefix_match.group('currency'))}"
+        matches = list(self._CURRENCY_RE.finditer(line)) + list(
+            self._CURRENCY_PREFIX_RE.finditer(line)
+        )
+        if matches:
+            match = sorted(matches, key=lambda item: item.start())[-1]
+            return (
+                f"{match.group('amount')} "
+                f"{self._normalize_currency_token(match.group('currency'))}"
+            )
         return None
 
     def _parse_decimal_amount(self, value: str) -> float | None:

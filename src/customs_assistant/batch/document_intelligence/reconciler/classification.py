@@ -41,7 +41,10 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     TradeTokenMatch,
     combined_aliases,
     group_aliases,
+    is_atr_reference_noise_line,
+    is_atr_signal_alias,
     line_item_aliases,
+    match_atr_form_identity,
     match_any_signal,
     match_trade_token,
     normalize_language_codes,
@@ -394,9 +397,9 @@ class ReconcilerClassificationMixin:
             group_aliases(language_codes, "supplier_declaration_signals"),
         )
         has_supplier_declaration = supplier_match is not None
-        origin_match = match_any_signal(
+        origin_match = self._proof_of_origin_match(
             normalized_text,
-            group_aliases(language_codes, "proof_of_origin_signals"),
+            language_codes,
         )
         has_origin_proof = origin_match is not None
         has_technical_sheet = any(
@@ -597,10 +600,61 @@ class ReconcilerClassificationMixin:
         """
 
         for document_type, role, title, aliases in _CUSTOMS_DOCUMENT_MARKERS:
-            match = match_any_signal(normalized_text, aliases)
+            if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+                match = match_atr_form_identity(normalized_text)
+            else:
+                match = match_any_signal(normalized_text, aliases)
             if match is not None:
                 return document_type, role, title, match
         return None
+
+    def _proof_of_origin_match(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> TradeTokenMatch | None:
+        """Return a proof-of-origin match without A.TR reference noise.
+
+        Args:
+            normalized_text: OCR text to scan.
+            language_codes: Applied signal language packs.
+
+        Returns:
+            Generic origin-proof match, or None when the only signal is an A.TR
+            attachment/reference that should not drive document identity.
+        """
+
+        match = match_any_signal(
+            normalized_text,
+            group_aliases(language_codes, "proof_of_origin_signals"),
+        )
+        if match is None or not is_atr_signal_alias(match.alias):
+            return match
+        if match_atr_form_identity(normalized_text) is not None:
+            return match
+        line = self._line_for_span(normalized_text, match.start, match.end)
+        if is_atr_reference_noise_line(line):
+            return None
+        return match
+
+    @staticmethod
+    def _line_for_span(text: str, start: int, end: int) -> str:
+        """Return the OCR line containing a matched span.
+
+        Args:
+            text: OCR text.
+            start: Match start offset.
+            end: Match end offset.
+
+        Returns:
+            Line containing the match, trimmed for reviewer evidence.
+        """
+
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", end)
+        if line_end == -1:
+            line_end = len(text)
+        return text[line_start:line_end].strip()
 
     @staticmethod
     def _customs_document_aliases() -> list[str]:

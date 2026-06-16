@@ -820,6 +820,7 @@ class OriginEvidenceBundle(BaseModel):
         supplier_declarations: Supplier declaration evidence items.
         bom_components: BOM/component evidence items.
         manufacturing_notes: Manufacturing operation evidence.
+        movement_evidence: Customs-union movement/free-circulation evidence.
         direct_transport: Direct transport or non-alteration evidence.
         missing_evidence: Required evidence categories not yet captured.
         review_required: Whether customs staff must review before relying on origin.
@@ -829,6 +830,7 @@ class OriginEvidenceBundle(BaseModel):
     supplier_declarations: list[OriginEvidence] = Field(default_factory=list)
     bom_components: list[OriginEvidence] = Field(default_factory=list)
     manufacturing_notes: list[OriginEvidence] = Field(default_factory=list)
+    movement_evidence: list[OriginEvidence] = Field(default_factory=list)
     direct_transport: OriginEvidence | None = None
     missing_evidence: list[ReviewFieldKey | str] = Field(default_factory=list)
     review_required: bool = False

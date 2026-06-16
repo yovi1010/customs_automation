@@ -119,6 +119,34 @@ REQUIRED_TOP_LEVEL_GROUPS: tuple[TopLevelSignalGroup, ...] = (
     "bom_signals",
 )
 SHORT_TRADE_TOKENS = frozenset({"awb", "bl", "bom", "cmr"})
+ATR_FORM_IDENTITY_ALIASES: tuple[str, ...] = (
+    "a.tr movement certificate",
+    "a.tr. movement certificate",
+    "a.t.r. movement certificate",
+    "atr movement certificate",
+    "dolaşım belgesi",
+    "dolasim belgesi",
+    "warenverkehrsbescheinigung",
+)
+ATR_SIGNAL_ALIASES: tuple[str, ...] = (
+    *ATR_FORM_IDENTITY_ALIASES,
+    "a.tr",
+    "a.tr.",
+    "a.t.r.",
+    "atr",
+)
+_ATR_REFERENCE_CONTEXT_RE = re.compile(
+    r"(?<![\w-])"
+    r"(?:attached\s+documents?|previous\s+documents?|box\s*44|"
+    r"documents?\s+produced|support(?:ing)?\s+documents?|"
+    r"document\s+references?|references?|attachment|annex)"
+    r"(?![\w-])",
+    re.IGNORECASE,
+)
+_ATR_STANDALONE_HEADER_RE = re.compile(
+    r"^\s*a\s*\.\s*t\s*\.?\s*r\.?\s*$",
+    re.IGNORECASE,
+)
 
 
 class PartySignalLabels(BaseModel):
@@ -381,12 +409,12 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
         ),
         invoice_date_label=("invoice date", "date of invoice", "fatura tarihi"),
         party_labels=_party(
-            seller=("seller", "sold by", "supplier", "vendor"),
+            seller=("seller", "sold by", "supplier", "vendor", "shipper-exporter"),
             buyer=("buyer", "sold to", "bill to party", "bill to", "customer", "invoice to"),
-            exporter=("exporter",),
+            exporter=("exporter", "shipper-exporter"),
             importer=("importer",),
             consignee=("consignee",),
-            shipper=("shipper",),
+            shipper=("shipper", "shipper-exporter"),
             carrier=("carrier", "forwarder", "transporteur"),
         ),
         total_labels=(
@@ -1168,6 +1196,81 @@ def match_any_signal(text: str, aliases: Iterable[str]) -> TradeTokenMatch | Non
     return match_trade_token(text, aliases)
 
 
+def match_atr_form_identity(
+    text: str,
+    *,
+    max_heading_lines: int = 8,
+) -> TradeTokenMatch | None:
+    """Return a deterministic A.TR form-title/header match.
+
+    Args:
+        text: OCR text to scan.
+        max_heading_lines: Number of non-empty leading lines treated as title
+            or form-header area.
+
+    Returns:
+        Match metadata for an A.TR form identity anchor, or None when A.TR only
+        appears as a reference to an attached or previous document.
+    """
+
+    for line, line_start, line_number in _iter_nonempty_lines_with_offsets(text):
+        if line_number > max_heading_lines:
+            break
+        if is_atr_reference_noise_line(line):
+            continue
+        form_match = match_trade_token(line, ATR_FORM_IDENTITY_ALIASES)
+        if form_match is not None:
+            return TradeTokenMatch(
+                alias=form_match.alias,
+                start=line_start + form_match.start,
+                end=line_start + form_match.end,
+            )
+        standalone_match = _ATR_STANDALONE_HEADER_RE.search(line)
+        if standalone_match is not None:
+            return TradeTokenMatch(
+                alias=standalone_match.group(0).strip(),
+                start=line_start + standalone_match.start(),
+                end=line_start + standalone_match.end(),
+            )
+    return None
+
+
+def is_atr_reference_noise_line(line: str) -> bool:
+    """Return whether a line mentions A.TR only as a document reference.
+
+    Args:
+        line: One OCR line.
+
+    Returns:
+        True when the line has A.TR signals inside attachment/reference context.
+    """
+
+    if match_trade_token(line, ATR_SIGNAL_ALIASES) is None:
+        return False
+    return _ATR_REFERENCE_CONTEXT_RE.search(line) is not None
+
+
+def is_atr_signal_alias(alias: str) -> bool:
+    """Return whether a matched alias belongs to A.TR evidence.
+
+    Args:
+        alias: Alias text reported by signal matching.
+
+    Returns:
+        True for A.TR-specific aliases that should not be treated as generic
+        proof-of-origin evidence.
+    """
+
+    return _normalized_alias_key(alias) in {
+        "atr",
+        "atrmovementcertificate",
+        "dolasimbelgesi",
+        "dolaşımbelgesi",
+        "warenverkehrsbescheinigung",
+        "movementcertificate",
+    }
+
+
 def match_trade_token(text: str, aliases: Iterable[str]) -> TradeTokenMatch | None:
     """Match a trade-document alias using longest-alias and boundary rules.
 
@@ -1231,6 +1334,27 @@ def _dedupe_aliases(aliases: Iterable[str]) -> list[str]:
         seen.add(key)
         result.append(cleaned)
     return result
+
+
+def _iter_nonempty_lines_with_offsets(text: str) -> Iterable[tuple[str, int, int]]:
+    """Yield non-empty lines with their absolute offset and ordinal.
+
+    Args:
+        text: OCR text to scan.
+
+    Yields:
+        Tuple of line text without newline, absolute start offset, and one-based
+        non-empty line number.
+    """
+
+    offset = 0
+    line_number = 0
+    for raw_line in text.splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
+        if line.strip():
+            line_number += 1
+            yield line, offset, line_number
+        offset += len(raw_line)
 
 
 def _is_phrase_alias(alias: str) -> bool:
