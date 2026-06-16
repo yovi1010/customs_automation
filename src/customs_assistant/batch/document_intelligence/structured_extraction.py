@@ -8,16 +8,15 @@ import logging
 import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
-    DeclarationFactBundle,
     DeclarationFactCategory,
     DeclarationSourceAnchor,
     DocumentBundle,
     DocumentRecord,
     DocumentReviewSchema,
-    DocumentRole,
     DocumentType,
     GoodsLineCandidate,
     ReviewFieldSpec,
@@ -37,9 +36,16 @@ from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import (
     ConfirmationRequest,
     CustomsMetadataValue,
-    EvidenceFact,
     EvidenceProvenance,
 )
+
+if TYPE_CHECKING:
+    from customs_assistant.batch.ocr_quality import (
+        OcrLayoutArtifact,
+        OcrLayoutTable,
+        OcrLayoutToken,
+        OcrPageLayout,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +107,8 @@ _ZERO_TAX_RATE_CONTEXT_RE = re.compile(
 _LINE_ITEM_NON_GOODS_CONTEXT_RE = re.compile(
     r"\b(?:"
     r"freight|shipping|transport|fracht(?:kosten)?|versand(?:kosten)?|"
-    r"porto|lieferkosten|navlun|nakliye|insurance|versicherung"
+    r"porto|lieferkosten|navlun|nakliye|insurance|versicherung|"
+    r"service|services|customs\s+clearance|clearance|brokerage|handling"
     r")\b",
     flags=re.IGNORECASE,
 )
@@ -186,6 +193,604 @@ class DocumentObjectExtractionAgent:
         )
         self.max_chars = config.schema_agent_max_chars
         self._llm_provider = llm_provider
+
+    def extract_from_layout_artifact(
+        self,
+        artifact: OcrLayoutArtifact,
+        *,
+        filename: str,
+        schema: DocumentReviewSchema | None = None,
+        source_type: str | None = None,
+    ) -> SchemaExtractionResult:
+        """Extract commercial invoice review fields from canonical OCR layout.
+
+        Args:
+            artifact: Canonical OCR layout artifact.
+            filename: Source document filename.
+            schema: Review schema to populate. Defaults to commercial invoice.
+            source_type: Provenance source label. Defaults to artifact source.
+
+        Returns:
+            Schema extraction populated by deterministic layout/table rules.
+        """
+
+        review_schema = schema or get_review_schema(DocumentType.COMMERCIAL_INVOICE)
+        applied_source_type = source_type or artifact.source or "ocr_layout"
+        line_items = self._layout_line_items(
+            artifact,
+            filename=filename,
+            source_type=applied_source_type,
+        )
+        fields, totals = self._layout_header_fields(
+            artifact,
+            filename=filename,
+            source_type=applied_source_type,
+            line_items=line_items,
+        )
+        extraction = SchemaExtractionResult(
+            document_type=review_schema.document_type,
+            role=review_schema.role,
+            fields=fields,
+            line_items=line_items,
+            totals=totals,
+            confidence=min(
+                [
+                    artifact.confidence or 0.9,
+                    *[item.confidence for item in line_items],
+                    *[value.confidence for value in [*fields, *totals]],
+                ],
+                default=0.85,
+            ),
+        )
+        extraction.validation_issues = self._line_total_issues(extraction, review_schema)
+        return extraction
+
+    def _layout_line_items(
+        self,
+        artifact: OcrLayoutArtifact,
+        *,
+        filename: str,
+        source_type: str,
+    ) -> list[SchemaLineItem]:
+        """Return deterministic line items from layout tables or token rows."""
+
+        items: list[SchemaLineItem] = []
+        for page in artifact.pages:
+            for table in page.tables:
+                items.extend(
+                    self._layout_table_line_items(
+                        table,
+                        page=page,
+                        filename=filename,
+                        source_type=source_type,
+                    )
+                )
+            if not page.tables:
+                items.extend(
+                    self._token_band_line_items(
+                        page,
+                        filename=filename,
+                        source_type=source_type,
+                    )
+                )
+        return items
+
+    def _layout_table_line_items(
+        self,
+        table: OcrLayoutTable,
+        *,
+        page: OcrPageLayout,
+        filename: str,
+        source_type: str,
+    ) -> list[SchemaLineItem]:
+        """Return line items from structured OCR table cells."""
+
+        rows: dict[int, list[object]] = {}
+        for cell in table.cells:
+            rows.setdefault(cell.row_index, []).append(cell)
+        if not rows:
+            return []
+        sorted_rows = {
+            index: sorted(cells, key=lambda cell: cell.column_index)
+            for index, cells in sorted(rows.items())
+        }
+        header_index, roles = self._layout_table_roles(table, sorted_rows)
+        if header_index is None:
+            return []
+
+        items: list[SchemaLineItem] = []
+        for row_index, cells in sorted_rows.items():
+            if row_index == header_index:
+                continue
+            item = self._line_item_from_layout_cells(
+                cells,
+                roles=roles,
+                page_number=page.page_number,
+                table_id=table.table_id,
+                filename=filename,
+                source_type=source_type,
+            )
+            if item is not None:
+                items.append(item)
+        return items
+
+    def _layout_table_roles(
+        self,
+        table: OcrLayoutTable,
+        rows: dict[int, list[object]],
+    ) -> tuple[int | None, dict[str, int]]:
+        """Return semantic table roles by column index."""
+
+        roles: dict[str, int] = {}
+        for index, column in enumerate(table.columns):
+            role = self._layout_column_role(column)
+            if role is not None:
+                roles[role] = index
+        if "description" in roles and ("line_value" in roles or "unit_price" in roles):
+            return min(rows), roles
+
+        for row_index, cells in list(rows.items())[:5]:
+            detected: dict[str, int] = {}
+            for cell in cells:
+                role = self._layout_column_role(str(getattr(cell, "text", "") or ""))
+                if role is not None:
+                    detected[role] = int(getattr(cell, "column_index", 0))
+            if "description" in detected and ("line_value" in detected or "unit_price" in detected):
+                return row_index, detected
+        return None, {}
+
+    @staticmethod
+    def _layout_column_role(text: str) -> str | None:
+        """Classify a layout table header or canonical column key."""
+
+        normalized = re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+        if not normalized:
+            return None
+        if normalized in {"line", "line no", "line number", "item no", "no", "nr"}:
+            return "index"
+        if normalized in {"description", "goods description", "goods", "product", "item", "commodity"}:
+            return "description"
+        if normalized in {"quantity", "qty", "miktar"}:
+            return "quantity"
+        if normalized in {"unit", "uom", "measure"}:
+            return "unit"
+        if normalized in {"unit price", "price", "unitprice"}:
+            return "unit_price"
+        if normalized in {"amount", "total", "line total", "line value", "value"}:
+            return "line_value"
+        return None
+
+    def _line_item_from_layout_cells(
+        self,
+        cells: list[object],
+        *,
+        roles: dict[str, int],
+        page_number: int,
+        table_id: str,
+        filename: str,
+        source_type: str,
+    ) -> SchemaLineItem | None:
+        """Build one schema line item from semantically mapped cells."""
+
+        by_column = {
+            int(getattr(cell, "column_index", 0)): str(getattr(cell, "text", "") or "").strip()
+            for cell in cells
+        }
+        description = by_column.get(roles.get("description", -1), "").strip()
+        if self._layout_description_is_non_goods(description):
+            return None
+        quantity_text = by_column.get(roles.get("quantity", -1), "")
+        unit = by_column.get(roles.get("unit", -1), "").strip() or self._unit_from_quantity_text(quantity_text)
+        quantity = self._parse_layout_quantity(quantity_text, unit)
+        unit_price_text = by_column.get(roles.get("unit_price", -1), "")
+        line_value_text = by_column.get(roles.get("line_value", -1), "")
+        unit_price = self._parse_layout_decimal(unit_price_text)
+        line_value = self._parse_layout_decimal(line_value_text)
+        if line_value is None and unit_price is not None and quantity is not None:
+            line_value = float(Decimal(str(unit_price)) * Decimal(str(quantity)))
+        if not description or line_value is None:
+            return None
+        currency = self._currency_from_layout_text(f"{unit_price_text} {line_value_text}")
+        excerpt = self._layout_row_excerpt(
+            description=description,
+            quantity_text=quantity_text,
+            unit=unit,
+            unit_price_text=unit_price_text,
+            line_value_text=line_value_text,
+        )
+        confidence = min(
+            [float(getattr(cell, "confidence", 0.9) or 0.9) for cell in cells],
+            default=0.9,
+        )
+        return SchemaLineItem(
+            description=description,
+            quantity=quantity,
+            unit=unit or None,
+            unit_price=unit_price,
+            line_value=line_value,
+            currency=currency,
+            source_excerpt=excerpt,
+            confidence=confidence,
+            source_provenance=[
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path="goods.line_items",
+                    excerpt=excerpt,
+                    page_number=page_number,
+                    table_id=table_id,
+                    confidence=confidence,
+                )
+            ],
+        )
+
+    def _token_band_line_items(
+        self,
+        page: OcrPageLayout,
+        *,
+        filename: str,
+        source_type: str,
+    ) -> list[SchemaLineItem]:
+        """Return line items by grouping page tokens into x/y bands."""
+
+        token_rows = self._layout_token_rows(page.tokens)
+        if not token_rows:
+            return []
+        header_index: int | None = None
+        starts: dict[str, float] = {}
+        for index, row_tokens in enumerate(token_rows):
+            starts = self._token_header_starts(row_tokens)
+            if "description" in starts and "quantity" in starts and "line_value" in starts:
+                header_index = index
+                break
+        if header_index is None:
+            return []
+
+        items: list[SchemaLineItem] = []
+        for row_tokens in token_rows[header_index + 1 :]:
+            row_text = self._tokens_text(row_tokens)
+            if self._layout_description_is_non_goods(row_text):
+                continue
+            item = self._line_item_from_token_row(
+                row_tokens,
+                starts=starts,
+                page_number=page.page_number,
+                filename=filename,
+                source_type=source_type,
+            )
+            if item is not None:
+                items.append(item)
+        return items
+
+    def _line_item_from_token_row(
+        self,
+        row_tokens: list[OcrLayoutToken],
+        *,
+        starts: dict[str, float],
+        page_number: int,
+        filename: str,
+        source_type: str,
+    ) -> SchemaLineItem | None:
+        """Build one line item from a token row and header x starts."""
+
+        columns: dict[str, list[str]] = {role: [] for role in starts}
+        ordered_roles = sorted(starts, key=lambda role: starts[role])
+        boundaries: list[tuple[str, float, float]] = []
+        for index, role in enumerate(ordered_roles):
+            left = starts[role]
+            right = (
+                starts[ordered_roles[index + 1]]
+                if index + 1 < len(ordered_roles)
+                else float("inf")
+            )
+            boundaries.append((role, left, right))
+        for token in row_tokens:
+            if token.bbox is None:
+                continue
+            column_position = token.bbox.x0
+            for role, left, right in boundaries:
+                if left <= column_position < right:
+                    columns.setdefault(role, []).append(token.text)
+                    break
+        description = " ".join(columns.get("description", [])).strip()
+        quantity_text = " ".join(columns.get("quantity", [])).strip()
+        unit = " ".join(columns.get("unit", [])).strip() or self._unit_from_quantity_text(quantity_text)
+        unit_price_text = " ".join(columns.get("unit_price", [])).strip()
+        line_value_text = " ".join(columns.get("line_value", [])).strip()
+        if self._layout_description_is_non_goods(description):
+            return None
+        quantity = self._parse_layout_quantity(quantity_text, unit)
+        unit_price = self._parse_layout_decimal(unit_price_text)
+        line_value = self._parse_layout_decimal(line_value_text)
+        if not description or line_value is None:
+            return None
+        currency = self._currency_from_layout_text(f"{unit_price_text} {line_value_text}")
+        excerpt = self._tokens_text(row_tokens)
+        confidence = min((token.confidence for token in row_tokens if token.confidence), default=0.86)
+        return SchemaLineItem(
+            description=description,
+            quantity=quantity,
+            unit=unit or None,
+            unit_price=unit_price,
+            line_value=line_value,
+            currency=currency,
+            source_excerpt=excerpt,
+            confidence=confidence,
+            source_provenance=[
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path="goods.line_items",
+                    excerpt=excerpt,
+                    page_number=page_number,
+                    confidence=confidence,
+                )
+            ],
+        )
+
+    @staticmethod
+    def _layout_token_rows(tokens: list[OcrLayoutToken]) -> list[list[OcrLayoutToken]]:
+        """Group OCR tokens into visual rows by y position."""
+
+        positioned = [token for token in tokens if token.bbox is not None and token.text.strip()]
+        rows: list[list[OcrLayoutToken]] = []
+        row_centers: list[float] = []
+        for token in sorted(positioned, key=lambda item: ((item.bbox.y0 + item.bbox.y1) / 2, item.bbox.x0)):
+            assert token.bbox is not None
+            center = (token.bbox.y0 + token.bbox.y1) / 2
+            matched_index = next(
+                (index for index, row_center in enumerate(row_centers) if abs(center - row_center) <= 14),
+                None,
+            )
+            if matched_index is None:
+                rows.append([token])
+                row_centers.append(center)
+                continue
+            rows[matched_index].append(token)
+            row_centers[matched_index] = (row_centers[matched_index] + center) / 2
+        return [sorted(row, key=lambda item: item.bbox.x0 if item.bbox else 0) for row in rows]
+
+    def _token_header_starts(self, tokens: list[OcrLayoutToken]) -> dict[str, float]:
+        """Return semantic column starts from a header token row."""
+
+        starts: dict[str, float] = {}
+        for index, token in enumerate(tokens):
+            if token.bbox is None:
+                continue
+            text = token.text.casefold()
+            next_text = tokens[index + 1].text.casefold() if index + 1 < len(tokens) else ""
+            if text in {"description", "product", "goods"}:
+                starts["description"] = token.bbox.x0
+            elif text in {"quantity", "qty"}:
+                starts["quantity"] = token.bbox.x0
+            elif text == "unit" and next_text == "price":
+                starts["unit_price"] = token.bbox.x0
+            elif text == "unit":
+                starts.setdefault("unit", token.bbox.x0)
+            elif text in {"amount", "total", "value"}:
+                starts["line_value"] = token.bbox.x0
+        return starts
+
+    @staticmethod
+    def _tokens_text(tokens: list[OcrLayoutToken]) -> str:
+        """Return row text from sorted tokens."""
+
+        return " ".join(token.text for token in tokens if token.text.strip())
+
+    def _layout_header_fields(
+        self,
+        artifact: OcrLayoutArtifact,
+        *,
+        filename: str,
+        source_type: str,
+        line_items: list[SchemaLineItem],
+    ) -> tuple[list[SchemaFieldValue], list[SchemaFieldValue]]:
+        """Extract visible commercial invoice header fields."""
+
+        lines = self._layout_text_lines(artifact)
+        first_page = artifact.pages[0].page_number if artifact.pages else 1
+        fields: list[SchemaFieldValue] = []
+        totals: list[SchemaFieldValue] = []
+
+        def append_field(key: str, value: object | None, excerpt: str, confidence: float = 0.88) -> None:
+            if value in (None, "") or any(field.key == key for field in [*fields, *totals]):
+                return
+            target = totals if key.startswith("invoice.") and "amount" in key else fields
+            target.append(
+                SchemaFieldValue(
+                    key=key,
+                    value=value,
+                    source_excerpt=excerpt,
+                    confidence=confidence,
+                    source_provenance=[
+                        EvidenceProvenance(
+                            source_document=filename,
+                            source_type=source_type,
+                            field_path=key,
+                            excerpt=excerpt,
+                            page_number=first_page,
+                            confidence=confidence,
+                        )
+                    ],
+                )
+            )
+
+        for line in lines:
+            invoice_number = self._label_tail(line, ("invoice no", "invoice number", "invoice #", "invoice nr"))
+            append_field("invoice.invoice_number", invoice_number, line, 0.93)
+            invoice_date = self._label_tail(line, ("invoice date", "date of invoice"))
+            append_field("invoice.invoice_date", invoice_date, line, 0.93)
+            seller = self._label_tail(line, ("seller", "shipper-exporter", "shipper exporter", "exporter"))
+            append_field("party.seller", seller, line, 0.9)
+            buyer = self._label_tail(line, ("buyer / consignee", "buyer", "consignee", "sold to"))
+            append_field("party.buyer", buyer, line, 0.9)
+            currency = self._label_tail(line, ("currency",))
+            if currency:
+                append_field("currency.transaction_currency", self._currency_from_layout_text(currency), line, 0.9)
+            incoterm = self._incoterm_from_line(line)
+            if incoterm is not None:
+                code, place = incoterm
+                append_field("incoterm.code", code, line, 0.9)
+                append_field("incoterm.named_place", place, line, 0.88)
+            if re.search(r"\bgoods\s+value\b", line, flags=re.IGNORECASE):
+                append_field("invoice.goods_value", self._money_text_from_layout(line), line, 0.9)
+            if re.search(r"\binvoice\s+total\b|\bgrand\s+total\b", line, flags=re.IGNORECASE):
+                append_field("invoice.total_amount", self._money_text_from_layout(line), line, 0.9)
+
+        if not any(value.key == "currency.transaction_currency" for value in fields):
+            currency = next((item.currency for item in line_items if item.currency), None)
+            if currency:
+                append_field("currency.transaction_currency", currency, " ".join(lines[:5]), 0.82)
+        if line_items and not any(value.key == "invoice.goods_value" for value in totals):
+            line_sum = sum(Decimal(str(item.line_value)) for item in line_items if item.line_value is not None)
+            currency = next((item.currency for item in line_items if item.currency), None)
+            if currency:
+                append_field("invoice.goods_value", f"{line_sum:.2f} {currency}", line_items[0].source_excerpt, 0.82)
+        return fields, totals
+
+    @staticmethod
+    def _layout_text_lines(artifact: OcrLayoutArtifact) -> list[str]:
+        """Return visible layout and normalized text lines."""
+
+        lines: list[str] = []
+        for page in artifact.pages:
+            for block in page.blocks:
+                if block.text.strip():
+                    lines.append(block.text.strip())
+        for line in artifact.normalized_text.splitlines():
+            stripped = line.strip()
+            if stripped and stripped not in lines:
+                lines.append(stripped)
+        return lines
+
+    @staticmethod
+    def _label_tail(line: str, labels: tuple[str, ...]) -> str | None:
+        """Extract a value after one of several labels."""
+
+        for label in sorted(labels, key=len, reverse=True):
+            match = re.search(
+                rf"(?<![\w/-]){re.escape(label)}(?![\w/-])\s*(?::|#|-)?\s*(?P<value>.+)$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if match:
+                return re.sub(r"\s+", " ", match.group("value")).strip(" ,.;:-") or None
+        return None
+
+    @staticmethod
+    def _incoterm_from_line(line: str) -> tuple[str, str] | None:
+        """Return Incoterm code and cleaned named place from a visible line."""
+
+        match = re.search(
+            r"\b(?P<term>EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DAT|DDP)\b"
+            r"(?:\s+(?P<place>[A-Za-z][A-Za-z0-9 .,'/-]{1,80}))?",
+            line,
+            flags=re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        place = re.sub(r"\bIncoterms?\s*20\d{2}\b", "", match.group("place") or "", flags=re.IGNORECASE)
+        place = re.sub(r"\bIncoterms?\b", "", place, flags=re.IGNORECASE)
+        return match.group("term").upper(), place.strip(" ,.;:-")
+
+    @staticmethod
+    def _money_text_from_layout(text: str) -> str | None:
+        """Return visible money text normalized to amount-currency order."""
+
+        prefix = re.search(
+            r"(?P<currency>EUR|USD|GBP|BGN|CHF|TRY|€|£|\$)\s*(?P<amount>\d[\d\s.,]*\d)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if prefix:
+            currency = DocumentObjectExtractionAgent._normalize_layout_currency(prefix.group("currency"))
+            return f"{prefix.group('amount').strip()} {currency}"
+        suffix = re.search(
+            r"(?P<amount>\d[\d\s.,]*\d)\s*(?P<currency>EUR|USD|GBP|BGN|CHF|TRY|€|£|\$)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if suffix:
+            currency = DocumentObjectExtractionAgent._normalize_layout_currency(suffix.group("currency"))
+            return f"{suffix.group('amount').strip()} {currency}"
+        return None
+
+    @staticmethod
+    def _currency_from_layout_text(text: str) -> str | None:
+        """Return a currency code from text."""
+
+        match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b|[€£$]", text, flags=re.IGNORECASE)
+        return DocumentObjectExtractionAgent._normalize_layout_currency(match.group(0)) if match else None
+
+    @staticmethod
+    def _normalize_layout_currency(token: str) -> str:
+        """Normalize a visible currency token."""
+
+        symbol_map = {"€": "EUR", "£": "GBP", "$": "USD"}
+        return symbol_map.get(token.strip(), token.strip().upper())
+
+    def _parse_layout_decimal(self, text: str) -> float | None:
+        """Parse a localized layout money or number token."""
+
+        parsed = self._parse_decimal(text)
+        return float(parsed) if parsed is not None else None
+
+    def _parse_layout_quantity(self, text: str, unit: str | None) -> float | None:
+        """Parse a quantity while preserving metric-ton decimal precision."""
+
+        match = _AMOUNT_TOKEN_RE.search(text or "")
+        if not match:
+            return None
+        token = re.sub(r"\s+", "", match.group(0)).strip(".,")
+        unit_key = (unit or self._unit_from_quantity_text(text) or "").casefold()
+        if unit_key in {"mt", "t", "ton", "tons", "tonne", "tonnes"}:
+            if "." in token and "," not in token and len(token.rsplit(".", 1)[-1]) == 3:
+                try:
+                    return float(token)
+                except ValueError:
+                    return None
+            if "," in token and "." not in token and len(token.rsplit(",", 1)[-1]) == 3:
+                try:
+                    return float(token.replace(",", "."))
+                except ValueError:
+                    return None
+        return self._parse_layout_decimal(token)
+
+    @staticmethod
+    def _unit_from_quantity_text(text: str) -> str | None:
+        """Return a unit embedded in quantity text."""
+
+        match = re.search(
+            r"\b(MT|T|tonnes?|tons?|KG|KGS|PCS?|pieces?|units?)\b",
+            text or "",
+            flags=re.IGNORECASE,
+        )
+        return match.group(1).upper() if match else None
+
+    @staticmethod
+    def _layout_description_is_non_goods(description: str) -> bool:
+        """Return whether a row description is a charge/service line."""
+
+        text = description.casefold().strip()
+        if not text or not any(char.isalpha() for char in text):
+            return True
+        if re.match(r"^(?:total|subtotal|vat|tax)\b", text):
+            return True
+        return _LINE_ITEM_NON_GOODS_CONTEXT_RE.search(text) is not None
+
+    @staticmethod
+    def _layout_row_excerpt(
+        *,
+        description: str,
+        quantity_text: str,
+        unit: str,
+        unit_price_text: str,
+        line_value_text: str,
+    ) -> str:
+        """Return a compact reviewer-facing row excerpt."""
+
+        parts = [description, quantity_text, unit, unit_price_text, line_value_text]
+        return " | ".join(part.strip() for part in parts if part.strip())
 
     async def enrich_bundle(
         self,
@@ -300,6 +905,8 @@ class DocumentObjectExtractionAgent:
             extraction,
             schema=review_schema,
             ocr_text=ocr_text,
+            filename=filename,
+            schema_document_type=review_schema.document_type.value,
         )
         if issues and self.repair_enabled:
             repaired = await self._repair_extraction(
@@ -316,6 +923,8 @@ class DocumentObjectExtractionAgent:
                     repaired,
                     schema=review_schema,
                     ocr_text=ocr_text,
+                    filename=filename,
+                    schema_document_type=review_schema.document_type.value,
                 )
         extraction.validation_issues = issues
         self._attach_extraction_provenance(
@@ -370,6 +979,8 @@ class DocumentObjectExtractionAgent:
                 schema_extraction,
                 schema=review_schema,
                 ocr_text=ocr_text,
+                filename=filename,
+                schema_document_type=review_schema.document_type.value,
             )
             schema_extraction.validation_issues = [*existing_issues, *issues]
         bundle = base_bundle.model_copy(deep=True)
@@ -683,7 +1294,23 @@ OCR text:
             legacy = StructuredDocumentExtraction.model_validate(payload)
             return self._legacy_to_schema_extraction(legacy, schema)
         except ValueError:
-            logger.warning("document_object_agent.schema_validation_failed")
+            diagnostic = {
+                "event": "document_object_agent.schema_validation_failed",
+                "filename": "",
+                "segment_id": "",
+                "page_range": [],
+                "schema_document_type": schema.document_type.value,
+                "field_key": self._payload_field_key(payload),
+                "raw_value": self._bounded_log_value(self._payload_raw_value(payload)),
+                "normalized_value": "",
+                "validation_rule": "payload_model_validation",
+                "source_excerpt_hash": self._excerpt_hash(self._payload_source_excerpt(payload)),
+                "severity": "error",
+            }
+            logger.warning(
+                json.dumps(diagnostic, ensure_ascii=True, sort_keys=True),
+                extra={"event": "document_object_agent.schema_validation_failed"},
+            )
             return None
 
     def _legacy_to_schema_extraction(
@@ -754,6 +1381,10 @@ OCR text:
         *,
         schema: DocumentReviewSchema,
         ocr_text: str,
+        filename: str = "",
+        segment_id: str = "",
+        page_range: list[int] | None = None,
+        schema_document_type: str = "",
     ) -> tuple[SchemaExtractionResult, list[SchemaValidationIssue]]:
         """Validate field types, source excerpts, and invoice arithmetic."""
 
@@ -791,7 +1422,242 @@ OCR text:
         issues.extend(line_issues)
         if schema.totals_policy.mode == ReviewTotalsMode.COMMERCIAL_INVOICE:
             issues.extend(self._line_total_issues(valid, schema))
+        self._emit_schema_validation_warnings(
+            issues,
+            extraction=extraction,
+            schema=schema,
+            filename=filename,
+            segment_id=segment_id,
+            page_range=page_range or [],
+            schema_document_type=schema_document_type or schema.document_type.value,
+        )
         return valid, issues
+
+    def _emit_schema_validation_warnings(
+        self,
+        issues: list[SchemaValidationIssue],
+        *,
+        extraction: SchemaExtractionResult,
+        schema: DocumentReviewSchema,
+        filename: str,
+        segment_id: str,
+        page_range: list[int],
+        schema_document_type: str,
+    ) -> None:
+        """Emit bounded structured warnings for schema validation issues."""
+
+        if not issues:
+            return
+        field_specs = {field.key: field for field in schema.fields}
+        values_by_key = self._schema_log_values_by_key(extraction)
+        for issue in issues:
+            value = values_by_key.get(issue.field_key)
+            spec = field_specs.get(issue.field_key)
+            source_excerpt = issue.source_excerpt or self._schema_log_excerpt(value)
+            raw_value = self._schema_log_raw_value(value, issue.field_key, extraction)
+            payload = {
+                "event": "document_object_agent.schema_validation_failed",
+                "filename": filename,
+                "segment_id": segment_id,
+                "page_range": page_range,
+                "schema_document_type": schema_document_type,
+                "field_key": issue.field_key,
+                "raw_value": self._bounded_log_value(raw_value),
+                "normalized_value": self._normalized_log_value(raw_value, spec, issue.field_key),
+                "validation_rule": self._schema_validation_rule(issue, spec),
+                "source_excerpt_hash": self._excerpt_hash(source_excerpt),
+                "severity": issue.severity,
+                "line_index": issue.line_index,
+            }
+            logger.warning(
+                json.dumps(payload, ensure_ascii=True, sort_keys=True),
+                extra={"event": "document_object_agent.schema_validation_failed"},
+            )
+
+    @staticmethod
+    def _schema_log_values_by_key(
+        extraction: SchemaExtractionResult,
+    ) -> dict[str, SchemaFieldValue | SchemaLineItem]:
+        """Return field and line-item values keyed for validation log lookup."""
+
+        values: dict[str, SchemaFieldValue | SchemaLineItem] = {
+            value.key: value
+            for value in [*extraction.fields, *extraction.totals, *extraction.alternatives]
+        }
+        for index, item in enumerate(extraction.line_items, 1):
+            values.setdefault("goods.line_items", item)
+            values.setdefault("goods.description", item)
+            values.setdefault("goods.line_value", item)
+            values.setdefault("goods.currency", item)
+            values.setdefault(f"goods.line_items[{index}]", item)
+        return values
+
+    @staticmethod
+    def _schema_log_excerpt(value: SchemaFieldValue | SchemaLineItem | None) -> str:
+        """Return a source excerpt suitable for hashing in diagnostics."""
+
+        if value is None:
+            return ""
+        return value.source_excerpt
+
+    @staticmethod
+    def _schema_log_raw_value(
+        value: SchemaFieldValue | SchemaLineItem | None,
+        field_key: str,
+        extraction: SchemaExtractionResult,
+    ) -> CustomsMetadataValue:
+        """Return the raw value associated with a schema validation issue."""
+
+        if isinstance(value, SchemaFieldValue):
+            return value.value
+        if isinstance(value, SchemaLineItem):
+            if field_key == "goods.description":
+                return value.description
+            if field_key == "goods.line_value":
+                return value.line_value
+            if field_key == "goods.currency":
+                return value.currency
+            return value.source_excerpt or value.description
+        if field_key == "invoice.total_reconciliation":
+            return {
+                "line_items": [
+                    item.line_value
+                    for item in extraction.line_items
+                    if item.line_value is not None
+                ],
+                "totals": [
+                    total.value
+                    for total in extraction.totals
+                    if total.key in {"invoice.goods_value", "invoice.total_amount"}
+                ],
+            }
+        return None
+
+    def _normalized_log_value(
+        self,
+        raw_value: CustomsMetadataValue,
+        spec: ReviewFieldSpec | None,
+        field_key: str,
+    ) -> CustomsMetadataValue:
+        """Return a bounded normalized value for schema diagnostics."""
+
+        text = " ".join(str(raw_value or "").split()).strip()
+        if not text:
+            return ""
+        if (spec and spec.field_type == ReviewFieldType.CURRENCY) or field_key == "goods.currency":
+            return self._normalize_log_currency(text)
+        if spec and spec.field_type == ReviewFieldType.MONEY:
+            parsed = self._parse_decimal(text)
+            return str(parsed) if parsed is not None else text
+        if spec and spec.field_type in {ReviewFieldType.NUMBER, ReviewFieldType.QUANTITY}:
+            parsed = self._parse_decimal(text)
+            return str(parsed) if parsed is not None else text
+        return self._bounded_log_value(text)
+
+    @staticmethod
+    def _normalize_log_currency(value: str) -> str:
+        """Normalize common currency labels for validation diagnostics."""
+
+        normalized = value.strip().upper()
+        currency_aliases = {
+            "€": "EUR",
+            "EURO": "EUR",
+            "EUROS": "EUR",
+            "£": "GBP",
+            "POUND": "GBP",
+            "POUNDS": "GBP",
+            "$": "USD",
+            "DOLLAR": "USD",
+            "DOLLARS": "USD",
+        }
+        return currency_aliases.get(normalized, normalized)
+
+    @staticmethod
+    def _schema_validation_rule(
+        issue: SchemaValidationIssue,
+        spec: ReviewFieldSpec | None,
+    ) -> str:
+        """Return a stable rule code for a schema validation issue."""
+
+        message = issue.message.casefold()
+        if "not part of the selected document schema" in message:
+            return "schema_field_allowed"
+        if "source excerpt" in message or "source row" in message:
+            return "source_excerpt_match"
+        if "currency" in issue.field_key or (spec and spec.field_type == ReviewFieldType.CURRENCY):
+            return "currency_iso_code"
+        if spec is not None and "valid" in message:
+            return f"field_type.{spec.field_type.value}"
+        if issue.field_key == "invoice.total_reconciliation":
+            return "invoice_total_reconciliation"
+        if "freight amount" in message:
+            return "money_context.freight_label"
+        if "tax amount" in message:
+            return "money_context.tax_label"
+        if "line item" in message:
+            return "line_item_context"
+        return "schema_validation"
+
+    @staticmethod
+    def _excerpt_hash(source_excerpt: str) -> str:
+        """Return a short hash for a source excerpt without logging the excerpt."""
+
+        if not source_excerpt:
+            return ""
+        return hashlib.sha256(source_excerpt.encode("utf-8")).hexdigest()[:12]
+
+    @staticmethod
+    def _bounded_log_value(value: CustomsMetadataValue, *, max_len: int = 120) -> CustomsMetadataValue:
+        """Return a scalar or compact string safe for structured diagnostics."""
+
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        if isinstance(value, str):
+            return " ".join(value.split())[:max_len]
+        encoded = json.dumps(value, ensure_ascii=True, sort_keys=True, default=str)
+        return encoded[:max_len]
+
+    @staticmethod
+    def _payload_field_key(payload: dict[str, object]) -> str:
+        """Return the first field key visible in a malformed extraction payload."""
+
+        for collection_key in ("fields", "totals", "alternatives"):
+            collection = payload.get(collection_key)
+            if isinstance(collection, list):
+                for item in collection:
+                    if isinstance(item, dict) and item.get("key"):
+                        return str(item["key"])[:120]
+            if isinstance(collection, dict) and collection.get("key"):
+                return str(collection["key"])[:120]
+        return ""
+
+    @staticmethod
+    def _payload_raw_value(payload: dict[str, object]) -> CustomsMetadataValue:
+        """Return the first raw value visible in a malformed extraction payload."""
+
+        for collection_key in ("fields", "totals", "alternatives"):
+            collection = payload.get(collection_key)
+            if isinstance(collection, list):
+                for item in collection:
+                    if isinstance(item, dict) and "value" in item:
+                        return item["value"]
+            if isinstance(collection, dict) and "value" in collection:
+                return collection["value"]
+        return None
+
+    @staticmethod
+    def _payload_source_excerpt(payload: dict[str, object]) -> str:
+        """Return the first source excerpt visible in a malformed extraction payload."""
+
+        for collection_key in ("fields", "totals", "alternatives", "line_items"):
+            collection = payload.get(collection_key)
+            if isinstance(collection, list):
+                for item in collection:
+                    if isinstance(item, dict) and item.get("source_excerpt"):
+                        return str(item["source_excerpt"])
+            if isinstance(collection, dict) and collection.get("source_excerpt"):
+                return str(collection["source_excerpt"])
+        return ""
 
     def _validated_field_values(
         self,
@@ -1409,13 +2275,22 @@ OCR text:
     ) -> DeclarationFact:
         """Build a DeclarationFact from a schema field value."""
 
-        return DeclarationFact(
-            key=spec.key,
-            category=self._category_for_key(spec.key),
-            value=value.value,
-            label=spec.label,
-            confidence=min(value.confidence, confidence),
-            anchors=[
+        anchors = [
+            DeclarationSourceAnchor(
+                source_document=provenance.source_document or filename,
+                source_type=source_type,
+                field_path=spec.key,
+                excerpt=(provenance.excerpt or value.source_excerpt)[:240],
+                page_number=provenance.page_number,
+                table_id=provenance.table_id,
+                line_number=provenance.line_number,
+                row_number=provenance.line_number,
+                confidence=min(provenance.confidence, confidence, value.confidence),
+            )
+            for provenance in value.source_provenance
+        ]
+        if not anchors:
+            anchors = [
                 DeclarationSourceAnchor(
                     source_document=filename,
                     source_type=source_type,
@@ -1423,7 +2298,14 @@ OCR text:
                     excerpt=value.source_excerpt[:240],
                     confidence=min(value.confidence, confidence),
                 )
-            ],
+            ]
+        return DeclarationFact(
+            key=spec.key,
+            category=self._category_for_key(spec.key),
+            value=value.value,
+            label=spec.label,
+            confidence=min(value.confidence, confidence),
+            anchors=anchors,
             material=spec.material,
             requires_confirmation=selected and spec.material,
             notes=(
@@ -1448,6 +2330,28 @@ OCR text:
         if not description:
             return None
         calibrated_confidence = min(item.confidence, 0.72)
+        provenance = [
+            evidence.model_copy(
+                update={
+                    "source_document": evidence.source_document or filename,
+                    "source_type": source_type,
+                    "field_path": evidence.field_path or "goods.description",
+                    "excerpt": (evidence.excerpt or item.source_excerpt or description)[:240],
+                    "confidence": min(evidence.confidence, calibrated_confidence),
+                }
+            )
+            for evidence in item.source_provenance
+        ]
+        if not provenance:
+            provenance = [
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path="goods.description",
+                    excerpt=(item.source_excerpt or description)[:240],
+                    confidence=calibrated_confidence,
+                )
+            ]
         return GoodsLineCandidate(
             description=description,
             value=item.line_value,
@@ -1457,16 +2361,8 @@ OCR text:
             origin_country=item.origin_country,
             source_document_type=document_type,
             confidence=calibrated_confidence,
-            provenance=[
-                EvidenceProvenance(
-                    source_document=filename,
-                    source_type=source_type,
-                    field_path="goods.description",
-                    excerpt=(item.source_excerpt or description)[:240],
-                    confidence=calibrated_confidence,
-                )
-            ],
-            requires_confirmation=True,
+            provenance=provenance,
+            requires_confirmation=source_type in {"llm_inferred", "llm_extraction"},
         )
 
     def _bundle_needs_agent(
@@ -1485,9 +2381,7 @@ OCR text:
                 return True
         if schema.line_item_columns and not bundle.goods_candidates:
             return True
-        if schema.document_type == DocumentType.FREIGHT_INVOICE and not bundle.valuation_evidence.freight_amounts:
-            return True
-        return False
+        return schema.document_type == DocumentType.FREIGHT_INVOICE and not bundle.valuation_evidence.freight_amounts
 
     def _has_selected_fact(self, bundle: DocumentBundle, key: str) -> bool:
         """Return whether a selected fact/evidence value already exists."""

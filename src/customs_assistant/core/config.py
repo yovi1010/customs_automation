@@ -737,6 +737,23 @@ class CustomsConfig(BaseModel):
         default=int(os.getenv("CUSTOMS_SCHEMA_AGENT_MAX_CHARS", "12000"))
     )
 
+    # OCR provider fallback routing. The default preserves the current Mistral
+    # OCR path and keeps fallback disabled unless explicitly configured.
+    ocr_primary_provider: str = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_OCR_PRIMARY_PROVIDER", "mistral")
+    )
+    ocr_fallback_enabled: bool = Field(
+        default_factory=lambda: _env_bool("CUSTOMS_OCR_FALLBACK_ENABLED", False)
+    )
+    ocr_fallback_provider: str | None = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_OCR_FALLBACK_PROVIDER") or None
+    )
+    ocr_fallback_confidence_threshold: float = Field(
+        default_factory=lambda: _env_float("CUSTOMS_OCR_FALLBACK_CONFIDENCE_THRESHOLD", 0.75),
+        ge=0.0,
+        le=1.0,
+    )
+
     # Mistral API Key (for OCR)
     mistral_api_key: str | None = Field(
         default=os.getenv("MISTRAL_API_KEY")

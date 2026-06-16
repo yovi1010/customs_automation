@@ -709,6 +709,7 @@ class OcrTableRow(BaseModel):
         cells: Row cells after OCR cleanup.
         source_format: Source shape, such as html, markdown, or plain.
         excerpt: Reviewer-facing raw row excerpt.
+        page_number: One-based source page number when available.
         line_number: One-based source line number when known.
         row_number: One-based row number within the extracted table.
     """
@@ -716,6 +717,7 @@ class OcrTableRow(BaseModel):
     cells: list[str] = Field(default_factory=list)
     source_format: str = "plain"
     excerpt: str = ""
+    page_number: int | None = None
     line_number: int | None = None
     row_number: int | None = None
 
@@ -1388,6 +1390,56 @@ class DocumentBundle(BaseModel):
             )
         ]
 
+    def _candidate_is_goods_value_eligible(
+        self,
+        candidate: GoodsLineCandidate,
+    ) -> bool:
+        """Return whether a candidate may feed transaction-value extraction.
+
+        Args:
+            candidate: Goods candidate with document type and provenance.
+
+        Returns:
+            True when the source document is not explicitly review-only or
+            disallowed for primary goods value.
+        """
+
+        ineligible_types = {
+            DocumentType.SERVICE_INVOICE,
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.PAYMENT_ORDER,
+        }
+        if candidate.source_document_type in ineligible_types:
+            return False
+
+        source_documents = {
+            provenance.source_document
+            for provenance in candidate.provenance
+            if provenance.source_document
+        }
+        source_records = [
+            document
+            for document in self.documents
+            if document.filename in source_documents
+        ]
+        if not source_records:
+            return True
+
+        for record in source_records:
+            if record.document_type in ineligible_types:
+                return False
+            if record.role == DocumentRole.IGNORE:
+                return False
+            if (
+                record.document_type == DocumentType.COMMERCIAL_INVOICE
+                and record.role != DocumentRole.PRIMARY_GOODS_INVOICE
+            ):
+                return False
+        return True
+
     def extraction_items(self) -> list[dict[str, object]]:
         """Convert goods candidates to legacy extraction item dictionaries.
 
@@ -1396,7 +1448,11 @@ class DocumentBundle(BaseModel):
         """
 
         items: list[dict[str, object]] = []
-        source_candidates = self.primary_extraction_candidates()
+        source_candidates = [
+            candidate
+            for candidate in self.primary_extraction_candidates()
+            if self._candidate_is_goods_value_eligible(candidate)
+        ]
         for candidate in source_candidates:
             items.append(
                 {
@@ -1541,6 +1597,17 @@ class DocumentBundle(BaseModel):
             source_documents,
         ):
             certificate: dict[str, object] = {"cert_type": proof_type}
+            normalized_proof = proof_type.lower().replace(".", "").replace(" ", "_")
+            if normalized_proof in {"atr", "a_tr"}:
+                certificate["document_type"] = DocumentType.ATR_MOVEMENT_CERTIFICATE.value
+                certificate["proof_subtype"] = "A.TR"
+                certificate["legal_function"] = (
+                    "movement/free-circulation/customs-union evidence"
+                )
+            elif "certificate_of_origin" in normalized_proof:
+                certificate["document_type"] = DocumentType.CERTIFICATE_OF_ORIGIN.value
+                certificate["proof_subtype"] = "Certificate of Origin"
+                certificate["legal_function"] = "origin-country evidence"
             details = self._fact_excerpt(origin_facts.proof_type)
             citation = self._fact_citation(origin_facts.proof_type)
             if details:
@@ -1548,7 +1615,12 @@ class DocumentBundle(BaseModel):
             if citation:
                 certificate["citation"] = citation
             context["origin_certificates"] = [certificate]
-            add_fact_evidence("Proof of origin", origin_facts.proof_type)
+            evidence_label = (
+                "Movement/free-circulation evidence"
+                if normalized_proof in {"atr", "a_tr"}
+                else "Proof of origin"
+            )
+            add_fact_evidence(evidence_label, origin_facts.proof_type)
 
         supplier_declaration = self._fact_value_text(origin_facts.supplier_declaration)
         if supplier_declaration and self._fact_has_allowed_source(

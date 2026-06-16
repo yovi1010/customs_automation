@@ -3913,6 +3913,8 @@ async def post(request, session):
         ),
         ocr_verified=True,
         declaration_evidence_lineage=_declaration_lineage_for_files(files),
+        document_bundle=shipment_bundle,
+        document_validation_report=validation_report,
     )
 
     job_id = batch_processor.submit_job(

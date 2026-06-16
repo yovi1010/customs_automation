@@ -23,8 +23,11 @@ from customs_assistant.batch.document_intelligence.models import (
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     group_aliases,
+    is_atr_reference_noise_line,
+    is_atr_signal_alias,
     line_item_aliases,
     match_any_signal,
+    match_atr_form_identity,
     match_trade_token,
     normalize_language_codes,
 )
@@ -241,10 +244,12 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
         DocumentType.ATR_MOVEMENT_CERTIFICATE,
         (
             "a.tr movement certificate",
+            "a.tr. movement certificate",
+            "a.t.r. movement certificate",
             "a.tr.",
             "a.tr",
+            "a.t.r.",
             "atr movement certificate",
-            "dolaşım belgesi",
             "dolasim belgesi",
             "warenverkehrsbescheinigung",
         ),
@@ -287,6 +292,36 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
     ),
 )
 
+_SUPPORTING_INVOICE_CONTEXT_RE = re.compile(
+    r"\b("
+    r"supporting\s+(?:commercial\s+)?invoice|"
+    r"upstream|"
+    r"supplier invoice for upstream materials|"
+    r"for support only|"
+    r"not\s+(?:the\s+)?(?:buyer[-\s]?seller|primary|goods sale|commercial goods)\s+invoice"
+    r")\b",
+    re.IGNORECASE,
+)
+_BILL_OF_LADING_CONTINUATION_RE = re.compile(
+    r"\b("
+    r"bill of lading|"
+    r"b/l|"
+    r"b\.l\.|"
+    r"continuation page|"
+    r"terms and conditions|"
+    r"conditions of carriage|"
+    r"carrier liability|"
+    r"non[-\s]?negotiable copy|"
+    r"copy page|"
+    r"freight payable as per"
+    r")\b",
+    re.IGNORECASE,
+)
+_STANDALONE_FREIGHT_INVOICE_RE = re.compile(
+    r"\b(freight invoice|transport invoice|invoice no\.?|invoice number|amount due|vat)\b",
+    re.IGNORECASE,
+)
+
 
 class DocumentTriageClassifier:
     """Hybrid deterministic + LLM document triage classifier."""
@@ -321,6 +356,7 @@ class DocumentTriageClassifier:
         filename: str = "",
         source_type: str = "ocr",
         page_number: int | None = None,
+        segment_id: str = "",
         language: str | None = None,
     ) -> DocumentTriageDecision:
         """Classify one OCR page or document into a typed triage decision.
@@ -330,6 +366,7 @@ class DocumentTriageClassifier:
             filename: Source file name.
             source_type: Source label such as mistral_ocr or ocr_verified.
             page_number: One-based page number when classifying a page.
+            segment_id: Logical segment identifier when available.
             language: Preferred language for user-facing LLM rationale fields.
 
         Returns:
@@ -387,21 +424,18 @@ class DocumentTriageClassifier:
                 }
             )
 
-        if deterministic.document_type != llm_decision.document_type or deterministic.role != llm_decision.role:
-            self._emit_triage_event(
-                "document_triage_deterministic_llm_disagreement",
-                decision=llm_decision,
-                deterministic_type=deterministic.document_type.value,
-                deterministic_role=deterministic.role.value,
-            )
-
+        disagreement = (
+            deterministic.document_type != llm_decision.document_type
+            or deterministic.role != llm_decision.role
+        )
         if llm_decision.confidence >= deterministic.confidence:
-            return llm_decision
-        if deterministic.document_type != DocumentType.UNKNOWN:
+            final_decision = llm_decision
+            final_decision_reason = "llm_confidence_ge_deterministic"
+        elif deterministic.document_type != DocumentType.UNKNOWN:
             missing = list(deterministic.missing_signals)
             if llm_decision.text_truncated and "text_truncated_for_llm" not in missing:
                 missing.append("text_truncated_for_llm")
-            return deterministic.model_copy(
+            final_decision = deterministic.model_copy(
                 update={
                     "missing_signals": missing,
                     "text_truncated": llm_decision.text_truncated,
@@ -409,7 +443,21 @@ class DocumentTriageClassifier:
                     "needs_human_review": deterministic.needs_human_review or llm_decision.text_truncated,
                 }
             )
-        return llm_decision
+            final_decision_reason = "deterministic_confidence_higher"
+        else:
+            final_decision = llm_decision
+            final_decision_reason = "deterministic_unknown_llm_available"
+        if disagreement:
+            self._emit_triage_disagreement_event(
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+                final_decision=final_decision,
+                final_decision_reason=final_decision_reason,
+                filename=filename,
+                page_number=page_number,
+                segment_id=segment_id,
+            )
+        return final_decision
 
     async def classify_pages(
         self,
@@ -442,6 +490,7 @@ class DocumentTriageClassifier:
             )
             decisions.append(decision)
 
+        decisions = self._apply_page_context_rules(decisions, per_page_texts)
         groups = self._group_decisions(decisions)
         warnings = []
         if any(decision.document_type == DocumentType.UNKNOWN for decision in decisions):
@@ -455,6 +504,160 @@ class DocumentTriageClassifier:
             groups=groups,
             needs_human_review=any(group.needs_human_review for group in groups),
             warnings=warnings,
+        )
+
+    def _apply_page_context_rules(
+        self,
+        decisions: list[DocumentTriageDecision],
+        page_texts: list[str],
+    ) -> list[DocumentTriageDecision]:
+        """Adjust page decisions using adjacent-page document context.
+
+        Args:
+            decisions: Page-level triage decisions in OCR page order.
+            page_texts: OCR text for each page in the same order.
+
+        Returns:
+            Decisions with conservative context-only role/type adjustments.
+        """
+
+        adjusted: list[DocumentTriageDecision] = []
+        for index, decision in enumerate(decisions):
+            page_text = page_texts[index] if index < len(page_texts) else ""
+            previous_type = adjusted[-1].document_type if adjusted else None
+            next_type = decisions[index + 1].document_type if index + 1 < len(decisions) else None
+            decision = self._bill_of_lading_context_decision(
+                decision,
+                page_text,
+                adjacent_to_bill_of_lading=(
+                    previous_type == DocumentType.BILL_OF_LADING
+                    or next_type == DocumentType.BILL_OF_LADING
+                ),
+            )
+            decision = self._supporting_invoice_context_decision(
+                decision,
+                page_text,
+                previous_type=previous_type,
+            )
+            adjusted.append(decision)
+        return adjusted
+
+    def _supporting_invoice_context_decision(
+        self,
+        decision: DocumentTriageDecision,
+        page_text: str,
+        *,
+        previous_type: DocumentType | None,
+    ) -> DocumentTriageDecision:
+        """Return supporting valuation role for invoice pages inside support bundles.
+
+        Args:
+            decision: Current page-level decision.
+            page_text: OCR text for the current page.
+            previous_type: Adjusted type of the preceding page when available.
+
+        Returns:
+            Decision with upstream/supporting invoices kept out of primary use.
+        """
+
+        if (
+            decision.document_type != DocumentType.COMMERCIAL_INVOICE
+            or decision.role != DocumentRole.PRIMARY_GOODS_INVOICE
+        ):
+            return decision
+        context_excerpt = self._first_matching_line(page_text, _SUPPORTING_INVOICE_CONTEXT_RE)
+        follows_inspection_certificate = previous_type == DocumentType.INSPECTION_CERTIFICATE
+        if not context_excerpt and not follows_inspection_certificate:
+            return decision
+
+        evidence_snippets = self._dedupe_strings(
+            [
+                *decision.evidence_snippets,
+                context_excerpt or "Commercial invoice follows an inspection certificate page.",
+            ],
+            limit=5,
+        )
+        missing_signals = self._dedupe_strings(
+            [
+                *decision.missing_signals,
+                "supporting_invoice_context_requires_primary_confirmation",
+            ],
+            limit=8,
+        )
+        return decision.model_copy(
+            update={
+                "role": DocumentRole.SUPPORTING_VALUATION,
+                "needs_human_review": True,
+                "evidence_snippets": evidence_snippets,
+                "missing_signals": missing_signals,
+                "rationale": (
+                    f"{decision.rationale} Invoice page is in a supporting/upstream "
+                    "document context and is not primary without reviewer confirmation."
+                )[:500],
+                "source": self._append_source(decision.source, "page_context"),
+            }
+        )
+
+    def _bill_of_lading_context_decision(
+        self,
+        decision: DocumentTriageDecision,
+        page_text: str,
+        *,
+        adjacent_to_bill_of_lading: bool,
+    ) -> DocumentTriageDecision:
+        """Keep B/L copy, terms, and continuation pages in the B/L segment.
+
+        Args:
+            decision: Current page-level decision.
+            page_text: OCR text for the current page.
+            adjacent_to_bill_of_lading: Whether the neighboring page is B/L.
+
+        Returns:
+            B/L decision for adjacent continuation pages; otherwise unchanged.
+        """
+
+        if decision.document_type == DocumentType.BILL_OF_LADING:
+            return decision
+        if not adjacent_to_bill_of_lading or decision.document_type not in {
+            DocumentType.UNKNOWN,
+            DocumentType.OTHER,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.FREIGHT_INVOICE,
+        }:
+            return decision
+
+        context_excerpt = self._first_matching_line(page_text, _BILL_OF_LADING_CONTINUATION_RE)
+        if not context_excerpt:
+            return decision
+        has_bill_of_lading_anchor = bool(
+            re.search(r"\b(bill of lading|b/l|b\.l\.)\b", page_text, re.IGNORECASE)
+        )
+        if _STANDALONE_FREIGHT_INVOICE_RE.search(page_text) and not has_bill_of_lading_anchor:
+            return decision
+
+        evidence_snippets = self._dedupe_strings(
+            [*decision.evidence_snippets, context_excerpt],
+            limit=5,
+        )
+        missing_signals = self._dedupe_strings(
+            [*decision.missing_signals, "bill_of_lading_parent_context"],
+            limit=8,
+        )
+        return decision.model_copy(
+            update={
+                "document_type": DocumentType.BILL_OF_LADING,
+                "role": DocumentRole.SUPPORTING_TRANSPORT,
+                "recommended_extraction_profile": ExtractionProfile.TRANSPORT,
+                "confidence": max(decision.confidence, 0.74),
+                "needs_human_review": True,
+                "evidence_snippets": evidence_snippets,
+                "missing_signals": missing_signals,
+                "rationale": (
+                    f"{decision.rationale} Page retained with adjacent bill of "
+                    "lading copy/terms pages."
+                )[:500],
+                "source": self._append_source(decision.source, "page_context"),
+            }
         )
 
     def _deterministic_decision(
@@ -796,6 +999,65 @@ class DocumentTriageClassifier:
             metric_tags={"triage.escalation_reason": escalation_reason},
         )
 
+    def _emit_triage_disagreement_event(
+        self,
+        *,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+        final_decision: DocumentTriageDecision,
+        final_decision_reason: str,
+        filename: str,
+        page_number: int | None,
+        segment_id: str,
+    ) -> None:
+        """Emit structured deterministic-vs-LLM triage disagreement diagnostics."""
+
+        event_name = "document_triage_deterministic_llm_disagreement"
+        payload = {
+            "event": event_name,
+            "filename": filename,
+            "page_number": page_number,
+            "segment_id": segment_id,
+            "deterministic_document_type": deterministic.document_type.value,
+            "deterministic_document_role": deterministic.role.value,
+            "deterministic_confidence": deterministic.confidence,
+            "llm_document_type": llm_decision.document_type.value,
+            "llm_document_role": llm_decision.role.value,
+            "llm_confidence": llm_decision.confidence,
+            "final_document_type": final_decision.document_type.value,
+            "final_document_role": final_decision.role.value,
+            "final_confidence": final_decision.confidence,
+            "evidence_snippets": self._limit_strings(
+                [*deterministic.evidence_snippets, *llm_decision.evidence_snippets],
+                limit=5,
+                max_len=160,
+            ),
+            "final_decision_reason": final_decision_reason,
+        }
+        logger.info(
+            json.dumps(payload, ensure_ascii=True, sort_keys=True),
+            extra={"event": event_name},
+        )
+        emit_decision_event(
+            f"triage.{event_name}",
+            telemetry=DecisionTelemetry(
+                domain="triage",
+                confidence=final_decision.confidence,
+                requires_review=final_decision.needs_human_review,
+                extra={
+                    "deterministic_document_type": deterministic.document_type.value,
+                    "deterministic_document_role": deterministic.role.value,
+                    "llm_document_type": llm_decision.document_type.value,
+                    "llm_document_role": llm_decision.role.value,
+                    "final_document_type": final_decision.document_type.value,
+                    "final_document_role": final_decision.role.value,
+                    "final_decision_reason": final_decision_reason,
+                },
+            ),
+            status=TelemetryStatus.HUMAN_REVIEW if final_decision.needs_human_review else TelemetryStatus.SUCCESS,
+            metric_tags={"triage.final_decision_reason": final_decision_reason},
+        )
+
     def _fallback_parse_response(self, response: str) -> dict[str, object]:
         """Extract key classification fields from malformed LLM text."""
 
@@ -875,6 +1137,16 @@ class DocumentTriageClassifier:
             if signal not in target:
                 target.append(signal)
 
+        atr_form_match = match_atr_form_identity(text)
+        if atr_form_match is not None:
+            add(
+                DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                9.0,
+                self._line_for_span(text, atr_form_match.start, atr_form_match.end),
+                atr_form_match.alias,
+                primary=True,
+            )
+
         for index, line in enumerate(lines, 1):
             in_heading = index <= 6
             in_footer = len(lines) >= 8 and index > max(6, len(lines) - 4)
@@ -883,6 +1155,10 @@ class DocumentTriageClassifier:
             for family, aliases in _CUSTOMS_TRIAGE_MARKERS:
                 customs_match = match_any_signal(line, aliases)
                 if not customs_match:
+                    continue
+                if family == DocumentType.ATR_MOVEMENT_CERTIFICATE and (
+                    atr_form_match is None or is_atr_reference_noise_line(line)
+                ):
                     continue
                 if in_heading:
                     add(family, 7.0, line, customs_match.alias, primary=True)
@@ -936,6 +1212,12 @@ class DocumentTriageClassifier:
                     group_aliases(applied_language_codes, group_name),
                 )
                 if not match:
+                    continue
+                if (
+                    group_name == "proof_of_origin_signals"
+                    and is_atr_signal_alias(match.alias)
+                    and (atr_form_match is not None or is_atr_reference_noise_line(line))
+                ):
                     continue
                 if in_heading:
                     add(family, weight, line, match.alias, primary=True)
@@ -1466,6 +1748,35 @@ class DocumentTriageClassifier:
             if stripped:
                 return stripped[:240]
         return ""
+
+    @staticmethod
+    def _line_for_span(text: str, start: int, end: int) -> str:
+        """Return the OCR line containing a matched span."""
+
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", end)
+        if line_end == -1:
+            line_end = len(text)
+        return text[line_start:line_end].strip()[:240]
+
+    @staticmethod
+    def _first_matching_line(text: str, pattern: re.Pattern[str]) -> str:
+        """Return the first OCR line matching a compiled pattern."""
+
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped and pattern.search(stripped):
+                return stripped[:240]
+        return ""
+
+    @staticmethod
+    def _append_source(source: str, label: str) -> str:
+        """Return a plus-delimited source string with one appended label."""
+
+        parts = [part for part in source.split("+") if part]
+        if label not in parts:
+            parts.append(label)
+        return "+".join(parts) or label
 
     @staticmethod
     def _limit_strings(

@@ -8,6 +8,7 @@ import logging
 import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
@@ -18,6 +19,7 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     ValuationEvidence,
 )
+from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.reconciler.classification import (
     ReconcilerClassificationMixin,
 )
@@ -51,10 +53,16 @@ from customs_assistant.batch.document_intelligence.reconciler.merging import (
 from customs_assistant.batch.document_intelligence.reconciler.utils import (
     ReconcilerUtilityMixin,
 )
+from customs_assistant.batch.document_intelligence.structured_extraction import (
+    DocumentObjectExtractionAgent,
+)
 from customs_assistant.batch.language_detection import detect_document_languages
 from customs_assistant.batch.text_normalization import normalize_ocr_text
 from customs_assistant.core.config import get_config
 from customs_assistant.core.models import ConfirmationRequest, EvidenceFact
+
+if TYPE_CHECKING:
+    from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 
 logger = logging.getLogger(__name__)
 
@@ -630,6 +638,111 @@ class DocumentReconciler(
             missing_information=missing_information,
             confirmation_requests=confirmations,
         )
+
+    def reconcile_layout_artifact(
+        self,
+        artifact: OcrLayoutArtifact,
+        *,
+        filename: str = "",
+        source_type: str = "ocr_layout",
+        attach_missing_source_warnings: bool = True,
+        document_type_override: DocumentType | None = None,
+    ) -> DocumentBundle:
+        """Build a document bundle from canonical layout-aware OCR artifacts.
+
+        Args:
+            artifact: Canonical OCR layout artifact.
+            filename: Source filename shown in provenance.
+            source_type: Source label for layout-derived evidence.
+            attach_missing_source_warnings: Whether to evaluate completeness.
+            document_type_override: Reviewer-confirmed document type.
+
+        Returns:
+            Reconciled bundle with deterministic layout table extraction applied.
+        """
+
+        bundle = self.reconcile_text(
+            artifact.normalized_text,
+            filename=filename,
+            source_type=source_type,
+            attach_missing_source_warnings=attach_missing_source_warnings,
+            document_type_override=document_type_override,
+        )
+        document_type = (
+            document_type_override
+            or (bundle.documents[0].document_type if bundle.documents else DocumentType.UNKNOWN)
+        )
+        if document_type != DocumentType.COMMERCIAL_INVOICE:
+            return bundle
+
+        schema = get_review_schema(DocumentType.COMMERCIAL_INVOICE)
+        extraction = DocumentObjectExtractionAgent(
+            enabled=False,
+            repair_enabled=False,
+        ).extract_from_layout_artifact(
+            artifact,
+            filename=filename,
+            schema=schema,
+            source_type=source_type,
+        )
+        if not extraction.line_items and not extraction.fields and not extraction.totals:
+            return bundle
+
+        if extraction.line_items:
+            bundle.goods_candidates = []
+            bundle.merged_goods_candidates = []
+            bundle.declaration_facts.goods.lines = []
+        self._clear_layout_replaced_invoice_facts(bundle, extraction)
+        enriched = DocumentObjectExtractionAgent(
+            enabled=False,
+            repair_enabled=False,
+        ).apply_extraction(
+            base_bundle=bundle,
+            extraction=extraction,
+            filename=filename,
+            source_type=source_type,
+            schema=schema,
+            ocr_text=artifact.normalized_text,
+        )
+        self._sync_evidence_from_declaration_facts(
+            enriched.declaration_facts,
+            valuation_evidence=enriched.valuation_evidence,
+            origin_evidence=enriched.origin_evidence,
+            transport_evidence=enriched.transport_evidence,
+        )
+        return enriched
+
+    def _clear_layout_replaced_invoice_facts(
+        self,
+        bundle: DocumentBundle,
+        extraction: object,
+    ) -> None:
+        """Clear text-derived facts that layout extraction is replacing."""
+
+        keys = {value.key for value in [*getattr(extraction, "fields", []), *getattr(extraction, "totals", [])]}
+        facts = bundle.declaration_facts
+        if "invoice.invoice_number" in keys:
+            facts.invoice.invoice_number = None
+            facts.reference_numbers.invoice_number = None
+        if "invoice.invoice_date" in keys:
+            facts.invoice.invoice_date = None
+        if "party.seller" in keys:
+            facts.parties.seller = None
+        if "party.buyer" in keys:
+            facts.parties.buyer = None
+        if "currency.transaction_currency" in keys:
+            facts.currencies.transaction_currency = None
+        if "incoterm.code" in keys:
+            facts.incoterms.incoterm = None
+            bundle.valuation_evidence.incoterm = None
+        if "incoterm.named_place" in keys:
+            facts.incoterms.named_place = None
+            bundle.valuation_evidence.named_place = None
+        if "invoice.goods_value" in keys:
+            facts.invoice.goods_value = None
+            bundle.valuation_evidence.goods_value = None
+        if "invoice.total_amount" in keys:
+            facts.invoice.total_amount = None
 
     def reconcile_documents(self, documents: list[DocumentInput]) -> DocumentBundle:
         """Reconcile multiple uploaded OCR documents into one shipment bundle.

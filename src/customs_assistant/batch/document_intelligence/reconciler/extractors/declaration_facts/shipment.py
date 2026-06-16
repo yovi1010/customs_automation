@@ -351,9 +351,18 @@ class ShipmentFactExtractorMixin:
                 line,
                 group_aliases(language_codes, "invoice_date_label"),
             )
-            if not has_number_header or not has_date_header:
+            has_compact_number_date_header = (
+                "no" in lowered and "date" in lowered
+            ) or ("number" in lowered and "date" in lowered)
+            if not (
+                (has_number_header and has_date_header)
+                or has_compact_number_date_header
+            ):
                 continue
-            if not any(token in lowered for token in ("beleg", "invoice", "rechnung", "фактура")):
+            if not (
+                any(token in lowered for token in ("beleg", "invoice", "rechnung", "фактура"))
+                or has_compact_number_date_header
+            ):
                 continue
             value_line = next(
                 (

@@ -4,31 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-import pytest
-
+from customs_assistant.batch.filing_readiness import evaluate_batch_line_filing_readiness
 from customs_assistant.batch.models import BatchReviewerOverrideRecord, ProcessedLineItem
 from customs_assistant.core.models import ConfidenceLevel
-
-try:
-    from customs_assistant.batch.filing_readiness import (  # type: ignore[import-not-found]
-        evaluate_batch_line_filing_readiness,
-    )
-except ImportError as exc:  # pragma: no cover - exercised as xfail until implemented
-    evaluate_batch_line_filing_readiness = None
-    _FILING_READINESS_IMPORT_ERROR: ImportError | None = exc
-else:
-    _FILING_READINESS_IMPORT_ERROR = None
-
-
-pytestmark = pytest.mark.xfail(
-    evaluate_batch_line_filing_readiness is None,
-    reason=(
-        "structured batch filing-readiness gate is not implemented yet: "
-        "expected customs_assistant.batch.filing_readiness."
-        "evaluate_batch_line_filing_readiness"
-    ),
-    strict=True,
-)
 
 
 def _ready_line() -> ProcessedLineItem:
@@ -83,14 +61,9 @@ def _evaluate(item: ProcessedLineItem) -> object:
         Structured filing-readiness result.
 
     Raises:
-        pytest.fail: If the production API is absent.
+        AssertionError: If the readiness result shape is invalid.
     """
 
-    if evaluate_batch_line_filing_readiness is None:
-        pytest.fail(
-            "Batch filing-readiness gate is missing: "
-            f"{_FILING_READINESS_IMPORT_ERROR}"
-        )
     return evaluate_batch_line_filing_readiness(item)
 
 

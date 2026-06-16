@@ -8,6 +8,7 @@ from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel, DocumentEvidencePanel
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
+    DocumentRecord,
     DocumentRole,
     DocumentTriageGroup,
     DocumentTriageResult,
@@ -75,8 +76,11 @@ def test_detected_document_cards_show_page_routing_and_quality_metadata() -> Non
     assert "vibe-segment-page-link" in html
     assert "Mistral Ocr" not in html
     assert "1 quality" not in html
-    assert "low contrast" not in html
     assert "Scan quality: low" in html
+    assert "Page 2: Low contrast" in html
+    assert "vibe-segment-quality-warning" in html
+    assert "Low contrastPage" not in html
+    assert "low contrastPage" not in html
     assert "vibe-segment-actions-label" not in html
 
 
@@ -262,3 +266,42 @@ def test_document_evidence_panel_renders_validation_summary() -> None:
     assert "Validation blocked" in html
     assert "No confirmed seller-to-buyer goods commercial invoice" in html
     assert "vibe-validation-summary" in html
+
+
+def test_document_quality_warnings_render_as_separate_compact_items() -> None:
+    """Document warnings should not concatenate page-level OCR quality messages."""
+
+    set_lang("en")
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="commercial_invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                quality_warnings=[
+                    "Page 1: low text densityPage 1: low contrast",
+                    "table_fragmented",
+                    "Page 1: deskewed:-1.02",
+                ],
+            )
+        ],
+        primary_goods_document="commercial_invoice.pdf",
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nTOTAL EUR 25,712.50",
+            filename="commercial_invoice.pdf",
+            evidence_bundle=bundle,
+        )
+    )
+
+    assert "Page 1: low text densityPage 1: low contrast" not in html
+    assert "Page 1: Low text density" in html
+    assert "Page 1: Low contrast" in html
+    assert "Low text densityPage" not in html
+    assert "Table alignment" in html
+    assert "deskewed:-1.02" not in html
+    assert "Document appears skewed" in html
+    assert "vibe-warning-chip" in html

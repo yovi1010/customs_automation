@@ -247,7 +247,14 @@ class InvoiceFactExtractorMixin:
             material=True,
             requires_confirmation=True,
         )
-        place = (match.group("place") or "").strip(" ,.;:-")
+        place = re.sub(
+            r"\bIncoterms?\s*20\d{2}\b",
+            "",
+            match.group("place") or "",
+            flags=re.IGNORECASE,
+        )
+        place = re.sub(r"\bIncoterms?\b", "", place, flags=re.IGNORECASE)
+        place = place.strip(" ,.;:-")
         if place:
             bundle.incoterms.named_place = self._make_declaration_fact(
                 key="incoterm.named_place",

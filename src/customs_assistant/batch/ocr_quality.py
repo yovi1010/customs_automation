@@ -47,6 +47,12 @@ except ImportError:
 
 
 _WORD_RE = re.compile(r"[\wÀ-ſЀ-ӿͰ-Ͽ]+", re.UNICODE)
+_TABLE_PIPE_RE = re.compile(r"^\s*\|.+\|\s*$", re.MULTILINE)
+_TABLE_HTML_RE = re.compile(r"<\s*table\b|<\s*t[dh]\b|<\s*tr\b", re.IGNORECASE)
+_TABLE_COLUMN_RE = re.compile(
+    r"\b(description|goods?|product|quantity|qty|unit\s+price|amount|line\s+total|total)\b",
+    re.IGNORECASE,
+)
 
 
 class OcrPageKind(StrEnum):
@@ -99,6 +105,176 @@ class OcrPageImageMetadata(BaseModel):
     skew_angle_degrees: float = 0.0
     contrast_stddev: float = Field(default=0.0, ge=0.0)
     mime_type: str = "image/png"
+
+
+class OcrBoundingBox(BaseModel):
+    """Provider-neutral rectangular OCR source region.
+
+    Args:
+        x0: Left coordinate.
+        y0: Top coordinate.
+        x1: Right coordinate.
+        y1: Bottom coordinate.
+        unit: Coordinate unit, such as pixel or point.
+    """
+
+    x0: float = 0.0
+    y0: float = 0.0
+    x1: float = 0.0
+    y1: float = 0.0
+    unit: str = "pixel"
+
+
+class OcrLayoutToken(BaseModel):
+    """One OCR token or word with page-local provenance.
+
+    Args:
+        text: Token text.
+        bbox: Token bounding box.
+        confidence: Provider or calibrated confidence.
+    """
+
+    text: str = ""
+    bbox: OcrBoundingBox | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class OcrLayoutBlock(BaseModel):
+    """One OCR block, line, paragraph, or title region.
+
+    Args:
+        block_id: Stable local block identifier.
+        kind: Provider-neutral block kind.
+        text: Block text.
+        bbox: Block bounding box.
+        confidence: Provider or calibrated confidence.
+    """
+
+    block_id: str = ""
+    kind: str = "text"
+    text: str = ""
+    bbox: OcrBoundingBox | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class OcrTableCell(BaseModel):
+    """One OCR table cell with structured coordinates.
+
+    Args:
+        row_index: Zero-based row index.
+        column_index: Zero-based column index.
+        column_name: Canonical column name when known.
+        text: Cell text.
+        bbox: Cell bounding box.
+        confidence: Provider or calibrated confidence.
+        page_number: One-based source page number.
+    """
+
+    row_index: int = Field(default=0, ge=0)
+    column_index: int = Field(default=0, ge=0)
+    column_name: str = ""
+    text: str = ""
+    bbox: OcrBoundingBox | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    page_number: int | None = Field(default=None, ge=1)
+
+
+class OcrLayoutTable(BaseModel):
+    """One provider-neutral OCR table artifact.
+
+    Args:
+        table_id: Stable table identifier.
+        bbox: Table bounding box.
+        confidence: Provider or calibrated confidence.
+        columns: Canonical column names in source order.
+        cells: Structured OCR table cells.
+        raw_provider_id: Provider table identifier when available.
+    """
+
+    table_id: str = ""
+    bbox: OcrBoundingBox | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    columns: list[str] = Field(default_factory=list)
+    cells: list[OcrTableCell] = Field(default_factory=list)
+    raw_provider_id: str = ""
+
+
+class OcrFormField(BaseModel):
+    """One form field or box-level OCR value.
+
+    Args:
+        field_key: Canonical field key.
+        label: Field label as printed or normalized.
+        value: OCR value.
+        page_number: One-based source page number.
+        box_id: Printed form box or local box identifier.
+        bbox: Field bounding box.
+        confidence: Provider or calibrated confidence.
+    """
+
+    field_key: str = ""
+    label: str = ""
+    value: str = ""
+    page_number: int = Field(default=1, ge=1)
+    box_id: str = ""
+    bbox: OcrBoundingBox | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class OcrPageLayout(BaseModel):
+    """Provider-neutral OCR layout for one page.
+
+    Args:
+        page_number: One-based page number.
+        width: Page or image width.
+        height: Page or image height.
+        unit: Coordinate unit.
+        source_provider: OCR provider or local extractor.
+        confidence: Conservative page confidence.
+        blocks: OCR blocks and lines.
+        tokens: OCR tokens and words.
+        tables: Structured OCR tables.
+        form_fields: Form fields with page/box provenance.
+        provider_metadata: Provider-specific metadata summary for this page.
+    """
+
+    page_number: int = Field(ge=1)
+    width: float = Field(default=0.0, ge=0.0)
+    height: float = Field(default=0.0, ge=0.0)
+    unit: str = "pixel"
+    source_provider: str = ""
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    blocks: list[OcrLayoutBlock] = Field(default_factory=list)
+    tokens: list[OcrLayoutToken] = Field(default_factory=list)
+    tables: list[OcrLayoutTable] = Field(default_factory=list)
+    form_fields: list[OcrFormField] = Field(default_factory=list)
+    provider_metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class OcrLayoutArtifact(BaseModel):
+    """Canonical layout-aware OCR artifact for one uploaded document.
+
+    Args:
+        document_id: Stable local document or upload identifier.
+        provider: OCR provider name.
+        source: OCR source identifier.
+        normalized_text: Normalized OCR text retained for backward-compatible
+            extraction paths.
+        pages: Page-level layout artifacts.
+        provider_metadata: Provider-specific metadata summary.
+        raw_provider_payload: Bounded provider payload summary for debugging and
+            replay without exposing raw binary data.
+        confidence: Conservative document confidence.
+    """
+
+    document_id: str = ""
+    provider: str = ""
+    source: str = ""
+    normalized_text: str = ""
+    pages: list[OcrPageLayout] = Field(default_factory=list)
+    provider_metadata: dict[str, object] = Field(default_factory=dict)
+    raw_provider_payload: dict[str, object] = Field(default_factory=dict)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class OcrPagePlan(BaseModel):
@@ -155,6 +331,166 @@ class OcrPageResult(BaseModel):
     preprocessing_actions: list[str] = Field(default_factory=list)
     issues: list[OcrPageQualityIssue] = Field(default_factory=list)
     image_metadata: OcrPageImageMetadata | None = None
+
+
+class OcrPageQualityReport(BaseModel):
+    """Review-facing OCR quality findings for one page.
+
+    Args:
+        page_number: One-based source page number.
+        issues: Normalized quality issues detected for the page.
+        warnings: Human-readable page warnings suitable for review surfaces.
+        quality_score: Conservative quality score after all issues are applied.
+    """
+
+    page_number: int = Field(default=1, ge=1)
+    issues: list[OcrPageQualityIssue] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+def detect_page_quality_issues(
+    page_result: OcrPageResult | None = None,
+    layout_page: OcrPageLayout | None = None,
+) -> OcrPageQualityReport:
+    """Return deterministic page-level OCR quality issues.
+
+    Args:
+        page_result: OCR text and preprocessing metadata for one page.
+        layout_page: Provider-neutral OCR layout artifact for the same page.
+
+    Returns:
+        Normalized quality report with review-facing warnings.
+
+    Raises:
+        None.
+    """
+
+    page_number = 1
+    if page_result is not None:
+        page_number = page_result.page_number
+    elif layout_page is not None:
+        page_number = layout_page.page_number
+
+    issues: list[OcrPageQualityIssue] = []
+    if page_result is not None:
+        issues.extend(page_result.issues)
+        issues.extend(_issues_from_image_metadata(page_result.image_metadata))
+    if layout_page is not None and _layout_page_has_fragmented_table(page_result, layout_page):
+        issues.append(OcrPageQualityIssue.TABLE_FRAGMENTED)
+
+    deduped = list(dict.fromkeys(issues))
+    quality_score = _quality_score_for_report(page_result, layout_page, deduped)
+    return OcrPageQualityReport(
+        page_number=page_number,
+        issues=deduped,
+        warnings=[
+            f"Page {page_number}: {issue.value.replace('_', ' ')}"
+            for issue in deduped
+        ],
+        quality_score=quality_score,
+    )
+
+
+def assess_page_quality(
+    page_result: OcrPageResult | None = None,
+    layout_page: OcrPageLayout | None = None,
+) -> OcrPageQualityReport:
+    """Compatibility alias for deterministic OCR page quality assessment.
+
+    Args:
+        page_result: OCR text and preprocessing metadata for one page.
+        layout_page: Provider-neutral OCR layout artifact for the same page.
+
+    Returns:
+        Normalized page quality report.
+    """
+
+    return detect_page_quality_issues(page_result=page_result, layout_page=layout_page)
+
+
+def _issues_from_image_metadata(
+    metadata: OcrPageImageMetadata | None,
+) -> list[OcrPageQualityIssue]:
+    """Return quality issues implied by image metadata."""
+
+    if metadata is None:
+        return []
+    issues: list[OcrPageQualityIssue] = []
+    if 0.0 < metadata.contrast_stddev < 35.0:
+        issues.append(OcrPageQualityIssue.LOW_CONTRAST)
+    if metadata.rotation_degrees % 360:
+        issues.append(OcrPageQualityIssue.POSSIBLE_ROTATION)
+    if 0.8 <= abs(metadata.skew_angle_degrees) <= 15.0:
+        issues.append(OcrPageQualityIssue.SKEW_DETECTED)
+    return issues
+
+
+def _layout_page_has_fragmented_table(
+    page_result: OcrPageResult | None,
+    layout_page: OcrPageLayout,
+) -> bool:
+    """Return whether table-like text lacks structured table cells."""
+
+    if _layout_page_has_structured_table(layout_page):
+        return False
+
+    metadata = layout_page.provider_metadata
+    for key in ("markdown_table_detected", "table_like_text_detected", "table_fragmented"):
+        if bool(metadata.get(key)):
+            return True
+
+    text_parts = [block.text for block in layout_page.blocks if block.text]
+    if page_result is not None and page_result.text:
+        text_parts.append(page_result.text)
+    text = "\n".join(text_parts)
+    return _text_looks_like_fragmented_table(text)
+
+
+def _layout_page_has_structured_table(layout_page: OcrPageLayout) -> bool:
+    """Return whether a layout page carries usable structured table cells."""
+
+    return any(table.cells or table.columns for table in layout_page.tables)
+
+
+def _text_looks_like_fragmented_table(text: str) -> bool:
+    """Return whether OCR text resembles a table flattened into text."""
+
+    if not text.strip():
+        return False
+    if _TABLE_HTML_RE.search(text):
+        return True
+    if _TABLE_PIPE_RE.search(text):
+        return True
+    column_terms = _TABLE_COLUMN_RE.findall(text)
+    if len({term.casefold() for term in column_terms}) < 3:
+        return False
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return any(len(_WORD_RE.findall(line)) >= 5 for line in lines)
+
+
+def _quality_score_for_report(
+    page_result: OcrPageResult | None,
+    layout_page: OcrPageLayout | None,
+    issues: list[OcrPageQualityIssue],
+) -> float | None:
+    """Return a conservative quality score for the combined report."""
+
+    scores: list[float] = []
+    if page_result is not None:
+        scores.append(page_result.quality_score)
+    if layout_page is not None and layout_page.confidence:
+        scores.append(layout_page.confidence)
+    if not scores:
+        return None
+    score = min(scores)
+    if OcrPageQualityIssue.TABLE_FRAGMENTED in issues:
+        score = min(score, 0.55)
+    if OcrPageQualityIssue.LOW_CONTRAST in issues:
+        score = min(score, 0.6)
+    if OcrPageQualityIssue.OCR_EMPTY in issues:
+        score = min(score, 0.1)
+    return score
 
 
 class OcrRoutingSummary(BaseModel):
