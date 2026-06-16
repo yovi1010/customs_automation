@@ -140,7 +140,42 @@ class ShipmentFactExtractorMixin:
             valuation_evidence=valuation_evidence,
         )
         bundle.goods.lines.extend(self._goods_declaration_lines_from_candidates(goods_candidates))
+        self._backfill_goods_value_from_invoice_lines(
+            bundle,
+            document_record=document_record,
+            goods_candidates=goods_candidates,
+        )
         return bundle
+
+    def _backfill_goods_value_from_invoice_lines(
+        self,
+        bundle: DeclarationFactBundle,
+        *,
+        document_record: DocumentRecord,
+        goods_candidates: list[GoodsLineCandidate],
+    ) -> None:
+        """Backfill goods value from reviewed commercial invoice line totals."""
+
+        if bundle.invoice.goods_value is not None:
+            return
+        if document_record.document_type != DocumentType.COMMERCIAL_INVOICE:
+            return
+        valued_candidates = [candidate for candidate in goods_candidates if candidate.value is not None]
+        if len(valued_candidates) != 1:
+            return
+        candidate = valued_candidates[0]
+        excerpt = candidate.provenance[0].excerpt if candidate.provenance else ""
+        amount = self._amount_text_from_line(excerpt) or f"{candidate.value} {candidate.currency}"
+        bundle.invoice.goods_value = self._candidate_fact(
+            candidate,
+            key="invoice.goods_value",
+            category=DeclarationFactCategory.INVOICE,
+            value=amount,
+            label="Goods value",
+            material=True,
+            requires_confirmation=True,
+            confidence=min(candidate.confidence, reconciler_confidence("invoice_goods_value")),
+        )
 
     def _extract_line_declaration_facts(
         self,

@@ -458,7 +458,14 @@ class DocumentReconciler(
         "до:",
     )
     _PROOF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-        ("EUR.1", re.compile(r"\bEUR\.?\s*1\b|movement certificate", re.IGNORECASE)),
+        (
+            "A.TR",
+            re.compile(
+                r"\bA\.?\s*T\.?\s*R\.?\b|dola[şs][iı]m\s+belgesi",
+                re.IGNORECASE,
+            ),
+        ),
+        ("EUR.1", re.compile(r"\bEUR\.?\s*1\b", re.IGNORECASE)),
         ("EUR-MED", re.compile(r"\bEUR[-\s]?MED\b", re.IGNORECASE)),
         ("REX", re.compile(r"\bREX\b|registered exporter", re.IGNORECASE)),
         ("Statement on origin", re.compile(r"statement on origin|origin declaration", re.IGNORECASE)),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
     DocumentInput,
@@ -13,8 +13,12 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageResult,
     DocumentType,
 )
-from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.batch.text_normalization import normalize_ocr_text
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from customs_assistant.batch.ocr_quality import OcrPageResult
 
 _PAGE_TOKEN_RE = re.compile(r"\d+")
 _TRUTHY_VALUES = {"1", "true", "yes", "on", "primary", "ignore"}
@@ -64,7 +68,13 @@ def build_document_page_segments(
         ignored = _review_flag(fields, index, "ignore")
         if ignored:
             role = DocumentRole.IGNORE
-        is_primary = _review_flag(fields, index, "primary") and not ignored
+        selected_primary = _review_flag(fields, index, "primary")
+        is_primary = (
+            selected_primary
+            and not ignored
+            and document_type == DocumentType.COMMERCIAL_INVOICE
+            and role == DocumentRole.PRIMARY_GOODS_INVOICE
+        )
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
         text = _segment_text(page_range, normalized_pages, normalized_full_text)

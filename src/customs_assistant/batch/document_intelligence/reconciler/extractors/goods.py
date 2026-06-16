@@ -733,18 +733,18 @@ class GoodsExtractorMixin:
 
         quantity: float | None = None
         unit: str | None = None
-        for index in roles.get("quantity", []):
-            if index < len(row.cells):
-                quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
-                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
-                    quantity = self._parse_decimal_amount(row.cells[index])
-                unit = unit or parsed_unit
-                if quantity is not None:
-                    break
         for index in roles.get("unit", []):
             if index < len(row.cells) and row.cells[index].strip():
                 unit = row.cells[index].strip()
                 break
+        for index in roles.get("quantity", []):
+            if index < len(row.cells):
+                quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
+                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
+                    quantity = self._parse_quantity_amount(row.cells[index], unit or "")
+                unit = unit or parsed_unit
+                if quantity is not None:
+                    break
         return quantity, unit
 
     def _goods_candidates_from_plain_table(
@@ -1198,8 +1198,9 @@ class GoodsExtractorMixin:
         match = self._rightmost_quantity_unit_match(text)
         if not match:
             return None, None
-        quantity = self._parse_decimal_amount(match.group("qty"))
-        return quantity, match.group("unit")
+        unit = match.group("unit")
+        quantity = self._parse_quantity_amount(match.group("qty"), unit)
+        return quantity, unit
 
     @staticmethod
     def _rightmost_quantity_unit_match(text: str) -> re.Match[str] | None:
@@ -1218,6 +1219,23 @@ class GoodsExtractorMixin:
         )
         return matches[-1] if matches else None
 
+    def _parse_quantity_amount(self, value: str, unit: str) -> float | None:
+        """Parse quantity text, allowing metric-ton decimal precision."""
+
+        unit_key = unit.strip().casefold()
+        normalized = value.strip()
+        if (
+            unit_key in {"mt", "t", "ton", "tons", "tonne", "tonnes"}
+            and "," in normalized
+            and "." not in normalized
+            and len(normalized.rsplit(",", 1)[-1]) == 3
+        ):
+            try:
+                return float(normalized.replace(",", "."))
+            except ValueError:
+                return None
+        return self._parse_decimal_amount(normalized)
+
     def _non_goods_description(self, description: str) -> bool:
         """Return whether text is a charge, footer, party, or payment row."""
 
@@ -1225,6 +1243,8 @@ class GoodsExtractorMixin:
         if not lowered:
             return True
         if not any(char.isalpha() for char in lowered):
+            return True
+        if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
             return True
         blocked_terms = (
             "subtotal",
@@ -1386,6 +1406,12 @@ class GoodsExtractorMixin:
         """Remove package/count/freight tails from a product row."""
 
         description = re.sub(r"\s+", " ", raw_description).strip(" :-")
+        description = re.sub(
+            r"(?:^|\s)/\s*(?:mt|kg|kgs|t|tons?|tonnes?|pcs?|pieces?|units?)\s*$",
+            " ",
+            description,
+            flags=re.IGNORECASE,
+        ).strip(" :-")
         description = re.sub(
             r"\b(?:gewicht|weight|fracht|freight|versand|versandkosten|lieferkosten|porto|betrag|amount|netto)\b.*$|"
             r"(?:тегло|транспорт|превоз|сума).*$",

@@ -6695,6 +6695,22 @@ def OcrTextPanel(
         return !!(ignore && String(ignore.value || '').trim());
     }}
 
+    function syncSegmentPrimaryFromRole(row) {{
+        if (!row) return;
+        var role = row.querySelector('[name$="_role"]');
+        var primary = row.querySelector('[name$="_primary"]');
+        var type = row.querySelector('[name$="_document_type"]');
+        if (!role || !primary) return;
+        var isPrimaryRole = role.value === 'primary_goods_invoice';
+        if (!isPrimaryRole) {{
+            primary.value = '';
+            return;
+        }}
+        if (type && type.value === 'commercial_invoice') {{
+            primary.value = 'true';
+        }}
+    }}
+
     function updateSegmentCardPageLabel(row) {{
         if (!row) return;
         var pageInput = row.querySelector('[name$="_page_range"]');
@@ -6746,6 +6762,7 @@ def OcrTextPanel(
         var root = panelRoot || document.getElementById('document-evidence-panel');
         if (!root) return;
         Array.prototype.slice.call(root.querySelectorAll('[data-document-segment-row]')).forEach(function(row) {{
+            syncSegmentPrimaryFromRole(row);
             var ignored = segmentIsIgnored(row);
             row.classList.toggle('ignored', ignored);
             row.querySelectorAll('[name$="_document_type"],[name$="_role"],[name$="_primary"]').forEach(function(input) {{
@@ -7087,14 +7104,16 @@ def OcrTextPanel(
         }});
     }}
 
-    if (!window.__batchOcrReviewEditorBound) {{
-        window.__batchOcrReviewEditorBound = true;
-        document.addEventListener('input', function(e) {{
+    function handleBatchReviewFieldEvent(e) {{
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.hasAttribute('data-goods-candidate-input')) {{
                 window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
             }}
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
+                var segmentRow = e.target.closest('[data-document-segment-row]');
+                if (segmentRow && /_role$|_document_type$|_primary$/.test(e.target.name || '')) {{
+                    syncSegmentPrimaryFromRole(segmentRow);
+                }}
                 if (e.target.hasAttribute('data-segment-ignore-select')) {{
                     window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(e.target.closest('#document-evidence-panel'));
                 }}
@@ -7103,7 +7122,12 @@ def OcrTextPanel(
                     window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(hidden ? hidden.value : '');
                 }}
             }}
-        }});
+    }}
+
+    if (!window.__batchOcrReviewEditorBound) {{
+        window.__batchOcrReviewEditorBound = true;
+        document.addEventListener('input', handleBatchReviewFieldEvent);
+        document.addEventListener('change', handleBatchReviewFieldEvent);
 
         document.addEventListener('toggle', function(e) {{
             if (e.target && e.target.classList && e.target.classList.contains('vibe-doc-line-source-detail')) {{

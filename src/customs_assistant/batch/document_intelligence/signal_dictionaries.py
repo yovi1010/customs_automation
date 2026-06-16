@@ -381,12 +381,12 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
         ),
         invoice_date_label=("invoice date", "date of invoice", "fatura tarihi"),
         party_labels=_party(
-            seller=("seller", "sold by", "supplier", "vendor"),
+            seller=("seller", "sold by", "supplier", "vendor", "shipper-exporter"),
             buyer=("buyer", "sold to", "bill to party", "bill to", "customer", "invoice to"),
-            exporter=("exporter",),
+            exporter=("exporter", "shipper-exporter"),
             importer=("importer",),
             consignee=("consignee",),
-            shipper=("shipper",),
+            shipper=("shipper", "shipper-exporter"),
             carrier=("carrier", "forwarder", "transporteur"),
         ),
         total_labels=(
