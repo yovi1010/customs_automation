@@ -11,7 +11,9 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
+from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis  # noqa: TC001
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem  # noqa: TC001
+from customs_assistant.core.display import format_taric_display
 from customs_assistant.declaration.compliance import DeclarationComplianceProfile  # noqa: TC001
 from customs_assistant.declaration.models import (
     DeclarationDraft,
@@ -21,7 +23,6 @@ from customs_assistant.declaration.models import (
     DeclarationValue,
     GoodsLineDraft,
 )
-from customs_assistant.core.display import format_taric_display
 from customs_assistant.valuation.models import ProvisionalValuation  # noqa: TC001
 
 AUDIT_PACK_EXPORT_SCHEMA_VERSION = "CA-P2-036.audit_pack_export.v1"
@@ -73,6 +74,8 @@ class AuditPackExport(BaseModel):
         line_summaries: Per-line audit summaries.
         unresolved_warnings: Batch-level unresolved warnings and blockers.
         corpus_versions: TARIC/agreement/model corpus versions surfaced by lines.
+        decision_synthesis: Optional broker-style decision synthesis included
+            in the audit JSON and Markdown when available.
         markdown: Reviewer-facing Markdown audit pack.
         responsibility_notice: Human responsibility notice included in exports.
         json_text: Machine-readable JSON export.
@@ -88,6 +91,7 @@ class AuditPackExport(BaseModel):
     line_summaries: tuple[AuditPackLineSummary, ...] = Field(default_factory=tuple)
     unresolved_warnings: tuple[str, ...] = Field(default_factory=tuple)
     corpus_versions: tuple[str, ...] = Field(default_factory=tuple)
+    decision_synthesis: BatchDecisionSynthesis | None = None
     markdown: str
     responsibility_notice: str = AUDIT_PACK_RESPONSIBILITY_NOTICE
     json_text: str
@@ -99,6 +103,7 @@ def build_batch_audit_pack_export(
     batch: BatchJob,
     declaration_draft: DeclarationDraft | None = None,
     compliance_profiles: list[DeclarationComplianceProfile] | None = None,
+    decision_synthesis: BatchDecisionSynthesis | None = None,
     generated_at: datetime | None = None,
 ) -> AuditPackExport:
     """Build a one-click audit pack for one batch.
@@ -107,6 +112,8 @@ def build_batch_audit_pack_export(
         batch: Batch job with processed items.
         declaration_draft: Optional declaration draft carrying filing readiness.
         compliance_profiles: Optional compliance profiles by line.
+        decision_synthesis: Optional broker-style synthesis to embed in the
+            audit pack.
         generated_at: Optional deterministic generation timestamp.
 
     Returns:
@@ -135,6 +142,7 @@ def build_batch_audit_pack_export(
         line_summaries=line_summaries,
         unresolved_warnings=unresolved,
         corpus_versions=corpus_versions,
+        decision_synthesis=decision_synthesis,
     )
     export = AuditPackExport(
         batch_id=batch.job_id,
@@ -145,6 +153,7 @@ def build_batch_audit_pack_export(
         line_summaries=line_summaries,
         unresolved_warnings=unresolved,
         corpus_versions=corpus_versions,
+        decision_synthesis=decision_synthesis,
         markdown=markdown,
         json_text="",
         pdf_bytes=b"",
@@ -385,6 +394,7 @@ def _markdown(
     line_summaries: tuple[AuditPackLineSummary, ...],
     unresolved_warnings: tuple[str, ...],
     corpus_versions: tuple[str, ...],
+    decision_synthesis: BatchDecisionSynthesis | None,
 ) -> str:
     lines = [
         f"# Audit Pack: {batch_id}",
@@ -445,7 +455,87 @@ def _markdown(
                 *(_bullet_list(summary.manual_confirmations, indent=True) or ["  - None recorded"]),
             ]
         )
+    if decision_synthesis is not None:
+        lines.extend(_decision_synthesis_markdown(decision_synthesis))
     return "\n".join(lines) + "\n"
+
+
+def _decision_synthesis_markdown(synthesis: BatchDecisionSynthesis) -> list[str]:
+    """Return reviewer-facing Markdown lines for the batch synthesis."""
+
+    lines = [
+        "",
+        "## Batch Decision Synthesis",
+        f"- Shipment summary: {synthesis.shipment_summary or 'Not surfaced'}",
+    ]
+    if synthesis.remaining_blockers:
+        lines.extend(
+            [
+                "- Remaining blockers:",
+                *_bullet_list(tuple(synthesis.remaining_blockers), indent=True),
+            ]
+        )
+    if synthesis.warnings:
+        lines.extend(
+            [
+                "- Warnings:",
+                *_bullet_list(tuple(synthesis.warnings), indent=True),
+            ]
+        )
+    for line in synthesis.line_summaries:
+        lines.extend(
+            [
+                "",
+                f"### Decision Synthesis Line {line.line_id}",
+                f"- Product identity: {line.product_identity_summary or 'Not surfaced'}",
+                f"- Selected TARIC: {format_taric_display(line.selected_taric_code) or 'missing'}",
+                f"- Classification reasoning: {line.classification_reasoning or 'Not surfaced'}",
+                "- Rejected alternatives:",
+                *(
+                    _bullet_list(
+                        tuple(
+                            (
+                                f"{format_taric_display(alternative.code) or alternative.code}: "
+                                f"{alternative.reason or alternative.description or 'No reason surfaced'}"
+                            )
+                            for alternative in line.rejected_alternatives
+                        ),
+                        indent=True,
+                    )
+                    or ["  - None surfaced"]
+                ),
+                f"- Origin: {line.origin_summary or 'Not assessed'}",
+                f"- Valuation: {line.valuation_summary or 'Not assessed'}",
+                "- Evidence table:",
+                *(
+                    _bullet_list(
+                        tuple(_evidence_entry_markdown(entry) for entry in line.evidence_table),
+                        indent=True,
+                    )
+                    or ["  - None surfaced"]
+                ),
+            ]
+        )
+    return lines
+
+
+def _evidence_entry_markdown(entry: object) -> str:
+    """Return compact Markdown for one synthesis evidence table entry."""
+
+    domain = str(getattr(entry, "domain", "") or "").strip()
+    fact_key = str(getattr(entry, "fact_key", "") or "").strip()
+    value = str(getattr(entry, "value", "") or "").strip()
+    source = str(getattr(entry, "source_document", "") or "").strip()
+    note = str(getattr(entry, "note", "") or "").strip()
+    used = "used" if bool(getattr(entry, "used_for_decision", False)) else "retained"
+    parts = [
+        f"{domain}/{fact_key}".strip("/"),
+        value,
+        f"source={source}" if source else "",
+        used,
+        note,
+    ]
+    return " - ".join(part for part in parts if part)
 
 
 def _pdf_bytes(markdown: str) -> bytes:

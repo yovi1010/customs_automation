@@ -13,6 +13,9 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationSourceAnchor,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.source_priority import (
+    source_priority_for_field,
+)
 
 
 def _fact(
@@ -121,6 +124,83 @@ def test_source_priority_matrix_for_major_field_groups() -> None:
     assert origin.selected_fact.value == "Norway"
     assert container.selected_fact is not None
     assert container.selected_fact.value == "BOLU1234567"
+
+
+def test_technical_goods_fields_prefer_inspection_certificate() -> None:
+    """Material and density facts should prefer inspection/technical evidence."""
+
+    result = merge_declaration_fact_candidates(
+        "goods.density_value",
+        [
+            _fact(
+                "goods.density_value",
+                "0.940",
+                "commercial_invoice.pdf",
+                DeclarationFactCategory.GOODS,
+            ),
+            _fact(
+                "goods.density_value",
+                "0.959",
+                "inspection_certificate.pdf",
+                DeclarationFactCategory.GOODS,
+            ),
+        ],
+        {
+            "commercial_invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+            "inspection_certificate.pdf": DocumentType.INSPECTION_CERTIFICATE,
+        },
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "0.959"
+    assert [fact.value for fact in result.rejected_alternatives] == ["0.940"]
+
+
+def test_origin_country_priority_prefers_certificate_over_atr_or_generic_proof() -> None:
+    """Product origin should prefer COO evidence and exclude A.TR movement documents."""
+
+    policy = source_priority_for_field("country.origin_country")
+    goods_policy = source_priority_for_field("goods.origin_country")
+
+    assert policy[0] == DocumentType.CERTIFICATE_OF_ORIGIN
+    assert policy.index(DocumentType.CERTIFICATE_OF_ORIGIN) < policy.index(
+        DocumentType.PROOF_OF_ORIGIN
+    )
+    assert policy.index(DocumentType.COMMERCIAL_INVOICE) < policy.index(
+        DocumentType.BILL_OF_LADING
+    )
+    assert DocumentType.ATR_MOVEMENT_CERTIFICATE not in policy
+    assert goods_policy == policy
+
+
+def test_origin_country_merge_selects_certificate_over_generic_proof() -> None:
+    """COO country evidence should outrank generic proof-origin country evidence."""
+
+    result = merge_declaration_fact_candidates(
+        "country.origin_country",
+        [
+            _fact(
+                "country.origin_country",
+                "Turkey",
+                "proof.pdf",
+                DeclarationFactCategory.COUNTRY,
+            ),
+            _fact(
+                "country.origin_country",
+                "Germany",
+                "coo.pdf",
+                DeclarationFactCategory.COUNTRY,
+            ),
+        ],
+        {
+            "proof.pdf": DocumentType.PROOF_OF_ORIGIN,
+            "coo.pdf": DocumentType.CERTIFICATE_OF_ORIGIN,
+        },
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "Germany"
+    assert [fact.value for fact in result.rejected_alternatives] == ["Turkey"]
 
 
 def test_merge_policy_retains_rejected_alternatives_and_conflict() -> None:

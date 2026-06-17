@@ -102,6 +102,22 @@ class NumericRange:
         return True
 
 
+def _unique_classification_candidates(
+    candidates: list[ClassificationCandidate],
+) -> list[ClassificationCandidate]:
+    """Return candidate list deduplicated by normalized TARIC code."""
+
+    unique: list[ClassificationCandidate] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        code = "".join(character for character in candidate.taric_code if character.isdigit())
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        unique.append(candidate)
+    return unique
+
+
 @dataclass(frozen=True)
 class CandidateFactScore:
     """Candidate score used for generic fact/candidate consistency checks."""
@@ -1508,7 +1524,8 @@ class TARICClassifier:
         fact_set = self.decision_engine.build_fact_set(item)
         candidates = await self._enumerate_deterministic_candidates(
             result,
-            item.language,
+            item,
+            fact_set,
             max_candidates=config.classification_max_candidate_children,
         )
         decision = self.decision_engine.evaluate(
@@ -1523,6 +1540,7 @@ class TARICClassifier:
         result.debug_metadata["deterministic_candidate_pipeline"] = {
             "decision": "clarification_required" if decision.needs_clarification else "selected",
             "candidate_count": len(candidates),
+            "generated_candidate_count": len(decision.generated_candidates),
             "fact_count": fact_set.fact_count,
             "numeric_fact_count": len(fact_set.numeric_facts),
             "selected_code": decision.selected_code,
@@ -1530,6 +1548,7 @@ class TARICClassifier:
             "schema_missing_attributes": list(decision.schema_missing_attributes),
             "confidence_cap": decision.confidence_cap,
             "high_confidence_allowed": decision.high_confidence_allowed,
+            "rule_notes": list(decision.rule_notes),
         }
         logger.info(
             "classification deterministic candidate pipeline completed",
@@ -1568,13 +1587,21 @@ class TARICClassifier:
             result.fact_validation_notes.append(
                 "Deterministic candidate validation requested clarification before final classification."
             )
+            result.fact_validation_notes.extend(decision.rule_notes)
             return result
 
         resolved_code = self._digits(decision.selected_code or "")
         selected_code = self._digits(result.taric_code)
         if resolved_code and resolved_code != selected_code:
+            effective_candidates = _unique_classification_candidates(
+                [*candidates, *decision.generated_candidates]
+            )
             selected_candidate = next(
-                (candidate for candidate in candidates if self._digits(candidate.taric_code) == resolved_code),
+                (
+                    candidate
+                    for candidate in effective_candidates
+                    if self._digits(candidate.taric_code) == resolved_code
+                ),
                 None,
             )
             if selected_candidate is not None:
@@ -1583,15 +1610,24 @@ class TARICClassifier:
                     item,
                     selected_candidate.taric_code,
                     selected_candidate.description,
-                    [(candidate.taric_code, candidate.description) for candidate in candidates],
+                    [(candidate.taric_code, candidate.description) for candidate in effective_candidates],
                     fallback_reason="deterministic_candidate_pipeline",
                     rejected_reason=(
-                        "Rejected by deterministic official-candidate validation."
+                        decision.rule_notes[0]
+                        if decision.rule_notes
+                        else "Rejected by deterministic official-candidate validation."
                     ),
                 )
                 result.fact_validation_notes.append(
                     "Deterministic candidate validation changed the selected official child."
                 )
+                if decision.decision_source == "chapter39_primary_form_guardrail" and decision.rule_notes:
+                    for alternative in result.alternatives:
+                        if self._digits(alternative.code).startswith("3917"):
+                            alternative.reason_rejected = decision.rule_notes[0]
+        result.fact_validation_notes.extend(
+            note for note in decision.rule_notes if note not in result.fact_validation_notes
+        )
 
         if (
             config.classification_confidence_gate_enabled
@@ -1781,13 +1817,15 @@ class TARICClassifier:
     async def _enumerate_deterministic_candidates(
         self,
         result: ClassificationResult,
-        language: str | None,
+        item: Item,
+        fact_set: ClassificationFactSet,
         *,
         max_candidates: int,
     ) -> list[ClassificationCandidate]:
         """Enumerate official sibling candidates for deterministic validation."""
 
         selected_code = self._digits(result.taric_code)
+        language = item.language
         candidates: list[ClassificationCandidate] = []
         seen: set[str] = set()
 
@@ -1804,6 +1842,21 @@ class TARICClassifier:
                     selected_by_model=digits == selected_code,
                 )
             )
+
+        for document_candidate in await self._document_supplied_candidates(
+            item,
+            fact_set,
+            language=language,
+            max_candidates=max_candidates,
+        ):
+            append_candidate(
+                document_candidate.taric_code,
+                document_candidate.description,
+                document_candidate.source_prefix,
+            )
+
+        for alternative in result.alternatives:
+            append_candidate(alternative.code, alternative.description, "model_alternative")
 
         for prefix in self._candidate_sibling_prefixes(selected_code):
             try:
@@ -1822,6 +1875,107 @@ class TARICClassifier:
 
         append_candidate(selected_code, result.description, "selected_result")
         return candidates
+
+    async def _document_supplied_candidates(
+        self,
+        item: Item,
+        fact_set: ClassificationFactSet,
+        *,
+        language: str | None,
+        max_candidates: int,
+    ) -> list[ClassificationCandidate]:
+        """Return original and expanded document-supplied classification codes.
+
+        Args:
+            item: Product item containing source-document code context.
+            fact_set: Normalized fact set extracted from item context.
+            language: Optional UI language for official descriptions.
+            max_candidates: Maximum number of document candidates to return.
+
+        Returns:
+            Candidate records from document-supplied HS/CN/TARIC evidence.
+
+        Raises:
+            None.
+        """
+
+        candidates: list[ClassificationCandidate] = []
+        seen: set[str] = set()
+        for code in self._document_supplied_codes(item, fact_set):
+            digits = self._digits(code)
+            if not digits or digits in seen or len(candidates) >= max_candidates:
+                continue
+            seen.add(digits)
+            candidates.append(
+                ClassificationCandidate(
+                    taric_code=digits,
+                    description="Document-supplied HS/CN/TARIC code",
+                    source_prefix="document_supplied",
+                )
+            )
+            if len(digits) != 8:
+                continue
+            for expanded_code, description in await self._expand_document_supplied_cn_code(digits, language):
+                expanded_digits = self._digits(expanded_code)
+                if not expanded_digits or expanded_digits in seen or len(candidates) >= max_candidates:
+                    continue
+                seen.add(expanded_digits)
+                candidates.append(
+                    ClassificationCandidate(
+                        taric_code=expanded_digits,
+                        description=description or "Document-supplied CN expanded to TARIC candidate",
+                        source_prefix="document_supplied_expanded",
+                    )
+                )
+        return candidates
+
+    async def _expand_document_supplied_cn_code(
+        self,
+        code: str,
+        language: str | None,
+    ) -> list[tuple[str, str]]:
+        """Expand an 8-digit document CN code to valid 10-digit TARIC children."""
+
+        digits = self._digits(code)
+        if len(digits) != 8:
+            return []
+        try:
+            return [
+                (child_code, description)
+                for child_code, description in await self._get_cached_children(digits, language)
+                if self._digits(child_code).startswith(digits)
+            ]
+        except Exception as exc:
+            logger.warning(
+                "Failed to expand document-supplied CN code for deterministic candidates: %s",
+                exc,
+            )
+            return []
+
+    @classmethod
+    def _document_supplied_codes(
+        cls,
+        item: Item,
+        fact_set: ClassificationFactSet,
+    ) -> list[str]:
+        """Return normalized source-document codes preserving code length."""
+
+        codes: list[str] = []
+        if item.taric_code:
+            codes.append(item.taric_code)
+        for key in ("document_hs_codes", "document_hs_code", "hs_code", "source_code"):
+            value = fact_set.facts.get(key)
+            if value:
+                codes.extend(re.findall(r"\d{4,10}", value))
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for code in codes:
+            digits = cls._digits(code)
+            if len(digits) not in {4, 6, 8, 10} or digits in seen:
+                continue
+            seen.add(digits)
+            normalized.append(digits)
+        return normalized
 
     @staticmethod
     def _unique_strings(values: list[str]) -> list[str]:

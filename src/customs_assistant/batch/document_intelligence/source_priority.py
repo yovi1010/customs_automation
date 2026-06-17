@@ -23,8 +23,10 @@ _PACKING_SOURCES = (
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.FREIGHT_INVOICE,
     DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE,
 )
 _ORIGIN_SOURCES = (
+    DocumentType.CERTIFICATE_OF_ORIGIN,
     DocumentType.PROOF_OF_ORIGIN,
     DocumentType.SUPPLIER_DECLARATION,
     DocumentType.COMMERCIAL_INVOICE,
@@ -46,28 +48,73 @@ _TRANSPORT_SOURCES = (
 )
 _GOODS_DETAIL_SOURCES = (
     DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.INSPECTION_CERTIFICATE,
     DocumentType.PACKING_LIST,
     DocumentType.TECHNICAL_SHEET,
     DocumentType.BILL_OF_MATERIALS,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.CMR,
+    DocumentType.AIR_WAYBILL,
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.FREIGHT_INVOICE,
+)
+_TECHNICAL_GOODS_SOURCES = (
+    DocumentType.INSPECTION_CERTIFICATE,
+    DocumentType.TECHNICAL_SHEET,
+    DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.PACKING_LIST,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.CMR,
+    DocumentType.AIR_WAYBILL,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.FREIGHT_INVOICE,
+)
+_DOCUMENT_HS_SOURCES = (
+    DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.PACKING_LIST,
+    DocumentType.INSPECTION_CERTIFICATE,
+    DocumentType.CMR,
+    DocumentType.AIR_WAYBILL,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE,
 )
 _DEFAULT_SOURCES = (
     DocumentType.COMMERCIAL_INVOICE,
     DocumentType.PACKING_LIST,
     DocumentType.PROOF_OF_ORIGIN,
+    DocumentType.CERTIFICATE_OF_ORIGIN,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE,
     DocumentType.SUPPLIER_DECLARATION,
     DocumentType.BILL_OF_LADING,
     DocumentType.CMR,
     DocumentType.AIR_WAYBILL,
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.FREIGHT_INVOICE,
+    DocumentType.INSPECTION_CERTIFICATE,
     DocumentType.TECHNICAL_SHEET,
     DocumentType.BILL_OF_MATERIALS,
+    DocumentType.NON_MANIPULATION_STATEMENT,
     DocumentType.CERTIFICATE,
     DocumentType.OTHER,
     DocumentType.UNKNOWN,
 )
+_TECHNICAL_GOODS_FIELD_KEYS = {
+    "goods.material_family",
+    "goods.polymer_type",
+    "goods.product_form",
+    "goods.grade_or_application",
+    "goods.batch_number",
+    "goods.density_value",
+    "goods.density_unit",
+    "goods.specific_gravity",
+    "goods.mfr",
+    "goods.melt_flow_rate",
+    "goods.technical_standard",
+    "goods.primary_form_indicators",
+    "goods.finished_article_indicators",
+    "goods.article_dimensions_present",
+}
 _PARTY_POLICIES = {
     "party.seller": _INVOICE_SOURCES,
     "party.buyer": _INVOICE_SOURCES,
@@ -112,6 +159,10 @@ def source_priority_for_field(field_key: str) -> tuple[DocumentType, ...]:
         "reference.container_number",
     }:
         return _TRANSPORT_SOURCES
+    if field_key == "goods.document_hs_code":
+        return _DOCUMENT_HS_SOURCES
+    if field_key in _TECHNICAL_GOODS_FIELD_KEYS:
+        return _TECHNICAL_GOODS_SOURCES
     if field_key.startswith("goods."):
         return _GOODS_DETAIL_SOURCES
     if field_key.startswith("reference.invoice_number"):

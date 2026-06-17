@@ -1,0 +1,278 @@
+"""Regression tests for evidence-based BATCH valuation readiness."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from customs_assistant.batch.document_intelligence.models import (
+    CountryDeclarationFacts,
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DeclarationSourceAnchor,
+    DocumentBundle,
+    DocumentEvidenceUse,
+    DocumentLink,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+    IncotermDeclarationFacts,
+    InvoiceDeclarationFacts,
+    PartyDeclarationFacts,
+    TransportDeclarationFacts,
+)
+from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem, SupportingDocContext
+from customs_assistant.batch.valuation import BatchValuator
+from customs_assistant.core.duty_service import DutyResult
+from customs_assistant.valuation.calculator import ValuationCalculator
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+
+
+class FixedCurrencyService:
+    """Deterministic currency service for valuation tests."""
+
+    async def get_rate(self, currency: str, invoice_date: date) -> Decimal:
+        """Return a fixed exchange rate."""
+
+        _ = invoice_date
+        return Decimal("1") if currency == "EUR" else Decimal("1.1")
+
+    async def to_eur(self, amount: Decimal, currency: str, invoice_date: date) -> Decimal:
+        """Convert to EUR using the fixed rate."""
+
+        rate = await self.get_rate(currency, invoice_date)
+        return amount / rate
+
+
+class EmptyHistoricalRepository:
+    """Historical repository fake that never returns fallback records."""
+
+    async def find_identical(self, criteria: object) -> object | None:
+        """Return no identical-goods match."""
+
+        _ = criteria
+        return None
+
+    async def find_similar(self, criteria: object) -> object | None:
+        """Return no similar-goods match."""
+
+        _ = criteria
+        return None
+
+
+class FixedDutyService:
+    """Duty service fake returning an ad-valorem zero rate."""
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> DutyResult:
+        """Return a deterministic duty result."""
+
+        _ = (taric_code, origin_country)
+        return DutyResult(rate=0.0)
+
+
+@pytest.mark.asyncio
+async def test_set_1_like_batch_valuation_infers_method_a_without_sale_for_export_blocker() -> None:
+    """Aligned invoice and transport evidence allow Method A with warning."""
+
+    result = await BatchValuator(_orchestrator()).valuate_item(
+        _hostalen_item(),
+        job=_job(document_bundle=_set1_bundle()),
+    )
+
+    assert result.status is not ItemStatus.REQUIRES_INPUT
+    assert result.customs_value == 25712.50
+    assert result.valuation_method_used == "Method A - Transaction Value"
+    assert not any("sale_for_export" in value for value in result.missing_information)
+    assert result.declaration_valuation_worksheet is not None
+    worksheet = result.declaration_valuation_worksheet
+    assert worksheet.valuation_input.method_a_eligibility is not None
+    assert worksheet.valuation_input.method_a_eligibility.sale_for_export_to_eu_confirmed is True
+    assert worksheet.valuation_input.deductions.transport_internal_eu == Decimal("0")
+    assert any("no separable post-border deduction" in note for note in worksheet.valuation_result.notes)
+    assert any("custom_import_inv.pdf" in note for note in worksheet.valuation_result.notes)
+
+
+@pytest.mark.asyncio
+async def test_batch_valuation_keeps_sale_for_export_blocker_when_alignment_evidence_is_missing() -> None:
+    """Missing buyer and destination evidence still blocks strict Method A."""
+
+    result = await BatchValuator(_orchestrator()).valuate_item(
+        _hostalen_item(),
+        job=_job(document_bundle=_set1_bundle(include_buyer=False, include_destination=False)),
+    )
+
+    assert result.status is ItemStatus.REQUIRES_INPUT
+    assert result.customs_value is None
+    assert any("sale_for_export" in value for value in result.missing_information)
+
+
+@pytest.mark.asyncio
+async def test_batch_valuation_related_party_still_blocks_when_price_support_is_missing() -> None:
+    """Method A inference must not suppress related-party support blockers."""
+
+    job = _job(
+        document_bundle=_set1_bundle(),
+        supporting_context=SupportingDocContext(
+            incoterm_mentioned="DAP",
+            incoterm_named_place="Sofia",
+            shipping_route="Turkey to Sofia, Bulgaria",
+            direct_transport_hint=True,
+            buyer_seller_related=True,
+        ),
+    )
+
+    result = await BatchValuator(_orchestrator()).valuate_item(_hostalen_item(), job=job)
+
+    assert result.status is ItemStatus.REQUIRES_INPUT
+    assert result.customs_value is None
+    assert any("related_party_justification" in value for value in result.missing_information)
+
+
+def _orchestrator() -> ValuationOrchestrator:
+    return ValuationOrchestrator(
+        calculator=ValuationCalculator(currency_service=FixedCurrencyService()),
+        historical_repo=EmptyHistoricalRepository(),
+        duty_service=FixedDutyService(),
+        llm_provider=object(),
+    )
+
+
+def _hostalen_item() -> ProcessedLineItem:
+    return ProcessedLineItem(
+        line_number=1,
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        invoice_value=25712.50,
+        currency="EUR",
+        taric_code="3901209000",
+        origin_country="DE",
+        quantity=23.375,
+        unit="MT",
+        incoterm="DAP",
+    )
+
+
+def _job(
+    *,
+    document_bundle: DocumentBundle,
+    supporting_context: SupportingDocContext | None = None,
+) -> BatchJob:
+    return BatchJob(
+        job_id="set-1-hostalen-valuation",
+        trade_direction="import",
+        invoice_date=date(2026, 5, 20),
+        supporting_context=supporting_context
+        or SupportingDocContext(
+            incoterm_mentioned="DAP",
+            incoterm_named_place="Sofia",
+            shipping_route="Turkey to Sofia, Bulgaria",
+            direct_transport_hint=True,
+            direct_transport_evidence=["Bill of lading and CMR link the shipment to Sofia."],
+        ),
+        document_bundle=document_bundle,
+    )
+
+
+def _set1_bundle(
+    *,
+    include_buyer: bool = True,
+    include_destination: bool = True,
+) -> DocumentBundle:
+    return DocumentBundle(
+        bundle_id="set-1-hostalen",
+        primary_goods_document="commercial_invoice.pdf",
+        documents=[
+            DocumentRecord(
+                filename="commercial_invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                title="Commercial invoice",
+            ),
+            DocumentRecord(
+                filename="Bill_of_Landing.pdf",
+                document_type=DocumentType.BILL_OF_LADING,
+                role=DocumentRole.SUPPORTING_TRANSPORT,
+                confidence=0.9,
+                title="Bill of lading",
+            ),
+            DocumentRecord(
+                filename="custom_import_inv.pdf",
+                document_type=DocumentType.SERVICE_INVOICE,
+                role=DocumentRole.IGNORE,
+                confidence=0.9,
+                title="Customs brokerage/service invoice",
+            ),
+        ],
+        document_links=[
+            DocumentLink(
+                source_filename="Bill_of_Landing.pdf",
+                target_filename="commercial_invoice.pdf",
+                relation="same shipment reference and destination",
+                confidence=0.9,
+                usable_for=[DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.VALUATION],
+            )
+        ],
+        declaration_facts=_facts(
+            include_buyer=include_buyer,
+            include_destination=include_destination,
+        ),
+    )
+
+
+def _facts(*, include_buyer: bool, include_destination: bool) -> DeclarationFactBundle:
+    return DeclarationFactBundle(
+        parties=PartyDeclarationFacts(
+            seller=_fact("party.seller", DeclarationFactCategory.PARTY, "Seller GmbH"),
+            buyer=_fact("party.buyer", DeclarationFactCategory.PARTY, "Buyer Sofia Ltd")
+            if include_buyer
+            else None,
+            consignee=_fact("party.consignee", DeclarationFactCategory.PARTY, "Buyer Sofia Ltd")
+            if include_buyer
+            else None,
+        ),
+        invoice=InvoiceDeclarationFacts(
+            invoice_number=_fact("invoice.invoice_number", DeclarationFactCategory.INVOICE, "INV-SET1"),
+            invoice_date=_fact("invoice.invoice_date", DeclarationFactCategory.INVOICE, "2026-05-20"),
+            goods_value=_fact("invoice.goods_value", DeclarationFactCategory.INVOICE, "25712.50 EUR"),
+        ),
+        incoterms=IncotermDeclarationFacts(
+            incoterm=_fact("incoterm.incoterm", DeclarationFactCategory.INCOTERM, "DAP Sofia")
+        ),
+        countries=CountryDeclarationFacts(
+            destination_country=_fact("country.destination_country", DeclarationFactCategory.COUNTRY, "BG")
+            if include_destination
+            else None
+        ),
+        transport=TransportDeclarationFacts(
+            route_to=_fact("transport.route_to", DeclarationFactCategory.TRANSPORT, "Sofia, Bulgaria")
+            if include_destination
+            else None
+        ),
+    )
+
+
+def _fact(key: str, category: DeclarationFactCategory, value: str) -> DeclarationFact:
+    return DeclarationFact(
+        key=key,
+        category=category,
+        value=value,
+        confidence=0.9,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document="commercial_invoice.pdf",
+                source_type="commercial_invoice",
+                field_path=key,
+                excerpt=value,
+                page_number=1,
+                confidence=0.9,
+            )
+        ],
+    )

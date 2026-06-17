@@ -1,0 +1,48 @@
+{
+  "case_id": "set_1_hostalen_hdpe",
+  "schema_version": 1,
+  "classification": {
+    "selected_taric": "3901209000",
+    "formatted_taric": "3901.20.90.00",
+    "source_document_hs": "39012090",
+    "selected_description": "Polyethylene having a specific gravity of 0.94 or more, other",
+    "reasoning": [
+      "The goods are described across the pack as Hostalen CRP 100 Black HDPE/polyethylene material.",
+      "The density of about 0.959 g/cm3 supports heading 3901.20 for polyethylene with specific gravity 0.94 or more.",
+      "The packing and transport evidence shows bags on pallets rather than finished pipe articles.",
+      "Document-supplied HS/CN evidence points to 39012090 and should be expanded to 10-digit TARIC 3901209000."
+    ],
+    "rejected_alternatives": [
+      {
+        "code": "3917211010",
+        "description": "Rigid tubes, pipes and hoses of polymers of ethylene",
+        "reason": "Rejected because there are no finished pipe dimensions, piece counts, coils, bundles, lengths, or diameters; the decisive evidence shows bags/pallets of HDPE material and density 0.959 g/cm3 supports heading 3901.20."
+      }
+    ],
+    "reviewer_explanation": "Broker decision: classify the HDPE polyethylene compound/resin in primary form under 3901209000 and explicitly reject the finished-pipe reading of 3917211010."
+  },
+  "origin": {
+    "origin_country": "Germany",
+    "normalized_origin_country": "DE",
+    "basis": "Certificate of Origin documents identify Germany as the origin country.",
+    "atr_legal_function": "A.TR documents are movement/free-circulation evidence and are not proof that product origin is Turkey."
+  },
+  "valuation": {
+    "customs_value": "25712.50",
+    "currency": "EUR",
+    "valuation_method": "Method A - Transaction Value",
+    "incoterm": "DAP",
+    "incoterm_named_place": "Sofia",
+    "basis": "Commercial invoice and transport/packing evidence align on the sale line, quantity, currency, and shipment.",
+    "warnings": [
+      "DAP Sofia is present, but no separable post-border deduction is evidenced in the pack."
+    ]
+  },
+  "readiness": {
+    "classification_ready": true,
+    "origin_ready": true,
+    "valuation_ready": true,
+    "export_declaration_generation_ready": false,
+    "export_declaration_generation_note": "Fixture establishes broker decision readiness only; it does not assert final declaration generation."
+  }
+}

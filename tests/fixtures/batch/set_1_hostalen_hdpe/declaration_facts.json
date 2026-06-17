@@ -1,0 +1,111 @@
+{
+  "case_id": "set_1_hostalen_hdpe",
+  "schema_version": 1,
+  "shipment_id": "set-1-hostalen-hdpe",
+  "product_trade_name": "Hostalen CRP 100 Black",
+  "commercial_description": "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+  "material_family": "polyethylene / HDPE",
+  "density_g_cm3": "0.959",
+  "package_presentation": "bags on pallets",
+  "bag_count": 935,
+  "pallet_count": 17,
+  "net_weight_kg": "23375",
+  "gross_weight_kg": "23923",
+  "invoice_value": "25712.50",
+  "currency": "EUR",
+  "unit_price_eur_per_mt": "1100.00",
+  "incoterm": "DAP",
+  "incoterm_named_place": "Sofia",
+  "document_supplied_hs": "39012090",
+  "origin_country": "Germany",
+  "normalized_origin_country": "DE",
+  "atr_legal_function": "movement/free-circulation evidence; not product-origin proof",
+  "absent_finished_pipe_indicators": [
+    "no finished pipe dimensions",
+    "no piece count",
+    "no coils",
+    "no bundles",
+    "no pipe length or diameter"
+  ],
+  "normalized_line": {
+    "line_id": "decl-line-set1-001",
+    "source_line_id": "commercial_invoice.pdf:line-1",
+    "sku": null,
+    "description": "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+    "quantity": 23.375,
+    "unit": "MT",
+    "net_mass": "23375 kg",
+    "gross_mass": "23923 kg",
+    "package_count": "935",
+    "package_type": "bags on 17 pallets",
+    "value": "25712.50 EUR",
+    "currency": "EUR",
+    "origin_country": "DE",
+    "supplier": null,
+    "hs_code": "39012090",
+    "confidence": 0.94,
+    "document_references": [
+      {
+        "source_document": "commercial_invoice.pdf",
+        "field_path": "goods.description",
+        "excerpt": "PE - HDPE PIPE - HOSTALEN CRP100 BLACK 23,375 MT EUR 1.100,00/MT EUR 25.712,50",
+        "page_number": 1,
+        "confidence": 0.95
+      },
+      {
+        "source_document": "packing_list.pdf",
+        "field_path": "package.presentation",
+        "excerpt": "17 PALLETS / 935 BAGS / NET WEIGHT 23.375 MT / GROSS WEIGHT 23.923 MT",
+        "page_number": 1,
+        "confidence": 0.95
+      },
+      {
+        "source_document": "inspection_certificate.pdf",
+        "field_path": "goods.density",
+        "excerpt": "Material: HDPE polyethylene compound / density 0.959 g/cm3",
+        "page_number": 1,
+        "confidence": 0.9
+      },
+      {
+        "source_document": "Bill_of_Landing.pdf",
+        "field_path": "goods.hs_code",
+        "excerpt": "HS Code: 39012090",
+        "page_number": 1,
+        "confidence": 0.86
+      },
+      {
+        "source_document": "certificat_origin.pdf",
+        "field_path": "country.origin_country",
+        "excerpt": "Country of origin: Germany",
+        "page_number": 1,
+        "confidence": 0.9
+      }
+    ]
+  },
+  "origin_evidence": [
+    {
+      "source_document": "certificat_origin.pdf",
+      "value": "Germany",
+      "normalized_value": "DE",
+      "legal_function": "non-preferential origin-country evidence"
+    },
+    {
+      "source_document": "certificat_origin__2.pdf",
+      "value": "Germany",
+      "normalized_value": "DE",
+      "legal_function": "non-preferential origin-country evidence"
+    },
+    {
+      "source_document": "A_TR.pdf",
+      "value": "A.TR",
+      "normalized_value": "A.TR",
+      "legal_function": "movement/free-circulation evidence; not product-origin proof"
+    },
+    {
+      "source_document": "A_TR_DE.pdf",
+      "value": "A.TR",
+      "normalized_value": "A.TR",
+      "legal_function": "movement/free-circulation evidence; not product-origin proof"
+    }
+  ]
+}

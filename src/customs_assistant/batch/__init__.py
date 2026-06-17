@@ -4,6 +4,13 @@ Batch processing module for Customs Assistant.
 
 from .aggregator import ResultAggregator
 from .classification import BatchClassifier
+from .decision_synthesis import (
+    BatchDecisionSynthesis,
+    BatchLineDecisionSynthesis,
+    EvidenceTableEntry,
+    RejectedAlternativeSynthesis,
+    build_batch_decision_synthesis,
+)
 from .declaration_classification import (
     DeclarationClassificationWorkbench,
     approve_declaration_classification,
@@ -55,7 +62,9 @@ from .valuation import BatchValuator
 
 __all__ = [
     "BatchClassifier",
+    "BatchDecisionSynthesis",
     "BatchJob",
+    "BatchLineDecisionSynthesis",
     "BatchProcessor",
     "BatchValuator",
     "ConfidenceLevel",
@@ -83,15 +92,18 @@ __all__ = [
     "DeclarationOriginReviewAction",
     "DeclarationOriginRuleProvider",
     "DocumentExtractor",
+    "EvidenceTableEntry",
     "ItemStatus",
     "JobStatus",
     "OcrDocumentFields",
     "OriginBatchItemResult",
     "OriginBatchProcessor",
     "ProcessedLineItem",
+    "RejectedAlternativeSynthesis",
     "ResultAggregator",
     "UploadedInvoice",
     "approve_declaration_classification",
+    "build_batch_decision_synthesis",
     "build_declaration_completeness_resolution",
     "build_declaration_export_roadmap",
     "build_ocr_fields_from_context",

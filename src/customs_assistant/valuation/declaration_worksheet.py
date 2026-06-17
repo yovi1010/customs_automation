@@ -14,6 +14,7 @@ from customs_assistant.core.duty_expression import DutyExpression, display_duty_
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.models import (
     EvidenceProvenance,
+    MethodAEligibilityFacts,
     ValuationAdjustmentReview,
     ValuationCascadeReview,
     ValuationResult,
@@ -42,6 +43,93 @@ class _LineAllocation:
     additions: Additions
     deductions: Deductions
     audit_note: str
+
+
+class DeclarationMethodAEvidenceProfile(BaseModel):
+    """Document evidence that can support inferred Method A sale-for-export.
+
+    Args:
+        primary_commercial_invoice_present: Whether the goods invoice is
+            identified as the primary commercial invoice.
+        seller_or_exporter_present: Whether seller or exporter details are
+            present on aligned documents.
+        buyer_or_importer_or_consignee_present: Whether buyer, importer, or
+            consignee details are present on aligned documents.
+        invoice_number_present: Whether the primary invoice number is present.
+        invoice_date_present: Whether the primary invoice date is present.
+        invoice_value_present: Whether a goods invoice value is present.
+        currency_present: Whether the invoice currency is present.
+        goods_line_value_present: Whether the goods line value is present.
+        incoterm_present: Whether Incoterm evidence is present.
+        destination_or_import_market_present: Whether destination/import market
+            evidence is present.
+        linked_transport_document_present: Whether linked transport evidence is
+            present for the same shipment, buyer/consignee, or destination.
+        conflicts: Contradictions that prevent inferred Method A use.
+        ignored_non_goods_invoice_refs: Service/customs/review-only invoices
+            explicitly excluded from goods transaction value.
+        evidence_refs: Source evidence supporting this profile.
+        inference_note: Reviewer-facing note for the inferred Method A fact.
+    """
+
+    primary_commercial_invoice_present: bool = False
+    seller_or_exporter_present: bool = False
+    buyer_or_importer_or_consignee_present: bool = False
+    invoice_number_present: bool = False
+    invoice_date_present: bool = False
+    invoice_value_present: bool = False
+    currency_present: bool = False
+    goods_line_value_present: bool = False
+    incoterm_present: bool = False
+    destination_or_import_market_present: bool = False
+    linked_transport_document_present: bool = False
+    conflicts: list[str] = Field(default_factory=list)
+    ignored_non_goods_invoice_refs: list[str] = Field(default_factory=list)
+    evidence_refs: list[EvidenceProvenance] = Field(default_factory=list)
+    inference_note: str = (
+        "Sale for export to the EU inferred from aligned commercial invoice, "
+        "party, destination, and linked transport evidence; reviewer should "
+        "confirm if contrary evidence exists."
+    )
+
+    @property
+    def missing_required_evidence(self) -> list[str]:
+        """Return missing fact keys that prevent inferred sale-for-export.
+
+        Args:
+            None.
+
+        Returns:
+            Stable fact keys required for evidence-based Method A inference.
+        """
+
+        required = {
+            "primary_commercial_invoice": self.primary_commercial_invoice_present,
+            "seller_or_exporter": self.seller_or_exporter_present,
+            "buyer_or_importer_or_consignee": self.buyer_or_importer_or_consignee_present,
+            "invoice_number": self.invoice_number_present,
+            "invoice_date": self.invoice_date_present,
+            "invoice_value": self.invoice_value_present,
+            "currency": self.currency_present,
+            "goods_line_value": self.goods_line_value_present,
+            "incoterm": self.incoterm_present,
+            "destination_or_import_market": self.destination_or_import_market_present,
+            "linked_transport_document": self.linked_transport_document_present,
+        }
+        return [key for key, present in required.items() if not present]
+
+    @property
+    def supports_method_a_sale_for_export(self) -> bool:
+        """Return whether the document pack supports inferred Method A use.
+
+        Args:
+            None.
+
+        Returns:
+            True when all required facts are present and non-conflicting.
+        """
+
+        return not self.conflicts and not self.missing_required_evidence
 
 
 _DECIMAL_LINE_FIELDS = {
@@ -103,6 +191,7 @@ class DeclarationValuationShipmentInput(BaseModel):
         deductions: Shipment Article 72 deductions to apportion.
         buyer_seller_related: Whether the parties are related.
         relationship_justified: Whether arm's-length support is confirmed.
+        method_a_evidence: Optional document-alignment evidence for Method A.
         reverse_d_e: Whether Method E should be reviewed before Method D.
         notes: Reviewer-facing shipment notes.
     """
@@ -120,6 +209,7 @@ class DeclarationValuationShipmentInput(BaseModel):
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False
     relationship_justified: bool = False
+    method_a_evidence: DeclarationMethodAEvidenceProfile | None = None
     reverse_d_e: bool = False
     notes: list[str] = Field(default_factory=list)
 
@@ -571,7 +661,85 @@ def _valuation_input_for_line(
         reverse_d_e=shipment.reverse_d_e if line.reverse_d_e is None else line.reverse_d_e,
         source_provenance=source_provenance,
     ).to_input()
+    if shipment.method_a_evidence is not None:
+        valuation_input.valuation_execution_mode = "batch_filing"
+        apply_method_a_document_evidence(valuation_input, shipment.method_a_evidence)
+    apply_dap_no_separable_deduction_warning(valuation_input)
     valuation_input.warnings.append(allocation.audit_note)
+    return valuation_input
+
+
+def apply_method_a_document_evidence(
+    valuation_input: ValuationInput,
+    evidence: DeclarationMethodAEvidenceProfile,
+) -> ValuationInput:
+    """Apply document-alignment evidence to Method A eligibility.
+
+    Args:
+        valuation_input: Canonical valuation input to annotate.
+        evidence: Document evidence profile for Method A use.
+
+    Returns:
+        The same valuation input with eligibility facts and warnings updated.
+    """
+
+    if not evidence.supports_method_a_sale_for_export:
+        missing = ", ".join(evidence.missing_required_evidence)
+        if missing:
+            warning = f"Method A sale-for-export inference withheld; missing evidence: {missing}."
+            if warning not in valuation_input.warnings:
+                valuation_input.warnings.append(warning)
+        for conflict in evidence.conflicts:
+            warning = f"Method A sale-for-export inference withheld; conflicting evidence: {conflict}."
+            if warning not in valuation_input.warnings:
+                valuation_input.warnings.append(warning)
+        return valuation_input
+
+    facts = valuation_input.method_a_eligibility or MethodAEligibilityFacts()
+    evidence_refs = [*facts.evidence, *evidence.evidence_refs]
+    valuation_input.method_a_eligibility = facts.model_copy(
+        update={
+            "sale_for_export_to_eu_confirmed": True,
+            "evidence": _dedupe_provenance(evidence_refs),
+        },
+        deep=True,
+    )
+    for reference in evidence.evidence_refs:
+        if reference not in valuation_input.source_provenance:
+            valuation_input.source_provenance.append(reference)
+    warning = evidence.inference_note
+    if warning not in valuation_input.warnings:
+        valuation_input.warnings.append(warning)
+    if evidence.ignored_non_goods_invoice_refs:
+        ignored = ", ".join(evidence.ignored_non_goods_invoice_refs)
+        service_warning = f"Excluded non-goods invoice(s) from transaction value: {ignored}."
+        if service_warning not in valuation_input.warnings:
+            valuation_input.warnings.append(service_warning)
+    return valuation_input
+
+
+def apply_dap_no_separable_deduction_warning(valuation_input: ValuationInput) -> ValuationInput:
+    """Record a DAP destination warning without creating a deduction.
+
+    Args:
+        valuation_input: Canonical valuation input to annotate.
+
+    Returns:
+        The same valuation input with a non-blocking warning when applicable.
+    """
+
+    incoterm = (valuation_input.incoterm or "").strip().upper()
+    if incoterm != "DAP":
+        return valuation_input
+    if valuation_input.freight_internal_eu is not None and valuation_input.freight_internal_eu > 0:
+        return valuation_input
+    place = valuation_input.incoterm_named_place or "destination"
+    warning = (
+        f"DAP {place} includes delivery to the named destination; "
+        "no separable post-border deduction was evidenced."
+    )
+    if warning not in valuation_input.warnings:
+        valuation_input.warnings.append(warning)
     return valuation_input
 
 
@@ -986,3 +1154,21 @@ def _worksheet_summary(
 
 def _money(value: Decimal) -> Decimal:
     return value.quantize(_MONEY, rounding=ROUND_HALF_UP)
+
+
+def _dedupe_provenance(records: list[EvidenceProvenance]) -> list[EvidenceProvenance]:
+    seen: set[tuple[str, str, str, str, int | None]] = set()
+    deduped: list[EvidenceProvenance] = []
+    for record in records:
+        key = (
+            record.source_document,
+            record.source_type,
+            record.field_path,
+            record.excerpt,
+            record.page_number,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(record)
+    return deduped

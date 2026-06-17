@@ -1,0 +1,160 @@
+"""SET_1 classification decision regression tests."""
+
+from __future__ import annotations
+
+import pytest
+
+from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidateSource,
+    DocumentCodeCandidateExpansion,
+    approve_declaration_classification,
+    classify_declaration_line,
+)
+
+from .batch_set1_helpers import (
+    FakeClassifier,
+    assert_mentions_physical_rejection,
+    fixture_alternative_for_pipe,
+    hostalen_classification_result,
+    hostalen_line_with_classification_evidence,
+)
+
+
+class FakeExpansionProvider:
+    """Fake document-code expansion provider used to avoid live TARIC calls."""
+
+    def __init__(self) -> None:
+        self.codes: list[str] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Expand only SET_1's 8-digit CN code."""
+
+        self.codes.append(code)
+        if code != "39012090":
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="3901209000",
+                description="Polymers of ethylene, specific gravity >= 0.94",
+                source_document="Bill_of_Landing.pdf",
+                confidence=0.9,
+            )
+        ]
+
+
+@pytest.mark.asyncio
+async def test_set1_classification_context_includes_decisive_evidence() -> None:
+    """BATCH sends density, packaging, document HS, and no-article evidence to classification."""
+
+    fake_classifier = FakeClassifier(hostalen_classification_result())
+    workbench = await classify_declaration_line(
+        hostalen_line_with_classification_evidence(),
+        classifier=fake_classifier,
+        document_code_expansion_provider=FakeExpansionProvider(),
+    )
+
+    assert fake_classifier.items
+    context = fake_classifier.items[0].additional_context
+    assert context is not None
+    assert "density 0.959 g/cm3" in context
+    assert "935 bags" in context
+    assert "17 pallets" in context
+    assert "39012090" in context
+    assert "Finished-article indicators: none evidenced" in context
+
+    selected = next(candidate for candidate in workbench.candidates if candidate.selected)
+    assert selected.taric_code == "3901209000"
+    assert selected.source == DeclarationClassificationCandidateSource.DETERMINISTIC_RULE
+
+
+@pytest.mark.asyncio
+async def test_set1_workbench_selects_hdpe_primary_form_and_rejects_pipe_candidate() -> None:
+    """SET_1 selects 3901209000 and keeps 3917211010 as an explicit rejection."""
+
+    workbench = await classify_declaration_line(
+        hostalen_line_with_classification_evidence(),
+        classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=FakeExpansionProvider(),
+    )
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert "3901209000" in candidates
+    assert "3917211010" in candidates
+    assert candidates["3901209000"].selected is True
+    assert candidates["3917211010"].selected is False
+    assert_mentions_physical_rejection(candidates["3917211010"].reasoning)
+
+    approved = approve_declaration_classification(
+        workbench,
+        selected_taric_code="3901209000",
+        reviewer="broker-regression",
+        notes="SET_1 golden outcome.",
+    )
+    assert approved.can_advance_to_taric_enrichment is True
+
+
+@pytest.mark.asyncio
+async def test_set1_wrong_pipe_selection_is_blocked_by_document_code_and_physical_evidence() -> None:
+    """A model-selected 3917 result cannot advance when source HS and packing support 3901."""
+
+    pipe_reason = fixture_alternative_for_pipe().reason
+    result = hostalen_classification_result(selected_code="3917211010")
+    result = result.model_copy(
+        update={
+            "description": "Tubes, pipes and hoses, rigid, of polymers of ethylene",
+            "reasoning": (
+                "Model treated HDPE PIPE wording as a finished pipe article without "
+                "resolving packing, density, or document HS evidence."
+            ),
+            "alternatives": [
+                result.alternatives[0].model_copy(
+                    update={
+                        "code": "3901209000",
+                        "description": "Polymers of ethylene, specific gravity >= 0.94",
+                        "reason_rejected": "Model did not use the document-supplied code.",
+                    }
+                )
+            ],
+        },
+        deep=True,
+    )
+    workbench = await classify_declaration_line(
+        hostalen_line_with_classification_evidence(),
+        classifier=FakeClassifier(result),
+        document_code_expansion_provider=FakeExpansionProvider(),
+    )
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert candidates["3917211010"].selected is True
+    assert "3901209000" in candidates
+    assert any(
+        action.action_id == "source_code_mismatch" and action.blocking
+        for action in workbench.review_actions
+    )
+    assert workbench.can_advance_to_taric_enrichment is False
+    assert_mentions_physical_rejection(pipe_reason)
+
+
+@pytest.mark.asyncio
+async def test_set1_document_supplied_cn_is_available_before_final_approval() -> None:
+    """The 8-digit document CN 39012090 expands to a 10-digit candidate before approval."""
+
+    provider = FakeExpansionProvider()
+    workbench = await classify_declaration_line(
+        hostalen_line_with_classification_evidence(),
+        classifier=FakeClassifier(hostalen_classification_result(selected_code="3917211010")),
+        document_code_expansion_provider=provider,
+    )
+
+    candidate = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3901209000")
+    assert provider.codes == ["39012090"]
+    assert candidate.source in {
+        DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE,
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
+    }

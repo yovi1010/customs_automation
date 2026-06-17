@@ -4837,6 +4837,48 @@ button.vibe-collapsible-header {
     text-align: left !important;
 }
 
+.vibe-synthesis-evidence-block,
+.vibe-synthesis-rejections {
+    border-top: 1px solid #F1F5F9 !important;
+    margin-top: 16px !important;
+    padding-top: 16px !important;
+}
+
+.vibe-synthesis-evidence-list,
+.vibe-synthesis-rejection-list {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    list-style: none !important;
+    margin: 8px 0 0 !important;
+    padding: 0 !important;
+}
+
+.vibe-synthesis-evidence-list li,
+.vibe-synthesis-rejection-list li {
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    color: #334155 !important;
+    font-size: 13px !important;
+    line-height: 1.45 !important;
+    padding: 8px !important;
+}
+
+.vibe-synthesis-evidence-value {
+    color: #0F172A !important;
+    display: block !important;
+    font-weight: 600 !important;
+}
+
+.vibe-synthesis-evidence-meta,
+.vibe-synthesis-rejection-reason {
+    color: #64748B !important;
+    display: block !important;
+    font-size: 12px !important;
+    margin-top: 4px !important;
+}
+
 .vibe-domain-override-title {
     color: #64748B !important;
     font-size: 12px !important;
