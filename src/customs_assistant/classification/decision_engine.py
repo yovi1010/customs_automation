@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from customs_assistant.classification.attribute_schema import (
     AttributeRequirement,
@@ -20,7 +20,14 @@ from customs_assistant.classification.decision_models import (
     ClassificationNumericEvidence,
     ClassificationNumericFact,
 )
-from customs_assistant.core.models import Item
+from customs_assistant.classification.rules.chapter_39 import (
+    Chapter39GuardrailOutcome,
+    apply_chapter39_primary_form_guardrail,
+    infer_chapter39_polymer_profile,
+)
+
+if TYPE_CHECKING:
+    from customs_assistant.core.models import Item
 
 NUMBER_PATTERN = r"\d+(?:[\s\u00a0.,]\d+)*"
 UNIT_PATTERN = (
@@ -360,13 +367,59 @@ class ClassificationDecisionEngine:
                 confidence_cap="high",
             )
 
+        effective_candidates = list(candidates)
+        chapter39_profile = infer_chapter39_polymer_profile(fact_set)
+        chapter39_outcome = apply_chapter39_primary_form_guardrail(
+            effective_candidates,
+            selected_code,
+            chapter39_profile,
+        )
+        generated_candidates: list[ClassificationCandidate] = []
+        if chapter39_outcome.generated_candidate is not None:
+            generated_candidates.append(chapter39_outcome.generated_candidate)
+            _append_unique_candidate(effective_candidates, chapter39_outcome.generated_candidate)
+
         validation_results = _validate_candidates(
             fact_set,
-            candidates,
+            effective_candidates,
             schema_registry=self.schema_registry,
         )
-        schema_missing = self._schema_missing_attributes(fact_set, candidates) if len(candidates) > 1 else []
-        blockers = _missing_decisive_attributes(fact_set, candidates)
+        if chapter39_outcome.applied:
+            _apply_chapter39_validation_outcome(validation_results, chapter39_outcome)
+
+        if chapter39_outcome.blocking_review:
+            return CandidateSelectionDecision(
+                selected_code=chapter39_outcome.selected_code or selected_code,
+                needs_clarification=True,
+                clarification_need=ClarificationNeed(
+                    missing_attributes=["primary-form versus finished-article presentation"],
+                    question=(
+                        "Please confirm whether the goods are polyethylene material in primary form "
+                        "or finished plastic pipe articles."
+                    ),
+                    reason=chapter39_outcome.reason,
+                ),
+                confidence_cap="medium",
+                validation_results=validation_results,
+                generated_candidates=generated_candidates,
+                rule_notes=[chapter39_outcome.reason],
+                blocking_rule_reasons=[chapter39_outcome.reason],
+                high_confidence_allowed=False,
+            )
+
+        if chapter39_outcome.selected_code:
+            return CandidateSelectionDecision(
+                selected_code=chapter39_outcome.selected_code,
+                confidence_cap=chapter39_outcome.confidence_cap,
+                validation_results=validation_results,
+                decision_source="chapter39_primary_form_guardrail",
+                generated_candidates=generated_candidates,
+                rule_notes=[chapter39_outcome.reason],
+                high_confidence_allowed=chapter39_outcome.high_confidence_allowed,
+            )
+
+        schema_missing = self._schema_missing_attributes(fact_set, effective_candidates) if len(effective_candidates) > 1 else []
+        blockers = _missing_decisive_attributes(fact_set, effective_candidates)
         if blockers:
             return CandidateSelectionDecision(
                 selected_code=selected_code,
@@ -530,11 +583,52 @@ def candidate_validation_summary(
         "confidence_cap": decision.confidence_cap,
         "high_confidence_allowed": decision.high_confidence_allowed,
         "schema_missing_attributes": list(decision.schema_missing_attributes),
+        "rule_notes": list(decision.rule_notes),
+        "blocking_rule_reasons": list(decision.blocking_rule_reasons),
         "candidates": [
             validation.model_dump(mode="json")
             for validation in decision.validation_results
         ],
     }
+
+
+def _append_unique_candidate(
+    candidates: list[ClassificationCandidate],
+    candidate: ClassificationCandidate,
+) -> None:
+    code = _digits(candidate.taric_code)
+    if not code:
+        return
+    if any(_digits(existing.taric_code) == code for existing in candidates):
+        return
+    candidates.append(candidate)
+
+
+def _apply_chapter39_validation_outcome(
+    validation_results: list[CandidateValidationResult],
+    outcome: Chapter39GuardrailOutcome,
+) -> None:
+    selected_code = _digits(outcome.selected_code or "")
+    rejected_codes = {
+        _digits(code)
+        for code in outcome.rejected_codes
+        if _digits(code)
+    }
+    reason = outcome.reason
+    for result in validation_results:
+        code = _digits(result.taric_code)
+        if code == selected_code and reason:
+            if reason not in result.reasons:
+                result.reasons.append(reason)
+            result.fact_matches = max(result.fact_matches, 1)
+            result.score = max(result.score, 100.0)
+        if code in rejected_codes:
+            result.passed = False
+            if "primary-form versus finished-pipe evidence" not in result.fact_conflicts:
+                result.fact_conflicts.append("primary-form versus finished-pipe evidence")
+            if reason not in result.reasons:
+                result.reasons.append(reason)
+            result.score = min(result.score, -100.0)
 
 
 def _facts_from_text(text: str) -> dict[str, str]:
@@ -614,7 +708,135 @@ def _facts_from_text(text: str) -> dict[str, str]:
         facts.setdefault("article_form", "laptop")
     if _numeric_facts(text, source="description"):
         facts["dimensions"] = normalized
+    facts.update(_chapter39_facts_from_text(normalized))
     return facts
+
+
+def _chapter39_facts_from_text(text: str) -> dict[str, str]:
+    facts: dict[str, str] = {}
+    material_terms = _term_matches(
+        text,
+        (
+            "high-density polyethylene",
+            "high density polyethylene",
+            "polyethylene",
+            "hostalen",
+            "hdpe",
+            "pe",
+        ),
+    )
+    if material_terms:
+        facts["material_family"] = "polyethylene"
+        facts["material"] = "polyethylene"
+        if any(term in material_terms for term in ("hdpe", "hostalen", "high-density polyethylene", "high density polyethylene")):
+            facts["polymer_type"] = "hdpe"
+
+    primary_terms = _term_matches(
+        text,
+        (
+            "primary forms",
+            "primary form",
+            "granules",
+            "granule",
+            "resins",
+            "resin",
+            "compounds",
+            "compound",
+            "pellets",
+            "pellet",
+            "powders",
+            "powder",
+            "pallets",
+            "pallet",
+            "bags",
+            "bag",
+            "bulk",
+        ),
+    )
+    if primary_terms:
+        facts["primary_form_evidence"] = ", ".join(primary_terms)
+        facts["packaging"] = ", ".join(
+            term for term in primary_terms if term in {"bags", "bag", "pallets", "pallet", "bulk"}
+        ) or ", ".join(primary_terms)
+
+    finished_terms = _term_matches(
+        text,
+        (
+            "wall thickness",
+            "pipe dimensions",
+            "diameter",
+            "length",
+            "pieces",
+            "coils",
+            "bundles",
+            "fittings",
+        ),
+    )
+    if finished_terms:
+        facts["finished_article_evidence"] = ", ".join(finished_terms)
+        facts["article_form"] = "finished pipe"
+
+    application_terms = _term_matches(
+        text,
+        (
+            "for pipe production",
+            "pipe application",
+            "pipe grade",
+            "for pipes",
+            "hdpe pipe",
+        ),
+    )
+    if application_terms:
+        facts["intended_use"] = ", ".join(application_terms)
+
+    density = _density_from_text(text)
+    if density is not None:
+        facts["density_value"] = density
+        facts["density"] = density
+    document_codes = _document_hs_codes_from_text(text)
+    if document_codes:
+        facts["document_hs_codes"] = ", ".join(document_codes)
+    return facts
+
+
+def _density_from_text(text: str) -> str | None:
+    density_match = re.search(
+        r"(?:density|specific\s+gravity)[^0-9]{0,24}(?P<value>\d+(?:[.,]\d+)?)",
+        text,
+    )
+    if density_match is not None:
+        return density_match.group("value").replace(",", ".")
+    unit_match = re.search(r"(?P<value>\d+(?:[.,]\d+)?)\s*g\s*/\s*cm(?:3|³)", text)
+    if unit_match is not None:
+        return unit_match.group("value").replace(",", ".")
+    return None
+
+
+def _document_hs_codes_from_text(text: str) -> list[str]:
+    codes: list[str] = []
+    for match in re.finditer(
+        r"(?:document|source|hs|cn|taric)[^;,.]{0,36}\b(?P<code>\d{6,10})\b",
+        text,
+    ):
+        code = match.group("code")
+        if code not in codes:
+            codes.append(code)
+    return codes
+
+
+def _term_matches(text: str, terms: Sequence[str]) -> list[str]:
+    matches: list[str] = []
+    for term in terms:
+        pattern = rf"(?<![\w'-]){re.escape(term)}(?![\w'-])"
+        match = re.search(pattern, text)
+        if match and not _negative_before_term(text, match.start()) and term not in matches:
+            matches.append(term)
+    return matches
+
+
+def _negative_before_term(text: str, start: int) -> bool:
+    prefix = text[max(0, start - 24) : start]
+    return bool(re.search(r"\b(no|not|without|absent)\s+(?:finished\s+)?$", prefix))
 
 
 def _validate_candidates(

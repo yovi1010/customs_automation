@@ -63,6 +63,7 @@ def _column(
     field_type: ReviewFieldType = ReviewFieldType.TEXT,
     *,
     required: bool = False,
+    material: bool = False,
     form_suffix: str = "",
 ) -> ReviewLineItemColumnSpec:
     """Build a line item column spec.
@@ -72,6 +73,7 @@ def _column(
         label: Human-readable fallback label.
         field_type: Primitive validation type.
         required: Whether the column is expected per row.
+        material: Whether the value can affect customs processing.
         form_suffix: Existing FastHTML goods-candidate field suffix.
 
     Returns:
@@ -83,8 +85,242 @@ def _column(
         label=label,
         field_type=field_type,
         required=required,
+        material=material,
         form_suffix=form_suffix,
     )
+
+
+_CLASSIFICATION_LINE_COLUMNS = [
+    _column("document_hs_code", "Document HS/CN", material=True),
+    _column("trade_name", "Trade name", material=True),
+    _column("material_family", "Material", material=True),
+    _column("polymer_type", "Polymer type", material=True),
+    _column("product_form", "Product form", material=True),
+    _column("grade_or_application", "Grade / application", material=True),
+    _column("package_form", "Package form", material=True),
+    _column("article_dimensions_present", "Article dimensions visible", material=True),
+    _column("finished_article_indicators", "Finished-article indicators", material=True),
+    _column("primary_form_indicators", "Primary-form indicators", material=True),
+]
+
+
+_GOODS_CLASSIFICATION_FIELDS = [
+    _field(
+        "goods.description",
+        "Product description",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.TRANSPORT_DOCUMENT,
+        ],
+        form_field="field_goods_description",
+    ),
+    _field(
+        "goods.document_hs_code",
+        "Document HS/CN code",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.PACKING_LIST,
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentType.TRANSPORT_DOCUMENT,
+        ],
+        form_field="field_document_hs_code",
+    ),
+    _field(
+        "goods.trade_name",
+        "Trade name",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+            DocumentType.BILL_OF_LADING,
+        ],
+        form_field="field_goods_trade_name",
+    ),
+    _field(
+        "goods.material_family",
+        "Material family",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+        ],
+        form_field="field_goods_material_family",
+    ),
+    _field(
+        "goods.polymer_type",
+        "Polymer type",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+        ],
+        form_field="field_goods_polymer_type",
+    ),
+    _field(
+        "goods.product_form",
+        "Product form",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.PACKING_LIST,
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.BILL_OF_LADING,
+        ],
+        form_field="field_goods_product_form",
+    ),
+    _field(
+        "goods.grade_or_application",
+        "Grade / application",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+        ],
+        form_field="field_goods_grade_or_application",
+    ),
+    _field(
+        "goods.primary_form_indicators",
+        "Primary-form indicators",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.PACKING_LIST,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.COMMERCIAL_INVOICE,
+        ],
+        form_field="field_primary_form_indicators",
+    ),
+    _field(
+        "goods.finished_article_indicators",
+        "Finished-article indicators",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.INSPECTION_CERTIFICATE,
+        ],
+        form_field="field_finished_article_indicators",
+    ),
+    _field(
+        "goods.article_dimensions_present",
+        "Article dimensions visible",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.INSPECTION_CERTIFICATE,
+        ],
+        form_field="field_article_dimensions_present",
+    ),
+]
+
+
+_INSPECTION_TECHNICAL_FIELDS = [
+    *_GOODS_CLASSIFICATION_FIELDS,
+    _field(
+        "goods.batch_number",
+        "Batch / lot number",
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_goods_batch_number",
+    ),
+    _field(
+        "goods.density_value",
+        "Density value",
+        ReviewFieldType.NUMBER,
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_goods_density_value",
+    ),
+    _field(
+        "goods.density_unit",
+        "Density unit",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_goods_density_unit",
+    ),
+    _field(
+        "goods.specific_gravity",
+        "Specific gravity",
+        ReviewFieldType.NUMBER,
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_goods_specific_gravity",
+    ),
+    _field(
+        "goods.mfr",
+        "MFR",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_goods_mfr",
+    ),
+    _field(
+        "goods.melt_flow_rate",
+        "Melt flow rate",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_goods_melt_flow_rate",
+    ),
+    _field(
+        "goods.technical_standard",
+        "Technical standard",
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_goods_technical_standard",
+    ),
+    _field(
+        "certificate.type",
+        "Certificate type",
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.CERTIFICATE],
+        form_field="field_certificate_type",
+    ),
+    _field(
+        "party.manufacturer",
+        "Manufacturer",
+        section=ReviewUiSection.PARTIES,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_manufacturer",
+    ),
+    _field(
+        "country.manufacturer_country",
+        "Manufacturer country",
+        ReviewFieldType.COUNTRY,
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
+        form_field="field_manufacturer_country",
+    ),
+]
 
 
 _COMMERCIAL_FIELDS = [
@@ -155,9 +391,15 @@ _COMMERCIAL_FIELDS = [
         material=True,
         section=ReviewUiSection.ORIGIN,
         source_priority=[
-            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
             DocumentType.PROOF_OF_ORIGIN,
             DocumentType.SUPPLIER_DECLARATION,
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSPORT_DOCUMENT,
         ],
         form_field="field_origin_country",
     ),
@@ -222,6 +464,7 @@ _COMMERCIAL_FIELDS = [
 
 _COMMERCIAL_LINE_COLUMNS = [
     _column("description", "Description", required=True),
+    *_CLASSIFICATION_LINE_COLUMNS,
     _column("quantity", "Qty", ReviewFieldType.QUANTITY, form_suffix="_quantity"),
     _column("unit", "Unit", form_suffix="_unit"),
     _column("origin_country", "Origin country", ReviewFieldType.COUNTRY, form_suffix="_origin_country"),
@@ -319,6 +562,32 @@ _PACKING_FIELDS = [
         form_field="field_package_count",
     ),
     _field(
+        "package.package_type",
+        "Package type",
+        material=True,
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        form_field="field_package_type",
+    ),
+    _field(
+        "package.pallet_count",
+        "Pallet count",
+        ReviewFieldType.QUANTITY,
+        material=True,
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        form_field="field_pallet_count",
+    ),
+    _field(
+        "package.bags_count",
+        "Bags count",
+        ReviewFieldType.QUANTITY,
+        material=True,
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        form_field="field_bags_count",
+    ),
+    _field(
         "package.gross_weight",
         "Gross weight",
         ReviewFieldType.QUANTITY,
@@ -336,6 +605,74 @@ _PACKING_FIELDS = [
         source_priority=[DocumentType.PACKING_LIST],
         form_field="field_net_weight",
     ),
+    _field(
+        "package.package_form",
+        "Package form",
+        material=True,
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        form_field="field_package_form",
+    ),
+    _field(
+        "package.physical_presentation",
+        "Physical presentation",
+        material=True,
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        form_field="field_physical_presentation",
+    ),
+]
+
+
+_TRANSPORT_GOODS_FIELDS = [
+    _field(
+        "goods.document_hs_code",
+        "Document HS/CN code",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        ],
+        form_field="field_document_hs_code",
+    ),
+    _field(
+        "goods.description",
+        "Product description",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        ],
+        form_field="field_goods_description",
+    ),
+    _field(
+        "goods.trade_name",
+        "Trade name",
+        material=True,
+        section=ReviewUiSection.GOODS,
+        source_priority=[
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        ],
+        form_field="field_goods_trade_name",
+    ),
+]
+
+
+_OPTIONAL_PACKING_FIELDS = [
+    field.model_copy(update={"required": False})
+    for field in _PACKING_FIELDS
 ]
 
 
@@ -348,7 +685,6 @@ _ORIGIN_FIELDS = [
         section=ReviewUiSection.ORIGIN,
         source_priority=[
             DocumentType.PROOF_OF_ORIGIN,
-            DocumentType.ATR_MOVEMENT_CERTIFICATE,
             DocumentType.CERTIFICATE_OF_ORIGIN,
             DocumentType.NON_MANIPULATION_STATEMENT,
             DocumentType.SUPPLIER_DECLARATION,
@@ -417,10 +753,15 @@ _ORIGIN_FIELDS = [
         material=True,
         section=ReviewUiSection.ORIGIN,
         source_priority=[
-            DocumentType.PROOF_OF_ORIGIN,
             DocumentType.CERTIFICATE_OF_ORIGIN,
-            DocumentType.NON_MANIPULATION_STATEMENT,
+            DocumentType.PROOF_OF_ORIGIN,
             DocumentType.SUPPLIER_DECLARATION,
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSPORT_DOCUMENT,
         ],
         form_field="field_origin_country",
     ),
@@ -457,6 +798,21 @@ _ATR_ORIGIN_FIELDS = [
     field
     for field in _ORIGIN_FIELDS
     if field.key not in {"origin.proof_type", "country.origin_country"}
+]
+
+
+_ATR_MOVEMENT_FIELDS = [
+    *_ATR_ORIGIN_FIELDS,
+    _field(
+        "origin.movement_certificate_number",
+        "Movement certificate number",
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[DocumentType.ATR_MOVEMENT_CERTIFICATE],
+        form_field="field_movement_certificate_number",
+    ),
+    *_TRANSPORT_GOODS_FIELDS,
+    *_OPTIONAL_PACKING_FIELDS,
 ]
 
 
@@ -526,36 +882,44 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.TRANSPORT_DOCUMENT,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Transport document",
-        fields=_TRANSPORT_FIELDS,
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
     ),
     DocumentType.BILL_OF_LADING: DocumentReviewSchema(
         document_type=DocumentType.BILL_OF_LADING,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Bill of lading",
-        fields=[*_TRANSPORT_FIELDS, *_PACKING_FIELDS],
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
     ),
     DocumentType.CMR: DocumentReviewSchema(
         document_type=DocumentType.CMR,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="CMR",
-        fields=[*_TRANSPORT_FIELDS, *_PACKING_FIELDS],
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
     ),
     DocumentType.AIR_WAYBILL: DocumentReviewSchema(
         document_type=DocumentType.AIR_WAYBILL,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Air waybill",
-        fields=_TRANSPORT_FIELDS,
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
     ),
     DocumentType.PACKING_LIST: DocumentReviewSchema(
         document_type=DocumentType.PACKING_LIST,
         role=DocumentRole.SUPPORTING_PACKING,
         title="Packing list",
-        fields=_PACKING_FIELDS,
+        fields=[*_PACKING_FIELDS, *_GOODS_CLASSIFICATION_FIELDS],
         line_item_columns=[
             _column("description", "Description", required=True),
+            _column("document_hs_code", "Document HS/CN", material=True),
+            _column("trade_name", "Trade name", material=True),
+            _column("product_form", "Product form", material=True),
+            _column("package_form", "Package form", material=True),
             _column("quantity", "Qty", ReviewFieldType.QUANTITY, form_suffix="_quantity"),
             _column("unit", "Unit", form_suffix="_unit"),
             _column("package_count", "Packages", ReviewFieldType.QUANTITY),
+            _column("pallet_count", "Pallets", ReviewFieldType.QUANTITY, material=True),
+            _column("bags_count", "Bags", ReviewFieldType.QUANTITY, material=True),
+            _column("net_weight", "Net weight", ReviewFieldType.QUANTITY, material=True),
+            _column("gross_weight", "Gross weight", ReviewFieldType.QUANTITY, material=True),
         ],
     ),
     DocumentType.PROOF_OF_ORIGIN: DocumentReviewSchema(
@@ -568,7 +932,7 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
         role=DocumentRole.SUPPORTING_ORIGIN,
         title="A.TR movement certificate",
-        fields=_ATR_ORIGIN_FIELDS,
+        fields=_ATR_MOVEMENT_FIELDS,
     ),
     DocumentType.CERTIFICATE_OF_ORIGIN: DocumentReviewSchema(
         document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
@@ -616,7 +980,7 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.INSPECTION_CERTIFICATE,
         role=DocumentRole.SUPPORTING_GOODS_DETAIL,
         title="Inspection certificate",
-        fields=[],
+        fields=_INSPECTION_TECHNICAL_FIELDS,
     ),
     DocumentType.PAYMENT_ORDER: DocumentReviewSchema(
         document_type=DocumentType.PAYMENT_ORDER,

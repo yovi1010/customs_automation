@@ -4188,6 +4188,279 @@ def _classification_context_section(
     )
 
 
+def _line_decision_synthesis_data(
+    item_data: dict[str, object],
+    decision_synthesis: object | None,
+    idx: int,
+) -> dict[str, object]:
+    """Return the line-level decision synthesis mapping for the detail panel."""
+
+    raw_synthesis = (
+        decision_synthesis
+        if decision_synthesis is not None
+        else item_data.get("decision_synthesis")
+        or item_data.get("batch_decision_synthesis")
+    )
+    synthesis_data = _item_to_dict(raw_synthesis)
+    if not synthesis_data:
+        return {}
+    line_summaries = synthesis_data.get("line_summaries")
+    if isinstance(line_summaries, list):
+        if 0 <= idx < len(line_summaries):
+            return _item_to_dict(line_summaries[idx])
+        if line_summaries:
+            return _item_to_dict(line_summaries[0])
+        return {}
+    if any(
+        key in synthesis_data
+        for key in (
+            "selected_taric_code",
+            "product_identity_summary",
+            "classification_reasoning",
+            "evidence_table",
+        )
+    ):
+        return synthesis_data
+    return {}
+
+
+def _synthesis_evidence_entries(
+    line_synthesis: dict[str, object],
+    *domains: str,
+) -> list[dict[str, object]]:
+    """Return synthesis evidence entries, optionally filtered by domain."""
+
+    wanted = {domain.lower() for domain in domains}
+    entries: list[dict[str, object]] = []
+    raw_entries = line_synthesis.get("evidence_table")
+    if not isinstance(raw_entries, list):
+        return entries
+    for raw_entry in raw_entries:
+        entry = _item_to_dict(raw_entry)
+        if not entry:
+            continue
+        domain = _review_value_text(entry.get("domain")).lower()
+        if wanted and domain not in wanted:
+            continue
+        entries.append(entry)
+    return entries
+
+
+def _synthesis_values_for_keys(
+    entries: list[dict[str, object]],
+    key_fragments: tuple[str, ...],
+) -> list[str]:
+    """Return evidence values whose fact key contains one of the fragments."""
+
+    values: list[str] = []
+    for entry in entries:
+        fact_key = _review_value_text(entry.get("fact_key")).lower()
+        if not any(fragment in fact_key for fragment in key_fragments):
+            continue
+        value = _review_value_text(entry.get("value"))
+        if value:
+            values.append(value)
+    return _dedupe_strings(values)
+
+
+def _synthesis_detail_row(label: str, value: object, *, monospace: bool = False) -> object | None:
+    """Render one compact synthesis detail row."""
+
+    text = _humanize_snake_case_display(value)
+    if not text:
+        return None
+    value_cls = "vibe-detail-summary-value"
+    if monospace:
+        value_cls += " font-monospace"
+    return Div(
+        Span(label, cls="vibe-detail-summary-label"),
+        Span(text, cls=value_cls),
+        cls="vibe-detail-kv-row vibe-detail-kv-row-stack",
+    )
+
+
+def _synthesis_evidence_list(
+    entries: list[dict[str, object]],
+    *,
+    limit: int = 8,
+) -> object | None:
+    """Render compact synthesis evidence table entries."""
+
+    rows: list[object] = []
+    for entry in entries[:limit]:
+        fact_key = _humanize_snake_case_display(entry.get("fact_key"))
+        value = _review_value_text(entry.get("value"))
+        source = _review_value_text(entry.get("source_document"))
+        note = _review_value_text(entry.get("note"))
+        excerpt = _review_value_text(entry.get("excerpt"))
+        if not value and not excerpt:
+            continue
+        meta = " · ".join(part for part in (fact_key, source, note) if part)
+        rows.append(
+            Li(
+                Span(value or excerpt, cls="vibe-synthesis-evidence-value"),
+                Span(meta, cls="vibe-synthesis-evidence-meta") if meta else None,
+            )
+        )
+    if not rows:
+        return None
+    return Div(
+        Div("Evidence table", cls="vibe-detail-summary-label"),
+        Ul(*rows, cls="vibe-synthesis-evidence-list"),
+        cls="vibe-synthesis-evidence-block",
+    )
+
+
+def _line_classification_evidence_panel(
+    line_synthesis: dict[str, object],
+) -> object | None:
+    """Render classification evidence and candidate comparison from synthesis."""
+
+    if not line_synthesis:
+        return None
+    classification_entries = _synthesis_evidence_entries(
+        line_synthesis,
+        "classification",
+        "packing",
+    )
+    technical_values = _dedupe_strings(
+        [
+            *_synthesis_values_for_keys(
+                classification_entries,
+                (
+                    "material",
+                    "polymer",
+                    "density",
+                    "specific_gravity",
+                    "technical",
+                ),
+            ),
+        ]
+    )
+    physical_values = _dedupe_strings(
+        [
+            *_synthesis_values_for_keys(
+                classification_entries,
+                (
+                    "physical_presentation",
+                    "package",
+                    "pallet",
+                    "bags",
+                ),
+            ),
+        ]
+    )
+    document_codes = _synthesis_values_for_keys(
+        classification_entries,
+        ("document_hs_code", "hs_code", "taric_code"),
+    )
+    rejected = [
+        _item_to_dict(raw_alternative)
+        for raw_alternative in _object_list(line_synthesis.get("rejected_alternatives"))
+    ]
+    rejected_rows = [
+        Li(
+            Span(_review_value_text(alternative.get("code")), cls="font-monospace"),
+            " rejected",
+            Span(
+                f": {_review_value_text(alternative.get('reason'))}",
+                cls="vibe-synthesis-rejection-reason",
+            )
+            if _review_value_text(alternative.get("reason"))
+            else None,
+        )
+        for alternative in rejected
+        if _review_value_text(alternative.get("code"))
+    ]
+    blocker_rows = [
+        Li(_humanize_snake_case_display(value))
+        for value in _string_list(line_synthesis.get("blockers"))
+        if _humanize_snake_case_display(value)
+    ]
+    reviewer_action_rows = [
+        Li(_humanize_snake_case_display(value))
+        for value in _string_list(line_synthesis.get("reviewer_actions"))
+        if _humanize_snake_case_display(value)
+    ]
+    rows = [
+        _synthesis_detail_row(
+            "Product identity",
+            line_synthesis.get("product_identity_summary"),
+        ),
+        _synthesis_detail_row(
+            "Physical presentation",
+            "; ".join(physical_values),
+        ),
+        _synthesis_detail_row(
+            "Technical evidence",
+            "; ".join(technical_values),
+        ),
+        _synthesis_detail_row(
+            "Document-supplied codes",
+            "; ".join(document_codes),
+            monospace=True,
+        ),
+        _synthesis_detail_row(
+            "Selected TARIC",
+            line_synthesis.get("selected_taric_code"),
+            monospace=True,
+        ),
+        _synthesis_detail_row(
+            "Classification reasoning",
+            line_synthesis.get("classification_reasoning"),
+        ),
+        Div(
+            Div("Rejected alternatives", cls="vibe-detail-summary-label"),
+            Ul(*rejected_rows, cls="vibe-synthesis-rejection-list"),
+            cls="vibe-synthesis-rejections",
+        )
+        if rejected_rows
+        else None,
+        Div(
+            Div("Missing/conflicting evidence", cls="vibe-detail-summary-label"),
+            Ul(*blocker_rows, cls="vibe-synthesis-evidence-list"),
+            cls="vibe-synthesis-evidence-block",
+        )
+        if blocker_rows
+        else None,
+        Div(
+            Div("Reviewer actions", cls="vibe-detail-summary-label"),
+            Ul(*reviewer_action_rows, cls="vibe-synthesis-evidence-list"),
+            cls="vibe-synthesis-evidence-block",
+        )
+        if reviewer_action_rows
+        else None,
+        _synthesis_evidence_list(classification_entries),
+    ]
+    visible_rows = [row for row in rows if row is not None]
+    if not visible_rows:
+        return None
+    return Div(*visible_rows, style="padding:16px;")
+
+
+def _line_decision_domain_panel(
+    line_synthesis: dict[str, object],
+    *,
+    title: str,
+    summary_key: str,
+    domains: tuple[str, ...],
+) -> object | None:
+    """Render one origin or valuation decision synthesis card."""
+
+    if not line_synthesis:
+        return None
+    summary = _review_value_text(line_synthesis.get(summary_key))
+    entries = _synthesis_evidence_entries(line_synthesis, *domains)
+    if not summary and not entries:
+        return None
+    return Div(
+        Div(title, cls="vibe-detail-summary-title"),
+        P(summary, cls="vibe-detail-subtitle") if summary else None,
+        _synthesis_evidence_list(entries, limit=6),
+        cls="vibe-detail-domain-card",
+    )
+
+
 def ProvisionalValuationPanel(
     job_id: str,
     idx: int,
@@ -4527,6 +4800,7 @@ def ItemDetailPanel(
     show_add_details: bool = False,
     approval_guard_fields: list[RegulatoryReviewField] | None = None,
     active_tab: str = "classification",
+    decision_synthesis: object | None = None,
 ) -> object:
     """Inline side panel for batch item details (replaces Bootstrap offcanvas).
 
@@ -4537,10 +4811,13 @@ def ItemDetailPanel(
         show_add_details: Whether to show the chat input interface
         approval_guard_fields: Missing regulatory fields that blocked approval
         active_tab: Domain tab that should be visible when the panel renders.
+        decision_synthesis: Optional line or batch decision synthesis to render
+            in the detail panel.
     """
     d = _item_to_dict(item)
     if active_tab not in {"classification", "origin", "valuation"}:
         active_tab = "classification"
+    line_synthesis = _line_decision_synthesis_data(d, decision_synthesis, idx)
 
     conf = _classification_confidence_state(d)
 
@@ -4830,6 +5107,7 @@ def ItemDetailPanel(
     )
     override_form_id = f"item-override-form-{job_id}-{idx}"
     classification_workbench_content = _classification_workbench_panel(d)
+    classification_evidence_content = _line_classification_evidence_panel(line_synthesis)
 
     classification_summary_card = Div(
         Div(
@@ -4939,6 +5217,14 @@ def ItemDetailPanel(
             approval_guard_fields=approval_guard_fields,
         ),
         make_flush_accordion(
+            "Classification evidence",
+            classification_evidence_content,
+            f"classification-evidence-{job_id}-{idx}",
+            initially_open=True,
+        )
+        if classification_evidence_content
+        else None,
+        make_flush_accordion(
             t("panel.classification_hierarchy"),
             hierarchy_content,
             f"hierarchy-{job_id}-{idx}",
@@ -5022,6 +5308,12 @@ def ItemDetailPanel(
         _origin_override_card(override_form_id, origin_country),
         cls="vibe-detail-domain-card",
     )
+    origin_synthesis_card = _line_decision_domain_panel(
+        line_synthesis,
+        title="Origin decision synthesis",
+        summary_key="origin_summary",
+        domains=("origin", "transport"),
+    )
 
     valuation_summary_card = Div(
         Div(t("batch.draft_valuation"), cls="vibe-detail-summary-title"),
@@ -5071,6 +5363,12 @@ def ItemDetailPanel(
             duty_amount=duty_amount,
         ),
         cls="vibe-draft-valuation-card",
+    )
+    valuation_synthesis_card = _line_decision_domain_panel(
+        line_synthesis,
+        title="Valuation decision synthesis",
+        summary_key="valuation_summary",
+        domains=("valuation",),
     )
 
     return Div(
@@ -5166,6 +5464,7 @@ def ItemDetailPanel(
                     idx,
                     "origin",
                     origin_assumptions_card,
+                    origin_synthesis_card,
                     _build_origin_assessment_accordion(job_id, idx, d),
                     active=active_tab == "origin",
                 ),
@@ -5174,6 +5473,7 @@ def ItemDetailPanel(
                     idx,
                     "valuation",
                     valuation_summary_card,
+                    valuation_synthesis_card,
                     valuation_cascade_review,
                     ProvisionalValuationPanel(job_id, idx, d),
                     active=active_tab == "valuation",

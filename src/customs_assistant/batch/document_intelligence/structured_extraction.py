@@ -123,6 +123,22 @@ _FREIGHT_AMOUNT_LABEL_RE = re.compile(
     r")\b",
     flags=re.IGNORECASE,
 )
+
+
+def _line_item_example_value(key: str, field_type: str) -> object:
+    """Return a compact JSON example value for a schema line-item column."""
+
+    if key == "article_dimensions_present":
+        return False
+    if key in {"finished_article_indicators", "primary_form_indicators"}:
+        return ["string"]
+    if field_type in {ReviewFieldType.QUANTITY.value, ReviewFieldType.NUMBER.value, ReviewFieldType.MONEY.value}:
+        return 1.0
+    if field_type == ReviewFieldType.COUNTRY.value:
+        return "country or null"
+    if field_type == ReviewFieldType.CURRENCY.value:
+        return "ISO code or null"
+    return "string or null"
 _TOTAL_AMOUNT_LABEL_RE = re.compile(
     r"\b(?:"
     r"total|invoice\s+total|grand\s+total|amount\s+due|balance\s+due|"
@@ -1008,10 +1024,22 @@ class DocumentObjectExtractionAgent:
                 "label": column.label,
                 "type": column.field_type.value,
                 "required": column.required,
+                "material": column.material,
             }
             for column in schema.line_item_columns
             if column.agent_fill_allowed
         ]
+        line_item_example = {
+            str(column["key"]): _line_item_example_value(str(column["key"]), str(column["type"]))
+            for column in columns
+        }
+        if line_item_example:
+            line_item_example["source_excerpt"] = "short exact OCR row"
+            line_item_example["confidence"] = 0.0
+        line_item_examples_json = json.dumps(
+            [line_item_example] if line_item_example else [],
+            ensure_ascii=False,
+        )
         existing = self._existing_fact_context(base_bundle) if base_bundle else []
         return f"""
 Extract this document using only the provided schema.
@@ -1036,9 +1064,7 @@ Return JSON with exactly these top-level keys:
   "fields": [
     {{"key": "schema field key", "value": "visible OCR value or null", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
   ],
-  "line_items": [
-    {{"description": "string", "quantity": 1.0, "unit": "string or null", "unit_price": 1.0, "line_value": 1.0, "currency": "ISO code or null", "origin_country": "string or null", "source_excerpt": "short exact OCR row", "confidence": 0.0}}
-  ],
+  "line_items": {line_item_examples_json},
   "totals": [
     {{"key": "schema total field key", "value": "amount plus currency", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
   ],
@@ -1051,6 +1077,7 @@ Return JSON with exactly these top-level keys:
 
 Rules:
 - Do not invent fields outside the schema field keys.
+- For line_items, populate only keys listed in schema line_item_columns plus source_excerpt and confidence.
 - Do not classify goods into tariff codes.
 - Use null when a field is absent or ambiguous.
 - Every selected material field must have source_excerpt copied from OCR.
@@ -1180,6 +1207,16 @@ OCR text:
                         "description": item.description,
                         "quantity": item.quantity,
                         "unit": item.unit,
+                        "document_hs_code": item.document_hs_code,
+                        "trade_name": item.trade_name,
+                        "material_family": item.material_family,
+                        "polymer_type": item.polymer_type,
+                        "product_form": item.product_form,
+                        "grade_or_application": item.grade_or_application,
+                        "package_form": item.package_form,
+                        "article_dimensions_present": item.article_dimensions_present,
+                        "finished_article_indicators": item.finished_article_indicators,
+                        "primary_form_indicators": item.primary_form_indicators,
                         "line_value": item.line_value,
                         "currency": item.currency,
                         "confidence": item.confidence,
@@ -1354,6 +1391,16 @@ OCR text:
                     line_value=item.line_value,
                     currency=item.currency,
                     origin_country=item.origin_country,
+                    document_hs_code=item.document_hs_code,
+                    trade_name=item.trade_name,
+                    material_family=item.material_family,
+                    polymer_type=item.polymer_type,
+                    product_form=item.product_form,
+                    grade_or_application=item.grade_or_application,
+                    package_form=item.package_form,
+                    article_dimensions_present=item.article_dimensions_present,
+                    finished_article_indicators=item.finished_article_indicators,
+                    primary_form_indicators=item.primary_form_indicators,
                     source_excerpt=item.source_excerpt,
                     confidence=item.confidence,
                 )
@@ -1477,6 +1524,16 @@ OCR text:
             values.setdefault("goods.description", item)
             values.setdefault("goods.line_value", item)
             values.setdefault("goods.currency", item)
+            values.setdefault("goods.document_hs_code", item)
+            values.setdefault("goods.trade_name", item)
+            values.setdefault("goods.material_family", item)
+            values.setdefault("goods.polymer_type", item)
+            values.setdefault("goods.product_form", item)
+            values.setdefault("goods.grade_or_application", item)
+            values.setdefault("goods.package_form", item)
+            values.setdefault("goods.article_dimensions_present", item)
+            values.setdefault("goods.finished_article_indicators", item)
+            values.setdefault("goods.primary_form_indicators", item)
             values.setdefault(f"goods.line_items[{index}]", item)
         return values
 
@@ -1505,6 +1562,26 @@ OCR text:
                 return value.line_value
             if field_key == "goods.currency":
                 return value.currency
+            if field_key == "goods.document_hs_code":
+                return value.document_hs_code
+            if field_key == "goods.trade_name":
+                return value.trade_name
+            if field_key == "goods.material_family":
+                return value.material_family
+            if field_key == "goods.polymer_type":
+                return value.polymer_type
+            if field_key == "goods.product_form":
+                return value.product_form
+            if field_key == "goods.grade_or_application":
+                return value.grade_or_application
+            if field_key == "goods.package_form":
+                return value.package_form
+            if field_key == "goods.article_dimensions_present":
+                return value.article_dimensions_present
+            if field_key == "goods.finished_article_indicators":
+                return value.finished_article_indicators
+            if field_key == "goods.primary_form_indicators":
+                return value.primary_form_indicators
             return value.source_excerpt or value.description
         if field_key == "invoice.total_reconciliation":
             return {

@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel
 from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidateSource,
+    DocumentCodeCandidateExpansion,
     approve_declaration_classification,
     classify_declaration_line,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.declaration_lines import (
+    ClassificationEvidenceIndicator,
+    ClassificationEvidenceProfile,
+    DocumentSuppliedClassificationCode,
+    NormalizedDeclarationLine,
+)
+from customs_assistant.batch.document_intelligence import DocumentType
 from customs_assistant.batch.models import ProcessedLineItem
 from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, Item
 
@@ -43,6 +53,36 @@ class FakeClassifier:
 
         self.items.append(item)
         return self.result
+
+
+class FakeDocumentCodeExpansionProvider:
+    """Document code expansion fake for workbench tests."""
+
+    def __init__(self) -> None:
+        """Initialize the fake provider."""
+
+        self.codes: list[str] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Return a deterministic expansion for SET_1's CN code."""
+
+        _ = language
+        self.codes.append(code)
+        if code != "39012090":
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="3901209000",
+                description="Polyethylene having a specific gravity of 0.94 or more, in primary forms",
+                source_document="Bill_of_Landing.pdf",
+            )
+        ]
 
 
 async def test_classify_declaration_line_builds_reviewable_candidate_workbench() -> None:
@@ -149,6 +189,152 @@ async def test_workbench_blocks_clarification_low_confidence_and_source_mismatch
         "battery chemistry",
         "principal function",
     ]
+    assert not workbench.can_advance_to_taric_enrichment
+
+
+async def test_classification_input_includes_attached_evidence_profile() -> None:
+    """Classifier context includes decisive technical and packing evidence."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-001",
+        source_line_id="goods-001",
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        quantity=23.375,
+        unit="MT",
+        value="25712.50 EUR",
+        currency="EUR",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-001",
+            trade_name="Hostalen CRP 100 Black",
+            material_family="polyethylene",
+            polymer_type="HDPE",
+            grade_or_application="pipe grade",
+            packaging_summary="935 bags on 17 pallets",
+            package_count="935",
+            package_type="bags",
+            net_weight="23,375 kg",
+            gross_weight="23,923 kg",
+            density_value=Decimal("0.959"),
+            density_unit="g/cm3",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    source_document="Bill_of_Landing.pdf",
+                    document_type=DocumentType.BILL_OF_LADING,
+                    role="transport",
+                )
+            ],
+            primary_form_indicators=[
+                ClassificationEvidenceIndicator(
+                    indicator_type="primary_form",
+                    value="bags",
+                    source_document="packing_list.pdf",
+                ),
+                ClassificationEvidenceIndicator(
+                    indicator_type="primary_form",
+                    value="pallets",
+                    source_document="packing_list.pdf",
+                ),
+            ],
+            intended_use_indicators=[
+                ClassificationEvidenceIndicator(
+                    indicator_type="intended_use",
+                    value="pipe grade",
+                    source_document="inspection_certificate.pdf",
+                )
+            ],
+            summary=(
+                "Hostalen CRP 100 Black; material polyethylene/HDPE; density 0.959 g/cm3; "
+                "packaging 935 bags on 17 pallets; document HS/CN 39012090; "
+                "finished-article indicators none evidenced"
+            ),
+        ),
+    )
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="3901209000",
+            taric_code_formatted="3901.20.90.00",
+            description="Polyethylene having a specific gravity of 0.94 or more, in primary forms",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Documents identify HDPE material in bags, not finished pipe.",
+            reasoning="Density and primary-form presentation support heading 3901.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(line, classifier=classifier)
+    context = classifier.items[0].additional_context or ""
+
+    assert "density 0.959 g/cm3" in context
+    assert "935 bags on 17 pallets" in context
+    assert "39012090" in context
+    assert "Finished-article indicators: none evidenced" in context
+    assert {candidate.taric_code for candidate in workbench.candidates} == {
+        "3901209000",
+        "39012090",
+    }
+
+
+async def test_workbench_expands_document_code_before_approval_and_blocks_conflict() -> None:
+    """Document CN evidence becomes a 10-digit candidate before reviewer approval."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-001",
+        source_line_id="goods-001",
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-001",
+            trade_name="Hostalen CRP 100 Black",
+            material_family="polyethylene",
+            polymer_type="HDPE",
+            packaging_summary="935 bags on 17 pallets",
+            density_value=Decimal("0.959"),
+            density_unit="g/cm3",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    source_document="Bill_of_Landing.pdf",
+                    document_type=DocumentType.BILL_OF_LADING,
+                    role="transport",
+                )
+            ],
+            primary_form_indicators=[
+                ClassificationEvidenceIndicator(
+                    indicator_type="primary_form",
+                    value="bags",
+                    source_document="packing_list.pdf",
+                )
+            ],
+        ),
+    )
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="3917211010",
+            taric_code_formatted="3917.21.10.10",
+            description="Rigid pipes of polymers of ethylene",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Initial model selected pipe heading.",
+            reasoning="Model treated HDPE PIPE as finished pipe.",
+            legal_notes_used=[],
+        )
+    )
+    expansion_provider = FakeDocumentCodeExpansionProvider()
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=classifier,
+        document_code_expansion_provider=expansion_provider,
+    )
+
+    expanded = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3901209000")
+    assert expansion_provider.codes == ["39012090"]
+    assert expanded.source == DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    assert any(candidate.taric_code == "3917211010" for candidate in workbench.candidates)
+    mismatch = next(action for action in workbench.review_actions if action.action_id == "source_code_mismatch")
+    assert mismatch.blocking is True
+    assert "physical evidence supports the document code" in mismatch.reason
     assert not workbench.can_advance_to_taric_enrichment
 
 

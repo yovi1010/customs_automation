@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from customs_assistant.batch.document_intelligence import (  # noqa: TC001
+from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationGoodsLine,
     DeclarationMissingSourceWarning,
+    DeclarationSourceAnchor,
+    DocumentType,
 )
-from customs_assistant.core.models import EvidenceProvenance
+from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
 
 
 class DeclarationLineControlType(StrEnum):
@@ -123,6 +127,140 @@ class DeclarationDocumentReference(BaseModel):
         )
 
 
+class DocumentSuppliedClassificationCode(BaseModel):
+    """HS/CN/TARIC code printed on a shipment document.
+
+    Args:
+        code: Code exactly as extracted from the source document.
+        normalized_code: Digit-only normalized code used for comparison.
+        source_document: Source document file name or logical identifier.
+        document_type: Source document family.
+        page_number: One-based source page number when available.
+        excerpt: Short source excerpt shown to reviewers.
+        confidence: Extraction confidence from 0.0 to 1.0.
+        role: Classification role the source document plays.
+    """
+
+    code: str
+    normalized_code: str = ""
+    source_document: str = ""
+    document_type: DocumentType = DocumentType.UNKNOWN
+    page_number: int | None = None
+    excerpt: str = ""
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    role: Literal["supporting", "source_declared", "customs_prior", "transport"] = "supporting"
+
+    @model_validator(mode="after")
+    def normalize_code(self) -> DocumentSuppliedClassificationCode:
+        """Populate the digit-only code when the caller omitted it.
+
+        Returns:
+            The validated document-supplied code.
+        """
+
+        if not self.normalized_code:
+            self.normalized_code = _digits(self.code)
+        return self
+
+
+class PhysicalFormEvidence(BaseModel):
+    """Compact physical presentation facts used for classification.
+
+    Args:
+        physical_form: Physical product form such as resin, granules, or article.
+        packaging_summary: Reviewer-facing packaging summary.
+        package_count: Package count text.
+        package_type: Package type text.
+        net_weight: Net mass text.
+        gross_weight: Gross mass text.
+        evidence_refs: Provenance records supporting the physical form.
+    """
+
+    physical_form: str | None = None
+    packaging_summary: str | None = None
+    package_count: str | None = None
+    package_type: str | None = None
+    net_weight: str | None = None
+    gross_weight: str | None = None
+    evidence_refs: list[EvidenceProvenance] = Field(default_factory=list)
+
+
+class ClassificationEvidenceIndicator(BaseModel):
+    """Document-backed indicator for primary form, article form, or use.
+
+    Args:
+        indicator_type: Indicator family.
+        value: Normalized indicator text.
+        source_document: Source document file name or logical identifier.
+        field_path: Source field path.
+        excerpt: Short source excerpt shown to reviewers.
+        page_number: One-based source page number when available.
+        confidence: Extraction confidence from 0.0 to 1.0.
+        provenance: Provenance records supporting the indicator.
+    """
+
+    indicator_type: Literal["primary_form", "finished_article", "intended_use"]
+    value: str
+    source_document: str = ""
+    field_path: str = ""
+    excerpt: str = ""
+    page_number: int | None = None
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+
+class ClassificationEvidenceProfile(BaseModel):
+    """Auditable classification evidence attached to a declaration line.
+
+    Args:
+        line_id: Normalized declaration line identifier.
+        trade_name: Product trade or grade name.
+        material_family: Material family such as polyethylene.
+        polymer_type: Polymer subtype such as HDPE.
+        grade_or_application: Grade or intended application wording.
+        physical_form: Physical product form from documents.
+        packaging_summary: Concise packaging and presentation summary.
+        package_count: Package count text.
+        package_type: Package type text.
+        net_weight: Net mass text.
+        gross_weight: Gross mass text.
+        density_value: Density value when supplied.
+        density_unit: Density unit when supplied.
+        specific_gravity: Specific gravity when supplied.
+        physical_form_evidence: Structured physical form facts.
+        document_hs_codes: Document-supplied HS/CN/TARIC code facts.
+        primary_form_indicators: Evidence pointing to primary-form goods.
+        finished_article_indicators: Evidence pointing to finished articles.
+        intended_use_indicators: Evidence pointing to grade/application.
+        contradictions: Classification-relevant evidence conflicts.
+        evidence_refs: Provenance records supporting the profile.
+        summary: Compact reviewer-facing evidence summary.
+    """
+
+    line_id: str
+    trade_name: str | None = None
+    material_family: str | None = None
+    polymer_type: str | None = None
+    grade_or_application: str | None = None
+    physical_form: str | None = None
+    packaging_summary: str | None = None
+    package_count: str | None = None
+    package_type: str | None = None
+    net_weight: str | None = None
+    gross_weight: str | None = None
+    density_value: Decimal | None = None
+    density_unit: str | None = None
+    specific_gravity: Decimal | None = None
+    physical_form_evidence: PhysicalFormEvidence | None = None
+    document_hs_codes: list[DocumentSuppliedClassificationCode] = Field(default_factory=list)
+    primary_form_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
+    finished_article_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
+    intended_use_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
+    contradictions: list[EvidenceConflict] = Field(default_factory=list)
+    evidence_refs: list[EvidenceProvenance] = Field(default_factory=list)
+    summary: str = ""
+
+
 class NormalizedDeclarationLine(BaseModel):
     """Declaration line item normalized from extracted goods facts.
 
@@ -147,6 +285,7 @@ class NormalizedDeclarationLine(BaseModel):
         duplicate_group_id: Duplicate group identifier.
         duplicate_of_line_id: Canonical duplicate line, if any.
         product_master_match: Best product-master match.
+        classification_evidence: Classification evidence profile for downstream review.
         controls: Reviewer split/merge/duplicate controls.
         missing_source_warnings: Missing-source warnings inherited from facts.
     """
@@ -171,6 +310,7 @@ class NormalizedDeclarationLine(BaseModel):
     duplicate_group_id: str | None = None
     duplicate_of_line_id: str | None = None
     product_master_match: ProductMasterMatch | None = None
+    classification_evidence: ClassificationEvidenceProfile | None = None
     controls: list[DeclarationLineControl] = Field(default_factory=list)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
 
@@ -195,12 +335,14 @@ def normalize_declaration_lines(
     fact_bundle: DeclarationFactBundle,
     *,
     product_master: list[ProductMasterRecord] | None = None,
+    source_document_types: dict[str, DocumentType] | None = None,
 ) -> DeclarationLineNormalizationResult:
     """Normalize extracted declaration goods facts into declaration lines.
 
     Args:
         fact_bundle: Extracted declaration fact bundle from document intelligence.
         product_master: Optional product-master records used for SKU reuse.
+        source_document_types: Optional filename-to-document-type map used for evidence roles.
 
     Returns:
         Normalized declaration lines with duplicate/product-master controls.
@@ -213,6 +355,7 @@ def normalize_declaration_lines(
             fact_bundle,
             index=index,
             product_master=records,
+            source_document_types=source_document_types or {},
         )
         for index, goods_line in enumerate(fact_bundle.goods.lines, 1)
         if goods_line.description is not None
@@ -236,13 +379,15 @@ def _normalize_goods_line(
     *,
     index: int,
     product_master: list[ProductMasterRecord],
+    source_document_types: dict[str, DocumentType],
 ) -> NormalizedDeclarationLine:
     description = _fact_text(goods_line.description) or ""
     supplier = _fact_text(fact_bundle.parties.seller) or _fact_text(fact_bundle.parties.exporter)
     match = _match_product_master(description, supplier, product_master)
     sku = _extract_sku(description) or (match.sku if match else None)
+    line_id = f"decl-line-{index:03d}"
     line = NormalizedDeclarationLine(
-        line_id=f"decl-line-{index:03d}",
+        line_id=line_id,
         source_line_id=goods_line.line_id,
         sku=sku,
         description=description,
@@ -262,6 +407,12 @@ def _normalize_goods_line(
         document_references=_document_references_for_line(goods_line),
         confidence=_line_confidence(goods_line),
         product_master_match=match,
+        classification_evidence=build_classification_evidence_profile(
+            line_id=line_id,
+            goods_line=goods_line,
+            fact_bundle=fact_bundle,
+            source_document_types=source_document_types,
+        ),
         missing_source_warnings=_line_warnings(goods_line),
     )
     if match is not None:
@@ -273,6 +424,531 @@ def _normalize_goods_line(
             )
         )
     return line
+
+
+_PRIMARY_FORM_PATTERN = re.compile(
+    r"\b(bags?|pallets?|granules?|resins?|compounds?|pellets?|powders?|primary\s+forms?)\b",
+    re.IGNORECASE,
+)
+_FINISHED_ARTICLE_PATTERN = re.compile(
+    r"\b(diameters?|wall\s+thickness|lengths?|pieces?|coils?|bundles?|fittings?|pipe\s+dimensions?)\b",
+    re.IGNORECASE,
+)
+_INTENDED_USE_PATTERN = re.compile(
+    r"\b(pipe\s+grade|for\s+pipes?|for\s+pipe\s+production|hdpe\s+pipe|pipe\s+application)\b",
+    re.IGNORECASE,
+)
+
+_CLASSIFICATION_FACT_KEYS = {
+    "goods.description",
+    "goods.hs_code",
+    "goods.document_hs_code",
+    "goods.trade_name",
+    "goods.material_family",
+    "goods.polymer_type",
+    "goods.product_form",
+    "goods.grade_or_application",
+    "goods.package_form",
+    "goods.article_dimensions_present",
+    "goods.finished_article_indicators",
+    "goods.primary_form_indicators",
+    "goods.density",
+    "goods.density_value",
+    "goods.density_unit",
+    "goods.specific_gravity",
+    "goods.mfr",
+    "goods.melt_flow_rate",
+    "package.package_count",
+    "package.package_type",
+    "package.pallet_count",
+    "package.bags_count",
+    "package.net_weight",
+    "package.gross_weight",
+    "package.package_form",
+    "package.physical_presentation",
+}
+
+
+def build_classification_evidence_profile(
+    *,
+    line_id: str,
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+    source_document_types: dict[str, DocumentType] | None = None,
+) -> ClassificationEvidenceProfile:
+    """Build structured classification evidence for one declaration line.
+
+    Args:
+        line_id: Normalized declaration line identifier.
+        goods_line: Source goods-line facts.
+        fact_bundle: Reconciled declaration fact bundle.
+        source_document_types: Optional filename-to-document-type map used for roles.
+
+    Returns:
+        Auditable classification evidence profile for the line.
+    """
+
+    facts = _classification_facts(goods_line, fact_bundle)
+    trade_name = _first_fact_text(facts, ("goods.trade_name",))
+    material_family = _first_fact_text(facts, ("goods.material_family",))
+    polymer_type = _first_fact_text(facts, ("goods.polymer_type",))
+    grade_or_application = _first_fact_text(facts, ("goods.grade_or_application",))
+    physical_form = _first_fact_text(
+        facts,
+        ("goods.product_form", "goods.package_form", "package.package_form", "package.physical_presentation"),
+    )
+    package_count = (
+        _fact_text(goods_line.package_count)
+        or _first_fact_text(facts, ("package.bags_count", "package.package_count"))
+    )
+    package_type = _first_fact_text(
+        facts,
+        ("package.package_type", "goods.package_form", "package.package_form"),
+    )
+    bags_count = _first_fact_text(facts, ("package.bags_count",))
+    pallet_count = _first_fact_text(facts, ("package.pallet_count",))
+    if bags_count and not package_type:
+        package_type = "bags"
+    net_weight = _first_fact_text(facts, ("package.net_weight",))
+    gross_weight = _first_fact_text(facts, ("package.gross_weight",))
+    density_fact = _first_fact(facts, ("goods.density_value", "goods.density"))
+    density_value = _decimal_from_fact(density_fact)
+    density_unit = _first_fact_text(facts, ("goods.density_unit",)) or _density_unit_from_fact(density_fact)
+    specific_gravity = _decimal_from_fact(_first_fact(facts, ("goods.specific_gravity",)))
+    packaging_summary = _packaging_summary(
+        package_count=package_count,
+        package_type=package_type,
+        bags_count=bags_count,
+        pallet_count=pallet_count,
+        physical_form=physical_form,
+    )
+    primary_indicators, finished_indicators, intended_use_indicators = _classification_indicators(facts)
+    evidence_refs = _evidence_refs_for_facts(facts)
+    physical_form_evidence = PhysicalFormEvidence(
+        physical_form=physical_form,
+        packaging_summary=packaging_summary,
+        package_count=package_count,
+        package_type=package_type,
+        net_weight=net_weight,
+        gross_weight=gross_weight,
+        evidence_refs=evidence_refs,
+    )
+    document_hs_codes = _document_hs_codes(
+        goods_line=goods_line,
+        facts=facts,
+        source_document_types=source_document_types or {},
+    )
+    profile = ClassificationEvidenceProfile(
+        line_id=line_id,
+        trade_name=trade_name,
+        material_family=material_family,
+        polymer_type=polymer_type,
+        grade_or_application=grade_or_application,
+        physical_form=physical_form,
+        packaging_summary=packaging_summary,
+        package_count=package_count,
+        package_type=package_type,
+        net_weight=net_weight,
+        gross_weight=gross_weight,
+        density_value=density_value,
+        density_unit=density_unit,
+        specific_gravity=specific_gravity,
+        physical_form_evidence=physical_form_evidence,
+        document_hs_codes=document_hs_codes,
+        primary_form_indicators=primary_indicators,
+        finished_article_indicators=finished_indicators,
+        intended_use_indicators=intended_use_indicators,
+        contradictions=_classification_conflicts(fact_bundle.conflicts),
+        evidence_refs=evidence_refs,
+    )
+    profile.summary = _classification_evidence_summary(profile)
+    return profile
+
+
+def _classification_facts(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+) -> list[DeclarationFact]:
+    facts: list[DeclarationFact] = []
+    seen: set[tuple[str, str, str, str, int | None]] = set()
+    for fact in (
+        *goods_line.facts(),
+        *fact_bundle.packages.facts(),
+        *fact_bundle.alternatives,
+    ):
+        if not _is_classification_fact(fact):
+            continue
+        first_anchor = fact.anchors[0] if fact.anchors else None
+        key = (
+            fact.key,
+            _fact_value_text(fact),
+            first_anchor.source_document if first_anchor else "",
+            first_anchor.field_path if first_anchor else "",
+            first_anchor.line_number if first_anchor else None,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        facts.append(fact)
+    return facts
+
+
+def _is_classification_fact(fact: DeclarationFact) -> bool:
+    key = fact.key.casefold()
+    if key in _CLASSIFICATION_FACT_KEYS:
+        return True
+    return key.endswith((".document_hs_code", ".hs_code")) or (
+        key.startswith(("goods.", "package."))
+        and any(
+            token in key
+            for token in (
+                "density",
+                "specific_gravity",
+                "material",
+                "polymer",
+                "form",
+                "grade",
+                "application",
+                "indicator",
+                "dimension",
+                "pallet",
+                "bag",
+                "weight",
+            )
+        )
+    )
+
+
+def _first_fact(
+    facts: list[DeclarationFact],
+    keys: tuple[str, ...],
+) -> DeclarationFact | None:
+    key_set = {key.casefold() for key in keys}
+    for fact in facts:
+        if fact.key.casefold() in key_set:
+            return fact
+    return None
+
+
+def _first_fact_text(
+    facts: list[DeclarationFact],
+    keys: tuple[str, ...],
+) -> str | None:
+    return _fact_text(_first_fact(facts, keys))
+
+
+def _document_hs_codes(
+    *,
+    goods_line: DeclarationGoodsLine,
+    facts: list[DeclarationFact],
+    source_document_types: dict[str, DocumentType],
+) -> list[DocumentSuppliedClassificationCode]:
+    codes: list[DocumentSuppliedClassificationCode] = []
+    seen: set[tuple[str, str]] = set()
+    hs_facts = [fact for fact in facts if fact.key.casefold().endswith((".hs_code", ".document_hs_code"))]
+    if goods_line.hs_code is not None and goods_line.hs_code not in hs_facts:
+        hs_facts.insert(0, goods_line.hs_code)
+
+    for fact in hs_facts:
+        normalized_code = _digits(_fact_value_text(fact))
+        if not normalized_code:
+            continue
+        anchors = fact.anchors or [None]
+        fallback_document_type = (
+            goods_line.source_document_type if fact is goods_line.hs_code else DocumentType.UNKNOWN
+        )
+        for anchor in anchors:
+            source_document = anchor.source_document if anchor is not None else ""
+            key = (normalized_code, source_document)
+            if key in seen:
+                continue
+            seen.add(key)
+            document_type = _document_type_for_anchor(
+                anchor=anchor,
+                fallback=fallback_document_type,
+                source_document_types=source_document_types,
+            )
+            codes.append(
+                DocumentSuppliedClassificationCode(
+                    code=_fact_value_text(fact),
+                    normalized_code=normalized_code,
+                    source_document=source_document,
+                    document_type=document_type,
+                    page_number=anchor.page_number if anchor is not None else None,
+                    excerpt=anchor.excerpt if anchor is not None else "",
+                    confidence=anchor.confidence if anchor is not None else fact.confidence,
+                    role=_classification_code_role(document_type),
+                )
+            )
+    return codes
+
+
+def _document_type_for_anchor(
+    *,
+    anchor: DeclarationSourceAnchor | None,
+    fallback: DocumentType,
+    source_document_types: dict[str, DocumentType],
+) -> DocumentType:
+    if anchor is not None:
+        source_document = anchor.source_document
+        if source_document in source_document_types:
+            return source_document_types[source_document]
+    return fallback
+
+
+def _classification_code_role(
+    document_type: DocumentType,
+) -> Literal["supporting", "source_declared", "customs_prior", "transport"]:
+    if document_type in {
+        DocumentType.TRANSPORT_DOCUMENT,
+        DocumentType.BILL_OF_LADING,
+        DocumentType.CMR,
+        DocumentType.AIR_WAYBILL,
+    }:
+        return "transport"
+    if document_type in {
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    }:
+        return "customs_prior"
+    if document_type in {
+        DocumentType.COMMERCIAL_INVOICE,
+        DocumentType.PACKING_LIST,
+        DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.TECHNICAL_SHEET,
+        DocumentType.BILL_OF_MATERIALS,
+    }:
+        return "source_declared"
+    return "supporting"
+
+
+def _classification_indicators(
+    facts: list[DeclarationFact],
+) -> tuple[
+    list[ClassificationEvidenceIndicator],
+    list[ClassificationEvidenceIndicator],
+    list[ClassificationEvidenceIndicator],
+]:
+    primary: list[ClassificationEvidenceIndicator] = []
+    finished: list[ClassificationEvidenceIndicator] = []
+    intended: list[ClassificationEvidenceIndicator] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for fact in facts:
+        key = fact.key.casefold()
+        value_text = _fact_value_text(fact)
+        scan_text = " ".join([value_text, *[anchor.excerpt for anchor in fact.anchors if anchor.excerpt]])
+        if key.endswith("primary_form_indicators") and not _is_negative_indicator_text(value_text):
+            _append_indicator(primary, seen, "primary_form", value_text, fact)
+        if key.endswith("finished_article_indicators") and not _is_negative_indicator_text(value_text):
+            _append_indicator(finished, seen, "finished_article", value_text, fact)
+        if key.endswith("article_dimensions_present"):
+            if _is_truthy_indicator_text(value_text):
+                _append_indicator(finished, seen, "finished_article", "article dimensions present", fact)
+            continue
+
+        _append_pattern_indicators(primary, seen, "primary_form", _PRIMARY_FORM_PATTERN, scan_text, fact)
+        _append_pattern_indicators(finished, seen, "finished_article", _FINISHED_ARTICLE_PATTERN, scan_text, fact)
+        _append_pattern_indicators(intended, seen, "intended_use", _INTENDED_USE_PATTERN, scan_text, fact)
+    return primary, finished, intended
+
+
+def _append_pattern_indicators(
+    indicators: list[ClassificationEvidenceIndicator],
+    seen: set[tuple[str, str, str]],
+    indicator_type: Literal["primary_form", "finished_article", "intended_use"],
+    pattern: re.Pattern[str],
+    text: str,
+    fact: DeclarationFact,
+) -> None:
+    for match in pattern.finditer(text):
+        if _negative_before_match(text, match.start()):
+            continue
+        _append_indicator(indicators, seen, indicator_type, match.group(0), fact)
+
+
+def _append_indicator(
+    indicators: list[ClassificationEvidenceIndicator],
+    seen: set[tuple[str, str, str]],
+    indicator_type: Literal["primary_form", "finished_article", "intended_use"],
+    value: str,
+    fact: DeclarationFact,
+) -> None:
+    normalized_value = " ".join(value.split()).casefold()
+    if not normalized_value:
+        return
+    first_anchor = fact.anchors[0] if fact.anchors else None
+    source_document = first_anchor.source_document if first_anchor is not None else ""
+    key = (indicator_type, normalized_value, source_document)
+    if key in seen:
+        return
+    seen.add(key)
+    indicators.append(
+        ClassificationEvidenceIndicator(
+            indicator_type=indicator_type,
+            value=normalized_value,
+            source_document=source_document,
+            field_path=first_anchor.field_path if first_anchor is not None else fact.key,
+            excerpt=first_anchor.excerpt if first_anchor is not None else _short_text(_fact_value_text(fact)),
+            page_number=first_anchor.page_number if first_anchor is not None else None,
+            confidence=first_anchor.confidence if first_anchor is not None else fact.confidence,
+            provenance=[anchor.to_provenance() for anchor in fact.anchors],
+        )
+    )
+
+
+def _packaging_summary(
+    *,
+    package_count: str | None,
+    package_type: str | None,
+    bags_count: str | None,
+    pallet_count: str | None,
+    physical_form: str | None,
+) -> str | None:
+    fragments: list[str] = []
+    if bags_count:
+        fragments.append(f"{bags_count} bags")
+    if pallet_count:
+        fragments.append(f"{pallet_count} pallets")
+    if not fragments and package_count:
+        fragments.append(f"{package_count} {package_type or 'packages'}".strip())
+    if len(fragments) == 2 and "bag" in fragments[0].casefold() and "pallet" in fragments[1].casefold():
+        summary = f"{fragments[0]} on {fragments[1]}"
+    else:
+        summary = ", ".join(fragments)
+    if physical_form and physical_form.casefold() not in summary.casefold():
+        summary = f"{summary}; {physical_form}" if summary else physical_form
+    return summary or None
+
+
+def _classification_conflicts(conflicts: list[EvidenceConflict]) -> list[EvidenceConflict]:
+    relevant: list[EvidenceConflict] = []
+    for conflict in conflicts:
+        key = conflict.field_key.casefold()
+        if key.startswith(("goods.", "package.", "classification.")) or any(
+            token in key for token in ("taric", "hs", "cn")
+        ):
+            relevant.append(conflict.model_copy(deep=True))
+    return relevant
+
+
+def _evidence_refs_for_facts(facts: list[DeclarationFact]) -> list[EvidenceProvenance]:
+    refs: list[EvidenceProvenance] = []
+    seen: set[tuple[str, str, int | None, int | None, str]] = set()
+    for fact in facts:
+        for anchor in fact.anchors:
+            provenance = anchor.to_provenance()
+            key = (
+                provenance.source_document,
+                provenance.field_path,
+                provenance.page_number,
+                provenance.line_number,
+                provenance.excerpt,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            refs.append(provenance)
+    return refs
+
+
+def _classification_evidence_summary(profile: ClassificationEvidenceProfile) -> str:
+    fragments: list[str] = []
+    if profile.trade_name:
+        fragments.append(profile.trade_name)
+    material = "/".join(
+        value
+        for value in (profile.material_family, profile.polymer_type)
+        if value
+    )
+    if material:
+        fragments.append(f"material {material}")
+    if profile.grade_or_application:
+        fragments.append(f"grade/application {profile.grade_or_application}")
+    if profile.density_value is not None:
+        density = _format_decimal(profile.density_value)
+        unit = f" {profile.density_unit}" if profile.density_unit else ""
+        fragments.append(f"density {density}{unit}")
+    if profile.packaging_summary:
+        fragments.append(f"packaging {profile.packaging_summary}")
+    if profile.document_hs_codes:
+        codes = ", ".join(
+            dict.fromkeys(code.normalized_code for code in profile.document_hs_codes if code.normalized_code)
+        )
+        if codes:
+            fragments.append(f"document HS/CN {codes}")
+    if profile.primary_form_indicators:
+        fragments.append(
+            "primary-form indicators "
+            + ", ".join(dict.fromkeys(indicator.value for indicator in profile.primary_form_indicators[:5]))
+        )
+    if profile.finished_article_indicators:
+        fragments.append(
+            "finished-article indicators "
+            + ", ".join(dict.fromkeys(indicator.value for indicator in profile.finished_article_indicators[:5]))
+        )
+    elif profile.primary_form_indicators:
+        fragments.append("finished-article indicators none evidenced")
+    return "; ".join(fragments)
+
+
+def _decimal_from_fact(fact: DeclarationFact | None) -> Decimal | None:
+    text = _fact_text(fact)
+    if text is None:
+        return None
+    match = re.search(r"\d+(?:[.,]\d+)?", text)
+    if match is None:
+        return None
+    try:
+        return Decimal(match.group(0).replace(",", "."))
+    except InvalidOperation:
+        return None
+
+
+def _density_unit_from_fact(fact: DeclarationFact | None) -> str | None:
+    text = _fact_text(fact)
+    if text is None:
+        return None
+    match = re.search(r"\b(g\s*/\s*cm(?:3|³)|kg\s*/\s*m(?:3|³))\b", text, re.IGNORECASE)
+    if match is None:
+        return None
+    return match.group(0).replace(" ", "").replace("³", "3")
+
+
+def _format_decimal(value: Decimal) -> str:
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _fact_value_text(fact: DeclarationFact) -> str:
+    if isinstance(fact.value, list):
+        return ", ".join(str(item) for item in fact.value if str(item).strip())
+    if isinstance(fact.value, dict):
+        return ", ".join(str(value) for value in fact.value.values() if str(value).strip())
+    return str(fact.value).strip()
+
+
+def _is_negative_indicator_text(text: str) -> bool:
+    normalized = " ".join(text.casefold().split())
+    return normalized in {"", "false", "no", "none", "n/a", "na", "nil", "not present", "not visible", "absent"} or (
+        normalized.startswith(("no ", "not ", "without "))
+    )
+
+
+def _is_truthy_indicator_text(text: str) -> bool:
+    return text.casefold().strip() in {"true", "yes", "present", "visible", "1"}
+
+
+def _negative_before_match(text: str, start: int) -> bool:
+    prefix = text[max(0, start - 24) : start].casefold()
+    return bool(re.search(r"\b(no|not|without|absent)\s+(?:finished\s+)?$", prefix))
+
+
+def _short_text(text: str, *, max_length: int = 160) -> str:
+    compact = " ".join(text.split())
+    return compact if len(compact) <= max_length else f"{compact[: max_length - 1]}..."
 
 
 def _apply_duplicate_controls(
@@ -465,3 +1141,7 @@ def _fact_float(fact: DeclarationFact | None) -> float | None:
         return float(text.replace(",", "."))
     except ValueError:
         return None
+
+
+def _digits(value: str) -> str:
+    return "".join(character for character in value if character.isdigit())

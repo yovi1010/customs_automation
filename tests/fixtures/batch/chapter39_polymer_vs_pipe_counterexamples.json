@@ -1,0 +1,18 @@
+{
+  "finished_pipe": {
+    "description": "HDPE pipes for water supply",
+    "material_family": "HDPE / polyethylene",
+    "physical_presentation": "100 pieces in bundles",
+    "dimensions": "diameter 110 mm, wall thickness 6.6 mm, length 6 m",
+    "document_hs_codes": ["39172110"],
+    "expected": "3917 remains valid; do not force 3901"
+  },
+  "conflicting_pipe_and_primary_form": {
+    "description": "HDPE PIPE grade material",
+    "material_family": "HDPE / polyethylene",
+    "physical_presentation": "935 bags on 17 pallets",
+    "dimensions": "diameter 110 mm, wall thickness 6.6 mm, length 6 m",
+    "document_hs_codes": ["39012090"],
+    "expected": "review required because primary-form and finished-article evidence conflict"
+  }
+}

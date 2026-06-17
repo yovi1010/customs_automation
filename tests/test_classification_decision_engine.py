@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 
+from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.decision_engine import ClassificationDecisionEngine
 from customs_assistant.classification.decision_models import (
     CandidateSelectionDecision,
     ClassificationCandidate,
 )
-from customs_assistant.core.models import Item
+from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, Item
 
 
 def _candidate(code: str, description: str) -> ClassificationCandidate:
@@ -23,12 +27,13 @@ def _evaluate(
     candidates: list[ClassificationCandidate],
     *,
     selected_code: str | None = None,
+    additional_context: str | None = None,
 ) -> CandidateSelectionDecision:
     """Evaluate candidate fixtures for a product description."""
 
     engine = ClassificationDecisionEngine()
     return engine.evaluate(
-        engine.build_fact_set(Item(description=description)),
+        engine.build_fact_set(Item(description=description, additional_context=additional_context)),
         candidates,
         selected_code=selected_code,
     )
@@ -253,3 +258,179 @@ def test_multilingual_synonyms_and_bulgarian_capacity_are_preserved() -> None:
 
     synonym_fact_set = engine.build_fact_set(Item(description="gasoline passenger vehicle"))
     assert synonym_fact_set.facts["fuel_type"] == "petrol"
+
+
+def test_chapter39_guardrail_selects_polyethylene_primary_form_over_pipe_article() -> None:
+    """HDPE material in bags/pallets routes to 3901.20, not finished pipe heading 3917."""
+
+    decision = _evaluate(
+        "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        [
+            _candidate("3917211010", "Tubes, pipes and hoses, rigid, of polymers of ethylene"),
+            _candidate("3901209000", "Polyethylene having a specific gravity of 0.94 or more, in primary forms"),
+        ],
+        selected_code="3917211010",
+        additional_context=(
+            "Classification evidence: Hostalen CRP 100 Black; material polyethylene/HDPE; "
+            "density 0.959 g/cm3; packaging 935 bags on 17 pallets; document HS/CN 39012090; "
+            "Primary-form indicators: bags, pallets; Intended-use/application indicators: pipe grade, hdpe pipe; "
+            "Finished-article indicators: none evidenced"
+        ),
+    )
+
+    assert decision.selected_code == "3901209000"
+    assert decision.decision_source == "chapter39_primary_form_guardrail"
+    rejected = _validation(decision, "3917211010")
+    assert rejected.passed is False
+    assert "primary-form versus finished-pipe evidence" in rejected.fact_conflicts
+    assert any("Heading 3917 covers finished tubes" in reason for reason in rejected.reasons)
+
+
+def test_chapter39_guardrail_does_not_force_primary_form_for_finished_pipe() -> None:
+    """Finished-pipe dimensions and article presentation keep 3917 available."""
+
+    decision = _evaluate(
+        "HDPE pipes diameter 110 mm wall thickness 6.6 mm length 6 m, 100 pieces in bundles",
+        [
+            _candidate("3917211010", "Tubes, pipes and hoses, rigid, of polymers of ethylene"),
+            _candidate("3901209000", "Polyethylene having a specific gravity of 0.94 or more, in primary forms"),
+        ],
+        selected_code="3917211010",
+    )
+
+    assert decision.selected_code != "3901209000"
+    assert decision.decision_source == "deterministic_candidate_pipeline"
+    assert _validation(decision, "3917211010").passed is True
+
+
+def test_chapter39_guardrail_blocks_conflicting_primary_and_finished_evidence() -> None:
+    """Mixed bags/pallets evidence and pipe dimensions require reviewer resolution."""
+
+    decision = _evaluate(
+        "HDPE pipes diameter 110 mm in 935 bags on 17 pallets",
+        [
+            _candidate("3917211010", "Tubes, pipes and hoses, rigid, of polymers of ethylene"),
+            _candidate("3901209000", "Polyethylene having a specific gravity of 0.94 or more, in primary forms"),
+        ],
+        selected_code="3917211010",
+        additional_context=(
+            "Primary-form indicators: bags, pallets; Finished-article indicators: diameter, wall thickness"
+        ),
+    )
+
+    assert decision.needs_clarification is True
+    assert decision.high_confidence_allowed is False
+    assert "primary-form versus finished-article presentation" in decision.clarification_blockers
+    assert decision.blocking_rule_reasons
+
+
+@pytest.mark.asyncio
+async def test_classifier_pipeline_applies_chapter39_guardrail_without_live_services() -> None:
+    """Classifier post-processing promotes generated 3901209000 from document evidence."""
+
+    app_config = SimpleNamespace(
+        taric_version="fixture-2026",
+        classification_deterministic_candidate_pipeline_enabled=True,
+        classification_confidence_gate_enabled=True,
+        classification_max_candidate_children=50,
+    )
+    with patch("customs_assistant.classification.classifier.BTISearchEngine"), patch(
+        "customs_assistant.classification.classifier.ECJSearchEngine"
+    ), patch("customs_assistant.classification.classifier.TaricDutyService"), patch(
+        "customs_assistant.classification.classifier.get_config",
+        return_value=app_config,
+    ):
+        classifier = TARICClassifier(llm_provider=MagicMock())
+
+    classifier._enumerate_deterministic_candidates = AsyncMock(
+        return_value=[
+            _candidate("3917211010", "Tubes, pipes and hoses, rigid, of polymers of ethylene")
+        ]
+    )
+    item = Item(
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        additional_context=(
+            "Classification evidence: Hostalen CRP 100 Black; material polyethylene/HDPE; "
+            "density 0.959 g/cm3; packaging 935 bags on 17 pallets; document HS/CN 39012090; "
+            "Primary-form indicators: bags, pallets; Finished-article indicators: none evidenced"
+        ),
+    )
+    result = ClassificationResult(
+        taric_code="3917211010",
+        taric_code_formatted="3917.21.10.10",
+        description="Tubes, pipes and hoses, rigid, of polymers of ethylene",
+        confidence=ConfidenceLevel.HIGH,
+        confidence_reasoning="Initial model selection.",
+        reasoning="Initial model reasoning.",
+        legal_notes_used=[],
+    )
+
+    updated = await classifier._apply_deterministic_candidate_pipeline(item, result)
+
+    assert updated.taric_code == "3901209000"
+    assert updated.selection_decision_source == "chapter39_primary_form_guardrail"
+    assert any(
+        alternative.code == "3917211010"
+        and "Heading 3917 covers finished tubes" in alternative.reason_rejected
+        for alternative in updated.alternatives
+    )
+
+
+@pytest.mark.asyncio
+async def test_classifier_enumerates_document_supplied_candidates_before_decision() -> None:
+    """Document CN codes are expanded before deterministic candidate selection."""
+
+    app_config = SimpleNamespace(taric_version="fixture-2026")
+    with patch("customs_assistant.classification.classifier.BTISearchEngine"), patch(
+        "customs_assistant.classification.classifier.ECJSearchEngine"
+    ), patch("customs_assistant.classification.classifier.TaricDutyService"), patch(
+        "customs_assistant.classification.classifier.get_config",
+        return_value=app_config,
+    ):
+        classifier = TARICClassifier(llm_provider=MagicMock())
+
+    classifier._get_cached_children = AsyncMock(
+        return_value=[
+            (
+                "3901209000",
+                "Polyethylene having a specific gravity of 0.94 or more, in primary forms",
+            )
+        ]
+    )
+    result = ClassificationResult(
+        taric_code="3917211010",
+        taric_code_formatted="3917.21.10.10",
+        description="Tubes, pipes and hoses, rigid, of polymers of ethylene",
+        confidence=ConfidenceLevel.HIGH,
+        confidence_reasoning="Initial model selection.",
+        reasoning="Initial model reasoning.",
+        alternatives=[
+            Alternative(
+                code="3901209000",
+                description="Polyethylene in primary forms",
+                reason_rejected="Model alternative.",
+            )
+        ],
+        legal_notes_used=[],
+    )
+    item = Item(
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        taric_code="3901.20.90",
+        additional_context="Document HS/CN evidence: 39012090 (Bill_of_Landing.pdf)",
+    )
+    fact_set = classifier.decision_engine.build_fact_set(item)
+
+    candidates = await classifier._enumerate_deterministic_candidates(
+        result,
+        item,
+        fact_set,
+        max_candidates=20,
+    )
+
+    by_code = {candidate.taric_code: candidate for candidate in candidates}
+    assert by_code["39012090"].source_prefix == "document_supplied"
+    assert by_code["3901209000"].source_prefix in {
+        "model_alternative",
+        "document_supplied_expanded",
+    }
+    assert any(candidate.source_prefix == "document_supplied_expanded" for candidate in candidates)

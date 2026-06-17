@@ -1,11 +1,51 @@
 """Tests for SPR-053 declaration line normalization."""
 
+from decimal import Decimal
+
 from customs_assistant.batch.declaration_lines import (
     DeclarationLineControlType,
     ProductMasterRecord,
     normalize_declaration_lines,
 )
-from customs_assistant.batch.document_intelligence import DocumentInput, DocumentReconciler
+from customs_assistant.batch.document_intelligence import (
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DeclarationSourceAnchor,
+    DocumentInput,
+    DocumentReconciler,
+    DocumentType,
+    GoodsDeclarationFacts,
+    PackageDeclarationFacts,
+)
+
+
+def _fact(
+    key: str,
+    value: str,
+    *,
+    document: str,
+    field_path: str | None = None,
+    excerpt: str | None = None,
+    category: DeclarationFactCategory = DeclarationFactCategory.GOODS,
+) -> DeclarationFact:
+    return DeclarationFact(
+        key=key,
+        category=category,
+        value=value,
+        confidence=0.91,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document=document,
+                field_path=field_path or key,
+                excerpt=excerpt or value,
+                page_number=1,
+                confidence=0.91,
+            )
+        ],
+    )
 
 
 def test_normalize_declaration_lines_carries_core_line_fields() -> None:
@@ -143,3 +183,119 @@ def test_normalize_declaration_lines_preserves_missing_source_warnings() -> None
         "invoice.goods_value",
         "country.origin_country",
     }
+
+
+def test_normalize_declaration_lines_attaches_classification_evidence_profile() -> None:
+    """SET_1-like HDPE resin facts survive as classification evidence."""
+
+    invoice = "commercial_invoice.pdf"
+    packing = "packing_list.pdf"
+    inspection = "inspection_certificate.pdf"
+    bill_of_lading = "Bill_of_Landing.pdf"
+    fact_bundle = DeclarationFactBundle(
+        goods=GoodsDeclarationFacts(
+            lines=[
+                DeclarationGoodsLine(
+                    line_id="goods-001",
+                    description=_fact(
+                        "goods.description",
+                        "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                        document=invoice,
+                    ),
+                    quantity=_fact("goods.quantity", "23.375", document=invoice),
+                    unit=_fact("goods.unit", "MT", document=invoice),
+                    value=_fact("goods.value", "25712.50 EUR", document=invoice),
+                    currency=_fact("goods.currency", "EUR", document=invoice),
+                    hs_code=_fact(
+                        "goods.hs_code",
+                        "39012090",
+                        document=invoice,
+                        excerpt="HS CODE 39012090",
+                    ),
+                    package_count=_fact("goods.package_count", "935", document=invoice),
+                    source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                )
+            ]
+        ),
+        packages=PackageDeclarationFacts(
+            package_type=_fact(
+                "package.package_type",
+                "bags",
+                document=packing,
+                category=DeclarationFactCategory.PACKAGE,
+            ),
+            net_weight=_fact(
+                "package.net_weight",
+                "23,375 kg",
+                document=packing,
+                category=DeclarationFactCategory.PACKAGE,
+            ),
+            gross_weight=_fact(
+                "package.gross_weight",
+                "23,923 kg",
+                document=packing,
+                category=DeclarationFactCategory.PACKAGE,
+            ),
+        ),
+        alternatives=[
+            _fact("goods.trade_name", "Hostalen CRP 100 Black", document=inspection),
+            _fact("goods.material_family", "polyethylene", document=inspection),
+            _fact("goods.polymer_type", "HDPE", document=inspection),
+            _fact("goods.grade_or_application", "pipe grade", document=inspection),
+            _fact("goods.density_value", "0.959", document=inspection),
+            _fact("goods.density_unit", "g/cm3", document=inspection),
+            _fact(
+                "package.bags_count",
+                "935",
+                document=packing,
+                category=DeclarationFactCategory.PACKAGE,
+            ),
+            _fact(
+                "package.pallet_count",
+                "17",
+                document=packing,
+                category=DeclarationFactCategory.PACKAGE,
+            ),
+            _fact(
+                "package.physical_presentation",
+                "bags on pallets",
+                document=packing,
+                category=DeclarationFactCategory.PACKAGE,
+            ),
+            _fact(
+                "goods.document_hs_code",
+                "39012090",
+                document=bill_of_lading,
+                excerpt="HS: 39012090",
+            ),
+        ],
+    )
+
+    result = normalize_declaration_lines(
+        fact_bundle,
+        source_document_types={
+            invoice: DocumentType.COMMERCIAL_INVOICE,
+            packing: DocumentType.PACKING_LIST,
+            inspection: DocumentType.INSPECTION_CERTIFICATE,
+            bill_of_lading: DocumentType.BILL_OF_LADING,
+        },
+    )
+
+    profile = result.lines[0].classification_evidence
+
+    assert profile is not None
+    assert profile.trade_name == "Hostalen CRP 100 Black"
+    assert profile.material_family == "polyethylene"
+    assert profile.polymer_type == "HDPE"
+    assert profile.density_value == Decimal("0.959")
+    assert profile.density_unit == "g/cm3"
+    assert profile.packaging_summary is not None
+    assert "935 bags" in profile.packaging_summary
+    assert "17 pallets" in profile.packaging_summary
+    assert "39012090" in {code.normalized_code for code in profile.document_hs_codes}
+    assert profile.primary_form_indicators
+    assert {indicator.value for indicator in profile.intended_use_indicators} >= {
+        "hdpe pipe",
+        "pipe grade",
+    }
+    assert profile.finished_article_indicators == []

@@ -179,6 +179,9 @@ class CandidateSelectionDecision(BaseModel):
         confidence_cap: Maximum confidence permitted by validation.
         validation_results: Per-candidate validation results.
         decision_source: Stable source label for audit/UI.
+        generated_candidates: Deterministic candidates added by guardrail rules.
+        rule_notes: Audit-readable deterministic rule notes.
+        blocking_rule_reasons: Rule reasons that require reviewer clarification.
         high_confidence_allowed: Whether the result may remain high confidence.
 
     Returns:
@@ -195,6 +198,9 @@ class CandidateSelectionDecision(BaseModel):
     validation_results: list[CandidateValidationResult] = Field(default_factory=list)
     schema_missing_attributes: list[str] = Field(default_factory=list)
     decision_source: str = "deterministic_candidate_pipeline"
+    generated_candidates: list[ClassificationCandidate] = Field(default_factory=list)
+    rule_notes: list[str] = Field(default_factory=list)
+    blocking_rule_reasons: list[str] = Field(default_factory=list)
     high_confidence_allowed: bool = True
 
     @property

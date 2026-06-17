@@ -13,6 +13,7 @@ from customs_assistant.batch.models import (
     ProcessedLineItem,
     SupportingDocContext,
 )
+from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
@@ -26,6 +27,8 @@ from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationLineInput,
     DeclarationValuationReviewerOverride,
     DeclarationValuationShipmentInput,
+    apply_dap_no_separable_deduction_warning,
+    apply_method_a_document_evidence,
     build_declaration_valuation_line_worksheet,
 )
 from customs_assistant.valuation.freight_policy import apply_unsplit_freight_policy
@@ -1124,6 +1127,27 @@ JSON ONLY. No markdown."""
             return ConfidenceLevel.HIGH
         return ConfidenceLevel.MEDIUM
 
+    @staticmethod
+    def _valuation_result_blocks_batch_finalisation(val_result: object) -> bool:
+        """Return whether valuation result lacks a usable customs value.
+
+        Args:
+            val_result: Valuation result or compatible test double.
+
+        Returns:
+            True when missing facts, calculation blockers, or Method D/E
+            handoff prevent a reviewable batch customs value.
+        """
+
+        finality = getattr(val_result, "finality", None)
+        if finality in {"blocked", "requires_input"}:
+            return True
+        if getattr(val_result, "next_required_method", None) is not None:
+            return True
+        missing = getattr(val_result, "missing_information", []) or []
+        blockers = getattr(val_result, "calculation_blockers", []) or []
+        return bool(missing or blockers)
+
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
         lang = language or (job.language if job else "en")
@@ -1241,6 +1265,10 @@ JSON ONLY. No markdown."""
             unit=item.unit,
         ).to_input()
         val_input.valuation_execution_mode = "batch_filing"
+        method_a_evidence = build_method_a_evidence_profile(item=item, job=job)
+        if method_a_evidence is not None:
+            apply_method_a_document_evidence(val_input, method_a_evidence)
+        apply_dap_no_separable_deduction_warning(val_input)
         freight_policy = apply_unsplit_freight_policy(
             freight_to_eu_border=val_input.freight_to_eu_border,
             freight_internal_eu=val_input.freight_internal_eu,
@@ -1357,7 +1385,7 @@ JSON ONLY. No markdown."""
             logger.error(f"Item {item.line_number}: All valuation methods (A-F) exhausted — marking as ERROR to prevent 0-duty declaration")
             return item
 
-        if val_result.finality in {"requires_input", "requires_review"}:
+        if self._valuation_result_blocks_batch_finalisation(val_result):
             item.status = ItemStatus.REQUIRES_INPUT
             item.error_message = val_result.fallback_reason or "; ".join(val_result.calculation_blockers)
             if "shipment_incoterm_named_place" in item.missing_information:
@@ -1383,6 +1411,8 @@ JSON ONLY. No markdown."""
         item.customs_value = float(val_result.customs_value)
         item.valuation_method_used = val_result.valuation_method
         item.valuation_confidence = self._confidence_for_valuation_result(val_result)
+        if val_result.finality == "requires_review" or getattr(val_result, "review_required", False) is True:
+            item.status = ItemStatus.WARNING
         item.valuation_decision_id = val_result.decision_id
         item.valuation_model_provider = val_result.model_provider
         item.valuation_model_id = val_result.model_id

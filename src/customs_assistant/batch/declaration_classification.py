@@ -14,6 +14,7 @@ from customs_assistant.classification.attribute_schema import (
     AttributeSchemaRegistry,
 )
 from customs_assistant.classification.classifier import TARICClassifier
+from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, Item
 
 if TYPE_CHECKING:
@@ -35,6 +36,86 @@ class DeclarationClassificationCandidateSource(StrEnum):
     MODEL_PRIMARY = "model_primary"
     MODEL_ALTERNATIVE = "model_alternative"
     DOCUMENT_SUPPLIED = "document_supplied"
+    DOCUMENT_SUPPLIED_EXPANDED = "document_supplied_expanded"
+    DETERMINISTIC_RULE = "deterministic_rule"
+
+
+class DocumentCodeCandidateExpansion(BaseModel):
+    """Expanded TARIC candidate from a document-supplied classification code.
+
+    Args:
+        source_code: Original HS/CN/TARIC code extracted from documents.
+        taric_code: Expanded 10-digit TARIC candidate.
+        description: Official or reviewer-facing candidate description.
+        source_document: Source document file name or logical identifier.
+        confidence: Expansion confidence from 0.0 to 1.0.
+    """
+
+    source_code: str
+    taric_code: str
+    description: str = "Document-supplied CN expanded to TARIC candidate"
+    source_document: str = ""
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+
+
+class DeclarationDocumentCodeExpansionProvider(Protocol):
+    """Async expansion provider for document-supplied HS/CN/TARIC codes."""
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Expand a document-supplied code to candidate TARIC codes.
+
+        Args:
+            code: Document-supplied HS/CN/TARIC code.
+            language: Optional UI language for official descriptions.
+
+        Returns:
+            Expanded candidate TARIC codes.
+        """
+
+
+class TaricDocumentCodeExpansionProvider:
+    """TARIC-backed provider for expanding document CN codes.
+
+    Args:
+        duty_service: Optional TARIC duty service instance.
+    """
+
+    def __init__(self, duty_service: TaricDutyService | None = None) -> None:
+        """Initialize the expansion provider."""
+
+        self.duty_service = duty_service or TaricDutyService()
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Expand 8-digit CN codes to valid 10-digit TARIC candidates."""
+
+        digits = _digits(code)
+        if len(digits) != 8:
+            return []
+        children = await self.duty_service.get_valid_children(
+            digits,
+            max_results=20,
+            language=language,
+            include_ancestor_descriptions=True,
+        )
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=digits,
+                taric_code=_digits(child_code),
+                description=description or "Document-supplied CN expanded to TARIC candidate",
+            )
+            for child_code, description in children
+            if _digits(child_code).startswith(digits)
+        ]
 
 
 class DeclarationClassificationHierarchy(BaseModel):
@@ -175,6 +256,7 @@ async def classify_declaration_line(
     line: NormalizedDeclarationLine,
     *,
     classifier: DeclarationClassificationProvider | None = None,
+    document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
     language: str = "en",
 ) -> DeclarationClassificationWorkbench:
     """Classify one normalized declaration line for reviewer approval.
@@ -182,6 +264,7 @@ async def classify_declaration_line(
     Args:
         line: Normalized declaration line.
         classifier: Optional async classifier provider. Defaults to TARICClassifier.
+        document_code_expansion_provider: Optional provider for expanding document CN codes.
         language: Output language for classification.
 
     Returns:
@@ -190,13 +273,23 @@ async def classify_declaration_line(
 
     provider = classifier or TARICClassifier()
     result = await provider.classify(_item_from_line(line, language=language))
-    return build_declaration_classification_workbench(line, result)
+    expansions = await _expand_document_codes_for_workbench(
+        line,
+        document_code_expansion_provider,
+        language=language,
+    )
+    return build_declaration_classification_workbench(
+        line,
+        result,
+        document_code_expansions=expansions,
+    )
 
 
 async def classify_declaration_lines(
     lines: list[NormalizedDeclarationLine],
     *,
     classifier: DeclarationClassificationProvider | None = None,
+    document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
     language: str = "en",
 ) -> list[DeclarationClassificationWorkbench]:
     """Classify declaration lines concurrently for reviewer workbench use.
@@ -204,6 +297,7 @@ async def classify_declaration_lines(
     Args:
         lines: Normalized declaration lines.
         classifier: Optional async classifier provider. Defaults to TARICClassifier.
+        document_code_expansion_provider: Optional provider for expanding document CN codes.
         language: Output language for classification.
 
     Returns:
@@ -212,7 +306,15 @@ async def classify_declaration_lines(
 
     provider = classifier or TARICClassifier()
     return await asyncio.gather(
-        *(classify_declaration_line(line, classifier=provider, language=language) for line in lines)
+        *(
+            classify_declaration_line(
+                line,
+                classifier=provider,
+                document_code_expansion_provider=document_code_expansion_provider,
+                language=language,
+            )
+            for line in lines
+        )
     )
 
 
@@ -221,6 +323,7 @@ def build_declaration_classification_workbench(
     result: ClassificationResult,
     *,
     decision: DeclarationClassificationDecision | None = None,
+    document_code_expansions: list[DocumentCodeCandidateExpansion] | None = None,
 ) -> DeclarationClassificationWorkbench:
     """Build reviewer workbench state from a classification result.
 
@@ -228,12 +331,17 @@ def build_declaration_classification_workbench(
         line: Normalized declaration line.
         result: Classification result.
         decision: Existing reviewer decision, if any.
+        document_code_expansions: Optional expanded candidates from source-document codes.
 
     Returns:
         Workbench state with candidates, legal context, and review gates.
     """
 
-    candidates = _candidates_for_result(line, result)
+    candidates = _candidates_for_result(
+        line,
+        result,
+        document_code_expansions=document_code_expansions or [],
+    )
     decision_record = decision or DeclarationClassificationDecision()
     selected_code = decision_record.selected_taric_code or _selected_candidate(candidates)
     review_actions = _review_actions(line, result, candidates, decision_record)
@@ -335,12 +443,110 @@ def _line_context(line: NormalizedDeclarationLine) -> str:
     ]
     if references:
         parts.append("Source references: " + ", ".join(references))
+    if line.classification_evidence is not None:
+        parts.extend(_classification_evidence_context(line))
     return "; ".join(part for part in parts if part)
+
+
+async def _expand_document_codes_for_workbench(
+    line: NormalizedDeclarationLine,
+    provider: DeclarationDocumentCodeExpansionProvider | None,
+    *,
+    language: str | None,
+) -> list[DocumentCodeCandidateExpansion]:
+    if provider is None:
+        return []
+    expansions: list[DocumentCodeCandidateExpansion] = []
+    seen: set[str] = set()
+    for code in _source_codes_for_line(line):
+        digits = _digits(code)
+        if len(digits) != 8:
+            continue
+        for expansion in await provider.expand(digits, language=language):
+            expansion_digits = _digits(expansion.taric_code)
+            if len(expansion_digits) != 10 or expansion_digits in seen:
+                continue
+            seen.add(expansion_digits)
+            expansions.append(
+                expansion.model_copy(
+                    update={
+                        "source_code": digits,
+                        "taric_code": expansion_digits,
+                    },
+                    deep=True,
+                )
+            )
+    return expansions
+
+
+def _classification_evidence_context(line: NormalizedDeclarationLine) -> list[str]:
+    evidence = line.classification_evidence
+    if evidence is None:
+        return []
+
+    parts: list[str] = []
+    if evidence.summary:
+        parts.append(f"Classification evidence: {evidence.summary}")
+    technical_parts: list[str] = []
+    if evidence.density_value is not None:
+        density = _format_decimal(evidence.density_value)
+        unit = f" {evidence.density_unit}" if evidence.density_unit else ""
+        technical_parts.append(f"density {density}{unit}")
+    if evidence.specific_gravity is not None:
+        technical_parts.append(f"specific gravity {_format_decimal(evidence.specific_gravity)}")
+    if technical_parts:
+        parts.append("Technical attributes: " + ", ".join(technical_parts))
+
+    physical_parts = [
+        value
+        for value in (
+            evidence.physical_form,
+            evidence.packaging_summary,
+            f"{evidence.package_count} {evidence.package_type or 'packages'}".strip()
+            if evidence.package_count
+            else "",
+            f"net {evidence.net_weight}" if evidence.net_weight else "",
+            f"gross {evidence.gross_weight}" if evidence.gross_weight else "",
+        )
+        if value
+    ]
+    if physical_parts:
+        parts.append("Physical/packing evidence: " + "; ".join(dict.fromkeys(physical_parts)))
+
+    if evidence.document_hs_codes:
+        code_parts = [
+            f"{code.normalized_code} ({code.source_document or code.document_type.value})"
+            for code in evidence.document_hs_codes
+            if code.normalized_code
+        ]
+        if code_parts:
+            parts.append("Document HS/CN evidence: " + ", ".join(dict.fromkeys(code_parts)))
+
+    if evidence.primary_form_indicators:
+        parts.append(
+            "Primary-form indicators: "
+            + ", ".join(dict.fromkeys(indicator.value for indicator in evidence.primary_form_indicators[:6]))
+        )
+    if evidence.intended_use_indicators:
+        parts.append(
+            "Intended-use/application indicators: "
+            + ", ".join(dict.fromkeys(indicator.value for indicator in evidence.intended_use_indicators[:6]))
+        )
+    if evidence.finished_article_indicators:
+        parts.append(
+            "Finished-article indicators: "
+            + ", ".join(dict.fromkeys(indicator.value for indicator in evidence.finished_article_indicators[:6]))
+        )
+    elif evidence.primary_form_indicators:
+        parts.append("Finished-article indicators: none evidenced")
+    return parts
 
 
 def _candidates_for_result(
     line: NormalizedDeclarationLine,
     result: ClassificationResult,
+    *,
+    document_code_expansions: list[DocumentCodeCandidateExpansion],
 ) -> list[DeclarationClassificationCandidate]:
     candidates: list[DeclarationClassificationCandidate] = []
     seen: set[str] = set()
@@ -349,7 +555,11 @@ def _candidates_for_result(
         seen,
         code=result.taric_code,
         description=result.description,
-        source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+        source=(
+            DeclarationClassificationCandidateSource.DETERMINISTIC_RULE
+            if result.selection_decision_source == "chapter39_primary_form_guardrail"
+            else DeclarationClassificationCandidateSource.MODEL_PRIMARY
+        ),
         reasoning=result.reasoning,
         selected=True,
     )
@@ -363,6 +573,29 @@ def _candidates_for_result(
             description="Source-document supplied HS/CN/TARIC code",
             source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
             reasoning="Code was extracted from declaration source documents or product master context.",
+            selected=False,
+        )
+    for document_code in _source_codes_for_line(line):
+        _append_candidate(
+            candidates,
+            seen,
+            code=document_code,
+            description="Document-supplied HS/CN/TARIC code",
+            source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
+            reasoning="Code was extracted from compact classification evidence attached to the declaration line.",
+            selected=False,
+        )
+    for expansion in document_code_expansions:
+        _append_candidate(
+            candidates,
+            seen,
+            code=expansion.taric_code,
+            description=expansion.description,
+            source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
+            reasoning=(
+                f"Expanded from document-supplied code {_digits(expansion.source_code)}"
+                + (f" in {expansion.source_document}." if expansion.source_document else ".")
+            ),
             selected=False,
         )
     return candidates
@@ -470,12 +703,19 @@ def _review_actions(
                 blocking=warning.severity in {"review_required", "blocked"},
             )
         )
-    if line.hs_code and selected_code and not _codes_share_prefix(line.hs_code, selected_code):
+    source_codes = _source_codes_for_line(line)
+    if source_codes and selected_code and not any(_codes_share_prefix(source_code, selected_code) for source_code in source_codes):
+        reason = "The classified TARIC code does not align with the code extracted from source documents."
+        if line.classification_evidence and line.classification_evidence.primary_form_indicators:
+            reason = (
+                "The classified TARIC code conflicts with high-confidence document-supplied "
+                "classification evidence, and the physical evidence supports the document code."
+            )
         actions.append(
             DeclarationClassificationReviewAction(
                 action_id="source_code_mismatch",
                 label="Resolve source-code mismatch",
-                reason="The classified TARIC code does not align with the code extracted from source documents.",
+                reason=reason,
             )
         )
     return actions
@@ -545,6 +785,24 @@ def _codes_share_prefix(left: str, right: str) -> bool:
         return True
     prefix_length = min(len(left_digits), len(right_digits), 8)
     return left_digits[:prefix_length] == right_digits[:prefix_length]
+
+
+def _source_codes_for_line(line: NormalizedDeclarationLine) -> list[str]:
+    codes: list[str] = []
+    if line.hs_code:
+        codes.append(line.hs_code)
+    if line.classification_evidence is not None:
+        codes.extend(
+            document_code.normalized_code
+            for document_code in line.classification_evidence.document_hs_codes
+            if document_code.normalized_code
+        )
+    return list(dict.fromkeys(codes))
+
+
+def _format_decimal(value: object) -> str:
+    text = str(value)
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def _digits(value: str) -> str:

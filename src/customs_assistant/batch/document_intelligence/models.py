@@ -424,6 +424,16 @@ class StructuredDocumentLineItem(BaseModel):
         line_value: Line goods value before document-level tax, when clear.
         currency: Currency for the line value.
         origin_country: Origin country explicitly shown for the row.
+        document_hs_code: HS/CN/TARIC code printed on the source row.
+        trade_name: Product trade or grade name printed on the row.
+        material_family: Material family, such as polyethylene or steel.
+        polymer_type: Polymer abbreviation or type, such as HDPE.
+        product_form: Physical product form, such as granules, resin, or pipe.
+        grade_or_application: Grade, model, standard, or intended application.
+        package_form: Visible package form for the row.
+        article_dimensions_present: Whether finished-article dimensions are visible.
+        finished_article_indicators: Visible cues for finished articles.
+        primary_form_indicators: Visible cues for primary-form goods.
         source_excerpt: Short OCR excerpt supporting the row.
         confidence: Extraction confidence from 0.0 to 1.0.
     """
@@ -435,6 +445,16 @@ class StructuredDocumentLineItem(BaseModel):
     line_value: float | None = None
     currency: str | None = None
     origin_country: str | None = None
+    document_hs_code: str | None = None
+    trade_name: str | None = None
+    material_family: str | None = None
+    polymer_type: str | None = None
+    product_form: str | None = None
+    grade_or_application: str | None = None
+    package_form: str | None = None
+    article_dimensions_present: bool | None = None
+    finished_article_indicators: list[str] = Field(default_factory=list)
+    primary_form_indicators: list[str] = Field(default_factory=list)
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
@@ -545,6 +565,7 @@ class ReviewLineItemColumnSpec(BaseModel):
         label: Human-readable fallback label.
         field_type: Primitive validation type.
         required: Whether the column is expected for every row.
+        material: Whether the value can affect customs processing.
         form_suffix: Existing FastHTML goods-candidate form suffix.
         agent_fill_allowed: Whether the schema agent may populate the column.
     """
@@ -553,6 +574,7 @@ class ReviewLineItemColumnSpec(BaseModel):
     label: str
     field_type: ReviewFieldType = ReviewFieldType.TEXT
     required: bool = False
+    material: bool = False
     form_suffix: str = ""
     agent_fill_allowed: bool = True
 
@@ -635,6 +657,16 @@ class SchemaLineItem(BaseModel):
         line_value: Net line value.
         currency: ISO currency code.
         origin_country: Explicit row-level origin country.
+        document_hs_code: HS/CN/TARIC code printed on the source row.
+        trade_name: Product trade or grade name printed on the row.
+        material_family: Material family, such as polyethylene or steel.
+        polymer_type: Polymer abbreviation or type, such as HDPE.
+        product_form: Physical product form, such as granules, resin, or pipe.
+        grade_or_application: Grade, model, standard, or intended application.
+        package_form: Visible package form for the row.
+        article_dimensions_present: Whether finished-article dimensions are visible.
+        finished_article_indicators: Visible cues for finished articles.
+        primary_form_indicators: Visible cues for primary-form goods.
         source_excerpt: Short OCR row supporting the item.
         confidence: Extraction confidence.
     """
@@ -646,6 +678,16 @@ class SchemaLineItem(BaseModel):
     line_value: float | None = None
     currency: str | None = None
     origin_country: str | None = None
+    document_hs_code: str | None = None
+    trade_name: str | None = None
+    material_family: str | None = None
+    polymer_type: str | None = None
+    product_form: str | None = None
+    grade_or_application: str | None = None
+    package_form: str | None = None
+    article_dimensions_present: bool | None = None
+    finished_article_indicators: list[str] = Field(default_factory=list)
+    primary_form_indicators: list[str] = Field(default_factory=list)
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)

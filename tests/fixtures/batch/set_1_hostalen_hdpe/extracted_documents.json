@@ -1,0 +1,301 @@
+{
+  "case_id": "set_1_hostalen_hdpe",
+  "schema_version": 1,
+  "documents": [
+    {
+      "filename": "commercial_invoice.pdf",
+      "document_type": "commercial_invoice",
+      "role": "primary_goods_invoice",
+      "evidence_uses": ["classification", "valuation"],
+      "legal_function": "buyer-seller goods invoice and primary valuation evidence",
+      "ocr_snippets": [
+        "COMMERCIAL INVOICE PAT2024000000118 09.02.2024",
+        "DELIVERY TERMS: DAP SOFIA, BULGARIA, INCOTERMS 2020",
+        "PE - HDPE PIPE - HOSTALEN CRP100 BLACK 23,375 MT EUR 1.100,00/MT EUR 25.712,50"
+      ],
+      "extracted_facts": [
+        {
+          "field": "goods.description",
+          "value": "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+          "page_number": 1,
+          "excerpt": "PE - HDPE PIPE - HOSTALEN CRP100 BLACK 23,375 MT EUR 1.100,00/MT EUR 25.712,50"
+        },
+        {
+          "field": "invoice.total_amount",
+          "value": "25712.50 EUR",
+          "page_number": 1,
+          "excerpt": "EUR 25.712,50"
+        },
+        {
+          "field": "incoterm.terms",
+          "value": "DAP Sofia",
+          "page_number": 1,
+          "excerpt": "DELIVERY TERMS: DAP SOFIA, BULGARIA, INCOTERMS 2020"
+        }
+      ]
+    },
+    {
+      "filename": "packing_list.pdf",
+      "document_type": "packing_list",
+      "role": "supporting_packing",
+      "evidence_uses": ["classification", "valuation"],
+      "legal_function": "package and mass evidence",
+      "ocr_snippets": [
+        "PACKING LIST",
+        "HOSTALEN CRP100 BLACK HDPE POLYETHYLENE COMPOUND",
+        "17 PALLETS / 935 BAGS / NET WEIGHT 23.375 MT / GROSS WEIGHT 23.923 MT"
+      ],
+      "extracted_facts": [
+        {
+          "field": "package.package_count",
+          "value": "935 bags",
+          "page_number": 1,
+          "excerpt": "935 BAGS"
+        },
+        {
+          "field": "package.pallet_count",
+          "value": "17 pallets",
+          "page_number": 1,
+          "excerpt": "17 PALLETS"
+        },
+        {
+          "field": "package.net_weight",
+          "value": "23375 kg",
+          "page_number": 1,
+          "excerpt": "NET WEIGHT 23.375 MT"
+        },
+        {
+          "field": "package.gross_weight",
+          "value": "23923 kg",
+          "page_number": 1,
+          "excerpt": "GROSS WEIGHT 23.923 MT"
+        }
+      ]
+    },
+    {
+      "filename": "inspection_certificate.pdf",
+      "document_type": "inspection_certificate",
+      "role": "supporting_goods_detail",
+      "evidence_uses": ["classification"],
+      "legal_function": "technical goods detail and material-property evidence",
+      "ocr_snippets": [
+        "INSPECTION CERTIFICATE",
+        "Product: Hostalen CRP 100 Black",
+        "Material: HDPE polyethylene compound / density 0.959 g/cm3"
+      ],
+      "extracted_facts": [
+        {
+          "field": "goods.trade_name",
+          "value": "Hostalen CRP 100 Black",
+          "page_number": 1,
+          "excerpt": "Product: Hostalen CRP 100 Black"
+        },
+        {
+          "field": "goods.material_family",
+          "value": "polyethylene / HDPE",
+          "page_number": 1,
+          "excerpt": "Material: HDPE polyethylene compound"
+        },
+        {
+          "field": "goods.density",
+          "value": "0.959 g/cm3",
+          "page_number": 1,
+          "excerpt": "density 0.959 g/cm3"
+        }
+      ]
+    },
+    {
+      "filename": "Bill_of_Landing.pdf",
+      "document_type": "bill_of_lading",
+      "role": "supporting_transport",
+      "evidence_uses": ["classification", "transport"],
+      "legal_function": "transport evidence with commodity description and upstream HS evidence",
+      "ocr_snippets": [
+        "BILL OF LADING",
+        "Commodity: HDPE polyethylene compound in bags on pallets",
+        "HS Code: 39012090 / Net weight 23,375 kg"
+      ],
+      "extracted_facts": [
+        {
+          "field": "goods.hs_code",
+          "value": "39012090",
+          "page_number": 1,
+          "excerpt": "HS Code: 39012090"
+        },
+        {
+          "field": "transport.presentation",
+          "value": "bags on pallets",
+          "page_number": 1,
+          "excerpt": "HDPE polyethylene compound in bags on pallets"
+        }
+      ]
+    },
+    {
+      "filename": "CMR.pdf",
+      "document_type": "cmr",
+      "role": "supporting_transport",
+      "evidence_uses": ["transport", "valuation"],
+      "legal_function": "road transport and delivery-place evidence",
+      "ocr_snippets": [
+        "CMR INTERNATIONAL CONSIGNMENT NOTE",
+        "Place of taking over: Turkey",
+        "Place designated for delivery: Sofia, Bulgaria"
+      ],
+      "extracted_facts": [
+        {
+          "field": "transport.delivery_place",
+          "value": "Sofia, Bulgaria",
+          "page_number": 1,
+          "excerpt": "Place designated for delivery: Sofia, Bulgaria"
+        }
+      ]
+    },
+    {
+      "filename": "A_TR.pdf",
+      "document_type": "atr_movement_certificate",
+      "role": "supporting_origin",
+      "evidence_uses": ["origin", "transport"],
+      "legal_function": "movement/free-circulation evidence; not product-origin proof",
+      "ocr_snippets": [
+        "A.TR MOVEMENT CERTIFICATE",
+        "Country of exportation: Turkiye",
+        "Country of destination: Bulgaria",
+        "Invoice number: PAT2024000000118"
+      ],
+      "extracted_facts": [
+        {
+          "field": "origin.movement_certificate_type",
+          "value": "A.TR",
+          "page_number": 1,
+          "excerpt": "A.TR MOVEMENT CERTIFICATE"
+        }
+      ]
+    },
+    {
+      "filename": "A_TR_DE.pdf",
+      "document_type": "atr_movement_certificate",
+      "role": "supporting_origin",
+      "evidence_uses": ["origin", "transport"],
+      "legal_function": "movement/free-circulation evidence; not product-origin proof",
+      "ocr_snippets": [
+        "A.TR WARENVERKEHRSBESCHEINIGUNG",
+        "Movement certificate",
+        "Goods released for free circulation between EU and Turkiye"
+      ],
+      "extracted_facts": [
+        {
+          "field": "origin.movement_certificate_type",
+          "value": "A.TR",
+          "page_number": 1,
+          "excerpt": "A.TR WARENVERKEHRSBESCHEINIGUNG"
+        }
+      ]
+    },
+    {
+      "filename": "certificat_origin.pdf",
+      "document_type": "certificate_of_origin",
+      "role": "supporting_origin",
+      "evidence_uses": ["origin"],
+      "legal_function": "non-preferential origin-country evidence",
+      "ocr_snippets": [
+        "CERTIFICATE OF ORIGIN",
+        "Goods: Hostalen CRP 100 Black",
+        "Country of origin: Germany"
+      ],
+      "extracted_facts": [
+        {
+          "field": "country.origin_country",
+          "value": "Germany",
+          "page_number": 1,
+          "excerpt": "Country of origin: Germany"
+        }
+      ]
+    },
+    {
+      "filename": "certificat_origin__2.pdf",
+      "document_type": "certificate_of_origin",
+      "role": "supporting_origin",
+      "evidence_uses": ["origin"],
+      "legal_function": "non-preferential origin-country evidence",
+      "ocr_snippets": [
+        "CERTIFICATE OF ORIGIN",
+        "Origin criterion: non-preferential",
+        "Country of origin: Germany"
+      ],
+      "extracted_facts": [
+        {
+          "field": "country.origin_country",
+          "value": "Germany",
+          "page_number": 1,
+          "excerpt": "Country of origin: Germany"
+        }
+      ]
+    },
+    {
+      "filename": "custom_import_inv.pdf",
+      "document_type": "service_invoice",
+      "role": "ignore",
+      "evidence_uses": ["review_only"],
+      "legal_function": "customs-service invoice; not goods-sale valuation evidence",
+      "ocr_snippets": [
+        "SERVICE INVOICE",
+        "Customs representation service",
+        "No commercial goods sale lines"
+      ],
+      "extracted_facts": []
+    },
+    {
+      "filename": "declaration_temp_storage.pdf",
+      "document_type": "temporary_storage_declaration",
+      "role": "ignore",
+      "evidence_uses": ["review_only"],
+      "legal_function": "temporary-storage customs document; review-only for this decision",
+      "ocr_snippets": [
+        "TEMPORARY STORAGE DECLARATION",
+        "MRN reference",
+        "Goods received under temporary storage"
+      ],
+      "extracted_facts": []
+    },
+    {
+      "filename": "some_helper_custom_doc.pdf",
+      "document_type": "transit_declaration",
+      "role": "supporting_transport",
+      "evidence_uses": ["transport", "review_only"],
+      "legal_function": "customs/transit support; not primary goods invoice",
+      "ocr_snippets": [
+        "TRANSIT ACCOMPANYING DOCUMENT",
+        "TRANSIT ITEM LIST: HOSTALEN CRP100 BLACK",
+        "CUSTOMS DECLARATION page present for review only"
+      ],
+      "segments": [
+        {
+          "page_range": [1],
+          "document_type": "transit_declaration",
+          "role": "supporting_transport",
+          "evidence_uses": ["transport"]
+        },
+        {
+          "page_range": [2],
+          "document_type": "transit_item_list",
+          "role": "supporting_transport",
+          "evidence_uses": ["transport", "classification"]
+        },
+        {
+          "page_range": [3],
+          "document_type": "customs_declaration",
+          "role": "ignore",
+          "evidence_uses": ["review_only"]
+        }
+      ],
+      "extracted_facts": [
+        {
+          "field": "transport.transit_item_description",
+          "value": "HOSTALEN CRP100 BLACK",
+          "page_number": 2,
+          "excerpt": "TRANSIT ITEM LIST: HOSTALEN CRP100 BLACK"
+        }
+      ]
+    }
+  ]
+}

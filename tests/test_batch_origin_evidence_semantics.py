@@ -86,6 +86,37 @@ def _combined_origin_context() -> dict[str, object]:
     }
 
 
+def _set1_like_origin_context() -> dict[str, object]:
+    """Return COO Germany plus A.TR movement to Turkey."""
+
+    return {
+        "origin_certificates": [
+            {
+                "cert_type": "Certificate of Origin",
+                "document_type": DocumentType.CERTIFICATE_OF_ORIGIN.value,
+                "number": "COO-SET1-001",
+                "country": "Germany",
+                "details": "Certificate of Origin states country of origin Germany.",
+                "legal_function": "origin-country evidence",
+                "citation": "certificat_origin.pdf page 1",
+            },
+            {
+                "cert_type": "A.TR",
+                "document_type": DocumentType.ATR_MOVEMENT_CERTIFICATE.value,
+                "number": "ATR-SET1-001",
+                "details": (
+                    "A.TR movement certificate; country of exportation Germany; "
+                    "country of destination Turkey."
+                ),
+                "legal_function": "movement/free-circulation/customs-union evidence",
+                "citation": "A_TR.pdf page 1",
+            },
+        ],
+        "country_of_dispatch": "Germany",
+        "destination_country": "Turkey",
+    }
+
+
 def test_atr_evidence_only_is_movement_not_origin_country_or_origin_proof() -> None:
     """A.TR alone should not become origin-country or origin-proof evidence."""
 
@@ -176,6 +207,29 @@ def test_combined_atr_and_certificate_keep_distinct_legal_functions() -> None:
     assert request.partner_country == "Germany"
     assert request.proof_of_origin_type is None
     assert request.evidence.movement_evidence
+
+
+def test_certificate_origin_germany_not_overridden_by_atr_movement_route() -> None:
+    """A.TR route countries should not override product origin from COO."""
+
+    fields = build_ocr_fields_from_context(
+        supporting_context=_set1_like_origin_context()
+    )
+
+    assert fields.claimed_origin_country == "Germany"
+    assert fields.proof_type_detected is None
+    assert fields.movement_evidence
+    assert any("A.TR" in item for item in fields.movement_evidence)
+    assert all("country Turkey" not in item for item in fields.origin_country_evidence)
+
+    request = map_ocr_to_origin_request(
+        fields,
+        trade_direction="import",
+        hs_code="3901209000",
+    )
+
+    assert request.partner_country == "Germany"
+    assert request.proof_of_origin_type is None
 
 
 def test_atr_is_not_relabelled_as_eur1_or_certificate_of_origin() -> None:
