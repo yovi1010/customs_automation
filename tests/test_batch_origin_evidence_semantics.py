@@ -99,6 +99,8 @@ def test_atr_evidence_only_is_movement_not_origin_country_or_origin_proof() -> N
     assert "movement/free-circulation/customs-union evidence" in str(
         fields.legal_function
     )
+    assert fields.movement_evidence
+    assert fields.origin_country_evidence == []
     assert any(
         "movement/free-circulation/customs-union evidence" in item
         for item in fields.evidence
@@ -128,6 +130,10 @@ def test_certificate_of_origin_can_supply_origin_country() -> None:
     assert fields.claimed_origin_country == "Germany"
     assert fields.proof_subtype == "Certificate of Origin"
     assert fields.proof_type_detected is None
+    assert fields.origin_country_evidence
+    assert any(
+        "origin-country evidence" in item for item in fields.origin_country_evidence
+    )
     assert any("origin-country evidence" in item for item in fields.evidence)
 
     request = map_ocr_to_origin_request(
@@ -150,6 +156,8 @@ def test_combined_atr_and_certificate_keep_distinct_legal_functions() -> None:
     assert fields.claimed_origin_country == "Germany"
     assert fields.proof_type_detected is None
     assert fields.proof_subtype == "A.TR"
+    assert fields.movement_evidence
+    assert fields.origin_country_evidence
     assert any(
         "A.TR" in item and "movement/free-circulation/customs-union evidence" in item
         for item in fields.evidence

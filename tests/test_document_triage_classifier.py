@@ -34,6 +34,33 @@ Container No: MSKU1234567
 """
 
 
+BILL_OF_LADING_ANCHOR_PAGE = """
+OCEAN BILL OF LADING
+B/L No: BL-SAN-001
+Vessel: Example Star
+Port of Loading: Port Alpha
+Port of Discharge: Port Beta
+Container No: TEST1234567
+"""
+
+
+BILL_OF_LADING_WEAK_CONTEXT_PAGE = """
+TERMS AND CONDITIONS
+Freight payable as per agreement
+Carrier liability terms apply
+Non-negotiable copy page
+"""
+
+
+STANDALONE_FREIGHT_INVOICE_TEXT = """
+FREIGHT INVOICE
+Invoice No: FR-200
+Amount Due: 1200.00 EUR
+VAT 0.00
+Transport services for shipment
+"""
+
+
 PACKING_LIST_TEXT = """
 Packing List
 Invoice reference INV-1001
@@ -196,6 +223,79 @@ async def test_triage_groups_consecutive_pages_by_document_type() -> None:
     assert result.groups[1].page_range == [2, 3]
     assert result.groups[2].page_range == [4]
     assert result.needs_human_review is False
+
+
+@pytest.mark.asyncio
+async def test_bill_of_lading_context_page_stays_conservative_confidence() -> None:
+    """B/L page context may retain a weak page but must not inflate confidence."""
+
+    classifier = DocumentTriageClassifier(
+        confidence_threshold=0.68,
+        llm_fallback_enabled=False,
+    )
+    standalone_context_decision = await classifier.classify_document(
+        BILL_OF_LADING_WEAK_CONTEXT_PAGE,
+        filename="sanitized_bill_of_lading.pdf",
+        page_number=2,
+    )
+
+    result = await classifier.classify_pages(
+        [
+            BILL_OF_LADING_ANCHOR_PAGE,
+            BILL_OF_LADING_WEAK_CONTEXT_PAGE,
+        ],
+        filename="sanitized_bill_of_lading.pdf",
+    )
+
+    page_2 = result.page_decisions[1]
+
+    assert standalone_context_decision.confidence < classifier.confidence_threshold
+    assert page_2.document_type == DocumentType.BILL_OF_LADING
+    assert page_2.needs_human_review is True
+    assert "bill_of_lading_parent_context" in page_2.missing_signals
+    assert page_2.confidence <= standalone_context_decision.confidence
+    assert page_2.confidence < classifier.confidence_threshold
+
+
+@pytest.mark.asyncio
+async def test_standalone_freight_invoice_is_not_bill_of_lading_without_anchor() -> None:
+    """Freight invoice signals alone should not become B/L without adjacent B/L context."""
+
+    result = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages(
+        [
+            COMMERCIAL_INVOICE_TEXT,
+            STANDALONE_FREIGHT_INVOICE_TEXT,
+        ],
+        filename="invoice_and_freight_invoice.pdf",
+    )
+
+    page_2 = result.page_decisions[1]
+
+    assert page_2.document_type == DocumentType.FREIGHT_INVOICE
+    assert page_2.document_type != DocumentType.BILL_OF_LADING
+    assert [group.document_type for group in result.groups] == [
+        DocumentType.COMMERCIAL_INVOICE,
+        DocumentType.FREIGHT_INVOICE,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bill_of_lading_context_group_keeps_page_ranges() -> None:
+    """A B/L anchor plus weak terms page should stay one page-ranged segment."""
+
+    result = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages(
+        [
+            BILL_OF_LADING_ANCHOR_PAGE,
+            BILL_OF_LADING_WEAK_CONTEXT_PAGE,
+            PACKING_LIST_TEXT,
+        ],
+        filename="bill_of_lading_then_packing.pdf",
+    )
+
+    assert [(group.document_type, group.page_range) for group in result.groups] == [
+        (DocumentType.BILL_OF_LADING, [1, 2]),
+        (DocumentType.PACKING_LIST, [3]),
+    ]
 
 
 @pytest.mark.asyncio

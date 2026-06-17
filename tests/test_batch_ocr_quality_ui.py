@@ -18,7 +18,12 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.ocr_quality import OcrPageQualityIssue, OcrPageResult
+from customs_assistant.batch.ocr_quality import (
+    OcrPageImageMetadata,
+    OcrPageQualityIssue,
+    OcrPageResult,
+    detect_page_quality_issues,
+)
 
 
 def test_detected_document_cards_show_page_routing_and_quality_metadata() -> None:
@@ -82,6 +87,59 @@ def test_detected_document_cards_show_page_routing_and_quality_metadata() -> Non
     assert "Low contrastPage" not in html
     assert "low contrastPage" not in html
     assert "vibe-segment-actions-label" not in html
+
+
+def test_landscape_bill_of_lading_metadata_rotation_is_not_noisy() -> None:
+    """Legitimate landscape B/L PDF rotation metadata should not render as skew."""
+
+    set_lang("en")
+    triage = DocumentTriageResult(
+        filename="bill_of_lading.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="bill_of_lading.pdf",
+                document_type=DocumentType.BILL_OF_LADING,
+                role=DocumentRole.SUPPORTING_TRANSPORT,
+                confidence=0.91,
+                page_range=[1],
+                evidence_snippets=["OCEAN BILL OF LADING"],
+                needs_human_review=False,
+            )
+        ],
+    )
+    page_result = OcrPageResult(
+        page_number=1,
+        source="embedded_text",
+        text="OCEAN BILL OF LADING\nB/L No: BL-SAFE-001",
+        quality_score=0.94,
+        image_metadata=OcrPageImageMetadata(
+            width=1600,
+            height=900,
+            rotation_degrees=90,
+            contrast_stddev=45.0,
+        ),
+    )
+    quality_report = detect_page_quality_issues(page_result=page_result)
+    reviewed_page = page_result.model_copy(
+        update={
+            "issues": quality_report.issues,
+            "quality_score": quality_report.quality_score or page_result.quality_score,
+        }
+    )
+
+    html = to_xml(
+        DetectedDocumentsPanel(
+            ocr_text=page_result.text,
+            filename="bill_of_lading.pdf",
+            file_id=42,
+            triage_result=triage,
+            page_results=[reviewed_page],
+        )
+    )
+
+    assert "Document appears skewed" not in html
+    assert "possible rotation" not in html.casefold()
+    assert "OCR quality" not in html
 
 
 def test_ignored_detected_document_card_is_dimmed_and_classification_disabled() -> None:

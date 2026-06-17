@@ -643,12 +643,16 @@ class DocumentTriageClassifier:
             [*decision.missing_signals, "bill_of_lading_parent_context"],
             limit=8,
         )
+        context_confidence = min(
+            decision.confidence,
+            max(0.0, self.confidence_threshold - 0.01),
+        )
         return decision.model_copy(
             update={
                 "document_type": DocumentType.BILL_OF_LADING,
                 "role": DocumentRole.SUPPORTING_TRANSPORT,
                 "recommended_extraction_profile": ExtractionProfile.TRANSPORT,
-                "confidence": max(decision.confidence, 0.74),
+                "confidence": context_confidence,
                 "needs_human_review": True,
                 "evidence_snippets": evidence_snippets,
                 "missing_signals": missing_signals,

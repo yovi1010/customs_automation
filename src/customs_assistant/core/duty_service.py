@@ -52,6 +52,18 @@ MEASURE_TYPE_LABELS: dict[int, str] = {
 }
 
 TARIC_WEB_URL_TEMPLATE = "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Lang={language}&Taric={code}"
+TARIC_DECLARABILITY_DEGRADED_WARNING_CODE = "taric_degraded"
+TARIC_DECLARABILITY_PARSE_WARNING_CODE = "taric_parse_error"
+TARIC_DECLARABILITY_RESPONSE_SNIPPET_CHARS = 240
+
+
+def _safe_taric_response_snippet(text: str) -> str:
+    """Return a bounded, whitespace-normalized TARIC response excerpt."""
+
+    snippet = re.sub(r"\s+", " ", text).strip()
+    if len(snippet) > TARIC_DECLARABILITY_RESPONSE_SNIPPET_CHARS:
+        return f"{snippet[:TARIC_DECLARABILITY_RESPONSE_SNIPPET_CHARS]}..."
+    return snippet
 
 
 def build_taric_web_url(taric_code: str, language: str | None = None) -> str:
@@ -93,12 +105,64 @@ class TaricLookupKind(StrEnum):
     DUTY_EXPRESSION = "duty_expression"
 
 
+class DeclarabilityStatus(StrEnum):
+    """Availability status for a TARIC declarability check."""
+
+    AVAILABLE = "available"
+    DEGRADED = "degraded"
+    PARSE_ERROR = "parse_error"
+    INVALID_INPUT = "invalid_input"
+
+
 class TaricFallbackReason(StrEnum):
     """Typed reasons a TARIC SOAP lookup used fallback behavior."""
 
     HTTP_5XX = "http_5xx"
     HTTP_ERROR = "http_error"
     REQUEST_ERROR = "request_error"
+
+
+@dataclass(frozen=True)
+class DeclarabilityCheckResult:
+    """Structured result for a TARIC declarability check.
+
+    Args:
+        taric_code: Normalized TARIC code that was checked.
+        is_declarable: ``True`` or ``False`` when TARIC responded cleanly,
+            otherwise ``None`` when the check is degraded or unparseable.
+        status: Availability status for the check.
+        error: Safe technical error summary without raw request payloads.
+        warning: User/reviewer-facing degraded-mode warning.
+        warning_code: Stable warning identifier for UI and diagnostics.
+        status_code: HTTP status code when available.
+        source: Source system used for the check.
+        response_snippet: Bounded response excerpt for debug diagnostics.
+
+    Returns:
+        A structured declarability check result.
+
+    Raises:
+        None.
+    """
+
+    taric_code: str
+    is_declarable: bool | None
+    status: DeclarabilityStatus
+    error: str | None = None
+    warning: str | None = None
+    warning_code: str | None = None
+    status_code: int | None = None
+    source: str = "live_taric_soap"
+    response_snippet: str | None = None
+
+    @property
+    def degraded(self) -> bool:
+        """Return whether the result represents unavailable official confirmation."""
+
+        return self.status in {
+            DeclarabilityStatus.DEGRADED,
+            DeclarabilityStatus.PARSE_ERROR,
+        }
 
 
 @dataclass(frozen=True)
@@ -186,10 +250,21 @@ class TaricDutyService:
             return None
 
         # 1. Validate if code is declarable (leaf node)
-        if not await self.check_declarable(taric_code):
-            logger.warning(
-                f"TARIC code {taric_code} is NOT declarable (likely an intermediate heading)."
-            )
+        declarability = await self.check_declarable_status(taric_code)
+        if declarability.is_declarable is not True:
+            if declarability.degraded:
+                logger.warning(
+                    "TARIC declarability check degraded for %s; duty lookup skipped. "
+                    "status=%s warning_code=%s error=%s",
+                    taric_code,
+                    declarability.status.value,
+                    declarability.warning_code,
+                    declarability.error,
+                )
+            else:
+                logger.warning(
+                    f"TARIC code {taric_code} is NOT declarable (likely an intermediate heading)."
+                )
             return None
 
         soap_body = self._build_soap_request_measures(taric_code, origin_country)
@@ -770,24 +845,43 @@ class TaricDutyService:
 
         return warnings
 
-    async def check_declarable(self, taric_code: str) -> bool:
-        """
-        Check if the TARIC code is declarable (leaf node) using goodsDescrForWs.
+    async def check_declarable_status(self, taric_code: str) -> DeclarabilityCheckResult:
+        """Check TARIC declarability with degraded-mode diagnostics.
 
-        Uses namespace-tolerant XML parsing via defusedxml to avoid silent
-        breakage when DG TAXUD changes namespace prefixes.
+        Args:
+            taric_code: TARIC code to verify. Non-digits are stripped before
+                validation.
 
         Returns:
-            True if the code is declarable, False otherwise. Fails closed on
-            any parse or network error.
+            DeclarabilityCheckResult with official ``is_declarable`` when the
+            SOAP service is available, or degraded/parse metadata when it is
+            not safe to decide.
+
+        Raises:
+            None. Network, HTTP, and XML errors are returned as structured
+            degraded results.
         """
+
+        check_code = "".join(character for character in taric_code if character.isdigit())
+        if len(check_code) != 10:
+            warning = "TARIC declarability check requires an exact 10-digit code."
+            logger.warning("%s got %r", warning, taric_code)
+            return DeclarabilityCheckResult(
+                taric_code=check_code,
+                is_declarable=False,
+                status=DeclarabilityStatus.INVALID_INPUT,
+                error="invalid_taric_code",
+                warning=warning,
+                warning_code="invalid_taric_code",
+            )
+
         today = datetime.now().strftime("%Y-%m-%d")
         xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:goo="http://goodsNomenclatureForWS.ws.taric.dds.s/">
    <soapenv:Header/>
    <soapenv:Body>
       <goo:goodsDescrForWs>
-         <goo:goodsCode>{taric_code}</goo:goodsCode>
+         <goo:goodsCode>{check_code}</goo:goodsCode>
          <goo:languageCode>en</goo:languageCode>
          <goo:referenceDate>{today}</goo:referenceDate>
       </goo:goodsDescrForWs>
@@ -804,16 +898,127 @@ class TaricDutyService:
                 response = await client.post(
                     TARIC_API_URL, content=xml, headers=headers, timeout=10
                 )
+        except httpx.HTTPError as exc:
+            error = f"{exc.__class__.__name__}: {exc}"
+            warning = "TARIC declarability check is temporarily unavailable."
+            logger.warning(
+                "TARIC declarability check degraded for %s after request error: %s",
+                check_code,
+                exc.__class__.__name__,
+            )
+            return DeclarabilityCheckResult(
+                taric_code=check_code,
+                is_declarable=None,
+                status=DeclarabilityStatus.DEGRADED,
+                error=error,
+                warning=warning,
+                warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
+            )
+        except Exception as exc:
+            error = f"{exc.__class__.__name__}: {exc}"
+            warning = "TARIC declarability check failed unexpectedly."
+            logger.warning(
+                "TARIC declarability check degraded for %s after unexpected error: %s",
+                check_code,
+                exc.__class__.__name__,
+            )
+            return DeclarabilityCheckResult(
+                taric_code=check_code,
+                is_declarable=None,
+                status=DeclarabilityStatus.DEGRADED,
+                error=error,
+                warning=warning,
+                warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
+            )
 
-            if response.status_code != 200:
-                logger.warning(f"Failed to check declarable status for {taric_code}")
-                return False
+        if response.status_code != 200:
+            snippet = _safe_taric_response_snippet(response.text)
+            error = f"HTTP {response.status_code}"
+            warning = "TARIC declarability check is temporarily unavailable."
+            logger.warning(
+                "TARIC declarability check degraded for %s: HTTP %s; response snippet=%r",
+                check_code,
+                response.status_code,
+                snippet,
+            )
+            return DeclarabilityCheckResult(
+                taric_code=check_code,
+                is_declarable=None,
+                status=DeclarabilityStatus.DEGRADED,
+                error=error,
+                warning=warning,
+                warning_code=TARIC_DECLARABILITY_DEGRADED_WARNING_CODE,
+                status_code=response.status_code,
+                response_snippet=snippet or None,
+            )
 
-            return self._parse_declarable(response.text)
+        try:
+            is_declarable = self._extract_declarable_from_xml(response.text)
+        except ET.ParseError as exc:
+            snippet = _safe_taric_response_snippet(response.text)
+            warning = "TARIC declarability response could not be parsed."
+            logger.warning(
+                "TARIC declarability parse error for %s: %s; response snippet=%r",
+                check_code,
+                exc.__class__.__name__,
+                snippet,
+            )
+            return DeclarabilityCheckResult(
+                taric_code=check_code,
+                is_declarable=None,
+                status=DeclarabilityStatus.PARSE_ERROR,
+                error=f"{exc.__class__.__name__}: {exc}",
+                warning=warning,
+                warning_code=TARIC_DECLARABILITY_PARSE_WARNING_CODE,
+                status_code=response.status_code,
+                response_snippet=snippet or None,
+            )
 
-        except Exception as e:
-            logger.error(f"Error checking declarable status: {e}")
-            return False
+        return DeclarabilityCheckResult(
+            taric_code=check_code,
+            is_declarable=is_declarable,
+            status=DeclarabilityStatus.AVAILABLE,
+            status_code=response.status_code,
+        )
+
+    async def check_declarable(self, taric_code: str) -> bool:
+        """
+        Check if the TARIC code is declarable (leaf node) using goodsDescrForWs.
+
+        Uses namespace-tolerant XML parsing via defusedxml to avoid silent
+        breakage when DG TAXUD changes namespace prefixes.
+
+        Returns:
+            True if the code is declarable, False otherwise. Fails closed on
+            any parse or network error.
+        """
+        result = await self.check_declarable_status(taric_code)
+        return (
+            result.status is DeclarabilityStatus.AVAILABLE
+            and result.is_declarable is True
+        )
+
+    @staticmethod
+    def _extract_declarable_from_xml(xml_content: str) -> bool:
+        """Parse SOAP XML and return whether ``<declarable>`` is true.
+
+        Args:
+            xml_content: Raw SOAP response body.
+
+        Returns:
+            True when the response contains ``declarable=true``; False for
+            explicit false or missing declarable tags.
+
+        Raises:
+            xml.etree.ElementTree.ParseError: If the XML response is malformed.
+        """
+
+        root = ET.fromstring(xml_content)
+        for elem in root.iter():
+            tag_local = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
+            if tag_local == "declarable" and (elem.text or "").strip().lower() == "true":
+                return True
+        return False
 
     @staticmethod
     def _parse_declarable(xml_content: str) -> bool:
@@ -827,17 +1032,11 @@ class TaricDutyService:
             False otherwise (including on parse failure — fail closed).
         """
         try:
-            root = ET.fromstring(xml_content)
+            return TaricDutyService._extract_declarable_from_xml(xml_content)
         except ET.ParseError:
             logger.warning("Malformed XML response in declarable check; failing closed")
-            logger.debug("Raw response: %s", xml_content[:500])
+            logger.debug("Response snippet: %s", _safe_taric_response_snippet(xml_content))
             return False
-
-        for elem in root.iter():
-            tag_local = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
-            if tag_local == "declarable" and (elem.text or "").strip().lower() == "true":
-                return True
-        return False
 
     async def check_exists(self, taric_code: str) -> bool:
         """

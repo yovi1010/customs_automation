@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 try:
     import fitz
@@ -96,6 +96,8 @@ class OcrPageImageMetadata(BaseModel):
         rotation_degrees: Rotation applied or suspected.
         skew_angle_degrees: Detected small skew angle.
         contrast_stddev: Grayscale contrast standard deviation.
+        contrast_measured: Whether contrast_stddev is a measured value rather
+            than an unknown/default placeholder.
         mime_type: Image MIME type.
     """
 
@@ -104,7 +106,20 @@ class OcrPageImageMetadata(BaseModel):
     rotation_degrees: int = 0
     skew_angle_degrees: float = 0.0
     contrast_stddev: float = Field(default=0.0, ge=0.0)
+    contrast_measured: bool = False
     mime_type: str = "image/png"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _infer_contrast_measured(cls, data: object) -> object:
+        """Treat explicitly supplied contrast as measured, including 0.0."""
+
+        if not isinstance(data, dict):
+            return data
+        values = dict(data)
+        if "contrast_measured" not in values:
+            values["contrast_measured"] = "contrast_stddev" in values
+        return values
 
 
 class OcrBoundingBox(BaseModel):
@@ -375,7 +390,12 @@ def detect_page_quality_issues(
     issues: list[OcrPageQualityIssue] = []
     if page_result is not None:
         issues.extend(page_result.issues)
-        issues.extend(_issues_from_image_metadata(page_result.image_metadata))
+        issues.extend(
+            _issues_from_image_metadata(
+                page_result.image_metadata,
+                page_result=page_result,
+            )
+        )
     if layout_page is not None and _layout_page_has_fragmented_table(page_result, layout_page):
         issues.append(OcrPageQualityIssue.TABLE_FRAGMENTED)
 
@@ -411,19 +431,41 @@ def assess_page_quality(
 
 def _issues_from_image_metadata(
     metadata: OcrPageImageMetadata | None,
+    *,
+    page_result: OcrPageResult | None = None,
 ) -> list[OcrPageQualityIssue]:
     """Return quality issues implied by image metadata."""
 
     if metadata is None:
         return []
     issues: list[OcrPageQualityIssue] = []
-    if 0.0 < metadata.contrast_stddev < 35.0:
+    if metadata.contrast_measured and metadata.contrast_stddev < 35.0:
         issues.append(OcrPageQualityIssue.LOW_CONTRAST)
-    if metadata.rotation_degrees % 360:
+    if metadata.rotation_degrees % 360 and not _is_pdf_metadata_rotation(
+        metadata,
+        page_result=page_result,
+    ):
         issues.append(OcrPageQualityIssue.POSSIBLE_ROTATION)
     if 0.8 <= abs(metadata.skew_angle_degrees) <= 15.0:
         issues.append(OcrPageQualityIssue.SKEW_DETECTED)
     return issues
+
+
+def _is_pdf_metadata_rotation(
+    metadata: OcrPageImageMetadata,
+    *,
+    page_result: OcrPageResult | None,
+) -> bool:
+    """Return whether page rotation is benign PDF metadata, not scan skew."""
+
+    if metadata.rotation_degrees % 180 == 0:
+        return False
+    if page_result is None:
+        return False
+    actions = {action.casefold() for action in page_result.preprocessing_actions}
+    if any(action.startswith("pdf_metadata_rotation") for action in actions):
+        return True
+    return page_result.source == OcrSelectedSource.EMBEDDED_TEXT.value
 
 
 def _layout_page_has_fragmented_table(
@@ -643,8 +685,9 @@ class OcrIntakePlanner:
         image_count = self._page_image_count(page)
         has_rendered_content = bool(text_chars or image_count or self._page_drawings_count(page))
         issues: list[OcrPageQualityIssue] = []
+        preprocessing_actions: list[str] = []
         if rotation % 360:
-            issues.append(OcrPageQualityIssue.POSSIBLE_ROTATION)
+            preprocessing_actions.append(f"pdf_metadata_rotation:{rotation % 360}")
         if text_chars and not reliable:
             issues.append(OcrPageQualityIssue.LOW_TEXT_DENSITY)
 
@@ -675,7 +718,10 @@ class OcrIntakePlanner:
             embedded_text_chars=text_chars,
             embedded_word_count=word_count,
             selected_source=selected_source,
-            preprocessing_actions=["render_pdf_page"] if selected_source is OcrSelectedSource.MISTRAL_OCR else [],
+            preprocessing_actions=[
+                *preprocessing_actions,
+                *(["render_pdf_page"] if selected_source is OcrSelectedSource.MISTRAL_OCR else []),
+            ],
             quality_score=quality_score,
             issues=issues,
             page_width_points=width,
@@ -827,6 +873,7 @@ class ImagePreprocessor:
             grayscale = ImageOps.grayscale(image)
             contrast = float(np.asarray(grayscale).std())
             metadata.contrast_stddev = contrast
+            metadata.contrast_measured = True
             if contrast < 35.0:
                 image = ImageEnhance.Contrast(image).enhance(1.8)
                 actions.append("contrast_normalized")
@@ -855,6 +902,7 @@ class ImagePreprocessor:
         grayscale = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         contrast = float(grayscale.std())
         metadata.contrast_stddev = contrast
+        metadata.contrast_measured = True
 
         if contrast < 35.0:
             clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))

@@ -15,9 +15,12 @@ from customs_assistant.batch.ocr_quality import (
     HAS_FITZ,
     ImagePreprocessor,
     OcrIntakePlanner,
+    OcrPageImageMetadata,
     OcrPageKind,
     OcrPageQualityIssue,
+    OcrPageResult,
     OcrSelectedSource,
+    detect_page_quality_issues,
 )
 
 
@@ -56,6 +59,12 @@ def _image_pdf() -> bytes:
     pdf.showPage()
     pdf.save()
     return output.getvalue()
+
+
+def _quality_issue_values(issues: list[OcrPageQualityIssue]) -> set[str]:
+    """Return issue enum values for assertions that allow future issue types."""
+
+    return {str(getattr(issue, "value", issue)) for issue in issues}
 
 
 def _mixed_pdf() -> bytes:
@@ -127,6 +136,140 @@ def test_image_preprocessor_records_low_contrast_and_rotation() -> None:
     assert "contrast_normalized" in result.preprocessing_actions
     assert OcrPageQualityIssue.POSSIBLE_ROTATION in result.issues
     assert OcrPageQualityIssue.LOW_CONTRAST in result.issues
+
+
+def test_zero_contrast_metadata_flags_flat_or_empty_image() -> None:
+    """A flat rendered image should not bypass low-quality review."""
+
+    page_result = OcrPageResult(
+        page_number=1,
+        source="mistral_ocr",
+        text="",
+        quality_score=0.95,
+        image_metadata=OcrPageImageMetadata(
+            width=900,
+            height=1200,
+            contrast_stddev=0.0,
+        ),
+    )
+
+    report = detect_page_quality_issues(page_result=page_result)
+    issue_values = _quality_issue_values(report.issues)
+
+    assert issue_values & {
+        OcrPageQualityIssue.LOW_CONTRAST.value,
+        OcrPageQualityIssue.OCR_EMPTY.value,
+        "blank_or_flat_image",
+    }
+    assert report.quality_score is not None
+    assert report.quality_score <= 0.6
+
+
+def test_low_nonzero_contrast_metadata_flags_low_contrast() -> None:
+    """Very low non-zero contrast should remain a low-contrast warning."""
+
+    page_result = OcrPageResult(
+        page_number=1,
+        source="mistral_ocr",
+        text="FAINT OCR TEXT",
+        quality_score=0.95,
+        image_metadata=OcrPageImageMetadata(
+            width=900,
+            height=1200,
+            contrast_stddev=12.0,
+        ),
+    )
+
+    report = detect_page_quality_issues(page_result=page_result)
+
+    assert OcrPageQualityIssue.LOW_CONTRAST in report.issues
+    assert report.quality_score is not None
+    assert report.quality_score <= 0.6
+
+
+def test_healthy_contrast_metadata_does_not_flag_low_contrast() -> None:
+    """Healthy page contrast should not produce a low-contrast warning."""
+
+    page_result = OcrPageResult(
+        page_number=1,
+        source="mistral_ocr",
+        text="READABLE OCR TEXT",
+        quality_score=0.92,
+        image_metadata=OcrPageImageMetadata(
+            width=900,
+            height=1200,
+            contrast_stddev=45.0,
+        ),
+    )
+
+    report = detect_page_quality_issues(page_result=page_result)
+
+    assert OcrPageQualityIssue.LOW_CONTRAST not in report.issues
+    assert report.quality_score == pytest.approx(0.92)
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "rotation"),
+    [
+        (1600, 900, 90),
+        (900, 1600, 270),
+    ],
+)
+def test_pdf_metadata_rotation_is_not_manual_rotation_issue(
+    width: int,
+    height: int,
+    rotation: int,
+) -> None:
+    """PDF rotation metadata should not look like an uncorrected scan rotation."""
+
+    page_result = OcrPageResult(
+        page_number=1,
+        source="embedded_text",
+        text="OCEAN BILL OF LADING LANDSCAPE PAGE",
+        quality_score=0.94,
+        image_metadata=OcrPageImageMetadata(
+            width=width,
+            height=height,
+            rotation_degrees=rotation,
+            contrast_stddev=45.0,
+        ),
+    )
+
+    report = detect_page_quality_issues(page_result=page_result)
+    rotation_warnings = [
+        warning
+        for warning in report.warnings
+        if "rotation" in warning.casefold()
+    ]
+
+    assert OcrPageQualityIssue.POSSIBLE_ROTATION not in report.issues
+    assert all(
+        "metadata" in warning.casefold()
+        and "manual" not in warning.casefold()
+        and "correction" not in warning.casefold()
+        for warning in rotation_warnings
+    )
+
+
+def test_small_skew_angle_metadata_still_flags_skew_detected() -> None:
+    """Small real skew should remain a reviewable OCR quality issue."""
+
+    page_result = OcrPageResult(
+        page_number=1,
+        source="mistral_ocr",
+        text="SKEWED OCR TEXT",
+        quality_score=0.88,
+        image_metadata=OcrPageImageMetadata(
+            width=900,
+            height=1200,
+            skew_angle_degrees=3.0,
+            contrast_stddev=45.0,
+        ),
+    )
+
+    report = detect_page_quality_issues(page_result=page_result)
+
+    assert OcrPageQualityIssue.SKEW_DETECTED in report.issues
 
 
 @pytest.mark.asyncio

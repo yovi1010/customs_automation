@@ -45,6 +45,9 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     normalize_language_codes,
     party_aliases,
 )
+from customs_assistant.batch.document_intelligence.table_columns import (
+    resolve_table_column_role,
+)
 from customs_assistant.batch.language_detection import (
     DocumentLanguageContext,
     detect_document_languages,
@@ -626,53 +629,7 @@ class GoodsExtractorMixin:
     def _column_role(self, header: str, language_codes: list[str]) -> str | None:
         """Classify one OCR table header cell."""
 
-        text = re.sub(r"[^a-zа-я0-9]+", " ", header.casefold()).strip()
-        if not text:
-            return None
-        if text in {"n", "no", "nr", "line", "#", "item no", "номер"}:
-            return "index"
-        description_aliases = {
-            "description",
-            "goods description",
-            "goods",
-            "product",
-            "item",
-            "commodity",
-            "name",
-            "details",
-            "designation",
-            "title",
-            "описание",
-            "наименование",
-            "стока",
-            "продукт",
-        }
-        description_aliases.update(alias.casefold() for alias in line_item_aliases(language_codes, "description"))
-        if text in description_aliases or "description" in text or "описание" in text:
-            return "description"
-        if text in {"make", "brand", "model", "year", "марка", "модел", "година"}:
-            return "description_component"
-        if any(token in text for token in ("hs", "cn", "taric", "commodity code")):
-            return "hs_code"
-        if any(token in text for token in ("origin", "country of origin", "произход")):
-            return "origin"
-        if any(token in text for token in ("qty", "quantity", "количество", "кол во")):
-            return "quantity"
-        if text in {"unit", "uom", "measure", "единица", "ме"}:
-            return "unit"
-        if "unit price" in text or text in {"price", "цена"}:
-            return "unit_price"
-        if text in {"стойност ддс", "ддс стойност"}:
-            return "tax_value"
-        if text in {"обща стойност"}:
-            return "gross_line_value"
-        if any(token in text for token in ("amount", "line total", "total", "value", "сума", "стойност")):
-            return "line_value"
-        if any(token in text for token in ("sku", "isbn", "part", "article", "catalog")):
-            return "description_component"
-        if any(token in text for token in ("vin", "imei", "serial")):
-            return "identifier"
-        return None
+        return resolve_table_column_role(header, language_codes)
 
     def _candidate_from_structured_row(
         self,

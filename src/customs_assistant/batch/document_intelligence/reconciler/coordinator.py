@@ -8,15 +8,19 @@ import logging
 import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
+    DeclarationFact,
     DocumentBundle,
     DocumentInput,
     DocumentRecord,
+    DocumentReviewSchema,
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    SchemaExtractionResult,
     ValuationEvidence,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
@@ -59,7 +63,12 @@ from customs_assistant.batch.document_intelligence.structured_extraction import 
 from customs_assistant.batch.language_detection import detect_document_languages
 from customs_assistant.batch.text_normalization import normalize_ocr_text
 from customs_assistant.core.config import get_config
-from customs_assistant.core.models import ConfirmationRequest, EvidenceFact
+from customs_assistant.core.models import (
+    ConfirmationRequest,
+    EvidenceConflict,
+    EvidenceFact,
+    EvidenceProvenance,
+)
 
 if TYPE_CHECKING:
     from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
@@ -676,10 +685,11 @@ class DocumentReconciler(
             return bundle
 
         schema = get_review_schema(DocumentType.COMMERCIAL_INVOICE)
-        extraction = DocumentObjectExtractionAgent(
+        extraction_agent = DocumentObjectExtractionAgent(
             enabled=False,
             repair_enabled=False,
-        ).extract_from_layout_artifact(
+        )
+        extraction = extraction_agent.extract_from_layout_artifact(
             artifact,
             filename=filename,
             schema=schema,
@@ -689,9 +699,14 @@ class DocumentReconciler(
             return bundle
 
         if extraction.line_items:
-            bundle.goods_candidates = []
-            bundle.merged_goods_candidates = []
-            bundle.declaration_facts.goods.lines = []
+            self._merge_layout_line_items(
+                bundle,
+                extraction=extraction,
+                schema=schema,
+                filename=filename,
+                source_type=source_type,
+                extraction_agent=extraction_agent,
+            )
         self._clear_layout_replaced_invoice_facts(bundle, extraction)
         enriched = DocumentObjectExtractionAgent(
             enabled=False,
@@ -712,6 +727,351 @@ class DocumentReconciler(
         )
         return enriched
 
+    def _merge_layout_line_items(
+        self,
+        bundle: DocumentBundle,
+        *,
+        extraction: SchemaExtractionResult,
+        schema: DocumentReviewSchema,
+        filename: str,
+        source_type: str,
+        extraction_agent: DocumentObjectExtractionAgent,
+    ) -> None:
+        """Safely merge layout-derived goods lines with text-derived lines.
+
+        Args:
+            bundle: Text-derived bundle to enrich in place.
+            extraction: Layout schema extraction result.
+            schema: Review schema used for extraction.
+            filename: Source filename for generated provenance.
+            source_type: Layout extraction source type.
+            extraction_agent: Agent helper used for item-to-candidate conversion.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        if not getattr(schema, "line_item_columns", None):
+            return
+        existing_candidates = [
+            candidate.model_copy(deep=True)
+            for candidate in bundle.goods_candidates
+        ]
+        currency = extraction_agent._schema_currency(extraction, bundle)
+        layout_candidates: list[GoodsLineCandidate] = []
+        for item in extraction.line_items:
+            candidate = extraction_agent._candidate_from_item(
+                item,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                currency=currency,
+                filename=filename,
+                source_type=source_type,
+            )
+            if candidate is not None:
+                layout_candidates.append(candidate)
+        if not layout_candidates:
+            return
+
+        existing_count = len(existing_candidates)
+        layout_count = len(layout_candidates)
+        matched_existing_indexes: set[int] = set()
+        if existing_count and layout_count < existing_count:
+            merged_candidates = existing_candidates
+            for layout_candidate in layout_candidates:
+                match_index = self._match_layout_candidate_index(
+                    layout_candidate,
+                    merged_candidates,
+                    excluded_indexes=set(),
+                )
+                if match_index is None:
+                    match_index = self._match_layout_candidate_index(
+                        layout_candidate,
+                        merged_candidates,
+                        excluded_indexes=set(),
+                        allow_loose=True,
+                    )
+                    if match_index is None:
+                        layout_candidate.requires_confirmation = True
+                        merged_candidates.append(layout_candidate)
+                        continue
+                self._merge_candidate_source_history(
+                    merged_candidates[match_index],
+                    layout_candidate,
+                    prefer_target_values=True,
+                )
+                matched_existing_indexes.add(match_index)
+            unmatched_existing = [
+                candidate
+                for index, candidate in enumerate(merged_candidates[:existing_count])
+                if index not in matched_existing_indexes
+            ]
+            material_unmatched = [
+                candidate
+                for candidate in unmatched_existing
+                if self._layout_text_candidate_requires_preservation(candidate)
+            ]
+            if material_unmatched:
+                self._add_layout_line_merge_conflict(
+                    bundle,
+                    text_count=existing_count,
+                    layout_count=layout_count,
+                    existing_candidates=existing_candidates,
+                    layout_candidates=layout_candidates,
+                    filename=filename,
+                    source_type=source_type,
+                )
+            else:
+                merged_candidates = [
+                    candidate
+                    for index, candidate in enumerate(merged_candidates)
+                    if index >= existing_count or index in matched_existing_indexes
+                ]
+        else:
+            merged_candidates = [candidate.model_copy(deep=True) for candidate in layout_candidates]
+            for layout_index, layout_candidate in enumerate(merged_candidates):
+                match_index = self._match_layout_candidate_index(
+                    layout_candidate,
+                    existing_candidates,
+                    excluded_indexes=matched_existing_indexes,
+                )
+                if match_index is None:
+                    match_index = self._match_layout_candidate_index(
+                        layout_candidate,
+                        existing_candidates,
+                        excluded_indexes=matched_existing_indexes,
+                        allow_loose=True,
+                    )
+                if match_index is None:
+                    continue
+                matched_existing_indexes.add(match_index)
+                self._merge_candidate_source_history(
+                    layout_candidate,
+                    existing_candidates[match_index],
+                    prefer_target_values=False,
+                )
+                merged_candidates[layout_index] = layout_candidate
+            if existing_count and layout_count != existing_count:
+                self._add_layout_line_merge_conflict(
+                    bundle,
+                    text_count=existing_count,
+                    layout_count=layout_count,
+                    existing_candidates=existing_candidates,
+                    layout_candidates=layout_candidates,
+                    filename=filename,
+                    source_type=source_type,
+                )
+
+        bundle.goods_candidates = merged_candidates
+        bundle.merged_goods_candidates = self._merge_goods_candidates(merged_candidates)
+        bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(
+            bundle.goods_candidates
+        )
+
+    @staticmethod
+    def _layout_text_candidate_requires_preservation(candidate: GoodsLineCandidate) -> bool:
+        """Return whether an unmatched text candidate is material enough to keep."""
+
+        if candidate.value is not None or candidate.quantity is not None or candidate.unit:
+            return True
+        if candidate.origin_country:
+            return True
+        normalized = re.sub(r"[^a-z0-9]+", " ", candidate.description.casefold()).strip()
+        return normalized not in {
+            "invoice no",
+            "invoice number",
+            "invoice date",
+            "commercial invoice",
+            "currency",
+        }
+
+    def _match_layout_candidate_index(
+        self,
+        candidate: GoodsLineCandidate,
+        candidates: Sequence[GoodsLineCandidate],
+        *,
+        excluded_indexes: set[int],
+        allow_loose: bool = False,
+    ) -> int | None:
+        """Return the index of a matching goods line candidate, if any."""
+
+        target_key = self._layout_line_match_key(candidate)
+        loose_key = self._layout_line_loose_match_key(candidate)
+        for index, existing in enumerate(candidates):
+            if index in excluded_indexes:
+                continue
+            if self._layout_line_match_key(existing) == target_key:
+                return index
+            if allow_loose and self._layout_line_loose_match_key(existing) == loose_key:
+                return index
+        return None
+
+    def _layout_line_match_key(self, candidate: GoodsLineCandidate) -> tuple[str, str, str]:
+        """Return the strict matching key for a goods line."""
+
+        return (
+            self._normalized_layout_line_description(candidate.description),
+            self._normalized_layout_line_number(candidate.quantity),
+            self._normalized_layout_line_number(candidate.value),
+        )
+
+    def _layout_line_loose_match_key(self, candidate: GoodsLineCandidate) -> tuple[str, str]:
+        """Return a looser key for source-history matching when values changed."""
+
+        return (
+            self._normalized_layout_line_description(candidate.description),
+            self._normalized_layout_line_number(candidate.quantity),
+        )
+
+    @staticmethod
+    def _normalized_layout_line_description(description: str) -> str:
+        """Normalize a goods description for deterministic line matching."""
+
+        normalized = re.sub(
+            r"[^0-9A-Za-zА-Яа-я]+",
+            " ",
+            description.casefold(),
+        )
+        return re.sub(r"\s+", " ", normalized).strip()
+
+    @staticmethod
+    def _normalized_layout_line_number(value: float | None) -> str:
+        """Normalize a numeric line field for deterministic matching."""
+
+        if value is None:
+            return ""
+        try:
+            return str(Decimal(str(value)).quantize(Decimal("0.000001")).normalize())
+        except (InvalidOperation, ValueError):
+            return str(value)
+
+    @staticmethod
+    def _merge_candidate_source_history(
+        target: GoodsLineCandidate,
+        source: GoodsLineCandidate,
+        *,
+        prefer_target_values: bool,
+    ) -> None:
+        """Merge provenance and missing-info history from one candidate to another."""
+
+        seen_provenance = {
+            (
+                provenance.source_document,
+                provenance.source_type,
+                provenance.field_path,
+                provenance.excerpt,
+                provenance.page_number,
+                provenance.table_id,
+                provenance.line_number,
+            )
+            for provenance in target.provenance
+        }
+        new_provenance: list[EvidenceProvenance] = []
+        for provenance in source.provenance:
+            key = (
+                provenance.source_document,
+                provenance.source_type,
+                provenance.field_path,
+                provenance.excerpt,
+                provenance.page_number,
+                provenance.table_id,
+                provenance.line_number,
+            )
+            if key not in seen_provenance:
+                new_provenance.append(provenance.model_copy(deep=True))
+                seen_provenance.add(key)
+        if prefer_target_values:
+            target.provenance = [*new_provenance, *target.provenance]
+        else:
+            target.provenance.extend(new_provenance)
+        missing_seen = set(target.missing_information)
+        for missing in source.missing_information:
+            if missing not in missing_seen:
+                target.missing_information.append(missing)
+                missing_seen.add(missing)
+        target.confidence = max(target.confidence, source.confidence)
+        target.requires_confirmation = target.requires_confirmation or source.requires_confirmation
+        if not prefer_target_values:
+            return
+        if target.value is None:
+            target.value = source.value
+        if target.quantity is None:
+            target.quantity = source.quantity
+        if not target.unit:
+            target.unit = source.unit
+        if not target.currency:
+            target.currency = source.currency
+        if not target.origin_country:
+            target.origin_country = source.origin_country
+
+    def _add_layout_line_merge_conflict(
+        self,
+        bundle: DocumentBundle,
+        *,
+        text_count: int,
+        layout_count: int,
+        existing_candidates: Sequence[GoodsLineCandidate],
+        layout_candidates: Sequence[GoodsLineCandidate],
+        filename: str,
+        source_type: str,
+    ) -> None:
+        """Attach a review-required signal for layout/text line-count mismatch."""
+
+        explanation = (
+            "Layout goods line count does not match text extraction count; "
+            "goods lines require human review before declaration."
+        )
+        values = [f"text_count={text_count}", f"layout_count={layout_count}"]
+        if any(
+            conflict.field_key == "goods.line_items"
+            and conflict.values == values
+            and conflict.explanation == explanation
+            for conflict in [*bundle.conflicts, *bundle.declaration_facts.conflicts]
+        ):
+            return
+        provenance = self._layout_line_merge_provenance(
+            existing_candidates,
+            layout_candidates,
+            filename=filename,
+            source_type=source_type,
+        )
+        conflict = EvidenceConflict(
+            field_key="goods.line_items",
+            values=values,
+            severity="review_required",
+            explanation=explanation,
+            provenance=provenance,
+        )
+        bundle.conflicts.append(conflict)
+        bundle.declaration_facts.conflicts.append(conflict.model_copy(deep=True))
+
+    @staticmethod
+    def _layout_line_merge_provenance(
+        existing_candidates: Sequence[GoodsLineCandidate],
+        layout_candidates: Sequence[GoodsLineCandidate],
+        *,
+        filename: str,
+        source_type: str,
+    ) -> list[EvidenceProvenance]:
+        """Return bounded provenance for a line-count merge conflict."""
+
+        provenance: list[EvidenceProvenance] = []
+        for candidate in [*existing_candidates[:2], *layout_candidates[:2]]:
+            provenance.extend(candidate.provenance[:1])
+        if provenance:
+            return [item.model_copy(deep=True) for item in provenance[:4]]
+        return [
+            EvidenceProvenance(
+                source_document=filename,
+                source_type=source_type,
+                field_path="goods.line_items",
+                excerpt="layout/text goods line count mismatch",
+                confidence=0.7,
+            )
+        ]
+
     def _clear_layout_replaced_invoice_facts(
         self,
         bundle: DocumentBundle,
@@ -722,27 +1082,76 @@ class DocumentReconciler(
         keys = {value.key for value in [*getattr(extraction, "fields", []), *getattr(extraction, "totals", [])]}
         facts = bundle.declaration_facts
         if "invoice.invoice_number" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.invoice.invoice_number)
             facts.invoice.invoice_number = None
             facts.reference_numbers.invoice_number = None
         if "invoice.invoice_date" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.invoice.invoice_date)
             facts.invoice.invoice_date = None
         if "party.seller" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.parties.seller)
             facts.parties.seller = None
         if "party.buyer" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.parties.buyer)
             facts.parties.buyer = None
         if "currency.transaction_currency" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.currencies.transaction_currency)
             facts.currencies.transaction_currency = None
         if "incoterm.code" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.incoterms.incoterm)
             facts.incoterms.incoterm = None
             bundle.valuation_evidence.incoterm = None
         if "incoterm.named_place" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.incoterms.named_place)
             facts.incoterms.named_place = None
             bundle.valuation_evidence.named_place = None
         if "invoice.goods_value" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.invoice.goods_value)
             facts.invoice.goods_value = None
             bundle.valuation_evidence.goods_value = None
         if "invoice.total_amount" in keys:
+            self._retain_layout_superseded_fact(bundle, facts.invoice.total_amount)
             facts.invoice.total_amount = None
+
+    def _retain_layout_superseded_fact(
+        self,
+        bundle: DocumentBundle,
+        fact: DeclarationFact | None,
+    ) -> None:
+        """Retain a scalar fact that layout extraction is superseding."""
+
+        if fact is None:
+            return
+        retained = fact.model_copy(deep=True)
+        retained.notes = self._append_fact_note(
+            retained.notes,
+            "Superseded by layout-derived OCR evidence.",
+        )
+        retained.requires_confirmation = False
+        retained.material = fact.material
+        retained_key = self._layout_superseded_fact_key(retained)
+        if any(
+            self._layout_superseded_fact_key(existing) == retained_key
+            for existing in bundle.declaration_facts.alternatives
+        ):
+            return
+        bundle.declaration_facts.alternatives.append(retained)
+
+    @staticmethod
+    def _layout_superseded_fact_key(
+        fact: DeclarationFact,
+    ) -> tuple[str, str, tuple[tuple[str, str, str], ...]]:
+        """Return a stable dedupe key for retained superseded facts."""
+
+        anchors = tuple(
+            (
+                anchor.source_document,
+                anchor.source_type,
+                anchor.excerpt,
+            )
+            for anchor in fact.anchors
+        )
+        return fact.key, str(fact.value), anchors
 
     def reconcile_documents(self, documents: list[DocumentInput]) -> DocumentBundle:
         """Reconcile multiple uploaded OCR documents into one shipment bundle.

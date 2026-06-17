@@ -1285,6 +1285,112 @@ class TestOriginEvidenceReviewByException:
         assert result.missing_information == ["direct_transport"]
         assert result.auto_resolved is False
 
+    def test_import_atr_only_keeps_preferential_origin_proof_missing(self):
+        """A.TR movement evidence alone must not satisfy import proof-of-origin needs."""
+        engine = _make_engine()
+        captured_requests: list[OriginRequest] = []
+
+        async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
+            captured_requests.append(req.model_copy(deep=True))
+            if len(captured_requests) == 1:
+                return _flow_result(
+                    "proof_required",
+                    trade_direction="import",
+                    next_field="proof_of_origin_available",
+                    agreement="EU-Turkey Customs Union",
+                )
+            if len(captured_requests) == 2:
+                return _flow_result(
+                    "consult_offered",
+                    trade_direction="import",
+                    agreement="EU-Turkey Customs Union",
+                )
+            return _flow_result(
+                "non_preferential",
+                trade_direction="import",
+                agreement="EU-Turkey Customs Union",
+            )
+
+        engine.determine_origin = capture_and_return
+        processor = OriginBatchProcessor(engine)
+        ocr_fields = build_ocr_fields_from_context(
+            supporting_context={
+                "origin_certificates": [
+                    {
+                        "cert_type": "A.TR",
+                        "document_type": "atr_movement_certificate",
+                        "details": (
+                            "A.TR movement certificate no ATR-2026-001; "
+                            "country of exportation Turkiye."
+                        ),
+                        "legal_function": "movement/free-circulation/customs-union evidence",
+                    }
+                ],
+                "country_of_dispatch": "Turkiye",
+            }
+        )
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="3901209000",
+            )
+        )
+
+        assert result.flow_result.status == "non_preferential"
+        assert result.flow_result.status != "preferential"
+        first_request = captured_requests[0]
+        assert first_request.partner_country == ""
+        assert first_request.proof_of_origin_available is False
+        assert first_request.proof_of_origin_type is None
+        assert first_request.evidence is not None
+        assert not first_request.evidence.proofs
+        assert first_request.evidence.movement_evidence
+        assert first_request.evidence.movement_evidence[0].evidence_type == "atr"
+        assert "proof_or_licence_present" in first_request.evidence.missing_evidence
+        assert first_request.evidence.review_required is True
+
+    def test_export_proof_detected_does_not_bypass_missing_psr_inputs(self):
+        """Export proof evidence does not make the flow preferential before PSR inputs."""
+        engine = _make_engine()
+        captured_requests: list[OriginRequest] = []
+
+        async def capture_and_require_bom(req: OriginRequest) -> OriginFlowResult:
+            captured_requests.append(req.model_copy(deep=True))
+            return _flow_result(
+                "requires_more_info",
+                trade_direction="export",
+                next_field="bom_provided",
+                agreement="EU-Canada CETA",
+                explanation="BOM evidence is required before proof can be evaluated.",
+            )
+
+        engine.determine_origin = capture_and_require_bom
+        processor = OriginBatchProcessor(engine)
+        ocr_fields = OcrDocumentFields(
+            proof_type_detected="EUR.1",
+            country_of_dispatch="Canada",
+            manufacturing_notes="Assembly process described, but no BOM provided.",
+        )
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="export",
+                hs_code="847130",
+            )
+        )
+
+        assert len(captured_requests) == 1
+        assert captured_requests[0].proof_of_origin_available is True
+        assert captured_requests[0].proof_of_origin_type == "EUR.1"
+        assert captured_requests[0].bom_provided is None
+        assert result.flow_result.status == "requires_more_info"
+        assert result.flow_result.status != "preferential"
+        assert result.missing_information == ["bom_provided"]
+        assert result.auto_resolved is False
+
     def test_export_conditions_met_without_proof_requires_review(self):
         """Export PSR success without proof evidence stays review-required."""
         engine = _make_engine()

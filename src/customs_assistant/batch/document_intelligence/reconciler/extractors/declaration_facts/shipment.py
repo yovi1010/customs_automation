@@ -953,14 +953,17 @@ class ShipmentFactExtractorMixin:
     ) -> DeclarationFact:
         """Build a declaration fact from a goods candidate."""
 
-        provenance = candidate.provenance[0] if candidate.provenance else EvidenceProvenance()
+        provenance = candidate.provenance or [EvidenceProvenance()]
         return DeclarationFact(
             key=key,
             category=category,
             value=value,
             label=label,
             confidence=confidence if confidence is not None else candidate.confidence,
-            anchors=[self._anchor_from_provenance(provenance)],
+            anchors=[
+                self._anchor_from_provenance(item)
+                for item in provenance
+            ],
             material=material,
             requires_confirmation=requires_confirmation,
         )

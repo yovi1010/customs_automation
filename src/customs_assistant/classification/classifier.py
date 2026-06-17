@@ -8,10 +8,11 @@ import inspect
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 
 from customs_assistant.classification.bti_search import (
     BTI_RETRIEVAL_ALGORITHM_VERSION,
@@ -3154,6 +3155,26 @@ class TARICClassifier:
     def _digits(value: str) -> str:
         return "".join(character for character in str(value) if character.isdigit())
 
+    @staticmethod
+    def _metadata_text(value: object, default: str = "") -> str:
+        """Return enum/string metadata as plain text for debug fields."""
+
+        if value in (None, ""):
+            return default
+        raw_value = getattr(value, "value", value)
+        return str(raw_value)
+
+    @classmethod
+    def _is_declarability_degraded(cls, result: object | None) -> bool:
+        """Return whether a declarability result needs degraded-mode review."""
+
+        if result is None:
+            return False
+        if getattr(result, "degraded", False):
+            return True
+        status = cls._metadata_text(getattr(result, "status", None)).lower()
+        return status in {"degraded", "parse_error", "taric_degraded"}
+
     def _stamp_result(self, result: ClassificationResult, item: Item) -> None:
         """Stamp classification lineage fields on a completed result.
 
@@ -3482,7 +3503,24 @@ Respond with JSON:
             # No children: only keep the conventional 00 suffix if the exact
             # 10-digit candidate is declarable.
             candidate_code = code if len(code) == 10 else f"{code_8}00"
-            if await self.duty_service.check_declarable(candidate_code):
+            use_structured_declarability = (
+                hasattr(type(self.duty_service), "check_declarable_status")
+                or "check_declarable_status" in getattr(self.duty_service, "__dict__", {})
+            )
+            declarability_result: object | None = None
+            if use_structured_declarability:
+                status_checker = cast(
+                    Callable[[str], Awaitable[object]],
+                    getattr(self.duty_service, "check_declarable_status"),
+                )
+                declarability_result = await status_checker(candidate_code)
+                candidate_is_declarable = (
+                    getattr(declarability_result, "is_declarable", None) is True
+                )
+            else:
+                candidate_is_declarable = await self.duty_service.check_declarable(candidate_code)
+
+            if candidate_is_declarable:
                 logger.info(f"No 10-digit children for {code_8}; validated {candidate_code}")
                 result.taric_code = candidate_code
                 result.taric_code_formatted = self._format_code(candidate_code)
@@ -3494,6 +3532,35 @@ Respond with JSON:
                             result.description,
                             item.description,
                         ),
+                    }
+                )
+            elif self._is_declarability_degraded(declarability_result):
+                status_value = self._metadata_text(
+                    getattr(declarability_result, "status", None),
+                    default="degraded",
+                )
+                warning_code = self._metadata_text(
+                    getattr(declarability_result, "warning_code", None),
+                    default="taric_degraded",
+                )
+                logger.warning(
+                    "TARIC declarability check degraded for candidate %s; "
+                    "retaining code for final review",
+                    candidate_code,
+                )
+                result.taric_code = candidate_code
+                result.taric_code_formatted = self._format_code(candidate_code)
+                result.requires_final_confirmation = True
+                result.final_confirmation_reason = (
+                    "TARIC declarability could not be confirmed because the "
+                    "official service is temporarily unavailable."
+                )
+                result.debug_metadata.update(
+                    {
+                        "fallback_reason": "taric_declarability_degraded",
+                        "candidate_code": candidate_code,
+                        "declarability_status": status_value,
+                        "declarability_warning_code": warning_code,
                     }
                 )
             else:

@@ -1,0 +1,343 @@
+# ruff: noqa: RUF001
+"""Deterministic multilingual invoice table column-role resolution."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable
+from typing import Literal
+
+from customs_assistant.batch.document_intelligence.signal_dictionaries import (
+    REQUIRED_LANGUAGE_CODES,
+    line_item_aliases,
+)
+
+TableColumnRole = Literal[
+    "index",
+    "description",
+    "description_component",
+    "hs_code",
+    "origin",
+    "quantity",
+    "unit",
+    "unit_price",
+    "tax_value",
+    "gross_line_value",
+    "line_value",
+    "identifier",
+]
+
+_CHAR_FOLD = str.maketrans(
+    {
+        "ı": "i",
+        "İ": "i",
+        "ç": "c",
+        "Ç": "c",
+        "ğ": "g",
+        "Ğ": "g",
+        "ö": "o",
+        "Ö": "o",
+        "ş": "s",
+        "Ş": "s",
+        "ü": "u",
+        "Ü": "u",
+    }
+)
+_INDEX_ALIASES = frozenset(
+    {
+        "#",
+        "n",
+        "no",
+        "nr",
+        "line",
+        "line no",
+        "line number",
+        "item no",
+        "item number",
+        "pos",
+        "position",
+        "номер",
+    }
+)
+_DESCRIPTION_ALIASES = frozenset(
+    {
+        "description",
+        "description of goods",
+        "goods description",
+        "goods",
+        "product",
+        "item",
+        "commodity",
+        "name",
+        "details",
+        "designation",
+        "title",
+        "описание",
+        "наименование",
+        "стока",
+        "продукт",
+        "warenbezeichnung",
+        "aciklama",
+        "açıklama",
+    }
+)
+_DESCRIPTION_COMPONENT_ALIASES = frozenset(
+    {
+        "make",
+        "brand",
+        "model",
+        "year",
+        "sku",
+        "isbn",
+        "part",
+        "part no",
+        "article",
+        "catalog",
+        "марка",
+        "модел",
+        "година",
+    }
+)
+_HS_CODE_ALIASES = frozenset(
+    {
+        "hs",
+        "hs code",
+        "cn",
+        "cn code",
+        "taric",
+        "taric code",
+        "commodity code",
+        "customs code",
+    }
+)
+_ORIGIN_ALIASES = frozenset(
+    {
+        "origin",
+        "country of origin",
+        "origin country",
+        "произход",
+        "страна на произход",
+        "ursprung",
+        "ursprungsland",
+    }
+)
+_QUANTITY_ALIASES = frozenset(
+    {
+        "qty",
+        "quantity",
+        "количество",
+        "кол во",
+        "кол-во",
+        "брой",
+        "menge",
+        "anzahl",
+        "miktar",
+    }
+)
+_UNIT_ALIASES = frozenset(
+    {
+        "unit",
+        "uom",
+        "measure",
+        "unit of measure",
+        "единица",
+        "ме",
+        "einheit",
+        "birim",
+    }
+)
+_UNIT_PRICE_ALIASES = frozenset(
+    {
+        "unit price",
+        "unitprice",
+        "unit cost",
+        "price",
+        "цена",
+        "единична цена",
+        "цена за единица",
+        "einzelpreis",
+        "stückpreis",
+        "stueckpreis",
+        "birim fiyat",
+    }
+)
+_LINE_VALUE_ALIASES = frozenset(
+    {
+        "amount",
+        "total",
+        "line total",
+        "line value",
+        "value",
+        "сума",
+        "стойност",
+        "betrag",
+        "wert",
+        "tutar",
+    }
+)
+_TAX_VALUE_ALIASES = frozenset(
+    {"стойност ддс", "ддс стойност", "vat amount", "tax amount"}
+)
+_GROSS_LINE_VALUE_ALIASES = frozenset(
+    {"обща стойност", "gross amount", "gross value"}
+)
+_IDENTIFIER_ALIASES = frozenset(
+    {"vin", "imei", "serial", "serial no", "serial number"}
+)
+
+
+def resolve_table_column_role(
+    header: str,
+    language_codes: Iterable[str] | None = None,
+) -> TableColumnRole | None:
+    """Return the semantic role for an invoice/goods table column header.
+
+    Args:
+        header: Visible table header text or provider column key.
+        language_codes: Optional document language hints. The resolver also
+            applies the required shared language packs so layout extraction can
+            work when language detection has not run.
+
+    Returns:
+        A stable column role name, or ``None`` when the header is not a known
+        goods/invoice table column.
+
+    Raises:
+        None.
+    """
+
+    stripped = header.strip()
+    if stripped == "#":
+        return "index"
+    normalized = normalize_table_column_header(header)
+    if not normalized:
+        return None
+    tokens = frozenset(normalized.split())
+    languages = _effective_language_codes(language_codes)
+
+    if _matches_alias(normalized, _INDEX_ALIASES, allow_prefix=False):
+        return "index"
+    if _matches_alias(normalized, _HS_CODE_ALIASES) or tokens.intersection(
+        {"hs", "cn", "taric"}
+    ):
+        return "hs_code"
+    if _matches_alias(normalized, _ORIGIN_ALIASES):
+        return "origin"
+    if _matches_alias(normalized, _IDENTIFIER_ALIASES):
+        return "identifier"
+    if _matches_alias(normalized, _DESCRIPTION_COMPONENT_ALIASES):
+        return "description_component"
+    if _matches_alias(
+        normalized,
+        _normalized_aliases(_TAX_VALUE_ALIASES),
+        allow_prefix=False,
+    ):
+        return "tax_value"
+    if _matches_alias(
+        normalized,
+        _normalized_aliases(_GROSS_LINE_VALUE_ALIASES),
+        allow_prefix=False,
+    ):
+        return "gross_line_value"
+
+    unit_price_aliases = _aliases_for("unit_price", languages) | _normalized_aliases(
+        _UNIT_PRICE_ALIASES
+    )
+    if _matches_alias(normalized, unit_price_aliases):
+        return "unit_price"
+
+    line_value_aliases = _aliases_for("total_price", languages) | _normalized_aliases(
+        _LINE_VALUE_ALIASES
+    )
+    if _matches_alias(normalized, line_value_aliases):
+        return "line_value"
+
+    quantity_aliases = _aliases_for("quantity", languages) | _normalized_aliases(
+        _QUANTITY_ALIASES
+    )
+    if _matches_alias(normalized, quantity_aliases):
+        return "quantity"
+
+    if _matches_alias(normalized, _normalized_aliases(_UNIT_ALIASES)):
+        return "unit"
+
+    description_aliases = _aliases_for("description", languages) | _normalized_aliases(
+        _DESCRIPTION_ALIASES
+    )
+    if _matches_alias(normalized, description_aliases):
+        return "description"
+
+    return None
+
+
+def normalize_table_column_header(header: str) -> str:
+    """Return a matching key for multilingual table headers.
+
+    Args:
+        header: Visible table header text.
+
+    Returns:
+        Unicode-aware lowercase text with diacritics folded and punctuation
+        collapsed to single spaces.
+
+    Raises:
+        None.
+    """
+
+    folded = unicodedata.normalize("NFKD", header.casefold()).translate(_CHAR_FOLD)
+    without_marks = "".join(char for char in folded if not unicodedata.combining(char))
+    return re.sub(r"[_\W]+", " ", without_marks, flags=re.UNICODE).strip()
+
+
+def _effective_language_codes(language_codes: Iterable[str] | None) -> tuple[str, ...]:
+    """Return language hints plus required packs without duplicates."""
+
+    codes: list[str] = []
+    for code in [*(language_codes or ()), *REQUIRED_LANGUAGE_CODES]:
+        normalized = str(code).strip().casefold()
+        if normalized and normalized not in codes:
+            codes.append(normalized)
+    return tuple(codes)
+
+
+def _aliases_for(
+    header_name: Literal["description", "quantity", "unit_price", "total_price"],
+    language_codes: tuple[str, ...],
+) -> frozenset[str]:
+    """Return normalized line-item aliases from shared language packs."""
+
+    return _normalized_aliases(line_item_aliases(language_codes, header_name))
+
+
+def _normalized_aliases(aliases: Iterable[str]) -> frozenset[str]:
+    """Return aliases normalized with the same logic as headers."""
+
+    return frozenset(
+        normalized
+        for alias in aliases
+        if (normalized := normalize_table_column_header(alias))
+    )
+
+
+def _matches_alias(
+    normalized: str,
+    aliases: Iterable[str],
+    *,
+    allow_prefix: bool = True,
+) -> bool:
+    """Return whether a normalized header matches an alias exactly or by prefix."""
+
+    for alias in sorted(aliases, key=len, reverse=True):
+        normalized_alias = normalize_table_column_header(alias)
+        if not normalized_alias:
+            continue
+        if normalized == normalized_alias:
+            return True
+        if (
+            allow_prefix
+            and len(normalized_alias) >= 3
+            and normalized.startswith(f"{normalized_alias} ")
+        ):
+            return True
+    return False

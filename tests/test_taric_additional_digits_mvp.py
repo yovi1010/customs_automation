@@ -6,11 +6,13 @@ the final 2 digits by enumerating declarable 10-digit children.
 """
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from customs_assistant.classification.classifier import TARICClassifier
+from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
@@ -216,3 +218,39 @@ async def test_no_resolve_if_already_10_digit_non_zero(classifier):
     # Since 8528720010 is in the children list, LLM would be called
     # But the method should still return a valid result
     assert result.taric_code is not None
+
+
+@pytest.mark.asyncio
+async def test_no_children_surfaces_taric_declarability_degraded_state(
+    classifier,
+    item_8528_72,
+) -> None:
+    """A TARIC outage must not be collapsed into a confirmed non-declarable code."""
+
+    if not hasattr(TaricDutyService, "check_declarable_status"):
+        pytest.xfail(
+            "AUDIT-V3-001 structured declarability status API is not implemented yet."
+        )
+
+    classifier.duty_service.get_valid_children = AsyncMock(return_value=[])
+    classifier.duty_service.check_declarable_status = AsyncMock(
+        return_value=SimpleNamespace(
+            status="taric_degraded",
+            is_declarable=None,
+            warning_code="taric_degraded",
+            warning_message="TARIC declarability check is temporarily unavailable.",
+            degraded=True,
+        )
+    )
+    classifier.duty_service.check_declarable = AsyncMock(return_value=False)
+
+    initial = _make_result("8528720000", description="Flat-screen TV")
+
+    result = await classifier._resolve_additional_digits(item_8528_72, initial)
+
+    classifier.duty_service.check_declarable_status.assert_awaited_once_with("8528720000")
+    assert result.taric_code == "8528720000"
+    assert result.requires_final_confirmation is True
+    assert result.debug_metadata["fallback_reason"] == "taric_declarability_degraded"
+    assert result.debug_metadata["declarability_status"] == "taric_degraded"
+    assert result.debug_metadata["declarability_warning_code"] == "taric_degraded"

@@ -29,6 +29,9 @@ from customs_assistant.batch.document_intelligence.models import (
     StructuredDocumentExtraction,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
+from customs_assistant.batch.document_intelligence.table_columns import (
+    resolve_table_column_role,
+)
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
@@ -343,22 +346,7 @@ class DocumentObjectExtractionAgent:
     def _layout_column_role(text: str) -> str | None:
         """Classify a layout table header or canonical column key."""
 
-        normalized = re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
-        if not normalized:
-            return None
-        if normalized in {"line", "line no", "line number", "item no", "no", "nr"}:
-            return "index"
-        if normalized in {"description", "goods description", "goods", "product", "item", "commodity"}:
-            return "description"
-        if normalized in {"quantity", "qty", "miktar"}:
-            return "quantity"
-        if normalized in {"unit", "uom", "measure"}:
-            return "unit"
-        if normalized in {"unit price", "price", "unitprice"}:
-            return "unit_price"
-        if normalized in {"amount", "total", "line total", "line value", "value"}:
-            return "line_value"
-        return None
+        return resolve_table_column_role(text)
 
     def _line_item_from_layout_cells(
         self,
@@ -1943,22 +1931,21 @@ OCR text:
             field.key: self._parse_decimal(str(field.value))
             for field in [*extraction.fields, *extraction.totals]
         }
-        differences: list[Decimal] = []
+        issues: list[SchemaValidationIssue] = []
         goods_value = totals_by_key.get("invoice.goods_value")
         if goods_value is not None:
             difference = goods_value - line_total
-            if difference.quantize(Decimal("0.01")) == Decimal("0.00"):
-                return []
-            return [
-                SchemaValidationIssue(
-                    field_key="invoice.total_reconciliation",
-                    message=(
-                        "Line item total does not match the detected document total "
-                        f"({difference.quantize(Decimal('0.01'))})."
-                    ),
-                    severity="review_required",
+            if difference.quantize(Decimal("0.01")) != Decimal("0.00"):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="invoice.total_reconciliation",
+                        message=(
+                            "Line item total does not match the detected goods value "
+                            f"({difference.quantize(Decimal('0.01'))})."
+                        ),
+                        severity="review_required",
+                    )
                 )
-            ]
         invoice_total = totals_by_key.get("invoice.total_amount")
         if invoice_total is not None:
             tax_total = totals_by_key.get("invoice.tax_amount") or Decimal("0")
@@ -1983,30 +1970,19 @@ OCR text:
                     + insurance_total
                     - discount_total
                 )
-            differences.append(invoice_total - expected_total)
-        if not differences:
-            return []
-        zero_difference = next(
-            (
-                difference
-                for difference in differences
-                if difference.quantize(Decimal("0.01")) == Decimal("0.00")
-            ),
-            None,
-        )
-        difference = zero_difference if zero_difference is not None else differences[0]
-        if difference.quantize(Decimal("0.01")) == Decimal("0.00"):
-            return []
-        return [
-            SchemaValidationIssue(
-                field_key="invoice.total_reconciliation",
-                message=(
-                    "Line item total does not match the detected document total "
-                    f"({difference.quantize(Decimal('0.01'))})."
-                ),
-                severity="review_required",
-            )
-        ]
+            difference = invoice_total - expected_total
+            if difference.quantize(Decimal("0.01")) != Decimal("0.00"):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="invoice.total_reconciliation",
+                        message=(
+                            "Line item total does not match the detected invoice total "
+                            f"({difference.quantize(Decimal('0.01'))})."
+                        ),
+                        severity="review_required",
+                    )
+                )
+        return issues
 
     def _apply_schema_record(
         self,
