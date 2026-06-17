@@ -1633,6 +1633,7 @@ class TARICClassifier:
             config.classification_confidence_gate_enabled
             and result.confidence is ConfidenceLevel.HIGH
             and not decision.high_confidence_allowed
+            and not self._precedent_supports_selected_code(result)
         ):
             result.confidence = ConfidenceLevel.MEDIUM
             result.missing_classification_attributes = self._unique_strings(
@@ -1652,6 +1653,18 @@ class TARICClassifier:
             result.debug_metadata["classification_confidence_cap"] = {
                 "reason": cap_reason,
                 "confidence_cap": decision.confidence_cap,
+                "schema_missing_attributes": list(decision.schema_missing_attributes),
+                "candidate_count": len(candidates),
+            }
+        elif (
+            config.classification_confidence_gate_enabled
+            and result.confidence is ConfidenceLevel.HIGH
+            and not decision.high_confidence_allowed
+            and self._precedent_supports_selected_code(result)
+        ):
+            result.debug_metadata["classification_confidence_cap"] = {
+                "reason": "selected_code_supported_by_precedent",
+                "confidence_cap": "high",
                 "schema_missing_attributes": list(decision.schema_missing_attributes),
                 "candidate_count": len(candidates),
             }
@@ -2904,6 +2917,25 @@ class TARICClassifier:
             evidence.product_similarity_summary
         )
         return len(overlap_terms) >= 2 or evidence.product_overlap_score >= 0.5
+
+    @classmethod
+    def _precedent_supports_selected_code(cls, result: ClassificationResult) -> bool:
+        """Return whether selected code has lexical precedent support.
+
+        Args:
+            result: Classification result with pre-classification evidence.
+
+        Returns:
+            True when a warning-grade lexical BTI supports the selected code.
+        """
+
+        selected_code = cls._digits(result.taric_code)
+        if not selected_code:
+            return False
+        return any(
+            cls._lexical_bti_supports_selected_code(evidence, selected_code)
+            for evidence in result.pre_classification_evidence
+        )
 
     @classmethod
     def _semantic_bti_review_message(cls, language: str | None) -> str:
