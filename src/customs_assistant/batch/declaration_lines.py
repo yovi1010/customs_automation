@@ -336,6 +336,7 @@ def normalize_declaration_lines(
     *,
     product_master: list[ProductMasterRecord] | None = None,
     source_document_types: dict[str, DocumentType] | None = None,
+    primary_goods_document: str | None = None,
 ) -> DeclarationLineNormalizationResult:
     """Normalize extracted declaration goods facts into declaration lines.
 
@@ -343,12 +344,21 @@ def normalize_declaration_lines(
         fact_bundle: Extracted declaration fact bundle from document intelligence.
         product_master: Optional product-master records used for SKU reuse.
         source_document_types: Optional filename-to-document-type map used for evidence roles.
+        primary_goods_document: Optional authoritative commercial-invoice
+            document name. When supplied, only goods lines evidenced by this
+            primary document become declaration rows; supporting documents
+            remain classification/valuation evidence instead of extra rows.
 
     Returns:
         Normalized declaration lines with duplicate/product-master controls.
     """
 
     records = product_master or []
+    selected_goods_lines = _select_declaration_goods_lines(
+        fact_bundle.goods.lines,
+        source_document_types=source_document_types or {},
+        primary_goods_document=primary_goods_document,
+    )
     lines = [
         _normalize_goods_line(
             goods_line,
@@ -357,7 +367,7 @@ def normalize_declaration_lines(
             product_master=records,
             source_document_types=source_document_types or {},
         )
-        for index, goods_line in enumerate(fact_bundle.goods.lines, 1)
+        for index, goods_line in enumerate(selected_goods_lines, 1)
         if goods_line.description is not None
     ]
     duplicate_groups = _apply_duplicate_controls(lines)
@@ -371,6 +381,78 @@ def normalize_declaration_lines(
             for warning in fact_bundle.missing_source_warnings
         ],
     )
+
+
+def _select_declaration_goods_lines(
+    goods_lines: list[DeclarationGoodsLine],
+    *,
+    source_document_types: dict[str, DocumentType],
+    primary_goods_document: str | None,
+) -> list[DeclarationGoodsLine]:
+    """Return goods rows allowed to become declaration line items.
+
+    Args:
+        goods_lines: Source goods rows extracted from the declaration fact bundle.
+        source_document_types: Filename-to-document-type map for source role checks.
+        primary_goods_document: Authoritative commercial invoice document name.
+
+    Returns:
+        Goods rows scoped to the primary commercial invoice when that boundary
+        is available; otherwise the original rows for legacy/simple inputs.
+    """
+
+    if not goods_lines:
+        return []
+
+    primary_document = primary_goods_document or _single_commercial_invoice_document(
+        source_document_types
+    )
+    if not primary_document:
+        return list(goods_lines)
+
+    primary_lines = [
+        line
+        for line in goods_lines
+        if _goods_line_has_source_document(line, primary_document)
+    ]
+    if primary_lines:
+        return primary_lines
+
+    return [
+        line
+        for line in goods_lines
+        if line.source_document_type == DocumentType.COMMERCIAL_INVOICE
+        and not _goods_line_source_documents(line)
+    ]
+
+
+def _single_commercial_invoice_document(
+    source_document_types: dict[str, DocumentType],
+) -> str | None:
+    invoice_documents = [
+        document
+        for document, document_type in source_document_types.items()
+        if document_type == DocumentType.COMMERCIAL_INVOICE
+    ]
+    return invoice_documents[0] if len(invoice_documents) == 1 else None
+
+
+def _goods_line_has_source_document(
+    goods_line: DeclarationGoodsLine,
+    source_document: str,
+) -> bool:
+    return source_document in _goods_line_source_documents(goods_line)
+
+
+def _goods_line_source_documents(
+    goods_line: DeclarationGoodsLine,
+) -> set[str]:
+    source_documents: set[str] = set()
+    for fact in goods_line.facts():
+        for anchor in fact.anchors:
+            if anchor.source_document:
+                source_documents.add(anchor.source_document)
+    return source_documents
 
 
 def _normalize_goods_line(

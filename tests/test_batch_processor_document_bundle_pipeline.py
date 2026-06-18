@@ -14,7 +14,17 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidateSource,
     DocumentCodeCandidateExpansion,
 )
-from customs_assistant.batch.document_intelligence import DocumentBundle, GoodsDeclarationFacts
+from customs_assistant.batch.document_intelligence import (
+    DeclarationFact,
+    DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DeclarationSourceAnchor,
+    DocumentBundle,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+    GoodsDeclarationFacts,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
@@ -118,6 +128,82 @@ def _uploaded_invoice(bundle: DocumentBundle | None = None) -> UploadedInvoice:
             if bundle is not None
             else None
         ),
+    )
+
+
+def _supporting_fact(
+    key: str,
+    value: object,
+    *,
+    document: str = "some_helper_custom_doc.pdf",
+    category: DeclarationFactCategory = DeclarationFactCategory.GOODS,
+    excerpt: str | None = None,
+) -> DeclarationFact:
+    """Build a supporting-document fact that must not create a declaration row."""
+
+    return DeclarationFact(
+        key=key,
+        category=category,
+        value=value,
+        confidence=0.91,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document=document,
+                source_type="customs_declaration",
+                field_path=key,
+                excerpt=excerpt or str(value),
+                page_number=1,
+                confidence=0.91,
+            )
+        ],
+    )
+
+
+def _bundle_with_supporting_customs_goods_row() -> DocumentBundle:
+    """Return SET_1 plus a goods-like customs-declaration support row."""
+
+    bundle = hostalen_document_bundle()
+    supporting_line = DeclarationGoodsLine(
+        line_id="supporting-customs-001",
+        description=_supporting_fact(
+            "goods.description",
+            "Ticari tanimi: HOSTALEN CRP 100 BLACK",
+            excerpt="Ticari tanimi: HOSTALEN CRP 100 BLACK",
+        ),
+        quantity=_supporting_fact("goods.quantity", "247500", category=DeclarationFactCategory.GOODS),
+        unit=_supporting_fact("goods.unit", "KG"),
+        value=_supporting_fact("goods.value", "237600.00 EUR"),
+        currency=_supporting_fact("goods.currency", "EUR", category=DeclarationFactCategory.CURRENCY),
+        hs_code=_supporting_fact(
+            "goods.hs_code",
+            "39012090",
+            excerpt="Turkish customs declaration item includes 39012090.",
+        ),
+        package_count=_supporting_fact("goods.package_count", "10 containers"),
+        source_document_type=DocumentType.CUSTOMS_DECLARATION,
+    )
+    facts = bundle.declaration_facts.model_copy(
+        update={
+            "goods": GoodsDeclarationFacts(
+                lines=[*bundle.declaration_facts.goods.lines, supporting_line]
+            )
+        },
+        deep=True,
+    )
+    documents = [
+        *bundle.documents,
+        DocumentRecord(
+            filename="some_helper_custom_doc.pdf",
+            document_type=DocumentType.CUSTOMS_DECLARATION,
+            role=DocumentRole.SUPPORTING_VALUATION,
+            confidence=0.95,
+            page_range=[1],
+        ),
+    ]
+    return bundle.model_copy(
+        update={"documents": documents, "declaration_facts": facts},
+        deep=True,
     )
 
 
@@ -225,6 +311,31 @@ async def test_batch_processor_uses_hardened_document_bundle_pipeline_for_set1()
     assert {code.normalized_code for code in evidence.document_hs_codes} == {"39012090"}
     assert {indicator.value for indicator in evidence.primary_form_indicators}
     assert evidence.finished_article_indicators == []
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_pipeline_uses_only_primary_invoice_goods_rows() -> None:
+    """Goods-like supporting customs rows enrich evidence but do not become UI rows."""
+
+    fake_classifier = FakeClassifier(hostalen_classification_result())
+    processor = _processor(classifier=fake_classifier)
+
+    job = await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(_bundle_with_supporting_customs_goods_row()),
+        job_id="set1-supporting-customs-row",
+    )
+
+    assert processor.extractor.extract_items.call_count == 0
+    assert processor.classifier.classify_item.call_count == 0
+    assert job.status == JobStatus.COMPLETE
+    assert len(job.normalized_declaration_lines) == 1
+    assert len(job.items) == 1
+    assert len(fake_classifier.items) == 1
+    line = job.normalized_declaration_lines[0]
+    assert line.line_id == "decl-line-001"
+    assert line.description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
+    assert job.items[0].taric_code == "3901209000"
 
 
 @pytest.mark.asyncio
