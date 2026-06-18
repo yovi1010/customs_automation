@@ -586,17 +586,10 @@ def _candidates_for_result(
             selected=False,
         )
     for expansion in document_code_expansions:
-        _append_candidate(
+        _append_document_expansion_candidate(
             candidates,
             seen,
-            code=expansion.taric_code,
-            description=expansion.description,
-            source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
-            reasoning=(
-                f"Expanded from document-supplied code {_digits(expansion.source_code)}"
-                + (f" in {expansion.source_document}." if expansion.source_document else ".")
-            ),
-            selected=False,
+            expansion=expansion,
         )
     return candidates
 
@@ -641,6 +634,57 @@ def _append_candidate(
             hierarchy=_hierarchy(digits),
             selected=selected,
         )
+    )
+
+
+def _append_document_expansion_candidate(
+    candidates: list[DeclarationClassificationCandidate],
+    seen: set[str],
+    *,
+    expansion: DocumentCodeCandidateExpansion,
+) -> None:
+    digits = _digits(expansion.taric_code)
+    if not digits:
+        return
+    reasoning = _document_expansion_reasoning(expansion)
+    for index, candidate in enumerate(candidates):
+        if _digits(candidate.taric_code) != digits:
+            continue
+        if (
+            candidate.selected
+            and candidate.source
+            in {
+                DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                DeclarationClassificationCandidateSource.DETERMINISTIC_RULE,
+            }
+        ):
+            return
+        if candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED:
+            return
+        candidates[index] = candidate.model_copy(
+            update={
+                "description": expansion.description or candidate.description,
+                "source": DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
+                "reasoning": reasoning,
+            },
+            deep=True,
+        )
+        return
+    _append_candidate(
+        candidates,
+        seen,
+        code=expansion.taric_code,
+        description=expansion.description,
+        source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
+        reasoning=reasoning,
+        selected=False,
+    )
+
+
+def _document_expansion_reasoning(expansion: DocumentCodeCandidateExpansion) -> str:
+    return (
+        f"Expanded from document-supplied code {_digits(expansion.source_code)}"
+        + (f" in {expansion.source_document}." if expansion.source_document else ".")
     )
 
 

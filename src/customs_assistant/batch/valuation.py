@@ -321,6 +321,9 @@ class BatchValuator:
         """
         One-time LLM extraction of structured metadata from all supporting documents.
         This runs once per job, before item processing begins.
+
+        Legacy-only compatibility helper: extracted SupportingDocContext must not
+        be used as classification evidence for DocumentBundle customs packs.
         """
         if not additional_context_text or len(additional_context_text.strip()) < 20:
             return SupportingDocContext(raw_summary=additional_context_text)

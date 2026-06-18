@@ -24,9 +24,25 @@ from customs_assistant.batch.declaration_lines import (
 )
 from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
 from customs_assistant.batch.document_intelligence import (
+    CountryDeclarationFacts,
+    CurrencyDeclarationFacts,
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DeclarationSourceAnchor,
+    DocumentBundle,
     DocumentEvidenceUse,
+    DocumentLink,
+    DocumentRecord,
     DocumentRole,
     DocumentType,
+    GoodsDeclarationFacts,
+    IncotermDeclarationFacts,
+    InvoiceDeclarationFacts,
+    PackageDeclarationFacts,
+    PartyDeclarationFacts,
+    TransportDeclarationFacts,
 )
 from customs_assistant.core.models import (
     Alternative,
@@ -363,6 +379,242 @@ def fixture_alternative_for_pipe() -> RejectedAlternativeFixture:
         if alternative.code == "3917211010":
             return alternative
     raise AssertionError("Expected SET_1 pipe alternative 3917211010 was not found")
+
+
+def hostalen_document_bundle() -> DocumentBundle:
+    """Return a deterministic SET_1 document bundle for processor tests."""
+
+    facts = load_facts()
+    expected_line = hostalen_line_with_classification_evidence()
+    evidence = expected_line.classification_evidence
+    if evidence is None:
+        raise AssertionError("SET_1 helper line must include classification evidence")
+
+    goods_line = DeclarationGoodsLine(
+        line_id=facts.normalized_line.source_line_id,
+        description=_declaration_fact(
+            "goods.description",
+            DeclarationFactCategory.GOODS,
+            facts.commercial_description,
+            field_path="goods.description",
+            excerpt=facts.commercial_description,
+        ),
+        quantity=_declaration_fact(
+            "goods.quantity",
+            DeclarationFactCategory.GOODS,
+            str(facts.normalized_line.quantity),
+            field_path="goods.quantity",
+        ),
+        unit=_declaration_fact("goods.unit", DeclarationFactCategory.GOODS, facts.normalized_line.unit or "MT"),
+        value=_declaration_fact(
+            "goods.value",
+            DeclarationFactCategory.GOODS,
+            f"{facts.invoice_value} {facts.currency}",
+            field_path="goods.value",
+            excerpt=f"Invoice line value {facts.invoice_value} {facts.currency}",
+        ),
+        currency=_declaration_fact("goods.currency", DeclarationFactCategory.GOODS, facts.currency),
+        origin_country=_declaration_fact(
+            "goods.origin_country",
+            DeclarationFactCategory.COUNTRY,
+            facts.normalized_origin_country,
+            source_document="certificat_origin.pdf",
+            source_type="certificate_of_origin",
+            field_path="country.origin_country",
+            excerpt="Country of origin: Germany",
+        ),
+        hs_code=_declaration_fact(
+            "goods.hs_code",
+            DeclarationFactCategory.GOODS,
+            facts.document_supplied_hs,
+            source_document="Bill_of_Landing.pdf",
+            source_type="bill_of_lading",
+            field_path="goods.hs_code",
+            excerpt="HS Code: 39012090",
+        ),
+        package_count=_declaration_fact(
+            "goods.package_count",
+            DeclarationFactCategory.PACKAGE,
+            str(facts.bag_count),
+            source_document="packing_list.pdf",
+            source_type="packing_list",
+            excerpt="935 bags / 17 pallets",
+        ),
+        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+    )
+    declaration_facts = DeclarationFactBundle(
+        parties=PartyDeclarationFacts(
+            seller=_declaration_fact("party.seller", DeclarationFactCategory.PARTY, "Seller GmbH"),
+            buyer=_declaration_fact("party.buyer", DeclarationFactCategory.PARTY, "Buyer Sofia Ltd"),
+        ),
+        invoice=InvoiceDeclarationFacts(
+            invoice_number=_declaration_fact("invoice.invoice_number", DeclarationFactCategory.INVOICE, "INV-SET1"),
+            invoice_date=_declaration_fact("invoice.invoice_date", DeclarationFactCategory.INVOICE, "2024-02-09"),
+            goods_value=_declaration_fact(
+                "invoice.goods_value",
+                DeclarationFactCategory.INVOICE,
+                f"{facts.invoice_value} {facts.currency}",
+            ),
+            total_amount=_declaration_fact(
+                "invoice.total_amount",
+                DeclarationFactCategory.INVOICE,
+                f"{facts.invoice_value} {facts.currency}",
+            ),
+        ),
+        currencies=CurrencyDeclarationFacts(
+            transaction_currency=_declaration_fact("currency.transaction_currency", DeclarationFactCategory.CURRENCY, facts.currency)
+        ),
+        incoterms=IncotermDeclarationFacts(
+            incoterm=_declaration_fact("incoterm.incoterm", DeclarationFactCategory.INCOTERM, facts.incoterm),
+            named_place=_declaration_fact(
+                "incoterm.named_place",
+                DeclarationFactCategory.INCOTERM,
+                facts.incoterm_named_place,
+            ),
+        ),
+        countries=CountryDeclarationFacts(
+            origin_country=_declaration_fact(
+                "country.origin_country",
+                DeclarationFactCategory.COUNTRY,
+                facts.normalized_origin_country,
+                source_document="certificat_origin.pdf",
+                source_type="certificate_of_origin",
+            ),
+            destination_country=_declaration_fact("country.destination_country", DeclarationFactCategory.COUNTRY, "BG"),
+        ),
+        transport=TransportDeclarationFacts(
+            route_to=_declaration_fact("transport.route_to", DeclarationFactCategory.TRANSPORT, "Sofia, Bulgaria"),
+            direct_transport=_declaration_fact(
+                "transport.direct_transport",
+                DeclarationFactCategory.TRANSPORT,
+                "Bill of lading and CMR link the shipment to Sofia.",
+            ),
+        ),
+        packages=PackageDeclarationFacts(
+            package_count=_declaration_fact("package.package_count", DeclarationFactCategory.PACKAGE, str(facts.bag_count)),
+            package_type=_declaration_fact("package.package_type", DeclarationFactCategory.PACKAGE, "bags"),
+            net_weight=_declaration_fact("package.net_weight", DeclarationFactCategory.PACKAGE, f"{facts.net_weight_kg} kg"),
+            gross_weight=_declaration_fact("package.gross_weight", DeclarationFactCategory.PACKAGE, f"{facts.gross_weight_kg} kg"),
+        ),
+        goods=GoodsDeclarationFacts(lines=[goods_line]),
+        alternatives=[
+            _declaration_fact("goods.trade_name", DeclarationFactCategory.GOODS, evidence.trade_name or facts.product_trade_name),
+            _declaration_fact("goods.material_family", DeclarationFactCategory.GOODS, evidence.material_family or facts.material_family),
+            _declaration_fact("goods.polymer_type", DeclarationFactCategory.GOODS, evidence.polymer_type or "HDPE"),
+            _declaration_fact("goods.product_form", DeclarationFactCategory.GOODS, evidence.physical_form or "polyethylene compound"),
+            _declaration_fact(
+                "goods.grade_or_application",
+                DeclarationFactCategory.GOODS,
+                evidence.grade_or_application or facts.grade_or_application,
+            ),
+            _declaration_fact(
+                "goods.density_value",
+                DeclarationFactCategory.GOODS,
+                str(evidence.density_value or facts.density_g_cm3),
+                source_document="inspection_certificate.pdf",
+                source_type="inspection_certificate",
+                excerpt="Density 0.959 g/cm3",
+            ),
+            _declaration_fact(
+                "goods.density_unit",
+                DeclarationFactCategory.GOODS,
+                evidence.density_unit or "g/cm3",
+                source_document="inspection_certificate.pdf",
+                source_type="inspection_certificate",
+                excerpt="Density 0.959 g/cm3",
+            ),
+            _declaration_fact(
+                "goods.primary_form_indicators",
+                DeclarationFactCategory.GOODS,
+                "bags, pallets, compound",
+                source_document="packing_list.pdf",
+                source_type="packing_list",
+                excerpt="935 bags / 17 pallets",
+            ),
+            _declaration_fact(
+                "goods.finished_article_indicators",
+                DeclarationFactCategory.GOODS,
+                "not present",
+                source_document="commercial_invoice.pdf",
+                source_type="commercial_invoice",
+                excerpt="No finished pipe dimensions visible",
+            ),
+            _declaration_fact("package.bags_count", DeclarationFactCategory.PACKAGE, str(facts.bag_count)),
+            _declaration_fact("package.pallet_count", DeclarationFactCategory.PACKAGE, str(facts.pallet_count)),
+        ],
+    )
+    return DocumentBundle(
+        bundle_id=facts.shipment_id,
+        documents=[
+            _document_record("commercial_invoice.pdf", DocumentType.COMMERCIAL_INVOICE, DocumentRole.PRIMARY_GOODS_INVOICE),
+            _document_record("packing_list.pdf", DocumentType.PACKING_LIST, DocumentRole.SUPPORTING_PACKING),
+            _document_record(
+                "inspection_certificate.pdf",
+                DocumentType.INSPECTION_CERTIFICATE,
+                DocumentRole.SUPPORTING_GOODS_DETAIL,
+            ),
+            _document_record("Bill_of_Landing.pdf", DocumentType.BILL_OF_LADING, DocumentRole.SUPPORTING_TRANSPORT),
+            _document_record(
+                "certificat_origin.pdf",
+                DocumentType.CERTIFICATE_OF_ORIGIN,
+                DocumentRole.SUPPORTING_ORIGIN,
+            ),
+        ],
+        document_links=[
+            DocumentLink(
+                source_filename="Bill_of_Landing.pdf",
+                target_filename="commercial_invoice.pdf",
+                relation="same shipment reference and destination",
+                confidence=0.9,
+                usable_for=[DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.VALUATION],
+            )
+        ],
+        primary_goods_document="commercial_invoice.pdf",
+        declaration_facts=declaration_facts,
+    )
+
+
+def _document_record(
+    filename: str,
+    document_type: DocumentType,
+    role: DocumentRole,
+) -> DocumentRecord:
+    return DocumentRecord(
+        filename=filename,
+        document_type=document_type,
+        role=role,
+        confidence=0.95,
+        page_range=[1],
+    )
+
+
+def _declaration_fact(
+    key: str,
+    category: DeclarationFactCategory,
+    value: object,
+    *,
+    source_document: str = "commercial_invoice.pdf",
+    source_type: str = "commercial_invoice",
+    field_path: str | None = None,
+    excerpt: str | None = None,
+) -> DeclarationFact:
+    return DeclarationFact(
+        key=key,
+        category=category,
+        value=value,
+        confidence=0.95,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document=source_document,
+                source_type=source_type,
+                field_path=field_path or key,
+                excerpt=excerpt or str(value),
+                page_number=1,
+                confidence=0.95,
+            )
+        ],
+    )
 
 
 def hostalen_classification_result(selected_code: str = "3901209000") -> ClassificationResult:

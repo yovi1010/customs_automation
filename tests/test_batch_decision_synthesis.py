@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
 from datetime import UTC, datetime
 from decimal import Decimal
+
+import pytest
 
 from customs_assistant.batch.decision_synthesis import build_batch_decision_synthesis
 from customs_assistant.batch.declaration_classification import (
@@ -12,6 +15,7 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationDecision,
     DeclarationClassificationDecisionStatus,
     DeclarationClassificationWorkbench,
+    DocumentCodeCandidateExpansion,
 )
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceIndicator,
@@ -32,8 +36,15 @@ from customs_assistant.batch.document_intelligence.models import (
     InvoiceDeclarationFacts,
     PackageDeclarationFacts,
 )
-from customs_assistant.batch.models import ProcessedLineItem
-from customs_assistant.core.models import ConfidenceLevel, EvidenceProvenance
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationReport,
+    DocumentValidationStatus,
+)
+from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
+from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.models import ConfidenceLevel, EvidenceProvenance, ValuationResult
+
+from .batch_set1_helpers import FakeClassifier, hostalen_classification_result, hostalen_document_bundle
 
 
 def test_set_1_like_hostalen_synthesis_is_auditable_and_serializable() -> None:
@@ -109,6 +120,129 @@ def test_set_1_like_hostalen_synthesis_is_auditable_and_serializable() -> None:
         entry.fact_key == "goods.document_hs_code" and entry.used_for_decision
         for entry in line_summary.evidence_table
     )
+
+
+@pytest.mark.asyncio
+async def test_batch_processor_document_bundle_synthesis_preserves_evidence_and_rejected_pipe() -> None:
+    """The hardened processor route carries SET_1 evidence into decision synthesis."""
+
+    bundle = hostalen_document_bundle()
+    processor = BatchProcessor(
+        requests_per_minute=999,
+        declaration_classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=_FakeExpansionProvider(),
+        declaration_valuation_provider=_FakeValuationProvider(),
+    )
+    processor.extractor.extract_items = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not call legacy extraction")
+    )
+    processor.classifier.classify_item = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not call legacy classification")
+    )
+    processor.valuator.extract_supporting_context = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not extract supporting context")
+    )
+    invoice = UploadedInvoice(
+        filename="set1.pdf",
+        file_type="pdf",
+        raw_content=b"%PDF synthetic",
+        ocr_verified=True,
+        document_bundle=bundle,
+        document_validation_report=DocumentValidationReport(
+            status=DocumentValidationStatus.PASS,
+            can_process=True,
+        ),
+    )
+    job_id = "set1-synthesis-job"
+    processor.jobs[job_id] = BatchJob(job_id=job_id)
+
+    await processor._process_job(job_id, invoice)
+
+    job = processor.jobs[job_id]
+    assert job.status == JobStatus.COMPLETE
+    synthesis = job.decision_synthesis
+    assert synthesis is not None
+    assert synthesis.shipment_id == bundle.bundle_id
+    assert len(synthesis.line_summaries) == 1
+
+    line = synthesis.line_summaries[0]
+    assert line.selected_taric_code == "3901209000"
+    rejected = {alternative.code: alternative for alternative in line.rejected_alternatives}
+    assert "3917211010" in rejected
+    rejected_reason = rejected["3917211010"].reason.casefold()
+    assert "no finished pipe dimensions" in rejected_reason
+    assert "bags/pallets" in rejected_reason
+    assert "density 0.959" in rejected_reason
+
+    evidence = line.evidence_table
+    evidence_text = " ".join(
+        f"{entry.fact_key} {entry.value} {entry.excerpt}"
+        for entry in evidence
+    ).casefold()
+    assert "goods.density" in evidence_text or "density_value" in evidence_text
+    assert "0.959" in evidence_text
+    assert "39012090" in evidence_text
+    assert "bags" in evidence_text
+    assert "pallet" in evidence_text
+    assert "25712.50 eur" in evidence_text or "25,712.50 eur" in evidence_text
+
+    non_rejected_claim_text = " ".join(
+        [
+            line.product_identity_summary,
+            line.classification_decision,
+            line.selected_taric_description,
+            line.origin_summary,
+            line.valuation_summary,
+            line.regulatory_summary,
+        ]
+    ).casefold()
+    assert "finished pipe" not in non_rejected_claim_text
+
+
+class _FakeExpansionProvider:
+    """Fake document-code expansion provider used instead of live TARIC."""
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Expand SET_1's source CN code to the expected TARIC code."""
+
+        _ = language
+        if code != "39012090":
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="3901209000",
+                description="Polymers of ethylene, specific gravity >= 0.94",
+                source_document="Bill_of_Landing.pdf",
+                confidence=0.9,
+            )
+        ]
+
+
+class _FakeValuationProvider:
+    """Fake declaration valuation provider used instead of live duty/FX calls."""
+
+    async def calculate(self, valuation_input: object, item_info: object) -> ValuationResult:
+        """Return a deterministic Method A valuation result."""
+
+        _ = item_info
+        customs_value = Decimal(str(getattr(valuation_input, "base_price")))
+        return ValuationResult(
+            transaction_value=customs_value,
+            currency=str(getattr(valuation_input, "currency")),
+            customs_value=customs_value,
+            valuation_method="Method A - Transaction Value",
+            confidence=ConfidenceLevel.HIGH,
+            finality="final",
+            duty_rate=Decimal("0"),
+            duty_amount=Decimal("0"),
+            total_landed_cost=customs_value,
+        )
 
 
 def _hostalen_line() -> NormalizedDeclarationLine:

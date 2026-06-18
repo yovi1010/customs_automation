@@ -529,7 +529,13 @@ class BatchClassifier:
         return None
 
     async def classify_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
-        """Process classification and origin for a single item."""
+        """Process classification and origin for a legacy single line item.
+
+        This compatibility path is for simple non-document-bundle inputs and
+        manual reclassification only. DocumentBundle packs must use
+        BatchDecisionPipeline so classification evidence comes from normalized
+        declaration facts, not ProcessedLineItem supporting context.
+        """
         lang = language or (job.language if job else "en")
         sup = _scoped_supporting_context(job.supporting_context, item) if job else None
 

@@ -6,10 +6,21 @@ import asyncio
 import logging
 import threading
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from customs_assistant.batch.aggregator import ResultAggregator
 from customs_assistant.batch.classification import BatchClassifier
+from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationProvider,
+    DeclarationDocumentCodeExpansionProvider,
+    TaricDocumentCodeExpansionProvider,
+)
+from customs_assistant.batch.declaration_origin import (
+    DeclarationOriginRuleProvider,
+)
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
     DocumentValidationReport,
@@ -31,8 +42,45 @@ from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.session import CustomsAssistant
+from customs_assistant.valuation.declaration_worksheet import (
+    DeclarationValuationProvider,
+)
 
 logger = logging.getLogger(__name__)
+
+_NO_NORMALIZED_LINES_MESSAGE = (
+    "Document bundle was present but no normalized declaration lines could be produced; "
+    "reviewer action required."
+)
+
+
+@dataclass(frozen=True)
+class _DecisionPipelineEvidenceCounts:
+    """Evidence counts emitted with batch decision path selection logs."""
+
+    normalized_line_count: int = 0
+    document_hs_codes_count: int = 0
+    primary_form_indicators_count: int = 0
+    density_present_count: int = 0
+
+    def as_log_extra(self, value: str) -> dict[str, int | str]:
+        """Return structured log fields for a decision-pipeline selection.
+
+        Args:
+            value: Selected batch decision path.
+
+        Returns:
+            LogRecord ``extra`` fields with the route and evidence counts.
+        """
+
+        return {
+            "event": "batch.decision_pipeline.selected",
+            "value": value,
+            "normalized_line_count": self.normalized_line_count,
+            "document_hs_codes_count": self.document_hs_codes_count,
+            "primary_form_indicators_count": self.primary_form_indicators_count,
+            "density_present_count": self.density_present_count,
+        }
 
 
 _SUPPORTING_CONTEXT_LIST_FIELDS = (
@@ -182,12 +230,71 @@ def _blocking_validation_message(report: DocumentValidationReport) -> str:
     return "Batch processing requires one confirmed primary goods commercial invoice."
 
 
+def _decision_pipeline_evidence_counts(
+    lines: list[NormalizedDeclarationLine],
+) -> _DecisionPipelineEvidenceCounts:
+    """Count document-bundle evidence surfaced to the decision pipeline.
+
+    Args:
+        lines: Normalized declaration lines produced by the hardened path.
+
+    Returns:
+        Structured evidence counts for route-selection logging.
+    """
+
+    document_hs_codes_count = 0
+    primary_form_indicators_count = 0
+    density_present_count = 0
+    for line in lines:
+        evidence = line.classification_evidence
+        if evidence is None:
+            continue
+        document_hs_codes_count += len(evidence.document_hs_codes)
+        primary_form_indicators_count += len(evidence.primary_form_indicators)
+        if evidence.density_value is not None:
+            density_present_count += 1
+    return _DecisionPipelineEvidenceCounts(
+        normalized_line_count=len(lines),
+        document_hs_codes_count=document_hs_codes_count,
+        primary_form_indicators_count=primary_form_indicators_count,
+        density_present_count=density_present_count,
+    )
+
+
+def _log_decision_pipeline_selected(
+    value: str,
+    counts: _DecisionPipelineEvidenceCounts,
+) -> None:
+    """Emit the structured batch decision path selection log.
+
+    Args:
+        value: Selected path name.
+        counts: Evidence counts associated with the selected path.
+
+    Returns:
+        None.
+    """
+
+    logger.info(
+        "batch.decision_pipeline.selected",
+        extra=counts.as_log_extra(value),
+    )
+
+
 class BatchProcessor:
     """
     Orchestrates batch processing of invoices.
     """
 
-    def __init__(self, requests_per_minute: int | None = None):
+    def __init__(
+        self,
+        requests_per_minute: int | None = None,
+        *,
+        declaration_classifier: DeclarationClassificationProvider | None = None,
+        document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
+        declaration_origin_rule_provider: DeclarationOriginRuleProvider | None = None,
+        declaration_valuation_provider: DeclarationValuationProvider | None = None,
+    ):
         """
         Initialize batch processor.
 
@@ -195,6 +302,13 @@ class BatchProcessor:
             requests_per_minute: API rate limit. If None, reads from config
                                  (CUSTOMS_BATCH_RPM env var, default 30).
                                  Increase for paid API tiers.
+            declaration_classifier: Optional declaration-line classifier provider.
+            document_code_expansion_provider: Optional provider for expanding
+                document-supplied CN codes to TARIC candidates.
+            declaration_origin_rule_provider: Optional deterministic origin PSR
+                provider for declaration-origin decisions.
+            declaration_valuation_provider: Optional declaration valuation
+                provider for tests or custom valuation wiring.
         """
         self.jobs: dict[str, BatchJob] = {}
         self._lock = threading.Lock()
@@ -204,10 +318,21 @@ class BatchProcessor:
         self.classifier = BatchClassifier(self.assistant)
         self.valuator = BatchValuator()
         self.aggregator = ResultAggregator()
+        self.declaration_classifier = declaration_classifier
+        self.document_code_expansion_provider = (
+            document_code_expansion_provider or TaricDocumentCodeExpansionProvider()
+        )
+        self.declaration_origin_rule_provider = declaration_origin_rule_provider
+        self.declaration_valuation_provider = declaration_valuation_provider
 
         # Use provided RPM or fall back to config
         rpm = requests_per_minute or get_settings().batch_requests_per_minute
         self.rate_limiter = RateLimiter(rpm)
+        self.decision_pipeline = BatchDecisionPipeline()
+        self.decision_pipeline.origin_rule_provider = self.declaration_origin_rule_provider
+        self.decision_pipeline.default_valuation_provider = self.valuator.valuation_orchestrator
+        self.decision_pipeline.rate_limiter = self.rate_limiter
+        self.decision_pipeline.regulatory_context_extractor = self.valuator._extract_regulatory_context
         logger.info(f"BatchProcessor initialized with {rpm} RPM limit")
 
     def _cleanup_stale_jobs(self, max_age_minutes: int = 120):
@@ -358,6 +483,7 @@ class BatchProcessor:
         """Main processing pipeline with progressive updates."""
         with self._lock:
             job = self.jobs[job_id]
+        language = job.language
 
         try:
             validation_report = invoice.document_validation_report
@@ -369,6 +495,8 @@ class BatchProcessor:
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
                     job.document_validation_report = validation_report
+                    if invoice.supporting_context is not None:
+                        job.supporting_context = invoice.supporting_context
                 if (
                     validation_report.status == DocumentValidationStatus.BLOCKED
                     or not validation_report.can_process
@@ -386,12 +514,65 @@ class BatchProcessor:
                         job.processed_items = 0
                     return
 
+            # DocumentBundle is authoritative for multi-document customs packs. Do not
+            # route document-bundle jobs through legacy ProcessedLineItem classification.
+            # BatchProcessor only runs the job and adapts hardened outputs for the UI grid.
+            if invoice.document_bundle is not None:
+                with self._lock:
+                    job.document_bundle = invoice.document_bundle
+                    if invoice.document_validation_report is not None:
+                        job.document_validation_report = invoice.document_validation_report
+                    if invoice.supporting_context is not None:
+                        job.supporting_context = invoice.supporting_context
+                    job.processing_start_time = datetime.now()
+
+                result = await self.decision_pipeline.run(
+                    job=job,
+                    document_bundle=invoice.document_bundle,
+                    language=language,
+                    classifier=self.declaration_classifier or self.assistant.classifier,
+                    document_code_expansion_provider=self.document_code_expansion_provider,
+                    valuation_provider=(
+                        self.declaration_valuation_provider
+                        or self.valuator.valuation_orchestrator
+                    ),
+                    origin_rule_provider=self.declaration_origin_rule_provider,
+                )
+                _log_decision_pipeline_selected(
+                    "hardened_document_bundle",
+                    _decision_pipeline_evidence_counts(result.normalized_lines),
+                )
+                with self._lock:
+                    job.normalized_declaration_lines = result.normalized_lines
+                    job.classification_workbenches = result.classification_workbenches
+                    job.declaration_classification_workbenches = result.classification_workbenches
+                    job.declaration_origin_preferences = result.origin_preferences
+                    job.declaration_taric_enrichments = result.taric_enrichments
+                    job.declaration_valuation_worksheet = result.valuation_worksheet
+                    job.declaration_completeness_resolution = result.completeness_resolution
+                    job.decision_synthesis = result.synthesis
+                    job.items = result.processed_items
+                    job.total_items = len(result.normalized_lines)
+                    job.processed_items = len(result.processed_items)
+                    if not result.normalized_lines:
+                        job.status = JobStatus.ERROR
+                        job.error = _NO_NORMALIZED_LINES_MESSAGE
+                        return
+                    job.status = JobStatus.COMPLETE
+                    self._update_eta(job)
+                return
+
+            _log_decision_pipeline_selected(
+                "legacy_invoice_extraction",
+                _DecisionPipelineEvidenceCounts(),
+            )
+
             # 1. Extract Items (OCR/LLM)
             logger.info(f"Extracting items from invoice {invoice.filename}")
             raw_items, invoice_date = await self.extractor.extract_items(
                 invoice,
                 rate_limiter=self.rate_limiter,
-                language=job.language,
+                language=language,
             )
 
             # Store invoice date on job only when reliably extracted.
@@ -407,6 +588,8 @@ class BatchProcessor:
             # 1b. Extract structured context from linked supporting documents.
             # ``supporting_docs_context`` is scoped before submission so unrelated
             # uploads cannot add freight/origin/classification evidence.
+            # Legacy supporting context is scoped to simple uploads only; it must not
+            # become classification evidence for DocumentBundle packs.
             ctx_for_support = (
                 invoice.supporting_docs_context or invoice.additional_context
             )
@@ -416,7 +599,7 @@ class BatchProcessor:
                 )
                 job_supporting_context = await self.valuator.extract_supporting_context(
                     ctx_for_support,
-                    language=job.language,
+                    language=language,
                 )
                 job_supporting_context = merge_supporting_context(
                     job_supporting_context,

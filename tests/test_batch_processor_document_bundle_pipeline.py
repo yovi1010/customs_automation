@@ -1,0 +1,355 @@
+"""BatchProcessor document-bundle decision pipeline regressions."""
+
+from __future__ import annotations
+
+import logging
+from datetime import date
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+
+from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidateSource,
+    DocumentCodeCandidateExpansion,
+)
+from customs_assistant.batch.document_intelligence import DocumentBundle, GoodsDeclarationFacts
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationReport,
+    DocumentValidationStatus,
+)
+from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, UploadedInvoice
+from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.models import Alternative, ConfidenceLevel, ValuationResult
+
+from .batch_set1_helpers import (
+    FakeClassifier,
+    hostalen_classification_result,
+    hostalen_document_bundle,
+)
+
+
+class FakeExpansionProvider:
+    """Fake document-code expansion provider used instead of live TARIC."""
+
+    def __init__(self) -> None:
+        """Initialize the fake provider."""
+
+        self.codes: list[str] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Expand SET_1's source CN code to the expected TARIC code."""
+
+        _ = language
+        self.codes.append(code)
+        if code != "39012090":
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="3901209000",
+                description="Polymers of ethylene, specific gravity >= 0.94",
+                source_document="Bill_of_Landing.pdf",
+                confidence=0.9,
+            )
+        ]
+
+
+class FakeValuationProvider:
+    """Declaration valuation fake that avoids live duty and FX services."""
+
+    async def calculate(self, valuation_input: object, item_info: object) -> ValuationResult:
+        """Return a deterministic Method A valuation result."""
+
+        _ = item_info
+        customs_value = Decimal(str(getattr(valuation_input, "base_price")))
+        return ValuationResult(
+            transaction_value=customs_value,
+            currency=str(getattr(valuation_input, "currency")),
+            customs_value=customs_value,
+            valuation_method="Method A - Transaction Value",
+            confidence=ConfidenceLevel.HIGH,
+            finality="final",
+            duty_rate=Decimal("0"),
+            duty_amount=Decimal("0"),
+            total_landed_cost=customs_value,
+        )
+
+
+def _uploaded_invoice(bundle: DocumentBundle | None = None) -> UploadedInvoice:
+    """Build an uploaded invoice with an optional passing document bundle report."""
+
+    return UploadedInvoice(
+        filename="set1.pdf",
+        file_type="pdf",
+        raw_content=b"%PDF synthetic",
+        ocr_verified=bool(bundle),
+        document_bundle=bundle,
+        document_validation_report=(
+            DocumentValidationReport(
+                status=DocumentValidationStatus.PASS,
+                can_process=True,
+            )
+            if bundle is not None
+            else None
+        ),
+    )
+
+
+def _processor(
+    classifier: FakeClassifier | None = None,
+    expansion_provider: FakeExpansionProvider | None = None,
+    valuation_provider: FakeValuationProvider | None = None,
+) -> BatchProcessor:
+    """Build a processor with fake declaration providers."""
+
+    processor = BatchProcessor(
+        requests_per_minute=999,
+        declaration_classifier=classifier or FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=expansion_provider or FakeExpansionProvider(),
+        declaration_valuation_provider=valuation_provider or FakeValuationProvider(),
+    )
+    processor.extractor.extract_items = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not call legacy extraction")
+    )
+    processor.classifier.classify_item = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not call legacy classification")
+    )
+    processor.valuator.extract_supporting_context = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not extract supporting context")
+    )
+    return processor
+
+
+async def _run_document_bundle_job(
+    processor: BatchProcessor,
+    invoice: UploadedInvoice,
+    *,
+    job_id: str = "set1-job",
+) -> BatchJob:
+    """Run one document-bundle job through the real processor entrypoint."""
+
+    processor.jobs[job_id] = BatchJob(job_id=job_id)
+    await processor._process_job(job_id, invoice)
+    return processor.jobs[job_id]
+
+
+@pytest.mark.asyncio
+async def test_batch_processor_uses_hardened_document_bundle_pipeline_for_set1() -> None:
+    """SET_1 document bundles use the hardened declaration pipeline."""
+
+    processor = _processor()
+    job = await _run_document_bundle_job(processor, _uploaded_invoice(hostalen_document_bundle()))
+
+    assert processor.extractor.extract_items.call_count == 0
+    assert processor.classifier.classify_item.call_count == 0
+    assert processor.valuator.extract_supporting_context.call_count == 0
+    assert job.status == JobStatus.COMPLETE
+    assert len(job.items) == 1
+    item = job.items[0]
+    assert item.status in {ItemStatus.SUCCESS, ItemStatus.REQUIRES_INPUT}
+    assert item.line_id == "decl-line-001"
+    assert item.taric_code == "3901209000"
+    assert item.taric_code != "3917211010"
+    assert item.invoice_value == 25712.50
+    assert item.currency == "EUR"
+    if item.customs_value is not None:
+        assert item.valuation_method_used == "Method A - Transaction Value"
+    else:
+        assert item.invoice_value == 25712.50
+        assert any("valuation" in value for value in item.missing_information)
+    assert job.decision_synthesis is not None
+
+    normalized = job.normalized_declaration_lines[0]
+    evidence = normalized.classification_evidence
+    assert evidence is not None
+    assert evidence.density_value == Decimal("0.959")
+    assert {code.normalized_code for code in evidence.document_hs_codes} == {"39012090"}
+    assert {indicator.value for indicator in evidence.primary_form_indicators}
+    assert evidence.finished_article_indicators == []
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_pipeline_classifier_context_contains_set1_decisive_evidence() -> None:
+    """The classifier receives SET_1 density, packing, source-code, and no-article evidence."""
+
+    fake_classifier = FakeClassifier(hostalen_classification_result())
+    processor = _processor(classifier=fake_classifier)
+
+    await _run_document_bundle_job(processor, _uploaded_invoice(hostalen_document_bundle()))
+
+    context = fake_classifier.items[0].additional_context or ""
+    assert "density 0.959 g/cm3" in context
+    assert "935 bags" in context
+    assert "17 pallets" in context
+    assert "39012090" in context
+    assert "Finished-article indicators: none evidenced" in context
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_path_logs_hardened_pipeline_evidence_counts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Document-bundle processing logs the selected hardened route and evidence counts."""
+
+    caplog.set_level(logging.INFO, logger="customs_assistant.batch.processor")
+    processor = _processor()
+
+    await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(hostalen_document_bundle()),
+        job_id="set1-logging",
+    )
+
+    record = next(
+        item
+        for item in caplog.records
+        if item.message == "batch.decision_pipeline.selected"
+    )
+    assert getattr(record, "value") == "hardened_document_bundle"
+    assert getattr(record, "normalized_line_count") == 1
+    assert getattr(record, "document_hs_codes_count") == 1
+    assert getattr(record, "density_present_count") == 1
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_with_no_lines_does_not_silently_use_legacy_classifier() -> None:
+    """Document bundles with no normalizable goods lines do not fall back to legacy."""
+
+    source_bundle = hostalen_document_bundle()
+    bundle = source_bundle.model_copy(
+        update={
+            "declaration_facts": source_bundle.declaration_facts.model_copy(
+                update={"goods": GoodsDeclarationFacts(lines=[])},
+                deep=True,
+            )
+        },
+        deep=True,
+    )
+    processor = _processor()
+
+    job = await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(bundle),
+        job_id="set1-empty-lines",
+    )
+
+    assert processor.extractor.extract_items.call_count == 0
+    assert processor.classifier.classify_item.call_count == 0
+    assert job.status == JobStatus.ERROR
+    assert job.error is not None
+    assert "normalized declaration lines" in job.error
+    assert "Document bundle" in job.error
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_pipeline_blocks_wrong_pipe_candidate() -> None:
+    """A wrong SET_1 pipe candidate is blocked by document code and physical evidence."""
+
+    wrong_result = hostalen_classification_result(selected_code="3917211010").model_copy(
+        update={
+            "description": "Rigid tubes, pipes and hoses of polymers of ethylene",
+            "reasoning": "Model treated HDPE PIPE wording as a finished pipe.",
+            "alternatives": [
+                Alternative(
+                    code="3901209000",
+                    description="Polymers of ethylene, specific gravity >= 0.94",
+                    reason_rejected="Model did not use the document-supplied code.",
+                )
+            ],
+        },
+        deep=True,
+    )
+    processor = _processor(classifier=FakeClassifier(wrong_result))
+
+    job = await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(hostalen_document_bundle()),
+        job_id="set1-wrong-pipe",
+    )
+
+    workbench = job.classification_workbenches[0]
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert "3917211010" in candidates
+    assert "3901209000" in candidates
+    assert candidates["3901209000"].source is (
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    )
+    mismatch = next(action for action in workbench.review_actions if action.action_id == "source_code_mismatch")
+    assert mismatch.blocking is True
+    item = job.items[0]
+    assert item.status == ItemStatus.REQUIRES_INPUT
+    assert item.filing_readiness is not None
+    assert item.filing_readiness.declaration_ready is False
+
+    assert job.decision_synthesis is not None
+    line_summary = job.decision_synthesis.line_summaries[0]
+    review_text = " ".join(
+        [
+            line_summary.classification_decision,
+            line_summary.classification_reasoning,
+            " ".join(line_summary.blockers),
+            " ".join(action.reason for action in workbench.review_actions),
+        ]
+    ).lower()
+    assert "3917211010" in review_text
+    assert "document" in review_text
+    assert "physical evidence" in review_text
+    assert "conflict" in review_text or "conflicts" in review_text
+
+
+@pytest.mark.asyncio
+async def test_non_document_bundle_keeps_legacy_path(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Uploads without document bundles still use the legacy extraction/classification path."""
+
+    caplog.set_level(logging.INFO, logger="customs_assistant.batch.processor")
+    processor = BatchProcessor(requests_per_minute=999)
+    processor.extractor.extract_items = AsyncMock(
+        return_value=(
+            [
+                {
+                    "description": "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                    "value": 25712.50,
+                    "currency": "EUR",
+                    "quantity": 23.375,
+                    "unit": "MT",
+                }
+            ],
+            date(2024, 2, 9),
+        )
+    )
+
+    async def classify_item(item: object, **_kwargs: object) -> object:
+        item.taric_code = "3901209000"
+        return item
+
+    async def valuate_item(item: object, **_kwargs: object) -> object:
+        item.customs_value = item.invoice_value
+        return item
+
+    processor.classifier.classify_item = AsyncMock(side_effect=classify_item)
+    processor.valuator.valuate_item = AsyncMock(side_effect=valuate_item)
+    job_id = "legacy-set1"
+    processor.jobs[job_id] = BatchJob(job_id=job_id)
+
+    await processor._process_job(job_id, _uploaded_invoice())
+
+    processor.extractor.extract_items.assert_awaited_once()
+    processor.classifier.classify_item.assert_awaited_once()
+    processor.valuator.valuate_item.assert_awaited_once()
+    job = processor.jobs[job_id]
+    assert job.status == JobStatus.COMPLETE
+    assert len(job.items) == 1
+    record = next(
+        item
+        for item in caplog.records
+        if item.message == "batch.decision_pipeline.selected"
+    )
+    assert getattr(record, "value") == "legacy_invoice_extraction"

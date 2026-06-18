@@ -133,11 +133,26 @@ async def test_set1_wrong_pipe_selection_is_blocked_by_document_code_and_physica
     candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
     assert candidates["3917211010"].selected is True
     assert "3901209000" in candidates
+    assert candidates["39012090"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
+    assert candidates["3901209000"].source is (
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    )
     assert any(
         action.action_id == "source_code_mismatch" and action.blocking
         for action in workbench.review_actions
     )
     assert workbench.can_advance_to_taric_enrichment is False
+    approved = approve_declaration_classification(
+        workbench,
+        selected_taric_code="3917211010",
+        reviewer="broker-regression",
+        notes="Unsafe SET_1 pipe approval attempt.",
+    )
+    assert any(
+        action.action_id == "source_code_mismatch" and action.blocking
+        for action in approved.review_actions
+    )
+    assert approved.can_advance_to_taric_enrichment is False
     assert_mentions_physical_rejection(pipe_reason)
 
 
@@ -154,7 +169,4 @@ async def test_set1_document_supplied_cn_is_available_before_final_approval() ->
 
     candidate = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3901209000")
     assert provider.codes == ["39012090"]
-    assert candidate.source in {
-        DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE,
-        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
-    }
+    assert candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED

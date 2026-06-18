@@ -7,10 +7,16 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
+from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
+from customs_assistant.batch.declaration_completeness import DeclarationCompletenessResolution
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
+from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.models import (
     Alternative,
@@ -24,6 +30,7 @@ from customs_assistant.core.models import (
     ValuationCascadeReview,
 )
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationLineWorksheet
+from customs_assistant.valuation.declaration_worksheet import DeclarationValuationWorksheet
 from customs_assistant.valuation.models import ProvisionalValuation, TransportInvoiceExtraction
 
 
@@ -641,6 +648,7 @@ class UploadedInvoice(BaseModel):
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
     line_number: int
+    line_id: str | None = None
     description: str
 
     # Classification
@@ -929,6 +937,14 @@ class BatchJob(BaseModel):
     supporting_context: SupportingDocContext | None = None
     document_bundle: DocumentBundle | None = None
     document_validation_report: DocumentValidationReport | None = None
+    normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
+    declaration_classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
+    declaration_origin_preferences: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
+    declaration_taric_enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
+    declaration_valuation_worksheet: DeclarationValuationWorksheet | None = None
+    declaration_completeness_resolution: DeclarationCompletenessResolution | None = None
+    decision_synthesis: BatchDecisionSynthesis | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: TransportInvoiceExtraction | None = None
@@ -949,3 +965,18 @@ class BatchJob(BaseModel):
 
     # ECJ rulings (AUDIT-008): include in output; disable for perf-sensitive runs
     include_ecj_rulings: bool = True
+
+    @model_validator(mode="after")
+    def sync_classification_workbench_aliases(self) -> "BatchJob":
+        """Keep legacy and declaration-prefixed workbench fields compatible.
+
+        Returns:
+            This job with both workbench field names populated when either
+            compatibility name is supplied.
+        """
+
+        if self.classification_workbenches and not self.declaration_classification_workbenches:
+            self.declaration_classification_workbenches = list(self.classification_workbenches)
+        elif self.declaration_classification_workbenches and not self.classification_workbenches:
+            self.classification_workbenches = list(self.declaration_classification_workbenches)
+        return self
