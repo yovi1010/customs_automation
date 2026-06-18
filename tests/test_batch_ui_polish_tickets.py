@@ -334,13 +334,17 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     )
 
     assert "vibe-verify-tabs" not in html
+    assert 'id="vibe-verify-document-select"' not in html
     assert "vibe-verify-document-select" in html
+    assert "vibe-verify-document-menu" in html
+    assert 'data-review-status="pending"' in html
+    assert "0/12" in html
     assert "Document 1 of 12" in html
     assert "verification-toolbar" not in html
     assert "verify-context-strip" not in html
     assert "vibe-verify-prev-next" not in html
     assert "Text Only" not in html
-    assert "Confirm Document 1" in html
+    assert "Confirm &amp; Next" in html
     assert all(
         'type="button"' in button
         for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', html)
@@ -791,17 +795,15 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     assert "gap: 24px !important;" in css
     assert ".verification-left" in css
     assert "overflow-y: auto !important;" in css
-    selected_option_rule = _css_rule(css, ".vibe-verify-document-select option:checked {")
-    hover_option_rule = _css_rule(
-        css,
-        ".vibe-verify-document-select option:hover,\n.vibe-verify-document-select option:focus",
-    )
-    assert "#FFFFFF" in selected_option_rule
-    assert "#EFF6FF" not in selected_option_rule
-    assert "background-color: #EFF6FF !important;" in hover_option_rule
-    assert "color: #0F172A !important;" in hover_option_rule
-    assert "#2563EB" not in selected_option_rule
-    assert "#2563EB" not in hover_option_rule
+    picker_rule = _css_rule(css, ".vibe-verify-document-select {")
+    option_rule = _css_rule(css, ".vibe-verify-document-option {")
+    active_option_rule = _css_rule(css, ".vibe-verify-document-option.active {")
+    confirmed_icon_rule = _css_rule(css, ".vibe-document-status-icon.confirmed::before {")
+    assert "border: 1px solid #E2E8F0" in picker_rule
+    assert "border-radius: 6px" in picker_rule
+    assert "min-height: 40px" in option_rule
+    assert "background: #EFF6FF" in active_option_rule
+    assert '\\2713' in confirmed_icon_rule
     assert ".vibe-doc-evidence-badge.success" in css
     assert ".vibe-doc-evidence-badge.warning" in css
     assert "font-weight: 500 !important;" in css
@@ -923,10 +925,13 @@ def test_ocr_verify_interactions_preserve_state() -> None:
     assert "prevBtn.setAttribute('data-target-id', prevOption.value)" not in main_source
     assert "nextBtn.setAttribute('data-target-id', nextOption.value)" not in main_source
     assert "window.handleBatchOcrReviewSubmit" in main_source
+    assert "window.markBatchOcrDocumentConfirmed" in main_source
+    assert "window.findNextUnconfirmedBatchOcrDocument" in main_source
     assert "window.setBatchOcrConfirmBusy(true)" in main_source
     assert "window.setBatchOcrConfirmBusy(false)" in main_source
     assert "button && button.disabled" in main_source
     assert "target: '#verification-review-panels'" in main_source
+    assert "currentIndex < total - 1" not in main_source
 
 
 def test_review_status_and_detail_actions_have_visible_states() -> None:

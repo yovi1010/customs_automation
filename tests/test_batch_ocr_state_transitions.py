@@ -61,7 +61,75 @@ def test_ocr_loading_replaces_stable_batch_view() -> None:
 
     assert 'hx-target="#batch-view"' in html
     assert 'hx-swap="innerHTML"' in html
+    assert 'hx-sync="this:drop"' in html
     assert 'id="workflow-header"' in html
+
+
+def test_ocr_loading_uses_determinate_document_progress() -> None:
+    """Multi-document OCR should show progress, counts, and file-level work."""
+
+    set_lang("bg")
+    html = to_xml(
+        OcrLoadingContainer(
+            files=[
+                {"id": 21, "filename": "invoice_january.pdf", "is_primary": True},
+                {"id": 22, "filename": "packing_list_02.pdf", "is_primary": False},
+                {"id": 23, "filename": "CMR_transport.pdf", "is_primary": False},
+                {"id": 24, "filename": "commercial_inv_4.pdf", "is_primary": False},
+                {"id": 25, "filename": "customs_dec_5.pdf", "is_primary": False},
+            ],
+            completed_file_ids={21, 22},
+            current_file_id=23,
+        )
+    )
+
+    assert "Обработка на 5 документа" in html  # noqa: RUF001
+    assert "2 от 5 завършени" in html  # noqa: RUF001
+    assert "40%" in html
+    assert 'role="progressbar"' in html
+    assert "vibe-ocr-progress-fill" in html
+    assert "invoice_january.pdf" in html
+    assert "Извлечен" in html  # noqa: RUF001
+    assert "CMR_transport.pdf" in html
+    assert "Сканиране" in html  # noqa: RUF001
+    assert "customs_dec_5.pdf" in html
+    assert "В опашката" in html  # noqa: RUF001
+    assert "vibe-batch-spinner" not in html
+    set_lang("en")
+
+
+def test_ocr_queue_progress_prioritizes_primary_and_cache_state(monkeypatch) -> None:
+    """OCR polling should advance by file using primary-first cache state."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    import app.main as app_main
+
+    files: list[dict[str, object]] = [
+        {"id": 31, "filename": "packing_list.pdf", "is_primary": False},
+        {"id": 32, "filename": "invoice.pdf", "is_primary": True},
+        {"id": 33, "filename": "notes.txt", "is_primary": False},
+        {"id": 34, "filename": "cmr.pdf", "is_primary": False},
+    ]
+    touched_ids = [31, 32, 34]
+    previous_cache = {file_id: app_main._ocr_cache.get(file_id) for file_id in touched_ids}
+    try:
+        for file_id in touched_ids:
+            app_main._ocr_cache.pop(file_id, None)
+
+        ordered = app_main._ordered_ocr_batch_files(files)
+        assert [row["id"] for row in ordered] == [32, 31, 34]
+        assert app_main._next_ocr_batch_file(ordered) == files[1]
+
+        app_main._ocr_cache[32] = "COMMERCIAL INVOICE"
+        assert app_main._ocr_completed_file_ids(ordered) == {32}
+        assert app_main._next_ocr_batch_file(ordered) == files[0]
+    finally:
+        for file_id in touched_ids:
+            app_main._ocr_cache.pop(file_id, None)
+            if previous_cache[file_id] is not None:
+                app_main._ocr_cache[file_id] = previous_cache[file_id] or ""
 
 
 def test_verify_context_strip_supports_document_scoped_oob_updates() -> None:

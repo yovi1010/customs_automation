@@ -240,13 +240,17 @@ def _ocr_document_selector_contract() -> None:
         batch_routes.get_session_batch_files = original
 
     assert "vibe-verify-tabs" not in html
+    assert 'id="vibe-verify-document-select"' not in html
     assert "vibe-verify-document-select" in html
+    assert "vibe-verify-document-menu" in html
+    assert 'data-review-status="pending"' in html
+    assert "0/12" in html
     assert "Document 1 of 12" in html
     assert "verification-toolbar" not in html
     assert "verify-context-strip" not in html
     assert "vibe-verify-prev-next" not in html
     assert "Text Only" not in html
-    assert "Confirm Document 1" in html
+    assert "Confirm &amp; Next" in html
     assert all(
         'type="button"' in button
         for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', html)
@@ -326,8 +330,9 @@ def _ocr_verify_css_contract() -> None:
     assert "gap: 24px !important;" in css
     assert ".verification-left" in css
     assert "overflow-y: auto !important;" in css
-    assert ".vibe-verify-document-select option:checked" in css
-    assert "background-color: #2563EB !important;" in css
+    assert ".vibe-verify-document-option.active" in css
+    assert ".vibe-document-status-icon.confirmed::before" in css
+    assert "\\2713" in css
     assert ".vibe-doc-evidence-badge.success" in css
     assert ".vibe-doc-evidence-badge.warning" in css
     assert "font-weight: 500 !important;" in css

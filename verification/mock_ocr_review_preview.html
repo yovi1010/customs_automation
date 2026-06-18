@@ -1,0 +1,1922 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="http://127.0.0.1:5001/assets/styles.css?v=1.4" rel="stylesheet">
+  <link href="http://127.0.0.1:5001/assets/custom.css?v=3.1" rel="stylesheet">
+  <title>Mock OCR Review Preview</title>
+</head>
+<body class="bg-light">
+ <!doctype html>
+ <html>
+   <head>
+     <title>FastHTML page</title>
+     <link rel="canonical" href="https://127.0.0.1:5001/batch/ocr/run">
+     <meta charset="utf-8">
+     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.7/dist/htmx.js"></script><script src="https://cdn.jsdelivr.net/gh/answerdotai/fasthtml-js@1.0.12/fasthtml.js"></script><script src="https://cdn.jsdelivr.net/gh/answerdotai/surreal@main/surreal.js"></script><script src="https://cdn.jsdelivr.net/gh/gnat/css-scope-inline@main/script.js"></script>     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@latest/css/pico.min.css">
+     <style>:root { --pico-font-size: 100%; }</style>
+     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/styles/ag-grid.css">
+     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/styles/ag-theme-alpine.css">
+<script src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"></script>     <link rel="stylesheet" href="/assets/styles.css?v=1.4">
+     <link rel="stylesheet" href="/assets/custom.css?v=3.1">
+     <link rel="stylesheet" href="/assets/progressive-loading.css?v=1.0">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script><script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script><script>
+function batchOcrDocumentOptions() {
+    return Array.prototype.slice.call(document.querySelectorAll('[data-batch-ocr-doc-option]'));
+}
+
+function batchOcrActiveOption() {
+    return document.querySelector('[data-batch-ocr-doc-option].active') || batchOcrDocumentOptions()[0] || null;
+}
+
+function batchOcrActiveFileId() {
+    var documentInput = document.getElementById('document-file-id');
+    if (documentInput && documentInput.value) return String(documentInput.value);
+    var pickerInput = document.getElementById('vibe-verify-document-input');
+    if (pickerInput && pickerInput.value) return String(pickerInput.value);
+    var active = batchOcrActiveOption();
+    return active ? String(active.getAttribute('data-file-id') || '') : '';
+}
+
+function batchOcrConfirmedMap() {
+    window.__batchOcrConfirmedDocumentIds = window.__batchOcrConfirmedDocumentIds || {};
+    return window.__batchOcrConfirmedDocumentIds;
+}
+
+function setBatchOcrOptionStatus(option, confirmed) {
+    if (!option) return;
+    var status = confirmed ? 'confirmed' : 'pending';
+    option.setAttribute('data-review-status', status);
+    option.classList.toggle('confirmed', confirmed);
+    option.classList.toggle('pending', !confirmed);
+    var icon = option.querySelector('.vibe-document-status-icon');
+    if (icon) {
+        icon.classList.toggle('confirmed', confirmed);
+        icon.classList.toggle('pending', !confirmed);
+    }
+    var label = option.querySelector('[data-status-label]');
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    if (label && button) {
+        label.textContent = confirmed
+            ? (button.getAttribute('data-confirmed-label') || 'Confirmed')
+            : (button.getAttribute('data-pending-label') || 'Pending');
+    }
+}
+
+function syncBatchOcrConfirmedState() {
+    var confirmedMap = batchOcrConfirmedMap();
+    var options = batchOcrDocumentOptions();
+    var confirmedCount = 0;
+    options.forEach(function(option) {
+        var fileId = String(option.getAttribute('data-file-id') || '');
+        var confirmed = !!confirmedMap[fileId] || option.getAttribute('data-review-status') === 'confirmed';
+        if (confirmed) {
+            confirmedMap[fileId] = true;
+            confirmedCount += 1;
+        }
+        setBatchOcrOptionStatus(option, confirmed);
+    });
+    var count = document.getElementById('batch-ocr-confirmed-count');
+    if (count) count.textContent = confirmedCount + '/' + options.length;
+    var active = batchOcrActiveOption();
+    var currentStatus = document.getElementById('vibe-verify-document-current-status');
+    if (currentStatus && active) {
+        var activeConfirmed = active.getAttribute('data-review-status') === 'confirmed';
+        currentStatus.classList.toggle('confirmed', activeConfirmed);
+        currentStatus.classList.toggle('pending', !activeConfirmed);
+    }
+    return { confirmedCount: confirmedCount, total: options.length };
+}
+
+window.updateBatchOcrConfirmButton = function(idx, total) {
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    var text = document.getElementById('batch-ocr-confirm-text');
+    if (!button || !text) return;
+    var state = syncBatchOcrConfirmedState();
+    var confirmedCount = state.confirmedCount;
+    var totalCount = state.total || total || 0;
+    var confirmNextLabel = button.getAttribute('data-confirm-next-label') || 'Confirm & Next';
+    var completeLabel = button.getAttribute('data-complete-label') || 'Complete Review';
+    var finishTemplate = button.getAttribute('data-finish-count-template') || completeLabel + ' ({count}/{total})';
+    var allConfirmed = totalCount > 0 && confirmedCount >= totalCount;
+    var label = allConfirmed
+        ? finishTemplate.replace('{count}', String(confirmedCount)).replace('{total}', String(totalCount))
+        : confirmNextLabel;
+    text.textContent = label;
+    button.setAttribute('aria-label', label);
+    button.classList.toggle('finish-confirmed', allConfirmed);
+};
+
+window.setBatchOcrConfirmBusy = function(isBusy) {
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    if (!button) return;
+    if (isBusy) {
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+    } else {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+    }
+};
+
+window.switchVerifyTab = function(fileId, idx, total) {
+    document.querySelectorAll('.vibe-verify-tab').forEach(function(t) { t.classList.remove('active'); });
+    var activeTab = document.querySelector('[data-fid="' + fileId + '"]');
+    if (activeTab) activeTab.classList.add('active');
+    var pickerInput = document.getElementById('vibe-verify-document-input');
+    if (pickerInput) pickerInput.value = String(fileId);
+    batchOcrDocumentOptions().forEach(function(option) {
+        var active = String(option.getAttribute('data-file-id') || '') === String(fileId);
+        option.classList.toggle('active', active);
+        if (active) {
+            option.setAttribute('aria-current', 'true');
+            var current = document.getElementById('vibe-verify-document-current');
+            if (current) current.textContent = option.getAttribute('data-label') || option.textContent || '';
+        } else {
+            option.removeAttribute('aria-current');
+        }
+    });
+    
+    var panes = document.querySelectorAll('.verify-pdf-pane');
+    panes.forEach(function(p) { 
+        p.style.setProperty('display', 'none', 'important'); 
+    });
+    
+    var pane = document.getElementById('verify-pdf-pane-' + fileId);
+    if (pane) {
+        pane.style.setProperty('display', 'flex', 'important');
+        void pane.offsetHeight;
+    } else {
+        console.error('Pane not found for ID:', fileId);
+    }
+    
+    window.updateBatchOcrConfirmButton(idx, total);
+    if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
+        window.__pdfLazyInits[fileId]();
+        delete window.__pdfLazyInits[fileId];
+    } else if (window.__pdfViewers && window.__pdfViewers[fileId] && typeof window.__pdfViewers[fileId].init === 'function') {
+        window.__pdfViewers[fileId].init();
+    }
+};
+
+window.switchVerifyDocumentOption = function(option) {
+    if (!option) return;
+    if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
+    var fileId = parseInt(option.getAttribute('data-file-id'), 10);
+    var idx = parseInt(option.getAttribute('data-index') || '1', 10);
+    var total = parseInt(option.getAttribute('data-total') || String(batchOcrDocumentOptions().length), 10);
+    window.switchVerifyTab(fileId, idx, total);
+    if (window.htmx) {
+        window.setBatchOcrConfirmBusy(true);
+        var swap = htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-review-panels', swap: 'outerHTML' });
+        if (swap && typeof swap.then === 'function') {
+            swap.then(function() {
+                window.switchVerifyTab(fileId, idx, total);
+                if (window.restoreBatchReviewFields) window.restoreBatchReviewFields(fileId);
+                if (window.applyBatchVerifyMode) window.applyBatchVerifyMode(window.__batchVerifyMode || 'side-by-side');
+                window.setBatchOcrConfirmBusy(false);
+            }).catch(function() {
+                window.setBatchOcrConfirmBusy(false);
+            });
+        } else {
+            window.setBatchOcrConfirmBusy(false);
+        }
+    }
+};
+
+window.switchVerifyDocumentSelect = function(select) {
+    if (!select || select.selectedIndex < 0) return;
+    var legacyOption = select.options[select.selectedIndex];
+    var option = document.querySelector('[data-batch-ocr-doc-option][data-file-id="' + legacyOption.value + '"]');
+    if (option) window.switchVerifyDocumentOption(option);
+};
+
+window.markBatchOcrDocumentConfirmed = function(fileId) {
+    var id = fileId ? String(fileId) : batchOcrActiveFileId();
+    if (!id) return;
+    batchOcrConfirmedMap()[id] = true;
+    var cache = window.__batchReviewFieldCache || {};
+    cache[id] = cache[id] || {};
+    cache[id].field_document_review_confirmed = 'true';
+    window.__batchReviewFieldCache = cache;
+    window.flushBatchReviewState && window.flushBatchReviewState();
+    syncBatchOcrConfirmedState();
+};
+
+window.findNextUnconfirmedBatchOcrDocument = function() {
+    var options = batchOcrDocumentOptions();
+    for (var i = 0; i < options.length; i += 1) {
+        if (options[i].getAttribute('data-review-status') !== 'confirmed') {
+            return options[i];
+        }
+    }
+    return null;
+};
+
+window.handleBatchOcrReviewSubmit = function(event) {
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    if (button && button.disabled) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        return false;
+    }
+    if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
+    var state = syncBatchOcrConfirmedState();
+    if (state.total > 0 && state.confirmedCount >= state.total) {
+        return true;
+    }
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    window.markBatchOcrDocumentConfirmed(batchOcrActiveFileId());
+    var nextOption = window.findNextUnconfirmedBatchOcrDocument();
+    if (nextOption) {
+        window.switchVerifyDocumentOption(nextOption);
+    } else {
+        window.updateBatchOcrConfirmButton();
+        if (button) button.focus();
+    }
+    return false;
+};
+</script>     <title>Customs Assistant</title>
+   </head>
+   <body>
+     <div class="batch-verify-fragment">
+<form enctype="multipart/form-data" hx-post="/batch/process/confirmed" hx-swap="innerHTML" onsubmit="return window.handleBatchOcrReviewSubmit ? window.handleBatchOcrReviewSubmit(event) : true" hx-target="#batch-view" id="verification-container" class="verification-container animate-in workflow-content" name="verification-container">         <div class="verification-header">
+           <div class="vibe-verify-sticky-header">
+             <div class="vibe-verify-title-group">
+               <h3 class="h6 font-semibold mb-0">Провери документи</h3>
+             </div>
+             <div class="vibe-verify-header-controls">
+               <div class="dropdown vibe-verify-document-dropdown">
+                 <input type="hidden" value="66" id="vibe-verify-document-input" name="vibe-verify-document-input">
+<button type="button" data-bs-toggle="dropdown" aria-expanded="true" aria-label="Документ" id="vibe-verify-document-trigger" class="vibe-verify-document-select" name="vibe-verify-document-trigger"><span aria-hidden="true" id="vibe-verify-document-current-status" class="vibe-document-status-icon pending"></span><span id="vibe-verify-document-current" class="vibe-verify-document-current">Документ 1 от 3: electronics_us_laptop.pdf</span><span id="batch-ocr-confirmed-count" class="vibe-verify-document-count">0/3</span><i aria-hidden="true" class="bi bi-chevron-down vibe-verify-document-chevron"></i></button>                 <div role="menu" id="vibe-verify-document-menu" class="dropdown-menu vibe-verify-document-menu show" style="display:block; position:static; inset:auto; margin-top:8px; transform:none;">
+<button type="button" data-batch-ocr-doc-option="true" data-file-id="66" data-index="1" data-total="3" data-filename="electronics_us_laptop.pdf" data-label="Документ 1 от 3: electronics_us_laptop.pdf" data-review-status="pending" onclick="window.switchVerifyDocumentOption &amp;&amp; window.switchVerifyDocumentOption(this)" class="dropdown-item vibe-verify-document-option pending active"><span aria-hidden="true" class="vibe-document-status-icon pending"></span><span data-status-label="true" class="visually-hidden">Чака преглед</span><span class="vibe-verify-document-option-text">Документ 1 от 3: electronics_us_laptop.pdf</span></button><button type="button" data-batch-ocr-doc-option="true" data-file-id="67" data-index="2" data-total="3" data-filename="wine_chile_red.pdf" data-label="Документ 2 от 3: wine_chile_red.pdf" data-review-status="pending" onclick="window.switchVerifyDocumentOption &amp;&amp; window.switchVerifyDocumentOption(this)" class="dropdown-item vibe-verify-document-option pending"><span aria-hidden="true" class="vibe-document-status-icon pending"></span><span data-status-label="true" class="visually-hidden">Чака преглед</span><span class="vibe-verify-document-option-text">Документ 2 от 3: wine_chile_red.pdf</span></button><button type="button" data-batch-ocr-doc-option="true" data-file-id="68" data-index="3" data-total="3" data-filename="textiles_bangladesh_tshirt.pdf" data-label="Документ 3 от 3: textiles_bangladesh_tshirt.pdf" data-review-status="pending" onclick="window.switchVerifyDocumentOption &amp;&amp; window.switchVerifyDocumentOption(this)" class="dropdown-item vibe-verify-document-option pending"><span aria-hidden="true" class="vibe-document-status-icon pending"></span><span data-status-label="true" class="visually-hidden">Чака преглед</span><span class="vibe-verify-document-option-text">Документ 3 от 3: textiles_bangladesh_tshirt.pdf</span></button>                 </div>
+               </div>
+               <div class="segmented-control">
+<button type="button" onclick="(function(btn){window.cacheBatchReviewFields&amp;&amp;window.cacheBatchReviewFields();window.__batchVerifyMode='side-by-side';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&amp;&amp;window.applyBatchVerifyMode('side-by-side');})(this)" class="seg-btn active">Екран до екран</button><button type="button" onclick="(function(btn){window.cacheBatchReviewFields&amp;&amp;window.cacheBatchReviewFields();window.__batchVerifyMode='doc-only';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&amp;&amp;window.applyBatchVerifyMode('doc-only');})(this)" class="seg-btn">Само Документ</button>               </div>
+             </div>
+<button type="submit" data-confirm-template="Потвърди документ {current}" data-confirm-next-label="Потвърди и следващ" data-complete-label="Завърши прегледа" data-finish-count-template="Завърши прегледа ({count}/{total})" data-pending-label="Чака преглед" data-confirmed-label="Потвърден" id="batch-ocr-confirm-btn" class="vibe-btn-action fw-semibold" name="batch-ocr-confirm-btn"><i class="bi bi-check-circle me-2"></i><span id="batch-ocr-confirm-text">Потвърди и следващ</span></button>           </div>
+         </div>
+         <div id="verification-split" class="verification-split">
+           <div id="verification-left" class="verification-left">
+             <div id="verify-pdf-pane-66" class="pdf-viewer-wrapper verify-pdf-pane" style="">
+               <div class="pdf-viewer-toolbar">
+<span class="pdf-viewer-filename">electronics_us_laptop.pdf</span>                 <div class="pdf-viewer-pagination">
+<button type="button" data-file-id="66" data-action="prev-page" class="pdf-zoom-btn" title="Предишна страница"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="pdf-toolbar-icon" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button><span class="pdf-page-label">Стр.</span>                   <input type="text" value="1" inputmode="numeric" pattern="[0-9]*" data-file-id="66" data-action="jump-page-input" aria-label="Отиди на страница" id="pdf-page-input-66" class="pdf-page-input" name="pdf-page-input-66">
+<span class="pdf-page-divider">/</span><span id="pdf-page-count-66" class="pdf-page-count">—</span><button type="button" data-file-id="66" data-action="next-page" class="pdf-zoom-btn" title="Следваща страница"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="pdf-toolbar-icon" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>                 </div>
+                 <div class="pdf-zoom-controls">
+<button type="button" data-file-id="66" data-action="zoom-out" class="pdf-zoom-btn"><i class="bi bi-dash" style="font-size: 0.75rem;"></i></button><span id="pdf-zoom-level-66" class="pdf-zoom-level">100%</span><button type="button" data-file-id="66" data-action="zoom-in" class="pdf-zoom-btn"><i class="bi bi-plus" style="font-size: 0.75rem;"></i></button>                 </div>
+               </div>
+               <div data-pdf-zoom="1" id="pdf-canvas-wrapper-66" class="pdf-canvas-container">
+                 <div id="pdf-canvas-inner-66" class="pdf-canvas-inner">
+<canvas id="pdf-canvas-66"></canvas>                 </div>
+               </div>
+<script>
+// Global viewer registry — survives HTMX swaps, one entry per file_id
+window.__pdfViewers = window.__pdfViewers || {};
+
+(function() {
+    var fid = 66;
+    var pdfUrl = '/batch/file/66/stream';
+    var currentPage = 1;
+    var pdfDoc = null;
+    var rendering = false;
+    var initStarted = false;
+    var dpr = window.devicePixelRatio || 1;
+    // fitScale: scale that fits the full page in the viewer at 100% zoom
+    var fitScale = 1.0;
+    // zoomFactor: user zoom multiplier (1.0 = fit-to-screen)
+    var zoomFactor = 1.0;
+
+    function getScale() { return fitScale * zoomFactor; }
+
+    function updateZoomLabel() {
+        var el = document.getElementById('pdf-zoom-level-' + fid);
+        if (el) el.textContent = Math.round(zoomFactor * 100) + '%';
+    }
+
+    function renderPage(num) {
+        if (!pdfDoc) return;
+        if (rendering) { setTimeout(function() { renderPage(num); }, 50); return; }
+        if (!Number.isFinite(num)) num = 1;
+        num = Math.max(1, Math.min(num, pdfDoc.numPages || num));
+        currentPage = num;
+        rendering = true;
+        pdfDoc.getPage(num).then(function(page) {
+            var canvas = document.getElementById('pdf-canvas-' + fid);
+            if (!canvas) { rendering = false; return; }
+            var ctx = canvas.getContext('2d');
+            // Render at display scale x dpr for crisp HiDPI output
+            var scale = getScale() * dpr;
+            var viewport = page.getViewport({ scale: scale });
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            // CSS size = visual size (without dpr factor)
+            canvas.style.width  = Math.round(viewport.width  / dpr) + 'px';
+            canvas.style.height = Math.round(viewport.height / dpr) + 'px';
+            page.render({ canvasContext: ctx, viewport: viewport }).promise.then(function() {
+                rendering = false;
+                var inputEl = document.getElementById('pdf-page-input-' + fid);
+                if (inputEl) {
+                    inputEl.value = String(num);
+                    if (pdfDoc && pdfDoc.numPages) inputEl.max = String(pdfDoc.numPages);
+                }
+                if (window.syncBatchDetectedSegmentForPage) {
+                    window.syncBatchDetectedSegmentForPage(fid, num);
+                }
+                updateZoomLabel();
+            }).catch(function() { rendering = false; });
+        }).catch(function() { rendering = false; });
+    }
+
+    function initViewer() {
+        if (pdfDoc) { renderPage(currentPage); return; }
+        if (initStarted) return;
+        if (typeof pdfjsLib === 'undefined') { setTimeout(initViewer, 100); return; }
+        initStarted = true;
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+            'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {
+            pdfDoc = pdf;
+            var pageCountEl = document.getElementById('pdf-page-count-' + fid);
+            if (pageCountEl) pageCountEl.textContent = pdf.numPages;
+            var pageInputEl = document.getElementById('pdf-page-input-' + fid);
+            if (pageInputEl) pageInputEl.max = String(pdf.numPages);
+            pdf.getPage(1).then(function(page) {
+                var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+                var cw = (wrapper && wrapper.clientWidth  > 0) ? wrapper.clientWidth  - 32 : 600;
+                var ch = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight - 32 : 800;
+                var natural = page.getViewport({ scale: 1.0 });
+                // Fit the full page (both dimensions) in the visible pane
+                fitScale = Math.min(cw / natural.width, ch / natural.height);
+                fitScale = Math.max(fitScale, 0.1);
+                renderPage(currentPage);
+            }).catch(function() { renderPage(currentPage); });
+        }).catch(function(err) { initStarted = false; console.error('PDF.js error:', err); });
+    }
+
+    // Register this viewer instance
+    window.__pdfViewers[fid] = {
+        init:     function() { initViewer(); },
+        zoomIn:   function() { zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); },
+        zoomOut:  function() { zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); },
+        prevPage: function() { if (currentPage > 1) { currentPage--; renderPage(currentPage); } },
+        nextPage: function() { if (pdfDoc && currentPage < pdfDoc.numPages) { currentPage++; renderPage(currentPage); } },
+        jumpToPage: function(pageNum) {
+            var target = parseInt(pageNum, 10);
+            if (!Number.isFinite(target) || target < 1) return;
+            currentPage = pdfDoc ? Math.min(target, pdfDoc.numPages) : target;
+            if (pdfDoc) renderPage(currentPage);
+            else initViewer();
+        }
+    };
+
+    // Active pane: defer via setTimeout(0) so the DOM is fully laid out before
+    // PDF.js measures clientWidth/clientHeight and loads the document.
+    // Inactive panes: lazy-init on first tab click (avoid sizing a display:none canvas).
+    if (true) {
+        requestAnimationFrame(function() { initViewer(); });
+    } else {
+        window.__pdfLazyInits = window.__pdfLazyInits || {};
+        window.__pdfLazyInits[66] = function() { initViewer(); };
+    }
+})();
+
+// Single persistent delegation handler — registered once globally.
+if (!window.__pdfClickHandlerRegistered) {
+    window.__pdfClickHandlerRegistered = true;
+    document.addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"]');
+        if (!btn) return;
+        var fid = parseInt(btn.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (!viewer) return;
+        var action = btn.getAttribute('data-action');
+        if (action === 'zoom-in') viewer.zoomIn();
+        else if (action === 'zoom-out') viewer.zoomOut();
+        else if (action === 'prev-page') viewer.prevPage();
+        else if (action === 'next-page') viewer.nextPage();
+        else if (action === 'jump-page') viewer.jumpToPage(btn.getAttribute('data-page'));
+    }, false);
+}
+
+if (!window.__pdfPageInputHandlerRegistered) {
+    window.__pdfPageInputHandlerRegistered = true;
+    document.addEventListener('input', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var clean = String(input.value || '').replace(/[^0-9]/g, '');
+        if (input.value !== clean) input.value = clean;
+    }, false);
+    document.addEventListener('change', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
+    }, false);
+    document.addEventListener('keydown', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input || e.key !== 'Enter') return;
+        e.preventDefault();
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
+    }, false);
+}
+
+// Drag-to-pan — registered once per file-id.
+window.__pdfDragHandlers = window.__pdfDragHandlers || {};
+if (!window.__pdfDragHandlers[66]) {
+    window.__pdfDragHandlers[66] = true;
+    (function() {
+        var fid = 66;
+        var innerId = 'pdf-canvas-inner-' + fid;
+        var isDragging = false;
+        var dragStartX = 0, dragStartY = 0;
+        var scrollLeftStart = 0, scrollTopStart = 0;
+
+        document.addEventListener('mousedown', function(e) {
+            var el = e.target.closest('#' + innerId);
+            if (!el) return;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (!wrapper) return;
+            isDragging = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            scrollLeftStart = wrapper.scrollLeft;
+            scrollTopStart = wrapper.scrollTop;
+            e.preventDefault();
+        }, false);
+
+        document.addEventListener('mousemove', function(e) {
+            if (!isDragging) return;
+            var dx = dragStartX - e.clientX;
+            var dy = dragStartY - e.clientY;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (wrapper) { wrapper.scrollLeft = scrollLeftStart + dx; wrapper.scrollTop = scrollTopStart + dy; }
+        }, false);
+
+        document.addEventListener('mouseup', function() { isDragging = false; }, false);
+        document.addEventListener('mouseleave', function() { isDragging = false; }, false);
+    })();
+}
+</script>             </div>
+             <div id="verify-pdf-pane-67" class="pdf-viewer-wrapper verify-pdf-pane" style="display:none;">
+               <div class="pdf-viewer-toolbar">
+<span class="pdf-viewer-filename">wine_chile_red.pdf</span>                 <div class="pdf-viewer-pagination">
+<button type="button" data-file-id="67" data-action="prev-page" class="pdf-zoom-btn" title="Предишна страница"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="pdf-toolbar-icon" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button><span class="pdf-page-label">Стр.</span>                   <input type="text" value="1" inputmode="numeric" pattern="[0-9]*" data-file-id="67" data-action="jump-page-input" aria-label="Отиди на страница" id="pdf-page-input-67" class="pdf-page-input" name="pdf-page-input-67">
+<span class="pdf-page-divider">/</span><span id="pdf-page-count-67" class="pdf-page-count">—</span><button type="button" data-file-id="67" data-action="next-page" class="pdf-zoom-btn" title="Следваща страница"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="pdf-toolbar-icon" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>                 </div>
+                 <div class="pdf-zoom-controls">
+<button type="button" data-file-id="67" data-action="zoom-out" class="pdf-zoom-btn"><i class="bi bi-dash" style="font-size: 0.75rem;"></i></button><span id="pdf-zoom-level-67" class="pdf-zoom-level">100%</span><button type="button" data-file-id="67" data-action="zoom-in" class="pdf-zoom-btn"><i class="bi bi-plus" style="font-size: 0.75rem;"></i></button>                 </div>
+               </div>
+               <div data-pdf-zoom="1" id="pdf-canvas-wrapper-67" class="pdf-canvas-container">
+                 <div id="pdf-canvas-inner-67" class="pdf-canvas-inner">
+<canvas id="pdf-canvas-67"></canvas>                 </div>
+               </div>
+<script>
+// Global viewer registry — survives HTMX swaps, one entry per file_id
+window.__pdfViewers = window.__pdfViewers || {};
+
+(function() {
+    var fid = 67;
+    var pdfUrl = '/batch/file/67/stream';
+    var currentPage = 1;
+    var pdfDoc = null;
+    var rendering = false;
+    var initStarted = false;
+    var dpr = window.devicePixelRatio || 1;
+    // fitScale: scale that fits the full page in the viewer at 100% zoom
+    var fitScale = 1.0;
+    // zoomFactor: user zoom multiplier (1.0 = fit-to-screen)
+    var zoomFactor = 1.0;
+
+    function getScale() { return fitScale * zoomFactor; }
+
+    function updateZoomLabel() {
+        var el = document.getElementById('pdf-zoom-level-' + fid);
+        if (el) el.textContent = Math.round(zoomFactor * 100) + '%';
+    }
+
+    function renderPage(num) {
+        if (!pdfDoc) return;
+        if (rendering) { setTimeout(function() { renderPage(num); }, 50); return; }
+        if (!Number.isFinite(num)) num = 1;
+        num = Math.max(1, Math.min(num, pdfDoc.numPages || num));
+        currentPage = num;
+        rendering = true;
+        pdfDoc.getPage(num).then(function(page) {
+            var canvas = document.getElementById('pdf-canvas-' + fid);
+            if (!canvas) { rendering = false; return; }
+            var ctx = canvas.getContext('2d');
+            // Render at display scale x dpr for crisp HiDPI output
+            var scale = getScale() * dpr;
+            var viewport = page.getViewport({ scale: scale });
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            // CSS size = visual size (without dpr factor)
+            canvas.style.width  = Math.round(viewport.width  / dpr) + 'px';
+            canvas.style.height = Math.round(viewport.height / dpr) + 'px';
+            page.render({ canvasContext: ctx, viewport: viewport }).promise.then(function() {
+                rendering = false;
+                var inputEl = document.getElementById('pdf-page-input-' + fid);
+                if (inputEl) {
+                    inputEl.value = String(num);
+                    if (pdfDoc && pdfDoc.numPages) inputEl.max = String(pdfDoc.numPages);
+                }
+                if (window.syncBatchDetectedSegmentForPage) {
+                    window.syncBatchDetectedSegmentForPage(fid, num);
+                }
+                updateZoomLabel();
+            }).catch(function() { rendering = false; });
+        }).catch(function() { rendering = false; });
+    }
+
+    function initViewer() {
+        if (pdfDoc) { renderPage(currentPage); return; }
+        if (initStarted) return;
+        if (typeof pdfjsLib === 'undefined') { setTimeout(initViewer, 100); return; }
+        initStarted = true;
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+            'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {
+            pdfDoc = pdf;
+            var pageCountEl = document.getElementById('pdf-page-count-' + fid);
+            if (pageCountEl) pageCountEl.textContent = pdf.numPages;
+            var pageInputEl = document.getElementById('pdf-page-input-' + fid);
+            if (pageInputEl) pageInputEl.max = String(pdf.numPages);
+            pdf.getPage(1).then(function(page) {
+                var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+                var cw = (wrapper && wrapper.clientWidth  > 0) ? wrapper.clientWidth  - 32 : 600;
+                var ch = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight - 32 : 800;
+                var natural = page.getViewport({ scale: 1.0 });
+                // Fit the full page (both dimensions) in the visible pane
+                fitScale = Math.min(cw / natural.width, ch / natural.height);
+                fitScale = Math.max(fitScale, 0.1);
+                renderPage(currentPage);
+            }).catch(function() { renderPage(currentPage); });
+        }).catch(function(err) { initStarted = false; console.error('PDF.js error:', err); });
+    }
+
+    // Register this viewer instance
+    window.__pdfViewers[fid] = {
+        init:     function() { initViewer(); },
+        zoomIn:   function() { zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); },
+        zoomOut:  function() { zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); },
+        prevPage: function() { if (currentPage > 1) { currentPage--; renderPage(currentPage); } },
+        nextPage: function() { if (pdfDoc && currentPage < pdfDoc.numPages) { currentPage++; renderPage(currentPage); } },
+        jumpToPage: function(pageNum) {
+            var target = parseInt(pageNum, 10);
+            if (!Number.isFinite(target) || target < 1) return;
+            currentPage = pdfDoc ? Math.min(target, pdfDoc.numPages) : target;
+            if (pdfDoc) renderPage(currentPage);
+            else initViewer();
+        }
+    };
+
+    // Active pane: defer via setTimeout(0) so the DOM is fully laid out before
+    // PDF.js measures clientWidth/clientHeight and loads the document.
+    // Inactive panes: lazy-init on first tab click (avoid sizing a display:none canvas).
+    if (false) {
+        requestAnimationFrame(function() { initViewer(); });
+    } else {
+        window.__pdfLazyInits = window.__pdfLazyInits || {};
+        window.__pdfLazyInits[67] = function() { initViewer(); };
+    }
+})();
+
+// Single persistent delegation handler — registered once globally.
+if (!window.__pdfClickHandlerRegistered) {
+    window.__pdfClickHandlerRegistered = true;
+    document.addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"]');
+        if (!btn) return;
+        var fid = parseInt(btn.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (!viewer) return;
+        var action = btn.getAttribute('data-action');
+        if (action === 'zoom-in') viewer.zoomIn();
+        else if (action === 'zoom-out') viewer.zoomOut();
+        else if (action === 'prev-page') viewer.prevPage();
+        else if (action === 'next-page') viewer.nextPage();
+        else if (action === 'jump-page') viewer.jumpToPage(btn.getAttribute('data-page'));
+    }, false);
+}
+
+if (!window.__pdfPageInputHandlerRegistered) {
+    window.__pdfPageInputHandlerRegistered = true;
+    document.addEventListener('input', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var clean = String(input.value || '').replace(/[^0-9]/g, '');
+        if (input.value !== clean) input.value = clean;
+    }, false);
+    document.addEventListener('change', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
+    }, false);
+    document.addEventListener('keydown', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input || e.key !== 'Enter') return;
+        e.preventDefault();
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
+    }, false);
+}
+
+// Drag-to-pan — registered once per file-id.
+window.__pdfDragHandlers = window.__pdfDragHandlers || {};
+if (!window.__pdfDragHandlers[67]) {
+    window.__pdfDragHandlers[67] = true;
+    (function() {
+        var fid = 67;
+        var innerId = 'pdf-canvas-inner-' + fid;
+        var isDragging = false;
+        var dragStartX = 0, dragStartY = 0;
+        var scrollLeftStart = 0, scrollTopStart = 0;
+
+        document.addEventListener('mousedown', function(e) {
+            var el = e.target.closest('#' + innerId);
+            if (!el) return;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (!wrapper) return;
+            isDragging = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            scrollLeftStart = wrapper.scrollLeft;
+            scrollTopStart = wrapper.scrollTop;
+            e.preventDefault();
+        }, false);
+
+        document.addEventListener('mousemove', function(e) {
+            if (!isDragging) return;
+            var dx = dragStartX - e.clientX;
+            var dy = dragStartY - e.clientY;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (wrapper) { wrapper.scrollLeft = scrollLeftStart + dx; wrapper.scrollTop = scrollTopStart + dy; }
+        }, false);
+
+        document.addEventListener('mouseup', function() { isDragging = false; }, false);
+        document.addEventListener('mouseleave', function() { isDragging = false; }, false);
+    })();
+}
+</script>             </div>
+             <div id="verify-pdf-pane-68" class="pdf-viewer-wrapper verify-pdf-pane" style="display:none;">
+               <div class="pdf-viewer-toolbar">
+<span class="pdf-viewer-filename">textiles_bangladesh_tshirt.pdf</span>                 <div class="pdf-viewer-pagination">
+<button type="button" data-file-id="68" data-action="prev-page" class="pdf-zoom-btn" title="Предишна страница"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="pdf-toolbar-icon" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button><span class="pdf-page-label">Стр.</span>                   <input type="text" value="1" inputmode="numeric" pattern="[0-9]*" data-file-id="68" data-action="jump-page-input" aria-label="Отиди на страница" id="pdf-page-input-68" class="pdf-page-input" name="pdf-page-input-68">
+<span class="pdf-page-divider">/</span><span id="pdf-page-count-68" class="pdf-page-count">—</span><button type="button" data-file-id="68" data-action="next-page" class="pdf-zoom-btn" title="Следваща страница"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="pdf-toolbar-icon" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>                 </div>
+                 <div class="pdf-zoom-controls">
+<button type="button" data-file-id="68" data-action="zoom-out" class="pdf-zoom-btn"><i class="bi bi-dash" style="font-size: 0.75rem;"></i></button><span id="pdf-zoom-level-68" class="pdf-zoom-level">100%</span><button type="button" data-file-id="68" data-action="zoom-in" class="pdf-zoom-btn"><i class="bi bi-plus" style="font-size: 0.75rem;"></i></button>                 </div>
+               </div>
+               <div data-pdf-zoom="1" id="pdf-canvas-wrapper-68" class="pdf-canvas-container">
+                 <div id="pdf-canvas-inner-68" class="pdf-canvas-inner">
+<canvas id="pdf-canvas-68"></canvas>                 </div>
+               </div>
+<script>
+// Global viewer registry — survives HTMX swaps, one entry per file_id
+window.__pdfViewers = window.__pdfViewers || {};
+
+(function() {
+    var fid = 68;
+    var pdfUrl = '/batch/file/68/stream';
+    var currentPage = 1;
+    var pdfDoc = null;
+    var rendering = false;
+    var initStarted = false;
+    var dpr = window.devicePixelRatio || 1;
+    // fitScale: scale that fits the full page in the viewer at 100% zoom
+    var fitScale = 1.0;
+    // zoomFactor: user zoom multiplier (1.0 = fit-to-screen)
+    var zoomFactor = 1.0;
+
+    function getScale() { return fitScale * zoomFactor; }
+
+    function updateZoomLabel() {
+        var el = document.getElementById('pdf-zoom-level-' + fid);
+        if (el) el.textContent = Math.round(zoomFactor * 100) + '%';
+    }
+
+    function renderPage(num) {
+        if (!pdfDoc) return;
+        if (rendering) { setTimeout(function() { renderPage(num); }, 50); return; }
+        if (!Number.isFinite(num)) num = 1;
+        num = Math.max(1, Math.min(num, pdfDoc.numPages || num));
+        currentPage = num;
+        rendering = true;
+        pdfDoc.getPage(num).then(function(page) {
+            var canvas = document.getElementById('pdf-canvas-' + fid);
+            if (!canvas) { rendering = false; return; }
+            var ctx = canvas.getContext('2d');
+            // Render at display scale x dpr for crisp HiDPI output
+            var scale = getScale() * dpr;
+            var viewport = page.getViewport({ scale: scale });
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            // CSS size = visual size (without dpr factor)
+            canvas.style.width  = Math.round(viewport.width  / dpr) + 'px';
+            canvas.style.height = Math.round(viewport.height / dpr) + 'px';
+            page.render({ canvasContext: ctx, viewport: viewport }).promise.then(function() {
+                rendering = false;
+                var inputEl = document.getElementById('pdf-page-input-' + fid);
+                if (inputEl) {
+                    inputEl.value = String(num);
+                    if (pdfDoc && pdfDoc.numPages) inputEl.max = String(pdfDoc.numPages);
+                }
+                if (window.syncBatchDetectedSegmentForPage) {
+                    window.syncBatchDetectedSegmentForPage(fid, num);
+                }
+                updateZoomLabel();
+            }).catch(function() { rendering = false; });
+        }).catch(function() { rendering = false; });
+    }
+
+    function initViewer() {
+        if (pdfDoc) { renderPage(currentPage); return; }
+        if (initStarted) return;
+        if (typeof pdfjsLib === 'undefined') { setTimeout(initViewer, 100); return; }
+        initStarted = true;
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+            'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {
+            pdfDoc = pdf;
+            var pageCountEl = document.getElementById('pdf-page-count-' + fid);
+            if (pageCountEl) pageCountEl.textContent = pdf.numPages;
+            var pageInputEl = document.getElementById('pdf-page-input-' + fid);
+            if (pageInputEl) pageInputEl.max = String(pdf.numPages);
+            pdf.getPage(1).then(function(page) {
+                var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+                var cw = (wrapper && wrapper.clientWidth  > 0) ? wrapper.clientWidth  - 32 : 600;
+                var ch = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight - 32 : 800;
+                var natural = page.getViewport({ scale: 1.0 });
+                // Fit the full page (both dimensions) in the visible pane
+                fitScale = Math.min(cw / natural.width, ch / natural.height);
+                fitScale = Math.max(fitScale, 0.1);
+                renderPage(currentPage);
+            }).catch(function() { renderPage(currentPage); });
+        }).catch(function(err) { initStarted = false; console.error('PDF.js error:', err); });
+    }
+
+    // Register this viewer instance
+    window.__pdfViewers[fid] = {
+        init:     function() { initViewer(); },
+        zoomIn:   function() { zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); },
+        zoomOut:  function() { zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); },
+        prevPage: function() { if (currentPage > 1) { currentPage--; renderPage(currentPage); } },
+        nextPage: function() { if (pdfDoc && currentPage < pdfDoc.numPages) { currentPage++; renderPage(currentPage); } },
+        jumpToPage: function(pageNum) {
+            var target = parseInt(pageNum, 10);
+            if (!Number.isFinite(target) || target < 1) return;
+            currentPage = pdfDoc ? Math.min(target, pdfDoc.numPages) : target;
+            if (pdfDoc) renderPage(currentPage);
+            else initViewer();
+        }
+    };
+
+    // Active pane: defer via setTimeout(0) so the DOM is fully laid out before
+    // PDF.js measures clientWidth/clientHeight and loads the document.
+    // Inactive panes: lazy-init on first tab click (avoid sizing a display:none canvas).
+    if (false) {
+        requestAnimationFrame(function() { initViewer(); });
+    } else {
+        window.__pdfLazyInits = window.__pdfLazyInits || {};
+        window.__pdfLazyInits[68] = function() { initViewer(); };
+    }
+})();
+
+// Single persistent delegation handler — registered once globally.
+if (!window.__pdfClickHandlerRegistered) {
+    window.__pdfClickHandlerRegistered = true;
+    document.addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"]');
+        if (!btn) return;
+        var fid = parseInt(btn.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (!viewer) return;
+        var action = btn.getAttribute('data-action');
+        if (action === 'zoom-in') viewer.zoomIn();
+        else if (action === 'zoom-out') viewer.zoomOut();
+        else if (action === 'prev-page') viewer.prevPage();
+        else if (action === 'next-page') viewer.nextPage();
+        else if (action === 'jump-page') viewer.jumpToPage(btn.getAttribute('data-page'));
+    }, false);
+}
+
+if (!window.__pdfPageInputHandlerRegistered) {
+    window.__pdfPageInputHandlerRegistered = true;
+    document.addEventListener('input', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var clean = String(input.value || '').replace(/[^0-9]/g, '');
+        if (input.value !== clean) input.value = clean;
+    }, false);
+    document.addEventListener('change', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input) return;
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
+    }, false);
+    document.addEventListener('keydown', function(e) {
+        var input = e.target && e.target.closest('[data-action="jump-page-input"]');
+        if (!input || e.key !== 'Enter') return;
+        e.preventDefault();
+        var fid = parseInt(input.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (viewer) viewer.jumpToPage(input.value);
+    }, false);
+}
+
+// Drag-to-pan — registered once per file-id.
+window.__pdfDragHandlers = window.__pdfDragHandlers || {};
+if (!window.__pdfDragHandlers[68]) {
+    window.__pdfDragHandlers[68] = true;
+    (function() {
+        var fid = 68;
+        var innerId = 'pdf-canvas-inner-' + fid;
+        var isDragging = false;
+        var dragStartX = 0, dragStartY = 0;
+        var scrollLeftStart = 0, scrollTopStart = 0;
+
+        document.addEventListener('mousedown', function(e) {
+            var el = e.target.closest('#' + innerId);
+            if (!el) return;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (!wrapper) return;
+            isDragging = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            scrollLeftStart = wrapper.scrollLeft;
+            scrollTopStart = wrapper.scrollTop;
+            e.preventDefault();
+        }, false);
+
+        document.addEventListener('mousemove', function(e) {
+            if (!isDragging) return;
+            var dx = dragStartX - e.clientX;
+            var dy = dragStartY - e.clientY;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (wrapper) { wrapper.scrollLeft = scrollLeftStart + dx; wrapper.scrollTop = scrollTopStart + dy; }
+        }, false);
+
+        document.addEventListener('mouseup', function() { isDragging = false; }, false);
+        document.addEventListener('mouseleave', function() { isDragging = false; }, false);
+    })();
+}
+</script>             </div>
+           </div>
+           <div id="verification-review-panels" class="verification-review-panels">
+             <input type="hidden" name="document_filename" value="electronics_us_laptop.pdf" id="document-filename">
+             <input type="hidden" name="document_file_id" value="66" id="document-file-id">
+<textarea name="ocr_text" aria-hidden="true" id="ocr-text-hidden" style="display:none;">COMMERCIAL INVOICE
+Invoice No: INV-US-2026-0001 Date: 15-01-2026
+Seller (Exporter) 
+TechPort Global LLC
+450 Innovation Drive, San Jose, CA 95134, United States
+United States
+Buyer (Consignee) 
+EuroDistrib BV
+Keizersgracht 123, 1015 Amsterdam, Netherlands
+Netherlands
+#
+Description
+HS Code
+Qty
+Unit
+Unit Price
+Total
+1
+Laptop Computer 15.6" — Intel Core i5-1345U, 16 GB LPDDR5, 512 GB NVMe SSD, IPS display, portable (weight 1.7 kg)
+8471.30
+50
+pcs
+650.0
+32500.0
+2
+USB-C Power Adapter 65W — replacement/accessory for same laptops
+8504.40
+50
+pcs
+25.0
+1250.0
+Subtotal
+33,750.00 EUR
+Freight to EU border
+420.00 EUR
+Insurance
+85.00 EUR
+GRAND TOTAL
+34,255.00 EUR
+Incoterm: FOB | Currency: EUR
+Origin: United States — Portable ADP machine, weight &lt;= 10 kg, comprising CPU + keyboard + display
+Origin: China — Separately invoiced accessory; may fall under 8504.40.90 or be classified with the laptop under GIR 3(b)
+Authorized Signature: ___________________________</textarea><textarea name="field_review_state_json" aria-hidden="true" id="field-review-state-json" style="display:none;"></textarea>             <div id="verification-right" class="verification-right">
+               <div id="document-evidence-panel" class="vibe-doc-evidence-panel">
+                 <input type="hidden" name="field_goods_candidates" value="">
+                 <input type="hidden" name="field_goods_candidates_removed_all" value="">
+                 <input type="hidden" name="field_goods_candidates_reviewed" value="">
+                 <input type="hidden" name="field_missing_document_information" value="">
+                 <input type="hidden" name="field_origin_context" value='{"incoterm_mentioned": "FOB"}'>
+                 <div class="vibe-doc-evidence-card warning">
+                   <div class="d-flex align-items-center justify-content-between">
+                     <div class="vibe-doc-evidence-title">Провери данните</div>
+<span class="vibe-doc-evidence-badge warning">Извличането изисква преглед</span>                   </div>
+<details id="ocr-warning-accordion" class="vibe-ocr-warning-accordion"><summary class="vibe-ocr-warning-summary"><i aria-hidden="true" class="bi bi-exclamation-triangle-fill"></i><span>OCR предупреждения</span></summary>                     <div class="vibe-ocr-warning-list">
+<span class="vibe-warning-chip">Форматирането е променено при извличането. Проверете стойностите в таблиците.</span><span class="vibe-warning-chip">Подравняването на колоните може да е изместено. Проверете дали сумите съответстват на описанията.</span>                     </div>
+</details>                   <div class="vibe-doc-evidence-section vibe-segment-review">
+                     <div class="vibe-segment-header">
+                       <div class="vibe-doc-evidence-section-title">Разпознати документи</div>
+<span class="vibe-segment-count">1 сегмент</span>                     </div>
+                     <div data-document-segment-list="true" class="vibe-segment-card-list">
+                       <div data-document-segment-row="true" data-segment-id="file-66-pages-1" data-file-id="66" data-page-start="1" data-page-range="1" data-segment-type="Фактура за фрахт" data-segment-role="Поддържащ транспортен документ" class="vibe-segment-row active">
+                         <input type="hidden" name="field_segment_1_segment_id" value="file-66-pages-1">
+                         <input type="hidden" name="field_segment_1_page_range" value="1">
+                         <div class="vibe-segment-card-header">
+                           <div class="vibe-segment-card-header-main">
+<button type="button" data-action="jump-page" data-file-id="66" data-page="1" aria-label="Отвори стр. 1" class="vibe-segment-page-link"><i class="bi bi-eye"></i><span data-segment-page-label="true">Стр. 1</span></button><span class="vibe-segment-card-title">Фактура за фрахт · Поддържащ транспортен документ</span>                           </div>
+                           <div class="vibe-segment-card-badges">
+<span class="vibe-segment-confidence">90%</span><span class="vibe-segment-status ready">Готово</span>                           </div>
+                         </div>
+                         <div class="vibe-segment-card-body">
+                           <div class="vibe-segment-classification">
+                             <div class="vibe-segment-field">
+<label class="vibe-segment-field-label">Тип</label><select name="field_segment_1_document_type" aria-label="Тип" class="form-select vibe-segment-select"><option value="commercial_invoice">Търговска фактура</option><option value="freight_invoice" selected>Фактура за фрахт</option><option value="service_invoice">Фактура за услуга</option><option value="transport_document">Транспортен документ</option><option value="bill_of_lading">Коносамент</option><option value="cmr">CMR</option><option value="air_waybill">Авио товарителница</option><option value="packing_list">Опаковъчен лист</option><option value="bill_of_materials">Списък на материалите</option><option value="proof_of_origin">Доказателство за произход</option><option value="atr_movement_certificate">Сертификат за движение A.TR</option><option value="certificate_of_origin">Сертификат за произход</option><option value="non_manipulation_statement">Декларация за неманипулация</option><option value="supplier_declaration">Декларация от доставчик</option><option value="customs_declaration">Митническа декларация</option><option value="temporary_storage_declaration">Декларация за временно складиране</option><option value="transit_declaration">Транзитна декларация</option><option value="transit_item_list">Списък на транзитните позиции</option><option value="inspection_certificate">Инспекционен сертификат</option><option value="payment_order">Платежно нареждане</option><option value="certificate">Сертификат</option><option value="technical_sheet">Технически лист</option><option value="other">Друг документ</option></select>                             </div>
+                             <div class="vibe-segment-field">
+<label class="vibe-segment-field-label">Роля</label><select name="field_segment_1_role" aria-label="Роля" class="form-select vibe-segment-select"><option value="primary_goods_invoice">Основна фактура за стоки</option><option value="supporting_transport" selected>Поддържащ транспортен документ</option><option value="supporting_origin">Поддържащо доказателство за произход</option><option value="supporting_packing">Поддържащо опаковъчно доказателство</option><option value="supporting_valuation">Поддържащо доказателство за стойност</option><option value="supporting_goods_detail">Поддържащи детайли за стоките</option><option value="ignore">Игнорирано</option></select>                             </div>
+                           </div>
+                           <div class="vibe-segment-evidence">
+<span class="vibe-segment-evidence-label">Открито име</span><span class="vibe-segment-evidence-text">COMMERCIAL INVOICE</span>                           </div>
+                           <div class="vibe-segment-footer">
+                             <div class="vibe-segment-footer-fields">
+                               <div class="vibe-segment-field">
+<label class="vibe-segment-field-label">Основен</label><select name="field_segment_1_primary" aria-label="Основен" class="form-select vibe-segment-select compact"><option value="" selected>Поддържащ</option><option value="true">Основен</option></select>                               </div>
+                               <div class="vibe-segment-field">
+<label class="vibe-segment-field-label">Статус</label><select name="field_segment_1_ignore" aria-label="Статус" data-segment-ignore-select="true" class="form-select vibe-segment-select compact"><option value="" selected>Включи</option><option value="true">Игнорирай</option></select>                               </div>
+                             </div>
+                             <div class="vibe-segment-actions">
+<button type="button" aria-label="Раздели сегмент" onclick="window.splitBatchDocumentSegment&amp;&amp;window.splitBatchDocumentSegment(this)" class="vibe-segment-icon-btn" title="Раздели сегмент"><i class="bi bi-scissors"></i></button><button type="button" aria-label="Обедини с предишния сегмент" onclick="window.mergeBatchDocumentSegment&amp;&amp;window.mergeBatchDocumentSegment(this)" class="vibe-segment-icon-btn" title="Обедини с предишния сегмент"><i class="bi bi-arrows-collapse"></i></button>                             </div>
+                           </div>
+                         </div>
+                       </div>
+                     </div>
+                   </div>
+                   <div class="vibe-segment-detail-panels">
+<fieldset data-segment-detail-panel="true" data-segment-id="file-66-pages-1" data-page-range="1" class="vibe-segment-detail-panel active">                       <div hidden aria-hidden="true" class="vibe-doc-specific-hidden" style="display:none;">
+                         <div data-document-panel="transport" class="vibe-doc-specific-panel transport">
+                           <div class="vibe-doc-specific-title">Transport route and equipment</div>
+                           <div class="vibe-doc-specific-grid">
+                             <div class="vibe-doc-specific-field missing">
+<span class="vibe-doc-specific-label">Transport reference</span><span class="vibe-doc-specific-value">Не е открито</span>                             </div>
+                             <div class="vibe-doc-specific-field missing">
+<span class="vibe-doc-specific-label">Route</span><span class="vibe-doc-specific-value">Не е открито</span>                             </div>
+                             <div class="vibe-doc-specific-field missing">
+<span class="vibe-doc-specific-label">Carrier</span><span class="vibe-doc-specific-value">Не е открито</span>                             </div>
+                             <div class="vibe-doc-specific-field">
+<span class="vibe-doc-specific-label">Vehicle / vessel / container</span><span class="vibe-doc-specific-value">50
+pcs
+650</span>                             </div>
+                             <div class="vibe-doc-specific-field">
+<span class="vibe-doc-specific-label">Packages / weights</span><span class="vibe-doc-specific-value">1.7 KG</span>                             </div>
+                           </div>
+                         </div>
+                       </div>
+                       <div class="vibe-doc-summary-section">
+                         <div class="vibe-doc-evidence-section-title">Резюме на документа</div>
+                         <div class="vibe-doc-summary-grid">
+                           <div class="vibe-doc-summary-field">
+<span class="vibe-doc-summary-label">Тип</span><select name="field_document_type" class="form-select vibe-doc-summary-select"><option value="commercial_invoice">Търговска фактура</option><option value="freight_invoice" selected>Фактура за фрахт</option><option value="service_invoice">Фактура за услуга</option><option value="transport_document">Транспортен документ</option><option value="bill_of_lading">Коносамент</option><option value="cmr">CMR</option><option value="air_waybill">Авио товарителница</option><option value="packing_list">Опаковъчен лист</option><option value="bill_of_materials">Списък на материалите</option><option value="proof_of_origin">Доказателство за произход</option><option value="atr_movement_certificate">Сертификат за движение A.TR</option><option value="certificate_of_origin">Сертификат за произход</option><option value="non_manipulation_statement">Декларация за неманипулация</option><option value="supplier_declaration">Декларация от доставчик</option><option value="customs_declaration">Митническа декларация</option><option value="temporary_storage_declaration">Декларация за временно складиране</option><option value="transit_declaration">Транзитна декларация</option><option value="transit_item_list">Списък на транзитните позиции</option><option value="inspection_certificate">Инспекционен сертификат</option><option value="payment_order">Платежно нареждане</option><option value="certificate">Сертификат</option><option value="technical_sheet">Технически лист</option><option value="other">Друг документ</option></select>                           </div>
+                           <div class="vibe-doc-summary-field">
+<span class="vibe-doc-summary-label">Роля</span><select name="field_document_role" class="form-select vibe-doc-summary-select"><option value="primary_goods_invoice">Основна фактура за стоки</option><option value="supporting_transport" selected>Поддържащ транспортен документ</option><option value="supporting_origin">Поддържащо доказателство за произход</option><option value="supporting_packing">Поддържащо опаковъчно доказателство</option><option value="supporting_valuation">Поддържащо доказателство за стойност</option><option value="supporting_goods_detail">Поддържащи детайли за стоките</option><option value="ignore">Игнорирано</option></select>                           </div>
+                           <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Транспортна референция</label>                             <input type="text" name="field_transport_reference" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input">
+                           </div>
+                           <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Номер на фактура</label>                             <input type="text" name="field_invoice_number" value="INV-US-2026-0001" placeholder="Не е открито" data-ocr-evidence="Invoice No: INV-US-2026-0001 Date: 15-01-2026" class="form-control vibe-doc-summary-input">
+                             <div class="vibe-material-field-review">
+                               <div class="vibe-material-field-meta">
+<span aria-label="Source confidence 86%" class="vibe-material-field-chip confidence" title="Source confidence 86%">86%</span><details data-source-page="" data-source-table="" class="vibe-material-field-source-detail"><summary aria-label="Източник" class="vibe-material-field-source-summary" title="Източник"><i aria-hidden="true" class="bi bi-card-text"></i><span class="visually-hidden">Източник</span></summary>                                   <div class="vibe-material-field-source">Invoice No: INV-US-2026-0001 Date: 15-01-2026</div>
+</details>                               </div>
+                               <div class="vibe-material-field-state-wrap">
+<select name="field_material_invoice_invoice_number_state" data-material-field-state-control="true" aria-label="Състояние за преглед на invoice.invoice_number" class="form-select vibe-material-field-state"><option value="" selected>За преглед</option><option value="verified">Потвърдено</option><option value="corrected">Коригирано</option><option value="unusable">Неизползваемо</option></select>                               </div>
+                               <input type="hidden" name="field_material_invoice_invoice_number_confidence" value="86%">
+                               <input type="hidden" name="field_material_invoice_invoice_number_source_document" value="electronics_us_laptop.pdf#pages=1">
+                               <input type="hidden" name="field_material_invoice_invoice_number_source_page" value="">
+                               <input type="hidden" name="field_material_invoice_invoice_number_source_table" value="">
+                               <input type="hidden" name="field_material_invoice_invoice_number_source_excerpt" value="Invoice No: INV-US-2026-0001 Date: 15-01-2026">
+                             </div>
+                           </div>
+                           <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Дата на фактура</label>                             <input type="text" name="field_invoice_date" value="2026-01-15" placeholder="Не е открито" data-ocr-evidence="Invoice No: INV-US-2026-0001 Date: 15-01-2026" class="form-control vibe-doc-summary-input">
+                             <div class="vibe-material-field-review">
+                               <div class="vibe-material-field-meta">
+<span aria-label="Source confidence 95%" class="vibe-material-field-chip confidence" title="Source confidence 95%">95%</span><details data-source-page="" data-source-table="" class="vibe-material-field-source-detail"><summary aria-label="Източник" class="vibe-material-field-source-summary" title="Източник"><i aria-hidden="true" class="bi bi-card-text"></i><span class="visually-hidden">Източник</span></summary>                                   <div class="vibe-material-field-source">Invoice No: INV-US-2026-0001 Date: 15-01-2026</div>
+</details>                               </div>
+                               <div class="vibe-material-field-state-wrap">
+<select name="field_material_invoice_invoice_date_state" data-material-field-state-control="true" aria-label="Състояние за преглед на invoice.invoice_date" class="form-select vibe-material-field-state"><option value="" selected>За преглед</option><option value="verified">Потвърдено</option><option value="corrected">Коригирано</option><option value="unusable">Неизползваемо</option></select>                               </div>
+                               <input type="hidden" name="field_material_invoice_invoice_date_confidence" value="95%">
+                               <input type="hidden" name="field_material_invoice_invoice_date_source_document" value="electronics_us_laptop.pdf#pages=1">
+                               <input type="hidden" name="field_material_invoice_invoice_date_source_page" value="">
+                               <input type="hidden" name="field_material_invoice_invoice_date_source_table" value="">
+                               <input type="hidden" name="field_material_invoice_invoice_date_source_excerpt" value="Invoice No: INV-US-2026-0001 Date: 15-01-2026">
+                             </div>
+                           </div>
+                         </div>
+<details class="vibe-doc-summary-optional-drawer"><summary class="vibe-doc-summary-optional-summary"><span aria-hidden="true" class="vibe-doc-summary-optional-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="vibe-doc-summary-optional-plus" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg></span><span class="vibe-doc-summary-optional-title">Допълнителни данни (Произход, Застраховка...)</span><span aria-label="Допълнителни полета за произход, застраховка, отстъпки, транспорт и стойностни проверки." role="img" tabindex="0" class="vibe-doc-summary-optional-info" title="Допълнителни полета за произход, застраховка, отстъпки, транспорт и стойностни проверки."><i aria-hidden="true" class="bi bi-info-circle"></i></span></summary>                           <div class="vibe-doc-summary-grid">
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Маршрут от</label>                               <input type="text" name="field_route_from" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input">
+                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Маршрут до</label>                               <input type="text" name="field_route_to" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input">
+                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Превозвач</label>                               <input type="text" name="field_carrier" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input">
+                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Кораб / превозно средство</label>                               <input type="text" name="field_vessel_or_vehicle" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input">
+                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Номер на контейнер</label>                               <input type="text" name="field_container_number" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input">
+                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Фрахт</label>                               <input type="text" name="field_freight_amount" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input mono">
+                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Валута</label>                               <input type="text" name="field_freight_currency" value="" placeholder="Не е открито" data-ocr-evidence="" class="form-control vibe-doc-summary-input mono">
+                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Продавач</label><textarea name="field_seller" rows="4" placeholder="Не е открито" data-ocr-evidence="Seller (Exporter)" class="form-control vibe-doc-summary-input vibe-doc-summary-textarea"></textarea>                             </div>
+                             <div class="vibe-doc-summary-field">
+<label class="vibe-doc-summary-label">Купувач</label><textarea name="field_buyer" rows="4" placeholder="Не е открито" data-ocr-evidence="Buyer (Consignee)" class="form-control vibe-doc-summary-input vibe-doc-summary-textarea"></textarea>                             </div>
+                           </div>
+</details>                       </div>
+                       <div class="vibe-doc-evidence-section">
+                         <div class="vibe-doc-evidence-section-title">Доказателства за фрахт</div>
+                         <div class="vibe-doc-evidence-empty">Не са отделени стойности за фрахт.</div>
+                       </div>
+                       <div class="vibe-doc-evidence-section">
+                         <div class="vibe-doc-evidence-section-title">Доказателства за произход</div>
+                         <div class="vibe-doc-evidence-empty">Не са открити доказателства за произход.</div>
+                       </div>
+                       <div class="vibe-doc-evidence-section">
+                         <div class="vibe-doc-evidence-section-title">Изключения</div>
+                         <div class="vibe-doc-evidence-empty">Няма открити изключения.</div>
+                       </div>
+</fieldset>                   </div>
+                 </div>
+               </div>
+<script>
+(function() {
+    var preview = document.getElementById('ocr-markdown-preview');
+    var hidden = document.getElementById('ocr-text-hidden');
+    var filenameInput = document.getElementById('document-filename');
+    var fileIdInput = document.getElementById('document-file-id');
+    var evidenceTimer = null;
+    var draftTimer = null;
+    window.__batchReviewFieldCache = window.__batchReviewFieldCache || {};
+    window.__batchVerifyMode = window.__batchVerifyMode || 'side-by-side';
+    window.__batchOcrReviewEditorLabels = {
+        description: "\u041e\u043f\u0438\u0441\u0430\u043d\u0438\u0435",
+        value: "\u0421\u0442\u043e\u0439\u043d\u043e\u0441\u0442",
+        quantity: "\u041a\u043e\u043b.",
+        unit: "\u0415\u0434.",
+        origin: "\u0414\u044a\u0440\u0436\u0430\u0432\u0430 \u043d\u0430 \u043f\u0440\u043e\u0438\u0437\u0445\u043e\u0434",
+        descriptionPlaceholder: "\u0412\u044a\u0432\u0435\u0434\u0435\u0442\u0435 \u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435 \u043d\u0430 \u0441\u0442\u043e\u043a\u0430\u0442\u0430",
+        valuePlaceholder: "\u0421\u0443\u043c\u0430 \u0438 \u0432\u0430\u043b\u0443\u0442\u0430",
+        emptyValue: "\u2014",
+        sourceRow: "\u0418\u0437\u0445\u043e\u0434\u0435\u043d \u0440\u0435\u0434",
+        remove: "\u041f\u0440\u0435\u043c\u0430\u0445\u043d\u0438 \u043f\u043e\u0437\u0438\u0446\u0438\u044f\u0442\u0430",
+        manualLine: "\u0420\u044a\u0447\u043d\u043e \u0434\u043e\u0431\u0430\u0432\u0435\u043d \u0440\u0435\u0434"
+    };
+
+    function currentFileId() {
+        return fileIdInput && fileIdInput.value ? fileIdInput.value : '';
+    }
+
+    function reviewStateInput() {
+        return document.getElementById('field-review-state-json');
+    }
+
+    function syncHiddenText(text) {
+        if (hidden) hidden.value = text || '';
+    }
+
+    function refreshEvidencePanel(text) {
+        clearTimeout(evidenceTimer);
+        evidenceTimer = setTimeout(function() {
+            var panel = document.getElementById('document-evidence-panel');
+            if (!panel) return;
+            window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            var payload = new URLSearchParams();
+            payload.set('ocr_text', text || '');
+            payload.set('document_filename', filenameInput ? filenameInput.value : '');
+            if (fileIdInput && fileIdInput.value) payload.set('document_file_id', fileIdInput.value);
+            var typeSelect = panel.querySelector('[name="field_document_type"]');
+            var roleSelect = panel.querySelector('[name="field_document_role"]');
+            if (typeSelect) payload.set('field_document_type', typeSelect.value || '');
+            if (roleSelect) payload.set('field_document_role', roleSelect.value || '');
+            fetch('/batch/document-evidence/preview', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
+                body: payload.toString()
+            }).then(function(resp) {
+                if (!resp.ok) throw new Error('Evidence preview failed');
+                return resp.text();
+            }).then(function(html) {
+                var current = document.getElementById('document-evidence-panel');
+                if (current) current.outerHTML = html;
+                window.restoreBatchReviewFields && window.restoreBatchReviewFields(currentFileId());
+            }).catch(function() {});
+        }, 350);
+    }
+
+    function persistDraft(text) {
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(function() {
+            if (!fileIdInput || !fileIdInput.value) return;
+            var payload = new URLSearchParams();
+            payload.set('document_file_id', fileIdInput.value);
+            payload.set('ocr_text', text || '');
+            fetch('/batch/ocr/draft', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
+                body: payload.toString()
+            }).catch(function() {});
+        }, 250);
+    }
+    window.refreshBatchDocumentEvidence = refreshEvidencePanel;
+    window.syncBatchHiddenText = syncHiddenText;
+
+    function renderMd(source) {
+        if (!preview) return;
+        if (typeof marked !== 'undefined') {
+            preview.innerHTML = marked.parse(source || '');
+        } else {
+            preview.style.whiteSpace = 'pre-wrap';
+            preview.textContent = source || '';
+        }
+    }
+    window.renderBatchOcrMarkdown = renderMd;
+    window.persistBatchOcrDraft = persistDraft;
+
+    function activeSegmentDetailRoot(panel) {
+        if (!panel) return null;
+        return panel.querySelector('[data-segment-detail-panel].active:not([hidden])') || panel;
+    }
+
+    function isHiddenSegmentDetailField(input) {
+        return !!(input && input.closest('[data-segment-detail-panel][hidden]'));
+    }
+
+    function findReviewField(panel, name) {
+        if (!panel || !name) return null;
+        var scope = activeSegmentDetailRoot(panel) || panel;
+        return scope.querySelector('[name="' + name + '"]') || panel.querySelector('[name="' + name + '"]');
+    }
+
+    window.syncBatchGoodsSummary = function() {
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var summary = panel.querySelector('[name="field_goods_candidates"]');
+        if (!summary) return;
+        var scope = activeSegmentDetailRoot(panel);
+        var descriptions = Array.prototype.slice.call(
+            (scope || panel).querySelectorAll('[data-goods-candidate-input="description"]')
+        ).map(function(input) {
+            return (input.value || '').trim();
+        }).filter(Boolean);
+        summary.value = descriptions.join('; ');
+        window.recalculateBatchTotals && window.recalculateBatchTotals(panel);
+        if ((scope || panel).querySelectorAll('[data-goods-candidate-row]').length > 0) {
+            window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
+        }
+    };
+
+    window.setBatchGoodsRemovedAll = function(value) {
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var marker = panel.querySelector('[name="field_goods_candidates_removed_all"]');
+        if (marker) marker.value = value ? 'true' : '';
+    };
+
+    window.setBatchGoodsReviewed = function(value) {
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var marker = panel.querySelector('[name="field_goods_candidates_reviewed"]');
+        if (marker) marker.value = value ? 'true' : '';
+    };
+
+    window.applyBatchTotalsAcknowledgement = function(panel) {
+        var root = panel || document.getElementById('document-evidence-panel');
+        if (!root) return;
+        var input = root.querySelector('[name="field_totals_difference_acknowledged"]');
+        if (!input || input.value !== 'true') return;
+        var card = input.closest('.vibe-doc-totals-reconciliation');
+        var button = card && card.querySelector('.vibe-doc-totals-ack-btn');
+        var badge = card && card.querySelector('.vibe-doc-totals-badge');
+        var label = button ? (button.getAttribute('data-ack-label') || button.textContent || '') : '';
+        if (card) {
+            card.classList.remove('error');
+            card.classList.add('acknowledged', 'success');
+        }
+        if (badge && label) {
+            badge.textContent = label;
+            badge.classList.remove('error');
+            badge.classList.add('success');
+        }
+        if (button) button.disabled = true;
+    };
+
+    function parseBatchReviewAmount(value) {
+        var text = String(value || '').replace(/\u00a0/g, ' ').trim();
+        if (!text || text === "\u041d\u0435 \u0435 \u043e\u0442\u043a\u0440\u0438\u0442\u043e") return null;
+        var match = text.match(/[-+]?\d[\d\s.,]*/);
+        if (!match) return null;
+        var raw = match[0].replace(/\s/g, '');
+        if (raw.indexOf(',') >= 0 && raw.indexOf('.') >= 0) {
+            raw = raw.replace(/,/g, '');
+        } else if (raw.indexOf(',') >= 0) {
+            raw = raw.replace(',', '.');
+        }
+        var parsed = Number(raw);
+        return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    function amountFromReviewInput(root, name, fallback) {
+        var input = root.querySelector('[name="' + name + '"]');
+        if (input) {
+            var parsed = parseBatchReviewAmount(input.value || '');
+            if (parsed !== null) return parsed;
+            if ((input.value || '').trim()) return null;
+        }
+        return parseBatchReviewAmount(fallback || '');
+    }
+
+    function formatBatchReviewMoney(value, currency, missingLabel) {
+        if (value === null || !Number.isFinite(value)) return missingLabel;
+        var formatted = value.toLocaleString(undefined, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+        return (formatted + (currency ? ' ' + currency : '')).trim();
+    }
+
+    function setTotalsValue(card, key, text, missingLabel) {
+        var value = card.querySelector('[data-totals-value="' + key + '"]');
+        if (!value) return;
+        value.textContent = text;
+        if (text === missingLabel) {
+            value.classList.add('missing');
+        } else {
+            value.classList.remove('missing');
+        }
+    }
+
+    window.recalculateBatchTotals = function(panel) {
+        var root = panel || document.getElementById('document-evidence-panel');
+        if (!root) return;
+        var scope = activeSegmentDetailRoot(root) || root;
+        var card = scope.querySelector('.vibe-doc-totals-reconciliation');
+        if (!card) return;
+        var missingLabel = card.getAttribute('data-label-not-detected') || "\u041d\u0435 \u0435 \u043e\u0442\u043a\u0440\u0438\u0442\u043e";
+        var currency = card.getAttribute('data-currency') || '';
+        var lineTotal = 0;
+        scope.querySelectorAll('[data-goods-candidate-input="value"]').forEach(function(input) {
+            var parsed = parseBatchReviewAmount(input.value || '');
+            if (parsed !== null) lineTotal += parsed;
+        });
+        var goodsValue = amountFromReviewInput(scope, 'field_goods_value', card.getAttribute('data-goods-value') || '');
+        var invoiceTotal = amountFromReviewInput(scope, 'field_invoice_total', card.getAttribute('data-invoice-total') || '');
+        var freightTotal = amountFromReviewInput(scope, 'field_freight_amount', card.getAttribute('data-freight-total') || '');
+        var insuranceTotal = amountFromReviewInput(scope, 'field_insurance_amount', card.getAttribute('data-insurance-total') || '');
+        var taxTotal = amountFromReviewInput(scope, 'field_tax_amount', card.getAttribute('data-tax-total') || '');
+        var discountTotal = amountFromReviewInput(scope, 'field_discount_amount', card.getAttribute('data-discount-total') || '');
+        var difference = null;
+        if (goodsValue !== null) {
+            difference = goodsValue - lineTotal;
+        } else if (invoiceTotal !== null) {
+            var hasAdjustments = [freightTotal, insuranceTotal, taxTotal, discountTotal].some(function(value) {
+                return value !== null;
+            });
+            var expectedTotal = lineTotal;
+            if (hasAdjustments) {
+                expectedTotal = lineTotal + (freightTotal || 0) + (insuranceTotal || 0) + (taxTotal || 0) - (discountTotal || 0);
+            }
+            difference = invoiceTotal - expectedTotal;
+        }
+
+        setTotalsValue(card, 'line_total', formatBatchReviewMoney(lineTotal, currency, missingLabel), missingLabel);
+        setTotalsValue(card, 'subtotal', formatBatchReviewMoney(goodsValue, currency, missingLabel), missingLabel);
+        setTotalsValue(card, 'freight', formatBatchReviewMoney(freightTotal, currency, missingLabel), missingLabel);
+        setTotalsValue(card, 'insurance', formatBatchReviewMoney(insuranceTotal, currency, missingLabel), missingLabel);
+        setTotalsValue(card, 'tax', formatBatchReviewMoney(taxTotal, currency, missingLabel), missingLabel);
+        setTotalsValue(card, 'discount', formatBatchReviewMoney(discountTotal, currency, missingLabel), missingLabel);
+        setTotalsValue(card, 'invoice_total', formatBatchReviewMoney(invoiceTotal, currency, missingLabel), missingLabel);
+        setTotalsValue(card, 'difference', formatBatchReviewMoney(difference, currency, missingLabel), missingLabel);
+
+        var matches = difference !== null && Math.round(difference * 100) === 0;
+        var hasDifference = difference !== null && !matches;
+        var statusClass = matches ? 'success' : (hasDifference ? 'error' : 'warning');
+        var status = card.querySelector('[data-totals-status]');
+        if (status) {
+            status.textContent = matches
+                ? (card.getAttribute('data-label-matches') || '')
+                : hasDifference
+                    ? (card.getAttribute('data-label-difference') || '')
+                    : (card.getAttribute('data-label-total-missing') || '');
+            status.classList.remove('success', 'error', 'warning');
+            status.classList.add(statusClass);
+        }
+        card.classList.remove('success', 'error', 'warning', 'acknowledged');
+        card.classList.add(statusClass);
+        var input = card.querySelector('[name="field_totals_difference_acknowledged"]');
+        var button = card.querySelector('.vibe-doc-totals-ack-btn');
+        var acknowledged = hasDifference && input && input.value === 'true';
+        if (!hasDifference && input) input.value = '';
+        if (acknowledged) {
+            var label = button ? (button.getAttribute('data-ack-label') || button.textContent || '') : '';
+            card.classList.remove('error', 'warning');
+            card.classList.add('acknowledged', 'success');
+            if (status && label) {
+                status.textContent = label;
+                status.classList.remove('error', 'warning');
+                status.classList.add('success');
+            }
+        }
+        if (button) {
+            button.disabled = false;
+            button.style.display = hasDifference ? '' : 'none';
+            if (acknowledged) button.disabled = true;
+        }
+    };
+
+    window.acknowledgeBatchTotalsDifference = function(button) {
+        var card = button && button.closest('.vibe-doc-totals-reconciliation');
+        var input = card && card.querySelector('[name="field_totals_difference_acknowledged"]');
+        if (input) input.value = 'true';
+        window.applyBatchTotalsAcknowledgement(card || document.getElementById('document-evidence-panel'));
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+        window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(false);
+    };
+
+    window.renumberBatchOcrGoodsCandidates = function(root) {
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var scope = root || activeSegmentDetailRoot(panel) || panel;
+        Array.prototype.slice.call(scope.querySelectorAll('[data-goods-candidate-row]')).forEach(function(row, index) {
+            var next = index + 1;
+            var key = 'field_goods_candidate_' + next;
+            var badge = row.querySelector('.vibe-doc-evidence-index');
+            var description = row.querySelector('[data-goods-candidate-input="description"]');
+            var value = row.querySelector('[data-goods-candidate-input="value"]');
+            var quantity = row.querySelector('[data-goods-candidate-input="quantity"]');
+            var unit = row.querySelector('[data-goods-candidate-input="unit"]');
+            var origin = row.querySelector('[data-goods-candidate-input="origin"]');
+            var decision = row.querySelector('[data-goods-candidate-decision]');
+            if (badge) badge.textContent = String(next);
+            if (description) description.name = key;
+            if (value) value.name = key + '_value';
+            if (quantity) quantity.name = key + '_quantity';
+            if (unit) unit.name = key + '_unit';
+            if (origin) origin.name = key + '_origin_country';
+            if (decision) decision.name = key + '_decision';
+        });
+        window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        window.recalculateBatchTotals && window.recalculateBatchTotals(panel);
+    };
+
+    window.flushBatchReviewState = function() {
+        var input = reviewStateInput();
+        if (input) input.value = JSON.stringify(window.__batchReviewFieldCache || {});
+    };
+
+    window.cacheBatchReviewFields = function() {
+        var fileId = currentFileId();
+        var panel = document.getElementById('document-evidence-panel');
+        if (!fileId || !panel) return;
+        window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        var fields = {};
+        panel.querySelectorAll('[name^="field_"]').forEach(function(input) {
+            if (!input.name || input.name === 'field_review_state_json') return;
+            if (isHiddenSegmentDetailField(input)) return;
+            fields[input.name] = input.value || '';
+        });
+        window.__batchReviewFieldCache[fileId] = fields;
+        window.flushBatchReviewState();
+    };
+
+    function segmentPageNumbers(value) {
+        var matches = String(value || '').match(/\d+/g) || [];
+        if (!matches.length) return [];
+        var nums = matches.map(function(item) { return parseInt(item, 10); }).filter(function(item) { return item > 0; });
+        if (String(value || '').indexOf('-') >= 0 && nums.length >= 2) {
+            var start = Math.min(nums[0], nums[1]);
+            var end = Math.max(nums[0], nums[1]);
+            var expanded = [];
+            for (var i = start; i <= end; i++) expanded.push(i);
+            return expanded;
+        }
+        return nums.filter(function(item, pos) { return nums.indexOf(item) === pos; });
+    }
+
+    function segmentRangeText(nums) {
+        nums = (nums || []).filter(function(item, pos) { return item > 0 && nums.indexOf(item) === pos; }).sort(function(a, b) { return a - b; });
+        if (!nums.length) return '';
+        var contiguous = nums.every(function(item, idx) { return idx === 0 || item === nums[idx - 1] + 1; });
+        if (contiguous && nums.length > 1) return nums[0] + '-' + nums[nums.length - 1];
+        return nums.join(', ');
+    }
+
+    function segmentIsIgnored(row) {
+        var ignore = row && row.querySelector('[data-segment-ignore-select]');
+        return !!(ignore && String(ignore.value || '').trim());
+    }
+
+    function syncSegmentPrimaryFromRole(row) {
+        if (!row) return;
+        var role = row.querySelector('[name$="_role"]');
+        var primary = row.querySelector('[name$="_primary"]');
+        var type = row.querySelector('[name$="_document_type"]');
+        if (!role || !primary) return;
+        var isPrimaryRole = role.value === 'primary_goods_invoice';
+        if (!isPrimaryRole) {
+            primary.value = '';
+            return;
+        }
+        if (type && type.value === 'commercial_invoice') {
+            primary.value = 'true';
+        }
+    }
+
+    function updateSegmentCardPageLabel(row) {
+        if (!row) return;
+        var pageInput = row.querySelector('[name$="_page_range"]');
+        var range = pageInput ? pageInput.value : row.getAttribute('data-page-range') || '';
+        var pages = segmentPageNumbers(range);
+        var normalized = segmentRangeText(pages) || range || '1';
+        var label = row.querySelector('[data-segment-page-label]');
+        var jump = row.querySelector('[data-action="jump-page"]');
+        var pageLabelTemplate = "\u0421\u0442\u0440. {pages}";
+        row.setAttribute('data-page-range', normalized);
+        row.setAttribute('data-page-start', String(pages[0] || 1));
+        if (label) label.textContent = pageLabelTemplate.replace('{pages}', normalized);
+        if (jump) {
+            jump.setAttribute('data-page', String(pages[0] || 1));
+            jump.setAttribute('aria-label', "\u041e\u0442\u0432\u043e\u0440\u0438 \u0441\u0442\u0440. {pages}".replace('{pages}', normalized));
+        }
+    }
+
+    function syncSegmentDetailPanels(panel, activeRow) {
+        if (!panel) return;
+        var activeSegmentId = activeRow ? activeRow.getAttribute('data-segment-id') || '' : '';
+        var activeRange = activeRow ? activeRow.getAttribute('data-page-range') || '' : '';
+        var matched = false;
+        Array.prototype.slice.call(panel.querySelectorAll('[data-segment-detail-panel]')).forEach(function(detail) {
+            var sameSegment = !!activeSegmentId && detail.getAttribute('data-segment-id') === activeSegmentId;
+            var sameRange = !sameSegment && !!activeRange && detail.getAttribute('data-page-range') === activeRange;
+            var isActive = sameSegment || sameRange;
+            if (isActive) matched = true;
+            detail.hidden = !isActive;
+            detail.style.display = isActive ? '' : 'none';
+            detail.disabled = !isActive;
+            detail.classList.toggle('active', isActive);
+        });
+        if (!matched) {
+            Array.prototype.slice.call(panel.querySelectorAll('[data-segment-detail-panel]')).forEach(function(detail) {
+                detail.hidden = true;
+                detail.style.display = 'none';
+                detail.disabled = true;
+                detail.classList.remove('active');
+            });
+        }
+        if (matched) {
+            window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+            window.applyBatchTotalsAcknowledgement && window.applyBatchTotalsAcknowledgement(panel);
+        }
+    }
+
+    window.applyBatchSegmentIgnoreStates = function(panelRoot) {
+        var root = panelRoot || document.getElementById('document-evidence-panel');
+        if (!root) return;
+        Array.prototype.slice.call(root.querySelectorAll('[data-document-segment-row]')).forEach(function(row) {
+            syncSegmentPrimaryFromRole(row);
+            var ignored = segmentIsIgnored(row);
+            row.classList.toggle('ignored', ignored);
+            row.querySelectorAll('[name$="_document_type"],[name$="_role"],[name$="_primary"]').forEach(function(input) {
+                input.disabled = ignored;
+            });
+            updateSegmentCardPageLabel(row);
+        });
+    };
+
+    window.renumberBatchDocumentSegments = function() {
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        Array.prototype.slice.call(panel.querySelectorAll('[data-document-segment-row]')).forEach(function(row, index) {
+            var next = index + 1;
+            row.querySelectorAll('[name^="field_segment_"]').forEach(function(input) {
+                input.name = input.name.replace(/field_segment_\d+_/, 'field_segment_' + next + '_');
+            });
+            updateSegmentCardPageLabel(row);
+        });
+        window.applyBatchSegmentIgnoreStates(panel);
+    };
+
+    window.syncBatchDetectedSegmentForPage = function(fileId, pageNum) {
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var page = parseInt(pageNum, 10);
+        if (!Number.isFinite(page) || page < 1) return;
+        var rows = Array.prototype.slice.call(panel.querySelectorAll('[data-document-segment-row]'));
+        var activeRow = null;
+        rows.forEach(function(row) {
+            var sameFile = String(row.getAttribute('data-file-id') || '') === String(fileId || currentFileId());
+            var pageInput = row.querySelector('[name$="_page_range"]');
+            var pages = segmentPageNumbers(pageInput ? pageInput.value : row.getAttribute('data-page-range'));
+            var isActive = sameFile && pages.indexOf(page) !== -1;
+            row.classList.toggle('active', isActive);
+            if (isActive && !activeRow) activeRow = row;
+        });
+        syncSegmentDetailPanels(panel, activeRow);
+        // Keep page/zoom controls stable. Highlight the matching segment, but do
+        // not auto-scroll the review panel on every PDF render.
+    };
+
+    if (!window.__batchSegmentRowClickRegistered) {
+        window.__batchSegmentRowClickRegistered = true;
+        document.addEventListener('click', function(e) {
+            var row = e.target && e.target.closest('[data-document-segment-row]');
+            if (!row || e.target.closest('button,input,select,textarea,a')) return;
+            var fid = parseInt(row.getAttribute('data-file-id') || currentFileId(), 10);
+            var page = parseInt(row.getAttribute('data-page-start') || '1', 10);
+            if (!Number.isFinite(page) || page < 1) return;
+            var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+            if (viewer && viewer.jumpToPage) viewer.jumpToPage(page);
+            else window.syncBatchDetectedSegmentForPage(fid, page);
+        }, false);
+    }
+
+    window.splitBatchDocumentSegment = function(button) {
+        var row = button && button.closest('[data-document-segment-row]');
+        if (!row) return;
+        var pageInput = row.querySelector('[name$="_page_range"]');
+        var nums = segmentPageNumbers(pageInput ? pageInput.value : '');
+        if (nums.length < 2) return;
+        var first = [nums[0]];
+        var rest = nums.slice(1);
+        var clone = row.cloneNode(true);
+        if (pageInput) pageInput.value = segmentRangeText(first);
+        var clonePageInput = clone.querySelector('[name$="_page_range"]');
+        if (clonePageInput) clonePageInput.value = segmentRangeText(rest);
+        row.parentNode.insertBefore(clone, row.nextSibling);
+        updateSegmentCardPageLabel(row);
+        updateSegmentCardPageLabel(clone);
+        window.renumberBatchDocumentSegments();
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+    };
+
+    window.mergeBatchDocumentSegment = function(button) {
+        var row = button && button.closest('[data-document-segment-row]');
+        var previous = row && row.previousElementSibling;
+        if (!row || !previous || !previous.matches('[data-document-segment-row]')) return;
+        var currentInput = row.querySelector('[name$="_page_range"]');
+        var previousInput = previous.querySelector('[name$="_page_range"]');
+        var merged = segmentPageNumbers(previousInput ? previousInput.value : '').concat(
+            segmentPageNumbers(currentInput ? currentInput.value : '')
+        );
+        if (previousInput) previousInput.value = segmentRangeText(merged);
+        row.remove();
+        updateSegmentCardPageLabel(previous);
+        window.renumberBatchDocumentSegments();
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+    };
+
+    function buildLineInput(name, placeholder, kind, extraClass) {
+        var input = document.createElement('input');
+        input.className = 'form-control vibe-doc-line-input' + (extraClass ? ' ' + extraClass : '');
+        input.name = name;
+        input.placeholder = placeholder || '';
+        input.type = 'text';
+        input.setAttribute('data-goods-candidate-input', kind);
+        return input;
+    }
+
+    function sanitizeDenseLineValue(value) {
+        var text = String(value || '').trim();
+        return text.toLowerCase() === 'not detected' ? '' : value;
+    }
+
+    function buildSourceToggle(labels) {
+        var button = document.createElement('button');
+        button.className = 'vibe-doc-source-toggle';
+        button.type = 'button';
+        button.setAttribute('data-toggle-goods-source', 'true');
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-label', labels.sourceRow || 'Source row');
+        button.setAttribute('title', labels.sourceRow || 'Source row');
+        button.innerHTML = '<i class="bi bi-card-text" aria-hidden="true"></i>';
+        return button;
+    }
+
+    function syncDenseSourceToggle(detail) {
+        var item = detail && detail.closest('[data-goods-candidate-item]');
+        var sourceButton = item && item.querySelector('[data-toggle-goods-source]');
+        var isOpen = detail && detail.hasAttribute('open');
+        if (detail) {
+            detail.style.display = isOpen ? '' : 'none';
+            detail.style.height = isOpen ? '' : '0';
+            detail.style.overflow = isOpen ? '' : 'hidden';
+        }
+        if (sourceButton) {
+            sourceButton.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        }
+    }
+
+    function buildDenseItemCell(key, labels, next) {
+        var group = document.createElement('div');
+        group.className = 'vibe-doc-line-cell item description';
+        var primary = document.createElement('div');
+        primary.className = 'vibe-doc-line-primary';
+        var index = document.createElement('span');
+        index.className = 'vibe-doc-evidence-index';
+        index.textContent = String(next);
+        primary.appendChild(index);
+        primary.appendChild(buildLineInput(key, labels.emptyValue || '—', 'description', ''));
+        var warningPlaceholder = document.createElement('span');
+        warningPlaceholder.className = 'vibe-doc-line-warning-placeholder';
+        warningPlaceholder.setAttribute('aria-hidden', 'true');
+        primary.appendChild(warningPlaceholder);
+        primary.appendChild(buildSourceToggle(labels));
+        primary.appendChild(buildRemoveButton());
+        group.appendChild(primary);
+        group.appendChild(buildLineInput(key + '_origin_country', labels.emptyValue || '—', 'origin', 'vibe-doc-line-subinput'));
+        return group;
+    }
+
+    function buildDenseQtyUnitCell(key, labels) {
+        var group = document.createElement('div');
+        group.className = 'vibe-doc-line-cell qty-unit';
+        group.appendChild(buildLineInput(key + '_quantity', labels.emptyValue || '—', 'quantity', 'mono'));
+        group.appendChild(buildLineInput(key + '_unit', labels.emptyValue || '—', 'unit', 'vibe-doc-line-subinput'));
+        return group;
+    }
+
+    function buildDenseTotalCell(key, labels) {
+        var group = document.createElement('div');
+        group.className = 'vibe-doc-line-cell amount total';
+        group.appendChild(buildLineInput(key + '_value', labels.emptyValue || '—', 'value', 'mono amount'));
+        return group;
+    }
+
+    function buildRemoveButton() {
+        var labels = window.__batchOcrReviewEditorLabels || {};
+        var button = document.createElement('button');
+        button.className = 'vibe-doc-remove-line-item';
+        button.type = 'button';
+        button.setAttribute('data-remove-goods-candidate', 'true');
+        button.setAttribute('aria-label', labels.remove || 'Remove line item');
+        button.setAttribute('title', labels.remove || 'Remove line item');
+        button.innerHTML = '<i class="bi bi-x-lg" aria-hidden="true"></i>';
+        return button;
+    }
+
+    window.addBatchOcrGoodsCandidate = function(button) {
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return null;
+        var scope = (button && button.closest('[data-segment-detail-panel]')) || activeSegmentDetailRoot(panel) || panel;
+        var list = scope.querySelector('[data-goods-candidate-list]');
+        if (!list) return null;
+        var addRow = button ? button.closest('.vibe-doc-add-line-row') : list.querySelector('.vibe-doc-add-line-row');
+        if (!addRow) return null;
+        var next = list.querySelectorAll('[data-goods-candidate-row]').length + 1;
+        var key = 'field_goods_candidate_' + next;
+        var labels = window.__batchOcrReviewEditorLabels || {};
+        var item = document.createElement('div');
+        item.className = 'vibe-doc-line-grid-item manual';
+        item.setAttribute('data-goods-candidate-item', 'true');
+        var row = document.createElement('div');
+        row.className = 'vibe-doc-line-grid-row manual';
+        row.setAttribute('data-goods-candidate-row', 'true');
+        var decision = document.createElement('input');
+        decision.type = 'hidden';
+        decision.name = key + '_decision';
+        decision.value = 'use';
+        decision.setAttribute('data-goods-candidate-decision', 'true');
+        row.appendChild(buildDenseItemCell(key, labels, next));
+        row.appendChild(buildDenseQtyUnitCell(key, labels));
+        row.appendChild(buildDenseTotalCell(key, labels));
+        row.appendChild(decision);
+        var detail = document.createElement('details');
+        detail.className = 'vibe-doc-line-source-detail';
+        detail.style.display = 'none';
+        detail.style.height = '0';
+        detail.style.overflow = 'hidden';
+        var summary = document.createElement('summary');
+        summary.className = 'vibe-doc-line-source-summary';
+        summary.innerHTML = '<i class="bi bi-chevron-right"></i><span>' + (labels.manualLine || 'Manual line item') + '</span>';
+        var source = document.createElement('div');
+        source.className = 'vibe-doc-line-source-text';
+        source.textContent = labels.manualLine || 'Manual line item';
+        detail.appendChild(summary);
+        detail.appendChild(source);
+        item.appendChild(row);
+        item.appendChild(detail);
+        list.insertBefore(item, addRow);
+        window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
+        window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
+        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates(scope);
+        return item;
+    };
+
+    window.removeBatchOcrGoodsCandidate = function(button) {
+        var item = button && button.closest('[data-goods-candidate-item]');
+        if (!item) return;
+        var panel = document.getElementById('document-evidence-panel');
+        var scope = (button && button.closest('[data-segment-detail-panel]')) || activeSegmentDetailRoot(panel) || panel;
+        var focusTarget = (
+            item.nextElementSibling && item.nextElementSibling.querySelector('[data-remove-goods-candidate]')
+        ) || (
+            item.previousElementSibling && item.previousElementSibling.querySelector('[data-remove-goods-candidate]')
+        ) || (scope && scope.querySelector('[data-add-goods-candidate]'));
+        item.remove();
+        var remaining = scope ? scope.querySelectorAll('[data-goods-candidate-row]').length : 0;
+        window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
+        window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(remaining === 0);
+        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates(scope);
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+        if (focusTarget) setTimeout(function() { focusTarget.focus(); }, 0);
+    };
+
+    window.restoreBatchReviewFields = function(fileId) {
+        var id = fileId ? String(fileId) : currentFileId();
+        var panel = document.getElementById('document-evidence-panel');
+        var fields = id ? window.__batchReviewFieldCache[id] : null;
+        if (!panel || !fields) {
+            window.flushBatchReviewState();
+            return;
+        }
+        var candidateNames = Object.keys(fields).filter(function(name) {
+            return /^field_goods_candidate_\d+$/.test(name);
+        }).sort(function(left, right) {
+            return Number(left.match(/\d+$/)[0]) - Number(right.match(/\d+$/)[0]);
+        });
+        var segmentIndexes = Object.keys(fields).map(function(name) {
+            var match = name.match(/^field_segment_(\d+)_/);
+            return match ? Number(match[1]) : 0;
+        }).filter(function(value) { return value > 0; }).sort(function(a, b) { return a - b; });
+        if (segmentIndexes.length) {
+            var maxSegmentIndex = segmentIndexes[segmentIndexes.length - 1];
+            var segmentList = panel.querySelector('[data-document-segment-list]');
+            var lastSegment = segmentList && segmentList.querySelector('[data-document-segment-row]:last-child');
+            while (segmentList && lastSegment && segmentList.querySelectorAll('[data-document-segment-row]').length < maxSegmentIndex) {
+                var clone = lastSegment.cloneNode(true);
+                segmentList.appendChild(clone);
+                lastSegment = clone;
+            }
+            window.renumberBatchDocumentSegments && window.renumberBatchDocumentSegments();
+        }
+        var reviewedCandidates = fields.field_goods_candidates_reviewed === 'true' ||
+            fields.field_goods_candidates_removed_all === 'true';
+        if (reviewedCandidates) {
+            var activeScope = activeSegmentDetailRoot(panel) || panel;
+            Array.prototype.slice.call(activeScope.querySelectorAll('[data-goods-candidate-item]')).forEach(function(item) {
+                if (item) item.remove();
+            });
+        }
+        candidateNames.forEach(function(name) {
+            if (/^field_goods_candidate_\d+$/.test(name)) {
+                while (!findReviewField(panel, name)) {
+                    if (!window.addBatchOcrGoodsCandidate()) break;
+                }
+            }
+        });
+        Object.keys(fields).forEach(function(name) {
+            var input = findReviewField(panel, name);
+            if (input) {
+                var value = fields[name] || '';
+                if (input.hasAttribute('data-goods-candidate-input')) {
+                    value = sanitizeDenseLineValue(value);
+                }
+                input.value = value;
+            }
+        });
+        window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(panel);
+        window.applyBatchTotalsAcknowledgement && window.applyBatchTotalsAcknowledgement(panel);
+        window.recalculateBatchTotals && window.recalculateBatchTotals(panel);
+        window.flushBatchReviewState();
+    };
+
+    window.applyBatchVerifyMode = function(mode) {
+        window.__batchVerifyMode = mode === 'doc-only' ? 'doc-only' : 'side-by-side';
+        var left = document.getElementById('verification-left');
+        var panels = document.getElementById('verification-review-panels');
+        if (!left || !panels) return;
+        if (window.__batchVerifyMode === 'doc-only') {
+            left.style.removeProperty('display');
+            panels.style.setProperty('display', 'none', 'important');
+            return;
+        }
+        left.style.removeProperty('display');
+        panels.style.removeProperty('display');
+        panels.classList.remove('text-only');
+    };
+
+    renderMd(hidden ? hidden.value : '');
+    window.restoreBatchReviewFields(currentFileId());
+    window.applyBatchTotalsAcknowledgement(document.getElementById('document-evidence-panel'));
+    window.recalculateBatchTotals(document.getElementById('document-evidence-panel'));
+    window.applyBatchVerifyMode(window.__batchVerifyMode);
+    var activeFile = currentFileId();
+    var activePageInput = activeFile ? document.getElementById('pdf-page-input-' + activeFile) : null;
+    if (activePageInput) {
+        window.syncBatchDetectedSegmentForPage(activeFile, activePageInput.value || '1');
+    }
+
+    if (preview) {
+        preview.addEventListener('input', function() {
+            syncHiddenText(preview.innerText);
+            refreshEvidencePanel(preview.innerText);
+            persistDraft(preview.innerText);
+        });
+    }
+
+    function handleBatchReviewFieldEvent(e) {
+            if (e.target && e.target.closest('#document-evidence-panel') && e.target.hasAttribute('data-goods-candidate-input')) {
+                window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+                window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            }
+            if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {
+                var segmentRow = e.target.closest('[data-document-segment-row]');
+                if (segmentRow && /_role$|_document_type$|_primary$/.test(e.target.name || '')) {
+                    syncSegmentPrimaryFromRole(segmentRow);
+                }
+                if (e.target.hasAttribute('data-segment-ignore-select')) {
+                    window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(e.target.closest('#document-evidence-panel'));
+                }
+                window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+                if (e.target.name === 'field_document_type') {
+                    window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(hidden ? hidden.value : '');
+                }
+            }
+    }
+
+    if (!window.__batchOcrReviewEditorBound) {
+        window.__batchOcrReviewEditorBound = true;
+        document.addEventListener('input', handleBatchReviewFieldEvent);
+        document.addEventListener('change', handleBatchReviewFieldEvent);
+
+        document.addEventListener('toggle', function(e) {
+            if (e.target && e.target.classList && e.target.classList.contains('vibe-doc-line-source-detail')) {
+                syncDenseSourceToggle(e.target);
+            }
+        }, true);
+
+        document.addEventListener('click', function(e) {
+            var removeButton = e.target && e.target.closest('[data-remove-goods-candidate]');
+            if (removeButton) {
+                e.preventDefault();
+                window.removeBatchOcrGoodsCandidate && window.removeBatchOcrGoodsCandidate(removeButton);
+                return;
+            }
+            var sourceButton = e.target && e.target.closest('[data-toggle-goods-source]');
+            if (sourceButton) {
+                e.preventDefault();
+                var item = sourceButton.closest('[data-goods-candidate-item]');
+                var detail = item && item.querySelector('.vibe-doc-line-source-detail');
+                if (detail) {
+                    detail.toggleAttribute('open');
+                    syncDenseSourceToggle(detail);
+                }
+                return;
+            }
+            var button = e.target && e.target.closest('[data-add-goods-candidate]');
+            if (!button) return;
+            e.preventDefault();
+            var row = window.addBatchOcrGoodsCandidate && window.addBatchOcrGoodsCandidate(button);
+            window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            var firstInput = row && row.querySelector('input[type="text"]');
+            if (firstInput) firstInput.focus();
+        });
+    }
+})();
+</script>             </div>
+           </div>
+         </div>
+</form><script>(function(){var ids=[67,68];ids.forEach(function(id){fetch('/batch/verify/'+id,{priority:'low'}).catch(function(){})});})();</script><script>requestAnimationFrame(function(){if(window.switchVerifyTab) window.switchVerifyTab(66, 1, 3);});</script>     </div>
+   </body>
+ </html>
+
+</body>
+</html>

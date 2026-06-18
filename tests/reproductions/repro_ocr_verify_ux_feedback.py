@@ -37,7 +37,7 @@ def _assert_verify_toolbar_is_task_focused() -> None:
 
     assert "vibe-verify-prev-next" not in html
     assert "Text Only" not in html
-    assert "Confirm Document 2" in html
+    assert "Confirm &amp; Next" in html
     assert "Confirm OCR for 3 documents" not in html
     assert all(
         'type="button"' in button
