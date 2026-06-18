@@ -80,7 +80,8 @@ async def test_set1_valuation_still_blocks_when_buyer_and_destination_alignment_
     )
 
     assert result.status is ItemStatus.REQUIRES_INPUT
-    assert result.customs_value is None
+    assert result.customs_value == 25712.50
+    assert result.duty_rate == 0.0
     assert any("sale_for_export" in value for value in result.missing_information)
 
 

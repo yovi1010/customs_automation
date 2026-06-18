@@ -66,6 +66,11 @@ class EmptyHistoricalRepository:
 class FixedDutyService:
     """Duty service fake returning an ad-valorem zero rate."""
 
+    def __init__(self) -> None:
+        """Initialize call capture."""
+
+        self.calls: list[tuple[str, str]] = []
+
     async def get_duty_rate_with_warnings(
         self,
         taric_code: str,
@@ -73,7 +78,7 @@ class FixedDutyService:
     ) -> DutyResult:
         """Return a deterministic duty result."""
 
-        _ = (taric_code, origin_country)
+        self.calls.append((taric_code, origin_country))
         return DutyResult(rate=0.0)
 
 
@@ -103,13 +108,16 @@ async def test_set_1_like_batch_valuation_infers_method_a_without_sale_for_expor
 async def test_batch_valuation_keeps_sale_for_export_blocker_when_alignment_evidence_is_missing() -> None:
     """Missing buyer and destination evidence still blocks strict Method A."""
 
-    result = await BatchValuator(_orchestrator()).valuate_item(
+    duty_service = FixedDutyService()
+    result = await BatchValuator(_orchestrator(duty_service=duty_service)).valuate_item(
         _hostalen_item(),
         job=_job(document_bundle=_set1_bundle(include_buyer=False, include_destination=False)),
     )
 
     assert result.status is ItemStatus.REQUIRES_INPUT
-    assert result.customs_value is None
+    assert result.customs_value == 25712.50
+    assert result.duty_rate == 0.0
+    assert duty_service.calls == [("3901209000", "DE")]
     assert any("sale_for_export" in value for value in result.missing_information)
 
 
@@ -135,11 +143,11 @@ async def test_batch_valuation_related_party_still_blocks_when_price_support_is_
     assert any("related_party_justification" in value for value in result.missing_information)
 
 
-def _orchestrator() -> ValuationOrchestrator:
+def _orchestrator(duty_service: FixedDutyService | None = None) -> ValuationOrchestrator:
     return ValuationOrchestrator(
         calculator=ValuationCalculator(currency_service=FixedCurrencyService()),
         historical_repo=EmptyHistoricalRepository(),
-        duty_service=FixedDutyService(),
+        duty_service=duty_service or FixedDutyService(),
         llm_provider=object(),
     )
 

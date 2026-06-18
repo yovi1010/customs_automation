@@ -1112,6 +1112,8 @@ class ValuationOrchestrator:
             val_input,
             strict=strict_method_a,
         )
+        strict_method_a_blockers: list[str] = []
+        strict_method_a_reason: str | None = None
         if method_a_eligibility.resale_proceeds_value is not None:
             val_input.additions.resale_proceeds = method_a_eligibility.resale_proceeds_value
         if method_a_eligibility.status == "not_applicable":
@@ -1126,21 +1128,11 @@ class ValuationOrchestrator:
             self._stamp_result(result, val_input, item_info)
             return result
         if method_a_eligibility.status == "requires_more_info" and strict_method_a:
-            result = self._create_requires_input_result(
-                val_input,
-                method_a_eligibility.missing_information,
+            strict_method_a_blockers = list(method_a_eligibility.missing_information)
+            strict_method_a_reason = (
                 method_a_eligibility.reason
-                or "REQUIRES_MORE_INFO: Method A eligibility must be confirmed before filing.",
+                or "REQUIRES_MORE_INFO: Method A eligibility must be confirmed before filing."
             )
-            attach_valuation_cascade_review(result, val_input, item_info=item_info)
-            self._attach_landed_cost_confidence(
-                result,
-                item_info,
-                val_input,
-                duty_lookup_attempted=False,
-            )
-            self._stamp_result(result, val_input, item_info)
-            return result
         for warning in method_a_eligibility.warnings:
             if warning not in val_input.warnings:
                 val_input.warnings.append(warning)
@@ -1354,6 +1346,22 @@ class ValuationOrchestrator:
 
         # Enrich with duty calculation before stamping so the ID covers final result fields.
         core_result = await self._enrich_with_duty_for_input(core_result, item_info, val_input)
+        if (
+            strict_method_a_reason is not None
+            and core_result.valuation_method == "Method A - Transaction Value"
+        ):
+            core_result.review_required = True
+            core_result.finality = "requires_input"
+            core_result.fallback_reason = strict_method_a_reason
+            if strict_method_a_reason not in core_result.notes:
+                core_result.notes.append(strict_method_a_reason)
+            if strict_method_a_reason not in core_result.calculation_blockers:
+                core_result.calculation_blockers.append(strict_method_a_reason)
+            for missing in strict_method_a_blockers:
+                if missing not in core_result.missing_information:
+                    core_result.missing_information.append(missing)
+                if missing not in core_result.calculation_blockers:
+                    core_result.calculation_blockers.append(missing)
         attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
         self._stamp_result(core_result, val_input, item_info)
         record_metric_tag("valuation.method_selected", core_result.valuation_method)

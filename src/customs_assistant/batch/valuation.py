@@ -1143,13 +1143,27 @@ JSON ONLY. No markdown."""
         """
 
         finality = getattr(val_result, "finality", None)
-        if finality in {"blocked", "requires_input"}:
+        if finality == "blocked":
             return True
         if getattr(val_result, "next_required_method", None) is not None:
             return True
+        has_reviewable_value = BatchValuator._valuation_result_has_reviewable_customs_value(val_result)
+        if finality == "requires_input" and not has_reviewable_value:
+            return True
         missing = getattr(val_result, "missing_information", []) or []
         blockers = getattr(val_result, "calculation_blockers", []) or []
-        return bool(missing or blockers)
+        return bool(missing or blockers) and not has_reviewable_value
+
+    @staticmethod
+    def _valuation_result_has_reviewable_customs_value(val_result: object) -> bool:
+        """Return whether a result can show a provisional customs value."""
+
+        try:
+            customs_value = Decimal(str(getattr(val_result, "customs_value", "0") or "0"))
+        except Exception:
+            return False
+        valuation_method = str(getattr(val_result, "valuation_method", "") or "")
+        return customs_value > 0 and valuation_method != "Failed"
 
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
@@ -1414,7 +1428,13 @@ JSON ONLY. No markdown."""
         item.customs_value = float(val_result.customs_value)
         item.valuation_method_used = val_result.valuation_method
         item.valuation_confidence = self._confidence_for_valuation_result(val_result)
-        if val_result.finality == "requires_review" or getattr(val_result, "review_required", False) is True:
+        if (
+            val_result.finality == "requires_input"
+            or getattr(val_result, "calculation_blockers", None)
+        ):
+            item.status = ItemStatus.REQUIRES_INPUT
+            item.error_message = val_result.fallback_reason or "; ".join(val_result.calculation_blockers)
+        elif val_result.finality == "requires_review" or getattr(val_result, "review_required", False) is True:
             item.status = ItemStatus.WARNING
         item.valuation_decision_id = val_result.decision_id
         item.valuation_model_provider = val_result.model_provider

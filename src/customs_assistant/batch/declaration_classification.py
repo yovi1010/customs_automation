@@ -612,7 +612,7 @@ def _candidates_for_result(
             seen,
             expansion=expansion,
         )
-    return candidates
+    return _promote_specific_document_expansion(candidates)
 
 
 def _append_alternative_candidate(
@@ -706,6 +706,87 @@ def _document_expansion_reasoning(expansion: DocumentCodeCandidateExpansion) -> 
     return (
         f"Expanded from document-supplied code {_digits(expansion.source_code)}"
         + (f" in {expansion.source_document}." if expansion.source_document else ".")
+    )
+
+
+def _promote_specific_document_expansion(
+    candidates: list[DeclarationClassificationCandidate],
+) -> list[DeclarationClassificationCandidate]:
+    """Select a document-expanded CN code over a generic same-HS placeholder."""
+
+    selected_index = next(
+        (index for index, candidate in enumerate(candidates) if candidate.selected),
+        None,
+    )
+    if selected_index is None:
+        return candidates
+    selected = candidates[selected_index]
+    selected_digits = _digits(selected.taric_code)
+    if not _generic_hs_placeholder(selected_digits):
+        return candidates
+
+    expanded_index = next(
+        (
+            index
+            for index, candidate in enumerate(candidates)
+            if _document_expansion_supersedes_generic(candidate, selected_digits)
+        ),
+        None,
+    )
+    if expanded_index is None:
+        return candidates
+
+    promoted: list[DeclarationClassificationCandidate] = []
+    for index, candidate in enumerate(candidates):
+        if index == expanded_index:
+            reasoning = candidate.reasoning
+            suffix = (
+                " Selected because the document-supplied CN/TARIC evidence is "
+                "more specific than the generic same-HS classifier candidate."
+            )
+            promoted.append(
+                candidate.model_copy(
+                    update={
+                        "selected": True,
+                        "reasoning": reasoning if suffix in reasoning else f"{reasoning}{suffix}",
+                    },
+                    deep=True,
+                )
+            )
+        elif index == selected_index:
+            reasoning = candidate.reasoning
+            suffix = (
+                " Superseded by a more specific document-supplied CN/TARIC "
+                "candidate from the validated document bundle."
+            )
+            promoted.append(
+                candidate.model_copy(
+                    update={
+                        "selected": False,
+                        "reasoning": reasoning if suffix in reasoning else f"{reasoning}{suffix}",
+                    },
+                    deep=True,
+                )
+            )
+        else:
+            promoted.append(candidate.model_copy(update={"selected": False}, deep=True))
+    return promoted
+
+
+def _generic_hs_placeholder(code: str) -> bool:
+    return len(code) == 10 and code[6:] == "0000"
+
+
+def _document_expansion_supersedes_generic(
+    candidate: DeclarationClassificationCandidate,
+    selected_digits: str,
+) -> bool:
+    candidate_digits = _digits(candidate.taric_code)
+    return (
+        candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+        and len(candidate_digits) == 10
+        and candidate_digits[:6] == selected_digits[:6]
+        and candidate_digits[:8] != selected_digits[:8]
     )
 
 

@@ -17,6 +17,8 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationSourceAnchor,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.source_priority import source_rank
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
 
 
@@ -455,6 +457,79 @@ def _goods_line_source_documents(
     return source_documents
 
 
+def _origin_country_for_line(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+    *,
+    match: ProductMasterMatch | None,
+    source_document_types: dict[str, DocumentType],
+) -> str | None:
+    """Return the highest-priority product-origin country for a line."""
+
+    if not source_document_types:
+        return (
+            _fact_text(goods_line.origin_country)
+            or _fact_text(fact_bundle.countries.origin_country)
+            or (match.origin_country if match else None)
+        )
+
+    candidates: list[tuple[int, str]] = []
+    for fact, field_key, fallback_document_type in (
+        (goods_line.origin_country, "goods.origin_country", goods_line.source_document_type),
+        (fact_bundle.countries.origin_country, "country.origin_country", DocumentType.UNKNOWN),
+    ):
+        if fact is None:
+            continue
+        origin_country = _normalize_origin_country_text(_fact_value_text(fact))
+        if not origin_country:
+            continue
+        document_type = _origin_fact_document_type(
+            fact,
+            fallback=fallback_document_type,
+            source_document_types=source_document_types,
+        )
+        candidates.append((source_rank(field_key, document_type), origin_country))
+
+    if candidates:
+        return sorted(candidates, key=lambda candidate: candidate[0])[0][1]
+    return _normalize_origin_country_text(match.origin_country) if match else None
+
+
+def _origin_fact_document_type(
+    fact: DeclarationFact,
+    *,
+    fallback: DocumentType,
+    source_document_types: dict[str, DocumentType],
+) -> DocumentType:
+    for anchor in fact.anchors:
+        if anchor.source_document in source_document_types:
+            return source_document_types[anchor.source_document]
+        if anchor.source_type:
+            try:
+                return DocumentType(anchor.source_type)
+            except ValueError:
+                continue
+    return fallback
+
+
+def _normalize_origin_country_text(value: str | None) -> str | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    direct = normalize_country_code(text)
+    if direct:
+        return direct
+    for parenthetical in reversed(re.findall(r"\(([^()]+)\)", text)):
+        normalized = normalize_country_code(parenthetical)
+        if normalized:
+            return normalized
+    for token in re.split(r"[/,;]", text):
+        normalized = normalize_country_code(token.strip())
+        if normalized:
+            return normalized
+    return text
+
+
 def _normalize_goods_line(
     goods_line: DeclarationGoodsLine,
     fact_bundle: DeclarationFactBundle,
@@ -481,9 +556,12 @@ def _normalize_goods_line(
         package_type=_fact_text(fact_bundle.packages.package_type),
         value=_fact_text(goods_line.value),
         currency=_fact_text(goods_line.currency) or _fact_text(fact_bundle.currencies.transaction_currency) or "EUR",
-        origin_country=_fact_text(goods_line.origin_country)
-        or _fact_text(fact_bundle.countries.origin_country)
-        or (match.origin_country if match else None),
+        origin_country=_origin_country_for_line(
+            goods_line,
+            fact_bundle,
+            match=match,
+            source_document_types=source_document_types,
+        ),
         supplier=supplier or (match.supplier if match else None),
         hs_code=_fact_text(goods_line.hs_code) or (match.taric_code if match else None),
         document_references=_document_references_for_line(goods_line),

@@ -15,6 +15,7 @@ from customs_assistant.batch.declaration_classification import (
     DocumentCodeCandidateExpansion,
 )
 from customs_assistant.batch.document_intelligence import (
+    CountryDeclarationFacts,
     DeclarationFact,
     DeclarationFactCategory,
     DeclarationGoodsLine,
@@ -25,6 +26,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     GoodsDeclarationFacts,
 )
+from customs_assistant.batch.declaration_lines import normalize_declaration_lines
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
@@ -465,6 +467,106 @@ async def test_document_bundle_pipeline_blocks_wrong_pipe_candidate() -> None:
     assert "document" in review_text
     assert "physical evidence" in review_text
     assert "conflict" in review_text or "conflicts" in review_text
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_pipeline_prefers_document_expansion_over_generic_same_hs_code() -> None:
+    """Document CN expansion should supersede a generic 3901200000 guardrail result."""
+
+    generic_result = hostalen_classification_result().model_copy(
+        update={
+            "taric_code": "3901200000",
+            "taric_code_formatted": "3901.20.00.00",
+            "description": "Polymers of ethylene, specific gravity >= 0.94",
+            "selection_decision_source": "chapter39_primary_form_guardrail",
+            "alternatives": [
+                Alternative(
+                    code="3917211010",
+                    description="Rigid tubes, pipes and hoses of polymers of ethylene",
+                    reason_rejected="Rejected by primary-form evidence.",
+                )
+            ],
+        },
+        deep=True,
+    )
+    processor = _processor(classifier=FakeClassifier(generic_result))
+
+    job = await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(hostalen_document_bundle()),
+        job_id="set1-generic-same-hs",
+    )
+
+    item = job.items[0]
+    assert item.taric_code == "3901209000"
+    candidates = {candidate.taric_code: candidate for candidate in job.classification_workbenches[0].candidates}
+    assert candidates["3901200000"].selected is False
+    assert candidates["3901209000"].selected is True
+    assert candidates["3901209000"].source is (
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    )
+
+
+def test_document_bundle_origin_prefers_certificate_over_movement_line_fact() -> None:
+    """A.TR movement origin must not outrank certificate product-origin evidence."""
+
+    bundle = hostalen_document_bundle()
+    original_line = bundle.declaration_facts.goods.lines[0]
+    movement_origin = DeclarationFact(
+        key="goods.origin_country",
+        category=DeclarationFactCategory.COUNTRY,
+        value="Turkey",
+        confidence=0.9,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document="A_TR.pdf",
+                source_type=DocumentType.ATR_MOVEMENT_CERTIFICATE.value,
+                field_path="goods.origin_country",
+                excerpt="A.TR movement certificate",
+                confidence=0.9,
+            )
+        ],
+    )
+    certificate_origin = DeclarationFact(
+        key="country.origin_country",
+        category=DeclarationFactCategory.COUNTRY,
+        value="European Union (Germany)",
+        confidence=0.95,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document="certificat_origin.pdf",
+                source_type=DocumentType.CERTIFICATE_OF_ORIGIN.value,
+                field_path="country.origin_country",
+                excerpt="Country of Origin: European Union (Germany)",
+                confidence=0.95,
+            )
+        ],
+    )
+    facts = bundle.declaration_facts.model_copy(
+        update={
+            "goods": GoodsDeclarationFacts(
+                lines=[
+                    original_line.model_copy(
+                        update={"origin_country": movement_origin},
+                        deep=True,
+                    )
+                ]
+            ),
+            "countries": CountryDeclarationFacts(origin_country=certificate_origin),
+        },
+        deep=True,
+    )
+
+    normalization = normalize_declaration_lines(
+        facts,
+        source_document_types={
+            document.filename: document.document_type
+            for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+    )
+
+    assert normalization.lines[0].origin_country == "DE"
 
 
 @pytest.mark.asyncio
