@@ -1163,6 +1163,7 @@ class TaricDutyService:
         max_results: int = 10,
         language: str | None = None,
         include_ancestor_descriptions: bool = False,
+        validate_declarability: bool = False,
     ) -> list[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
@@ -1173,9 +1174,12 @@ class TaricDutyService:
             language: Optional UI language for user-facing descriptions.
             include_ancestor_descriptions: Include parent nomenclature text in
                 each child description for deterministic consistency checks.
+            validate_declarability: When true, confirm each candidate through the
+                live TARIC declarability service. The default stays local-only so
+                UI classification flows are not blocked by network availability.
 
         Returns:
-            List of valid 10-digit TARIC codes that are declarable
+            List of local leaf 10-digit TARIC codes under the prefix.
         """
         chapter = prefix[:2]
         language_code = taric_web_language(language)
@@ -1204,8 +1208,8 @@ class TaricDutyService:
                 include_ancestor_descriptions=include_ancestor_descriptions,
             )
 
-            # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
-            # But better: validate each against API
+            if not validate_declarability:
+                return valid_codes[:max_results]
 
             candidates = valid_codes[
                 : max_results * 2

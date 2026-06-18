@@ -7,6 +7,7 @@ import pytest
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidateSource,
     DocumentCodeCandidateExpansion,
+    TaricDocumentCodeExpansionProvider,
     approve_declaration_classification,
     classify_declaration_line,
 )
@@ -48,6 +49,28 @@ class FakeExpansionProvider:
         ]
 
 
+class RecordingDutyService:
+    """Duty service fake that records whether live declarability was requested."""
+
+    def __init__(self) -> None:
+        self.validate_declarability: list[bool] = []
+
+    async def get_valid_children(
+        self,
+        prefix: str,
+        max_results: int = 10,
+        language: str | None = None,
+        include_ancestor_descriptions: bool = False,
+        validate_declarability: bool = False,
+    ) -> list[tuple[str, str]]:
+        """Return no cache children while recording the live-validation flag."""
+
+        _ = max_results, language, include_ancestor_descriptions
+        assert prefix == "39012090"
+        self.validate_declarability.append(validate_declarability)
+        return []
+
+
 @pytest.mark.asyncio
 async def test_set1_classification_context_includes_decisive_evidence() -> None:
     """BATCH sends density, packaging, document HS, and no-article evidence to classification."""
@@ -71,6 +94,20 @@ async def test_set1_classification_context_includes_decisive_evidence() -> None:
     selected = next(candidate for candidate in workbench.candidates if candidate.selected)
     assert selected.taric_code == "3901209000"
     assert selected.source == DeclarationClassificationCandidateSource.DETERMINISTIC_RULE
+
+
+@pytest.mark.asyncio
+async def test_taric_document_code_expansion_defaults_to_local_conventional_candidate() -> None:
+    """Default document-code expansion must not require live TARIC declarability."""
+
+    duty_service = RecordingDutyService()
+    provider = TaricDocumentCodeExpansionProvider(duty_service=duty_service)
+
+    expansions = await provider.expand("39012090")
+
+    assert duty_service.validate_declarability == [False]
+    assert [expansion.taric_code for expansion in expansions] == ["3901209000"]
+    assert expansions[0].source_code == "39012090"
 
 
 @pytest.mark.asyncio

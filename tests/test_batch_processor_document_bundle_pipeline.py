@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 from decimal import Decimal
@@ -81,6 +82,25 @@ class FakeValuationProvider:
         )
 
 
+class BlockingClassifier(FakeClassifier):
+    """Classifier fake that pauses after recording the request."""
+
+    def __init__(self) -> None:
+        """Initialize classifier synchronization events."""
+
+        super().__init__(hostalen_classification_result())
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def classify(self, item: object) -> object:
+        """Record the classifier input and wait until the test releases it."""
+
+        self.items.append(item)
+        self.started.set()
+        await self.release.wait()
+        return self.result
+
+
 def _uploaded_invoice(bundle: DocumentBundle | None = None) -> UploadedInvoice:
     """Build an uploaded invoice with an optional passing document bundle report."""
 
@@ -137,6 +157,39 @@ async def _run_document_bundle_job(
     processor.jobs[job_id] = BatchJob(job_id=job_id)
     await processor._process_job(job_id, invoice)
     return processor.jobs[job_id]
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_job_publishes_pending_rows_before_classifier_returns() -> None:
+    """Document-bundle jobs should leave the initializing UI state before classification finishes."""
+
+    classifier = BlockingClassifier()
+    processor = _processor(classifier=classifier)
+    job_id = "set1-progress-before-classifier"
+    processor.jobs[job_id] = BatchJob(job_id=job_id)
+    task = asyncio.create_task(
+        processor._process_job(job_id, _uploaded_invoice(hostalen_document_bundle()))
+    )
+
+    try:
+        await asyncio.wait_for(classifier.started.wait(), timeout=2)
+        job = processor.jobs[job_id]
+        assert job.status == JobStatus.PROCESSING
+        assert job.total_items == 1
+        assert job.processed_items == 0
+        assert len(job.items) == 1
+        pending_item = job.items[0]
+        assert pending_item.status == ItemStatus.PENDING
+        assert pending_item.line_id == "decl-line-001"
+        assert pending_item.description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
+        assert pending_item.invoice_value == 25712.50
+        assert pending_item.currency == "EUR"
+        assert job.normalized_declaration_lines[0].line_id == "decl-line-001"
+    finally:
+        classifier.release.set()
+
+    await task
+    assert processor.jobs[job_id].status == JobStatus.COMPLETE
 
 
 @pytest.mark.asyncio

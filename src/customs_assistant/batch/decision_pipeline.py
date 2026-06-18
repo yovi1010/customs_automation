@@ -187,6 +187,7 @@ class BatchDecisionPipeline:
         lines = normalization.lines
         job.document_bundle = document_bundle
         job.invoice_date = job.invoice_date or _invoice_date_from_bundle(document_bundle)
+        _publish_normalized_line_progress(job, lines)
 
         if self.rate_limiter is not None:
             for _line in lines:
@@ -447,6 +448,21 @@ def _declaration_lineage_json(lineage: list[DeclarationEvidenceLineage]) -> list
     ]
 
 
+def _publish_normalized_line_progress(
+    job: BatchJob,
+    lines: list[NormalizedDeclarationLine],
+) -> None:
+    """Expose normalized document-bundle lines before slow decision work starts."""
+
+    job.normalized_declaration_lines = lines
+    job.total_items = len(lines)
+    job.processed_items = 0
+    job.items = [
+        _pending_processed_item_from_declaration(line, line_number=index, job=job)
+        for index, line in enumerate(lines, 1)
+    ]
+
+
 def _invoice_date_from_bundle(bundle: DocumentBundle) -> date | None:
     facts = getattr(bundle, "declaration_facts", None)
     invoice = getattr(facts, "invoice", None)
@@ -606,6 +622,46 @@ def _processed_item_from_declaration(
     if origin is not None:
         _apply_declaration_origin_to_item(item, origin)
     return item
+
+
+def _pending_processed_item_from_declaration(
+    line: NormalizedDeclarationLine,
+    *,
+    line_number: int,
+    job: BatchJob,
+) -> ProcessedLineItem:
+    """Build a stable pending UI row while the hardened pipeline is still running."""
+
+    return ProcessedLineItem(
+        line_number=line_number,
+        line_id=line.line_id,
+        description=line.description,
+        extraction_confidence=line.confidence,
+        source_provenance=[reference.to_provenance() for reference in line.document_references],
+        invoice_value=_float_or_none(_decimal_from_text(line.value)),
+        currency=line.currency,
+        quantity=line.quantity,
+        unit=line.unit,
+        incoterm=_display_incoterm(job),
+        origin_country=line.origin_country,
+        missing_information=[
+            warning.field_key for warning in line.missing_source_warnings
+        ],
+        manual_signoff_required=any(control.blocking for control in line.controls),
+        declaration_evidence_ids=_declaration_evidence_ids(
+            job.declaration_evidence_lineage
+        ),
+        declaration_source_types=_declaration_source_types(
+            job.declaration_evidence_lineage
+        ),
+        declaration_lineage_json=_declaration_lineage_json(
+            job.declaration_evidence_lineage
+        ),
+        status=ItemStatus.PENDING,
+        classification_reasoning=(
+            "Document-bundle decision pipeline is processing this normalized declaration line."
+        ),
+    )
 
 
 def _apply_declaration_origin_to_item(

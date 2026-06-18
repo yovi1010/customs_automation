@@ -83,12 +83,20 @@ class TaricDocumentCodeExpansionProvider:
 
     Args:
         duty_service: Optional TARIC duty service instance.
+        include_live_declarability_validation: When true, only return children
+            confirmed by the live TARIC declarability service.
     """
 
-    def __init__(self, duty_service: TaricDutyService | None = None) -> None:
+    def __init__(
+        self,
+        duty_service: TaricDutyService | None = None,
+        *,
+        include_live_declarability_validation: bool = False,
+    ) -> None:
         """Initialize the expansion provider."""
 
         self.duty_service = duty_service or TaricDutyService()
+        self.include_live_declarability_validation = include_live_declarability_validation
 
     async def expand(
         self,
@@ -101,13 +109,20 @@ class TaricDocumentCodeExpansionProvider:
         digits = _digits(code)
         if len(digits) != 8:
             return []
+        conventional_candidate = DocumentCodeCandidateExpansion(
+            source_code=digits,
+            taric_code=f"{digits}00",
+            description="Document-supplied CN expanded with TARIC default suffix",
+            confidence=0.65,
+        )
         children = await self.duty_service.get_valid_children(
             digits,
             max_results=20,
             language=language,
             include_ancestor_descriptions=True,
+            validate_declarability=self.include_live_declarability_validation,
         )
-        return [
+        expansions = [
             DocumentCodeCandidateExpansion(
                 source_code=digits,
                 taric_code=_digits(child_code),
@@ -116,6 +131,12 @@ class TaricDocumentCodeExpansionProvider:
             for child_code, description in children
             if _digits(child_code).startswith(digits)
         ]
+        if all(
+            _digits(expansion.taric_code) != conventional_candidate.taric_code
+            for expansion in expansions
+        ):
+            return [conventional_candidate, *expansions]
+        return expansions
 
 
 class DeclarationClassificationHierarchy(BaseModel):
