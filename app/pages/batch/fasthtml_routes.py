@@ -1,9 +1,10 @@
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from fasthtml.common import *
 
@@ -87,6 +88,18 @@ class ReviewWarningView:
     severity: str = "warning"
     page_number: int | None = None
     code: str = ""
+
+
+OcrProgressStatus = Literal["completed", "processing", "queued"]
+
+
+@dataclass(frozen=True)
+class OcrProgressFileView:
+    """Compact private view model for one file in the OCR progress queue."""
+
+    file_id: int
+    filename: str
+    status: OcrProgressStatus
 
 
 @dataclass(frozen=True)
@@ -10628,10 +10641,11 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         pdf_panes.append(pane)
 
     ocr_text = extracted_text or ""
-    confirm_label = (
-        t("ocr.complete_review")
-        if active_index == len(files) - 1
-        else t("ocr.confirm_document").format(current=active_index + 1)
+    confirm_label = t("ocr.confirm_next")
+    active_document_label = t("ocr.document_select_option").format(
+        current=active_index + 1,
+        total=len(files),
+        filename=active_file["filename"],
     )
 
     return Div(
@@ -10643,24 +10657,81 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         cls="vibe-verify-title-group",
                     ),
                     Div(
-                        Select(
-                            *[
-                                Option(
-                                    t("ocr.document_select_option").format(
-                                        current=idx + 1,
-                                        total=len(files),
-                                        filename=f["filename"],
-                                    ),
-                                    value=str(f["id"]),
-                                    selected=f["id"] == active_file_id,
-                                    data_index=str(idx + 1),
-                                    data_total=str(len(files)),
-                                )
-                                for idx, f in enumerate(files)
-                            ],
-                            id="vibe-verify-document-select",
-                            cls="vibe-verify-document-select",
-                            onchange="window.switchVerifyDocumentSelect && window.switchVerifyDocumentSelect(this)",
+                        Div(
+                            Input(
+                                type="hidden",
+                                id="vibe-verify-document-input",
+                                value=str(active_file["id"]),
+                            ),
+                            Button(
+                                Span(
+                                    cls="vibe-document-status-icon pending",
+                                    id="vibe-verify-document-current-status",
+                                    aria_hidden="true",
+                                ),
+                                Span(
+                                    active_document_label,
+                                    cls="vibe-verify-document-current",
+                                    id="vibe-verify-document-current",
+                                ),
+                                Span(
+                                    f"0/{len(files)}",
+                                    cls="vibe-verify-document-count",
+                                    id="batch-ocr-confirmed-count",
+                                ),
+                                I(cls="bi bi-chevron-down vibe-verify-document-chevron", aria_hidden="true"),
+                                id="vibe-verify-document-trigger",
+                                cls="vibe-verify-document-select",
+                                type="button",
+                                data_bs_toggle="dropdown",
+                                aria_expanded="false",
+                                aria_label=t("ocr.document_selector_label"),
+                            ),
+                            Div(
+                                *[
+                                    Button(
+                                        Span(
+                                            cls="vibe-document-status-icon pending",
+                                            aria_hidden="true",
+                                        ),
+                                        Span(
+                                            t("ocr.document_pending"),
+                                            cls="visually-hidden",
+                                            data_status_label="true",
+                                        ),
+                                        Span(
+                                            t("ocr.document_select_option").format(
+                                                current=idx + 1,
+                                                total=len(files),
+                                                filename=f["filename"],
+                                            ),
+                                            cls="vibe-verify-document-option-text",
+                                        ),
+                                        type="button",
+                                        cls=(
+                                            "dropdown-item vibe-verify-document-option pending"
+                                            + (" active" if f["id"] == active_file_id else "")
+                                        ),
+                                        data_batch_ocr_doc_option="true",
+                                        data_file_id=str(f["id"]),
+                                        data_index=str(idx + 1),
+                                        data_total=str(len(files)),
+                                        data_filename=f["filename"],
+                                        data_label=t("ocr.document_select_option").format(
+                                            current=idx + 1,
+                                            total=len(files),
+                                            filename=f["filename"],
+                                        ),
+                                        data_review_status="pending",
+                                        onclick="window.switchVerifyDocumentOption && window.switchVerifyDocumentOption(this)",
+                                    )
+                                    for idx, f in enumerate(files)
+                                ],
+                                id="vibe-verify-document-menu",
+                                cls="dropdown-menu vibe-verify-document-menu",
+                                role="menu",
+                            ),
+                            cls="dropdown vibe-verify-document-dropdown",
                         ),
                         Div(
                             Button(
@@ -10685,7 +10756,11 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         id="batch-ocr-confirm-btn",
                         type="submit",
                         data_confirm_template=t("ocr.confirm_document"),
+                        data_confirm_next_label=t("ocr.confirm_next"),
                         data_complete_label=t("ocr.complete_review"),
+                        data_finish_count_template=t("ocr.finish_review_count"),
+                        data_pending_label=t("ocr.document_pending"),
+                        data_confirmed_label=t("ocr.document_confirmed"),
                         cls="vibe-btn-action fw-semibold",
                     ),
                     cls="vibe-verify-sticky-header",
@@ -10738,21 +10813,180 @@ if (!window.__pdfDragHandlers[{fid}]) {{
     )
 
 
-def OcrLoadingContainer():
-    """Loading container shown before OCR processing starts."""
+def _file_record_value(file_record: object, key: str, default: object = None) -> object:
+    """Return a value from a batch file row or mapping-like test double."""
+
+    getter = getattr(file_record, "get", None)
+    if callable(getter):
+        return getter(key, default)
+    return getattr(file_record, key, default)
+
+
+def _file_record_id(file_record: object) -> int | None:
+    """Return a batch file ID when it can be parsed."""
+
+    try:
+        return int(_file_record_value(file_record, "id"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _ocr_progress_file_views(
+    files: Sequence[object],
+    completed_file_ids: set[int],
+    current_file_id: int | None,
+) -> tuple[OcrProgressFileView, ...]:
+    """Build file rows for the determinate OCR progress card."""
+
+    active_file_id = current_file_id
+    if active_file_id is None:
+        for file_record in files:
+            file_id = _file_record_id(file_record)
+            if file_id is not None and file_id not in completed_file_ids:
+                active_file_id = file_id
+                break
+
+    views: list[OcrProgressFileView] = []
+    for file_record in files:
+        file_id = _file_record_id(file_record)
+        if file_id is None:
+            continue
+        filename = str(_file_record_value(file_record, "filename", "") or "")
+        if file_id in completed_file_ids:
+            status: OcrProgressStatus = "completed"
+        elif file_id == active_file_id:
+            status = "processing"
+        else:
+            status = "queued"
+        views.append(
+            OcrProgressFileView(
+                file_id=file_id,
+                filename=filename or f"document-{file_id}",
+                status=status,
+            )
+        )
+    return tuple(views)
+
+
+def _visible_ocr_progress_files(
+    file_views: Sequence[OcrProgressFileView],
+    *,
+    limit: int = 5,
+) -> tuple[OcrProgressFileView, ...]:
+    """Return a compact progress window that keeps the active file visible."""
+
+    if len(file_views) <= limit:
+        return tuple(file_views)
+    active_index = next(
+        (
+            index
+            for index, file_view in enumerate(file_views)
+            if file_view.status == "processing"
+        ),
+        min(
+            sum(1 for file_view in file_views if file_view.status == "completed"),
+            len(file_views) - 1,
+        ),
+    )
+    start = max(0, min(active_index - 2, len(file_views) - limit))
+    return tuple(file_views[start : start + limit])
+
+
+def _ocr_progress_file_row(file_view: OcrProgressFileView) -> object:
+    """Render one document row inside the OCR progress card."""
+
+    if file_view.status == "completed":
+        marker = I(cls="bi bi-check-lg vibe-ocr-progress-check", aria_hidden="true")
+        status_label = t("ocr.progress_status_extracted")
+    elif file_view.status == "processing":
+        marker = Span(cls="vibe-ocr-progress-mini-spinner", aria_hidden="true")
+        status_label = t("ocr.progress_status_scanning")
+    else:
+        marker = Span(cls="vibe-ocr-progress-dot", aria_hidden="true")
+        status_label = t("ocr.progress_status_queued")
+
+    return Div(
+        Div(
+            marker,
+            Span(file_view.filename, cls="vibe-ocr-progress-filename"),
+            cls="vibe-ocr-progress-file-main",
+        ),
+        Span(status_label, cls="vibe-ocr-progress-file-status"),
+        cls=f"vibe-ocr-progress-file is-{file_view.status}",
+    )
+
+
+def OcrLoadingContainer(
+    files: Sequence[object] | None = None,
+    completed_file_ids: set[int] | None = None,
+    current_file_id: int | None = None,
+) -> object:
+    """Render the determinate OCR queue loader.
+
+    Args:
+        files: Uploaded OCR-supported file rows in processing order.
+        completed_file_ids: File IDs already present in the OCR cache.
+        current_file_id: File ID currently being processed by the next poll.
+
+    Returns:
+        OCR progress fragment plus the out-of-band workflow header update.
+    """
+
+    file_views = _ocr_progress_file_views(
+        tuple(files or ()),
+        completed_file_ids or set(),
+        current_file_id,
+    )
+    visible_file_views = _visible_ocr_progress_files(file_views)
+    total_files = len(file_views)
+    completed_count = sum(1 for file_view in file_views if file_view.status == "completed")
+    progress_pct = round((completed_count / total_files) * 100) if total_files else 0
+    title = (
+        t("ocr.progress_title_one").format(total=total_files)
+        if total_files == 1
+        else t("ocr.progress_title").format(total=total_files)
+        if total_files
+        else t("ocr.running_short")
+    )
+    counter = (
+        t("ocr.progress_counter").format(completed=completed_count, total=total_files)
+        if total_files
+        else t("ocr.progress_pending")
+    )
+
     return (
         Div(
             Div(
-                Div(cls="vibe-batch-spinner"),
-                H2(t("ocr.running_short"), cls="h4 font-semibold mb-2"),
-                P(t("ocr.running"), cls="text-slate-500 mb-5"),
-                cls="vibe-batch-processing-card",
+                H2(title, cls="vibe-ocr-progress-title"),
+                Div(
+                    Span(counter, cls="vibe-ocr-progress-counter"),
+                    Span(f"{progress_pct}%", cls="vibe-ocr-progress-percent"),
+                    cls="vibe-ocr-progress-meta",
+                ),
+                Div(
+                    Div(cls="vibe-ocr-progress-fill", style=f"width: {progress_pct}%"),
+                    cls="vibe-ocr-progress-track",
+                    role="progressbar",
+                    aria_valuemin="0",
+                    aria_valuemax="100",
+                    aria_valuenow=str(progress_pct),
+                    aria_label=title,
+                ),
+                Div(
+                    *(_ocr_progress_file_row(file_view) for file_view in visible_file_views),
+                    cls="vibe-ocr-progress-list",
+                )
+                if visible_file_views
+                else P(t("ocr.running"), cls="vibe-ocr-progress-empty"),
+                cls="vibe-ocr-progress-card",
+                aria_live="polite",
             ),
             id="upload-progress-container",
             hx_get="/batch/ocr/run",
             hx_trigger="every 1s",
             hx_target="#batch-view",
             hx_swap="innerHTML",
+            hx_sync="this:drop",
         ),
         Template(WorkflowHeader("verify")),
     )

@@ -1007,15 +1007,90 @@ hdrs = (
     # it is ALWAYS available when an onclick fires, regardless of which HTMX swap
     # path rendered the verification panel.
     Script("""
+function batchOcrDocumentOptions() {
+    return Array.prototype.slice.call(document.querySelectorAll('[data-batch-ocr-doc-option]'));
+}
+
+function batchOcrActiveOption() {
+    return document.querySelector('[data-batch-ocr-doc-option].active') || batchOcrDocumentOptions()[0] || null;
+}
+
+function batchOcrActiveFileId() {
+    var documentInput = document.getElementById('document-file-id');
+    if (documentInput && documentInput.value) return String(documentInput.value);
+    var pickerInput = document.getElementById('vibe-verify-document-input');
+    if (pickerInput && pickerInput.value) return String(pickerInput.value);
+    var active = batchOcrActiveOption();
+    return active ? String(active.getAttribute('data-file-id') || '') : '';
+}
+
+function batchOcrConfirmedMap() {
+    window.__batchOcrConfirmedDocumentIds = window.__batchOcrConfirmedDocumentIds || {};
+    return window.__batchOcrConfirmedDocumentIds;
+}
+
+function setBatchOcrOptionStatus(option, confirmed) {
+    if (!option) return;
+    var status = confirmed ? 'confirmed' : 'pending';
+    option.setAttribute('data-review-status', status);
+    option.classList.toggle('confirmed', confirmed);
+    option.classList.toggle('pending', !confirmed);
+    var icon = option.querySelector('.vibe-document-status-icon');
+    if (icon) {
+        icon.classList.toggle('confirmed', confirmed);
+        icon.classList.toggle('pending', !confirmed);
+    }
+    var label = option.querySelector('[data-status-label]');
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    if (label && button) {
+        label.textContent = confirmed
+            ? (button.getAttribute('data-confirmed-label') || 'Confirmed')
+            : (button.getAttribute('data-pending-label') || 'Pending');
+    }
+}
+
+function syncBatchOcrConfirmedState() {
+    var confirmedMap = batchOcrConfirmedMap();
+    var options = batchOcrDocumentOptions();
+    var confirmedCount = 0;
+    options.forEach(function(option) {
+        var fileId = String(option.getAttribute('data-file-id') || '');
+        var confirmed = !!confirmedMap[fileId] || option.getAttribute('data-review-status') === 'confirmed';
+        if (confirmed) {
+            confirmedMap[fileId] = true;
+            confirmedCount += 1;
+        }
+        setBatchOcrOptionStatus(option, confirmed);
+    });
+    var count = document.getElementById('batch-ocr-confirmed-count');
+    if (count) count.textContent = confirmedCount + '/' + options.length;
+    var active = batchOcrActiveOption();
+    var currentStatus = document.getElementById('vibe-verify-document-current-status');
+    if (currentStatus && active) {
+        var activeConfirmed = active.getAttribute('data-review-status') === 'confirmed';
+        currentStatus.classList.toggle('confirmed', activeConfirmed);
+        currentStatus.classList.toggle('pending', !activeConfirmed);
+    }
+    return { confirmedCount: confirmedCount, total: options.length };
+}
+
 window.updateBatchOcrConfirmButton = function(idx, total) {
     var button = document.getElementById('batch-ocr-confirm-btn');
     var text = document.getElementById('batch-ocr-confirm-text');
     if (!button || !text) return;
-    var currentTemplate = button.getAttribute('data-confirm-template') || 'Confirm Document {current}';
+    var state = syncBatchOcrConfirmedState();
+    var confirmedCount = state.confirmedCount;
+    var totalCount = state.total || total || 0;
+    var confirmNextLabel = button.getAttribute('data-confirm-next-label') || 'Confirm & Next';
     var completeLabel = button.getAttribute('data-complete-label') || 'Complete Review';
-    var label = idx >= total ? completeLabel : currentTemplate.replace('{current}', String(idx));
+    var finishTemplate = button.getAttribute('data-finish-count-template') || completeLabel + ' ({count}/{total})';
+    var allConfirmed = totalCount > 0 && confirmedCount >= totalCount;
+    var label = allConfirmed
+        ? finishTemplate.replace('{count}', String(confirmedCount)).replace('{total}', String(totalCount))
+        : confirmNextLabel;
     text.textContent = label;
     button.setAttribute('aria-label', label);
+    button.classList.toggle('finish-confirmed', allConfirmed);
 };
 
 window.setBatchOcrConfirmBusy = function(isBusy) {
@@ -1034,8 +1109,19 @@ window.switchVerifyTab = function(fileId, idx, total) {
     document.querySelectorAll('.vibe-verify-tab').forEach(function(t) { t.classList.remove('active'); });
     var activeTab = document.querySelector('[data-fid="' + fileId + '"]');
     if (activeTab) activeTab.classList.add('active');
-    var select = document.getElementById('vibe-verify-document-select');
-    if (select) select.value = String(fileId);
+    var pickerInput = document.getElementById('vibe-verify-document-input');
+    if (pickerInput) pickerInput.value = String(fileId);
+    batchOcrDocumentOptions().forEach(function(option) {
+        var active = String(option.getAttribute('data-file-id') || '') === String(fileId);
+        option.classList.toggle('active', active);
+        if (active) {
+            option.setAttribute('aria-current', 'true');
+            var current = document.getElementById('vibe-verify-document-current');
+            if (current) current.textContent = option.getAttribute('data-label') || option.textContent || '';
+        } else {
+            option.removeAttribute('aria-current');
+        }
+    });
     
     var panes = document.querySelectorAll('.verify-pdf-pane');
     panes.forEach(function(p) { 
@@ -1059,14 +1145,12 @@ window.switchVerifyTab = function(fileId, idx, total) {
     }
 };
 
-window.switchVerifyDocumentSelect = function(select) {
-    if (!select) return;
-    if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
-    var option = select.options[select.selectedIndex];
+window.switchVerifyDocumentOption = function(option) {
     if (!option) return;
-    var fileId = parseInt(option.value, 10);
+    if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
+    var fileId = parseInt(option.getAttribute('data-file-id'), 10);
     var idx = parseInt(option.getAttribute('data-index') || '1', 10);
-    var total = parseInt(option.getAttribute('data-total') || String(select.options.length), 10);
+    var total = parseInt(option.getAttribute('data-total') || String(batchOcrDocumentOptions().length), 10);
     window.switchVerifyTab(fileId, idx, total);
     if (window.htmx) {
         window.setBatchOcrConfirmBusy(true);
@@ -1086,24 +1170,56 @@ window.switchVerifyDocumentSelect = function(select) {
     }
 };
 
+window.switchVerifyDocumentSelect = function(select) {
+    if (!select || select.selectedIndex < 0) return;
+    var legacyOption = select.options[select.selectedIndex];
+    var option = document.querySelector('[data-batch-ocr-doc-option][data-file-id="' + legacyOption.value + '"]');
+    if (option) window.switchVerifyDocumentOption(option);
+};
+
+window.markBatchOcrDocumentConfirmed = function(fileId) {
+    var id = fileId ? String(fileId) : batchOcrActiveFileId();
+    if (!id) return;
+    batchOcrConfirmedMap()[id] = true;
+    var cache = window.__batchReviewFieldCache || {};
+    cache[id] = cache[id] || {};
+    cache[id].field_document_review_confirmed = 'true';
+    window.__batchReviewFieldCache = cache;
+    window.flushBatchReviewState && window.flushBatchReviewState();
+    syncBatchOcrConfirmedState();
+};
+
+window.findNextUnconfirmedBatchOcrDocument = function() {
+    var options = batchOcrDocumentOptions();
+    for (var i = 0; i < options.length; i += 1) {
+        if (options[i].getAttribute('data-review-status') !== 'confirmed') {
+            return options[i];
+        }
+    }
+    return null;
+};
+
 window.handleBatchOcrReviewSubmit = function(event) {
-    var select = document.getElementById('vibe-verify-document-select');
     var button = document.getElementById('batch-ocr-confirm-btn');
     if (button && button.disabled) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         return false;
     }
     if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
-    if (!select || select.selectedIndex < 0) return true;
-    var currentIndex = select.selectedIndex;
-    var total = select.options.length;
-    if (currentIndex < total - 1) {
-        if (event && typeof event.preventDefault === 'function') event.preventDefault();
-        select.selectedIndex = currentIndex + 1;
-        window.switchVerifyDocumentSelect(select);
-        return false;
+    var state = syncBatchOcrConfirmedState();
+    if (state.total > 0 && state.confirmedCount >= state.total) {
+        return true;
     }
-    return true;
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    window.markBatchOcrDocumentConfirmed(batchOcrActiveFileId());
+    var nextOption = window.findNextUnconfirmedBatchOcrDocument();
+    if (nextOption) {
+        window.switchVerifyDocumentOption(nextOption);
+    } else {
+        window.updateBatchOcrConfirmButton();
+        if (button) button.focus();
+    }
+    return false;
 };
 """),
     Title("Customs Assistant"),
@@ -1187,6 +1303,7 @@ def _form_summary_lines(form) -> list[str]:
             "field_origin_context",
             "field_review_state_json",
             "field_goods_candidates_reviewed",
+            "field_document_review_confirmed",
         }:
             continue
         if key.startswith("field_") and value:
@@ -1205,6 +1322,7 @@ def _field_summary_lines_from_mapping(fields: dict[str, object]) -> list[str]:
             "field_origin_context",
             "field_review_state_json",
             "field_goods_candidates_reviewed",
+            "field_document_review_confirmed",
         }:
             continue
         if key.startswith("field_") and value not in (None, ""):
@@ -3162,6 +3280,102 @@ def _batch_file_is_ocr_supported(row: object) -> bool:
     return _batch_file_extension(row) in {"pdf", "png", "jpg", "jpeg"}
 
 
+def _ordered_ocr_batch_files(files: list[object]) -> list[object]:
+    """Return OCR-supported files with the primary document first.
+
+    Args:
+        files: Uploaded batch file rows.
+
+    Returns:
+        OCR-supported rows ordered for review preloading.
+    """
+
+    supported_files = [row for row in files if _batch_file_is_ocr_supported(row)]
+    primary_file = next(
+        (row for row in supported_files if bool(_batch_row_value(row, "is_primary", False))),
+        None,
+    )
+    if primary_file is None:
+        return supported_files
+    return [primary_file, *[row for row in supported_files if row is not primary_file]]
+
+
+def _ocr_completed_file_ids(files: list[object]) -> set[int]:
+    """Return OCR-supported file IDs that already have cached OCR text.
+
+    Args:
+        files: OCR-supported batch file rows.
+
+    Returns:
+        File IDs completed for the current OCR preload queue.
+    """
+
+    completed_ids: set[int] = set()
+    for row in files:
+        file_id = _batch_row_id(row)
+        if file_id is not None and file_id in _ocr_cache:
+            completed_ids.add(file_id)
+    return completed_ids
+
+
+def _next_ocr_batch_file(files: list[object]) -> object | None:
+    """Return the next OCR-supported row that still needs OCR text.
+
+    Args:
+        files: OCR-supported batch file rows in processing order.
+
+    Returns:
+        The first pending row, or None when all rows are cached.
+    """
+
+    completed_ids = _ocr_completed_file_ids(files)
+    for row in files:
+        file_id = _batch_row_id(row)
+        if file_id is not None and file_id not in completed_ids:
+            return row
+    return None
+
+
+def _ocr_loading_container_for_files(files: list[object]) -> object:
+    """Render the OCR progress card for the current cache state.
+
+    Args:
+        files: Uploaded batch file rows.
+
+    Returns:
+        FastHTML OCR loading fragment.
+    """
+
+    ordered_files = _ordered_ocr_batch_files(files)
+    next_file = _next_ocr_batch_file(ordered_files)
+    return OcrLoadingContainer(
+        files=ordered_files,
+        completed_file_ids=_ocr_completed_file_ids(ordered_files),
+        current_file_id=_batch_row_id(next_file) if next_file is not None else None,
+    )
+
+
+def _cache_ocr_failure_text(row: object, session_id: str, exc: Exception) -> str:
+    """Store a reviewable fallback text when OCR fails for one document.
+
+    Args:
+        row: Batch file row being processed.
+        session_id: Current session identifier.
+        exc: Exception raised by OCR or document triage.
+
+    Returns:
+        User-facing fallback text stored in the OCR cache.
+    """
+
+    user_msg, _ = friendly_error(exc, extra_context="/batch/ocr/run")
+    fallback_text = f"{user_msg}\n\n{t('ocr.manual_review_fallback')}"
+    file_id = _batch_row_id(row)
+    if file_id is not None:
+        _ocr_cache[file_id] = fallback_text
+        _session_file_map[file_id] = session_id
+    return fallback_text
+
+
 def _emit_broker_event(event: BrokerWorkflowEvent) -> None:
     """Emit broker workflow analytics without interrupting the UI path.
 
@@ -3728,8 +3942,7 @@ async def post(request, session):
         origin_config = _batch_origin_config_from_form(form)
         session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
         if needs_ocr:
-            # Show elegant pulsing loading container which auto triggers /batch/ocr/run
-            return OcrLoadingContainer()
+            return _ocr_loading_container_for_files(files)
 
         invoice = UploadedInvoice(
             filename=primary_file["filename"],
@@ -3764,28 +3977,36 @@ async def get(session):
     files = list(get_session_batch_files(session_id))
     if not files:
         return t("batch.empty_queue")
-    primary_file = next((f for f in files if f["is_primary"]), files[0])
+    ordered_ocr_files = _ordered_ocr_batch_files(files)
+    if not ordered_ocr_files:
+        return t("batch.empty_queue")
+    primary_file = next(
+        (f for f in ordered_ocr_files if bool(_batch_row_value(f, "is_primary", False))),
+        ordered_ocr_files[0],
+    )
 
-    # Extract text using actual Mistral Vision/OCR API and classify page groups.
-    try:
-        text_data = await _ocr_and_triage_batch_file(primary_file, session_id)
-        primary_id = _batch_row_id(primary_file)
-        for file_record in files:
-            file_id = _batch_row_id(file_record)
-            if file_id is None or file_id == primary_id:
-                continue
-            if not _batch_file_is_ocr_supported(file_record):
-                continue
-            try:
-                await _ocr_and_triage_batch_file(file_record, session_id)
-            except Exception as preload_exc:
-                logger.warning(
-                    "Supporting document OCR preloading failed: %s",
-                    preload_exc,
-                )
-    except Exception as e:
-        user_msg, _ = friendly_error(e, extra_context="/batch/ocr/run")
-        text_data = f"{user_msg}\n\n[You may still edit this manually based on the PDF view to the left.]"
+    next_file = _next_ocr_batch_file(ordered_ocr_files)
+    if next_file is not None:
+        try:
+            await _ocr_and_triage_batch_file(next_file, session_id)
+        except Exception as preload_exc:
+            logger.warning(
+                "Document OCR preloading failed: %s",
+                preload_exc,
+            )
+            _cache_ocr_failure_text(next_file, session_id, preload_exc)
+
+        if _next_ocr_batch_file(ordered_ocr_files) is not None:
+            return _ocr_loading_container_for_files(files)
+
+    primary_id = _batch_row_id(primary_file)
+    text_data = _ocr_cache.get(primary_id or -1, "")
+    if not text_data:
+        try:
+            text_data = await _ocr_and_triage_batch_file(primary_file, session_id)
+        except Exception as exc:
+            logger.warning("Primary OCR verification failed: %s", exc)
+            text_data = _cache_ocr_failure_text(primary_file, session_id, exc)
 
     return OcrVerificationPanel(
         primary_file["id"],
