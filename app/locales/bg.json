@@ -775,6 +775,7 @@
         "review_classification_confidence": "Прегледайте увереността в класификацията",
         "confirm_classification_before_approval": "Експертът трябва да потвърди класификацията преди одобрение на декларацията.",
         "classification_confirmation_required": "Потвърждението на класификационния кандидат е задължително преди одобрение на декларацията.",
+        "intermediate_taric_blocker": "Необходим е декларируем 10-цифрен TARIC код; избраният код е междинен заместител.",
         "item_requires_review": "Артикулът изисква преглед.",
         "regulatory_citation": "Регулаторен цитат",
         "origin_citation": "Цитат за произход",

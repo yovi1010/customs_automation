@@ -11,7 +11,7 @@ def _ready_item() -> ProcessedLineItem:
     return ProcessedLineItem(
         line_number=1,
         description="Portable computer",
-        taric_code="8471300000",
+        taric_code="8517130010",
         classification_candidate_confirmed=True,
         classification_confidence=ConfidenceLevel.HIGH,
         status=ItemStatus.SUCCESS,

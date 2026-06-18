@@ -1,0 +1,89 @@
+{
+  "case_id": "set_1_hostalen_hdpe_live_run_20260618",
+  "schema_version": 1,
+  "documents": [
+    {
+      "key": "commercial_invoice",
+      "filename": "commercial_invoice.pdf",
+      "document_type": "commercial_invoice",
+      "role": "primary_goods_invoice",
+      "is_primary": true,
+      "snippets": [
+        "COMMERCIAL INVOICE",
+        "Delivery terms: DAP SOFIA",
+        "Product PE - HDPE PIPE - HOSTALEN CRP100 BLACK quantity 23.375 MT goods value 25,712.50 EUR"
+      ]
+    },
+    {
+      "key": "Bill_of_Landing",
+      "filename": "Bill_of_Landing.pdf",
+      "document_type": "bill_of_lading",
+      "role": "supporting_transport",
+      "snippets": [
+        "BILL OF LADING",
+        "Commodity: HOSTALEN CRP 100 BLACK HS-No 39012090",
+        "HS-No 39012090",
+        "Product HOSTALEN CRP 100 BLACK HS-No 39012090 Quantity 23375 KG"
+      ]
+    },
+    {
+      "key": "inspection_certificate",
+      "filename": "inspection_certificate.pdf",
+      "document_type": "inspection_certificate",
+      "role": "supporting_goods_detail",
+      "snippets": [
+        "INSPECTION CERTIFICATE",
+        "Product: HOSTALEN CRP 100 BLACK",
+        "density 0.959 g/cm3",
+        "Material: HDPE polyethylene compound / density 0.959 g/cm3"
+      ]
+    },
+    {
+      "key": "packing_list",
+      "filename": "packing_list.pdf",
+      "document_type": "packing_list",
+      "role": "supporting_packing",
+      "snippets": [
+        "PACKING LIST",
+        "HOSTALEN CRP 100 BLACK",
+        "935 bags / 17 pallets",
+        "17 PALLETS / 935 BAGS / NET WEIGHT 23.375 MT / GROSS WEIGHT 23.923 MT"
+      ]
+    },
+    {
+      "key": "certificate_of_origin",
+      "filename": "certificat_origin.pdf",
+      "document_type": "certificate_of_origin",
+      "role": "supporting_origin",
+      "snippets": [
+        "CERTIFICATE OF ORIGIN",
+        "Country of Origin - Pays d'origine",
+        "European Union (Germany)"
+      ]
+    },
+    {
+      "key": "A_TR",
+      "filename": "A_TR.pdf",
+      "document_type": "atr_movement_certificate",
+      "role": "supporting_origin",
+      "snippets": [
+        "A.TR movement certificate text",
+        "A.TR MOVEMENT CERTIFICATE",
+        "Goods released for free circulation under the EU-Turkiye customs union",
+        "HOSTALEN CRP 100 BLACK"
+      ]
+    },
+    {
+      "key": "supporting_customs_helper",
+      "filename": "helper_customs_review.pdf",
+      "document_type": "customs_declaration",
+      "role": "ignore",
+      "snippets": [
+        "Customs helper document for review only",
+        "Goods: HOSTALEN CRP 100 BLACK",
+        "CN 39012090",
+        "Product HOSTALEN CRP 100 BLACK CN 39012090 Quantity 23375 KG"
+      ]
+    }
+  ]
+}

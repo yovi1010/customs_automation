@@ -74,9 +74,16 @@ _DOCUMENT_HS_SOURCES = (
     DocumentType.BILL_OF_LADING,
     DocumentType.PACKING_LIST,
     DocumentType.INSPECTION_CERTIFICATE,
+    DocumentType.CUSTOMS_DECLARATION,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.TRANSIT_DECLARATION,
+    DocumentType.TRANSIT_ITEM_LIST,
     DocumentType.CMR,
     DocumentType.AIR_WAYBILL,
     DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.PROOF_OF_ORIGIN,
+    DocumentType.CERTIFICATE_OF_ORIGIN,
+    DocumentType.SUPPLIER_DECLARATION,
     DocumentType.ATR_MOVEMENT_CERTIFICATE,
 )
 _DEFAULT_SOURCES = (

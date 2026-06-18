@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
@@ -19,6 +21,9 @@ from customs_assistant.core.models import Alternative, ClassificationResult, Con
 
 if TYPE_CHECKING:
     from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+
+
+logger = logging.getLogger(__name__)
 
 
 class DeclarationClassificationDecisionStatus(StrEnum):
@@ -293,6 +298,12 @@ async def classify_declaration_line(
     """
 
     provider = classifier or TARICClassifier()
+    source_codes = _source_codes_for_line(line)
+    logger.info(
+        "classification.normalized_line_id line_id=%s document_hs_cn_codes=%s",
+        line.line_id,
+        _join_codes(source_codes),
+    )
     result = await provider.classify(_item_from_line(line, language=language))
     expansions = await _expand_document_codes_for_workbench(
         line,
@@ -483,7 +494,26 @@ async def _expand_document_codes_for_workbench(
         digits = _digits(code)
         if len(digits) != 8:
             continue
-        for expansion in await provider.expand(digits, language=language):
+        try:
+            code_expansions = await provider.expand(digits, language=language)
+        except Exception as exc:
+            logger.info(
+                "classification.document_code_expansion input=%s output=(error)",
+                digits,
+            )
+            logger.warning(
+                "Document CN expansion failed for declaration line %s code %s: %s",
+                line.line_id,
+                digits,
+                exc,
+            )
+            continue
+        logger.info(
+            "classification.document_code_expansion input=%s output=%s",
+            digits,
+            _join_codes(_digits(expansion.taric_code) for expansion in code_expansions),
+        )
+        for expansion in code_expansions:
             expansion_digits = _digits(expansion.taric_code)
             if len(expansion_digits) != 10 or expansion_digits in seen:
                 continue
@@ -612,7 +642,48 @@ def _candidates_for_result(
             seen,
             expansion=expansion,
         )
-    return _promote_specific_document_expansion(candidates)
+    selected_before = _selected_candidate(candidates)
+    logger.info(
+        "classification.selected_candidate_before_promotion line_id=%s code=%s",
+        line.line_id,
+        selected_before or "",
+    )
+    promoted = _promote_specific_document_expansion(candidates)
+    selected_after = _selected_candidate(promoted)
+    logger.info(
+        "classification.selected_candidate_after_promotion line_id=%s code=%s",
+        line.line_id,
+        selected_after or "",
+    )
+    if (
+        selected_before
+        and selected_after
+        and selected_before != selected_after
+        and _generic_hs_placeholder(_digits(selected_before))
+    ):
+        replacement = next(
+            (
+                candidate
+                for candidate in promoted
+                if _digits(candidate.taric_code) == _digits(selected_after)
+            ),
+            None,
+        )
+        source = replacement.source.value if replacement is not None else ""
+        logger.info(
+            "classification.generic_placeholder_superseded from=%s to=%s source=%s",
+            _digits(selected_before),
+            _digits(selected_after),
+            source,
+        )
+    elif selected_before and _generic_hs_placeholder(_digits(selected_before)):
+        logger.info(
+            "classification.generic_placeholder_superseded from=%s to=%s source=%s superseded=false",
+            _digits(selected_before),
+            _digits(selected_before),
+            "",
+        )
+    return promoted
 
 
 def _append_alternative_candidate(
@@ -712,7 +783,7 @@ def _document_expansion_reasoning(expansion: DocumentCodeCandidateExpansion) -> 
 def _promote_specific_document_expansion(
     candidates: list[DeclarationClassificationCandidate],
 ) -> list[DeclarationClassificationCandidate]:
-    """Select a document-expanded CN code over a generic same-HS placeholder."""
+    """Select document evidence over a generic same-HS placeholder."""
 
     selected_index = next(
         (index for index, candidate in enumerate(candidates) if candidate.selected),
@@ -734,36 +805,82 @@ def _promote_specific_document_expansion(
         None,
     )
     if expanded_index is None:
-        return candidates
+        document_cn_index = next(
+            (
+                index
+                for index, candidate in enumerate(candidates)
+                if _document_cn_supersedes_generic(candidate, selected_digits)
+            ),
+            None,
+        )
+        if document_cn_index is None:
+            return candidates
+        return _select_candidate_over_generic(
+            candidates,
+            selected_index=selected_index,
+            replacement_index=document_cn_index,
+            replacement_suffix=(
+                " Selected for reviewer visibility because the document-supplied "
+                "CN is more specific than the generic same-HS classifier candidate, "
+                "but it still requires 10-digit TARIC expansion before filing."
+            ),
+            selected_suffix=(
+                " Not selected because it is a generic same-HS placeholder and "
+                "the validated document bundle supplies a more specific CN code."
+            ),
+        )
 
+    return _select_candidate_over_generic(
+        candidates,
+        selected_index=selected_index,
+        replacement_index=expanded_index,
+        replacement_suffix=(
+            " Selected because the document-supplied CN/TARIC evidence is "
+            "more specific than the generic same-HS classifier candidate."
+        ),
+        selected_suffix=(
+            " Superseded by a more specific document-supplied CN/TARIC "
+            "candidate from the validated document bundle."
+        ),
+    )
+
+
+def _select_candidate_over_generic(
+    candidates: list[DeclarationClassificationCandidate],
+    *,
+    selected_index: int,
+    replacement_index: int,
+    replacement_suffix: str,
+    selected_suffix: str,
+) -> list[DeclarationClassificationCandidate]:
     promoted: list[DeclarationClassificationCandidate] = []
     for index, candidate in enumerate(candidates):
-        if index == expanded_index:
+        if index == replacement_index:
             reasoning = candidate.reasoning
-            suffix = (
-                " Selected because the document-supplied CN/TARIC evidence is "
-                "more specific than the generic same-HS classifier candidate."
-            )
             promoted.append(
                 candidate.model_copy(
                     update={
                         "selected": True,
-                        "reasoning": reasoning if suffix in reasoning else f"{reasoning}{suffix}",
+                        "reasoning": (
+                            reasoning
+                            if replacement_suffix in reasoning
+                            else f"{reasoning}{replacement_suffix}"
+                        ),
                     },
                     deep=True,
                 )
             )
         elif index == selected_index:
             reasoning = candidate.reasoning
-            suffix = (
-                " Superseded by a more specific document-supplied CN/TARIC "
-                "candidate from the validated document bundle."
-            )
             promoted.append(
                 candidate.model_copy(
                     update={
                         "selected": False,
-                        "reasoning": reasoning if suffix in reasoning else f"{reasoning}{suffix}",
+                        "reasoning": (
+                            reasoning
+                            if selected_suffix in reasoning
+                            else f"{reasoning}{selected_suffix}"
+                        ),
                     },
                     deep=True,
                 )
@@ -787,6 +904,19 @@ def _document_expansion_supersedes_generic(
         and len(candidate_digits) == 10
         and candidate_digits[:6] == selected_digits[:6]
         and candidate_digits[:8] != selected_digits[:8]
+    )
+
+
+def _document_cn_supersedes_generic(
+    candidate: DeclarationClassificationCandidate,
+    selected_digits: str,
+) -> bool:
+    candidate_digits = _digits(candidate.taric_code)
+    return (
+        candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
+        and len(candidate_digits) == 8
+        and candidate_digits[:6] == selected_digits[:6]
+        and candidate_digits != selected_digits[:8]
     )
 
 
@@ -944,6 +1074,11 @@ def _source_codes_for_line(line: NormalizedDeclarationLine) -> list[str]:
             if document_code.normalized_code
         )
     return list(dict.fromkeys(codes))
+
+
+def _join_codes(values: Iterable[object]) -> str:
+    codes = [_digits(str(value)) for value in values if _digits(str(value))]
+    return ",".join(dict.fromkeys(codes)) if codes else "(none)"
 
 
 def _format_decimal(value: object) -> str:

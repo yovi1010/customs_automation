@@ -18,7 +18,7 @@ def _item() -> ProcessedLineItem:
     return ProcessedLineItem(
         line_number=1,
         description="Portable computer",
-        taric_code="8471300000",
+        taric_code="8517130010",
         classification_confidence=ConfidenceLevel.HIGH,
         status=ItemStatus.SUCCESS,
         invoice_value=100,
@@ -55,9 +55,9 @@ def test_chat_batch_detail_and_urls_use_display_without_losing_raw_value() -> No
     assert "Taric=8471300000" in chat_html
 
     panel_html = to_xml(ItemDetailPanel("job-1", 0, _item()))
-    assert "8471.30.00.00" in panel_html
+    assert "8517.13.00.10" in panel_html
     assert 'name="taric_code"' in panel_html
-    assert 'value="8471300000"' in panel_html
+    assert 'value="8517130010"' in panel_html
 
 
 def test_batch_grid_excel_and_audit_markdown_use_dotted_display() -> None:
@@ -67,13 +67,13 @@ def test_batch_grid_excel_and_audit_markdown_use_dotted_display() -> None:
     item = _item()
 
     row = review_grid_row_payload(0, item)
-    assert row["taric_code"] == "8471.30.00.00"
-    assert row["taric_code_raw"] == "8471300000"
+    assert row["taric_code"] == "8517.13.00.10"
+    assert row["taric_code_raw"] == "8517130010"
 
     workbook = generate_excel([item])
     df = pd.read_excel(io.BytesIO(workbook))
-    assert df.iloc[0]["TARIC Code"] == "8471.30.00.00"
-    assert df.iloc[0]["TARIC Code Raw"] == 8471300000
+    assert df.iloc[0]["TARIC Code"] == "8517.13.00.10"
+    assert df.iloc[0]["TARIC Code Raw"] == 8517130010
 
     export = build_batch_audit_pack_export(
         batch=BatchJob(
@@ -84,5 +84,5 @@ def test_batch_grid_excel_and_audit_markdown_use_dotted_display() -> None:
             items=[item],
         )
     )
-    assert "- Selected HS/TARIC code: 8471.30.00.00" in export.markdown
-    assert '"selected_taric_code": "8471300000"' in export.json_text
+    assert "- Selected HS/TARIC code: 8517.13.00.10" in export.markdown
+    assert '"selected_taric_code": "8517130010"' in export.json_text

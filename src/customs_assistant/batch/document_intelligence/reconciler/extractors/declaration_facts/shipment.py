@@ -98,7 +98,35 @@ class ShipmentFactExtractorMixin:
         bundle = DeclarationFactBundle()
         applied_language_codes = normalize_language_codes(language_codes or ["en"])
         currency_hint = self._currency_from_text(normalized_text)
-        for line_number, line in enumerate(normalized_text.splitlines(), 1):
+        lines = normalized_text.splitlines()
+        country_labels = (
+            "country of origin",
+            "declared origin",
+            "claimed origin",
+            "preferential origin",
+            "origin country",
+            "pays d'origine",
+            "pays d origine",
+            "pays origine",
+            "origin",
+            "ursprung",
+            "ursprungsland",
+            "origine",
+            "държава на произход",
+            "страна на произход",
+            "country of dispatch",
+            "dispatch country",
+            "dispatch from",
+            "shipped from",
+            "exported from",
+            "destination country",
+            "destination",
+            "ship to country",
+            "seller country",
+            "buyer country",
+        )
+        for line_index, line in enumerate(lines):
+            line_number = line_index + 1
             stripped = line.strip()
             if not stripped:
                 continue
@@ -110,6 +138,12 @@ class ShipmentFactExtractorMixin:
                 line_number=line_number,
                 language_codes=applied_language_codes,
                 currency_hint=currency_hint,
+                country_context_values=self._nearby_country_context_values(
+                    stripped,
+                    lines=lines,
+                    line_index=line_index,
+                    labels=country_labels,
+                ),
             )
 
         self._extract_invoice_header_table_facts(
@@ -187,6 +221,7 @@ class ShipmentFactExtractorMixin:
         line_number: int,
         language_codes: list[str],
         currency_hint: str | None,
+        country_context_values: Sequence[str] = (),
     ) -> None:
         """Populate declaration facts from one OCR line."""
 
@@ -283,6 +318,7 @@ class ShipmentFactExtractorMixin:
             source_type=source_type,
             line_number=line_number,
             language_codes=language_codes,
+            context_values=country_context_values,
         )
         self._extract_package_declaration_facts(
             bundle,

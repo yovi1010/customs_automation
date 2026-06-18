@@ -381,6 +381,7 @@ class PartyFactExtractorMixin:
         source_type: str,
         line_number: int,
         language_codes: list[str],
+        context_values: Sequence[str] = (),
     ) -> None:
         """Extract country facts from labelled lines."""
 
@@ -393,6 +394,13 @@ class PartyFactExtractorMixin:
                     "claimed origin",
                     "preferential origin",
                     "origin country",
+                    "origin",
+                    "ursprung",
+                    "ursprungsland",
+                    "pays d'origine",
+                    "pays d origine",
+                    "pays origine",
+                    "origine",
                     "държава на произход",
                     "страна на произход",
                 ),
@@ -428,7 +436,11 @@ class PartyFactExtractorMixin:
         for attr, labels, display_label in country_labels:
             if getattr(bundle.countries, attr) is not None:
                 continue
-            value = self._extract_country_line_value(line, labels)
+            value = self._extract_country_line_value(
+                line,
+                labels,
+                context_values=context_values,
+            )
             if not value:
                 continue
             setattr(

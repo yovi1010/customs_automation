@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -49,6 +50,7 @@ from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineIt
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.models import Alternative, ConfidenceLevel, ValuationResult
 from customs_assistant.valuation.declaration_worksheet import (
@@ -56,6 +58,9 @@ from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationProvider,
     DeclarationValuationWorksheet,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class AsyncRateLimiter(Protocol):
@@ -669,19 +674,21 @@ def _apply_declaration_origin_to_item(
     item: ProcessedLineItem,
     origin: DeclarationOriginPreferenceResult,
 ) -> None:
-    item.origin_country = item.origin_country or origin.source_country
     item.preference_eligible = origin.preference_eligible
     item.preference_agreement = origin.agreement_name or origin.agreement_slug
     item.origin_rule = origin.selected_rule.rule_text if origin.selected_rule else None
     item.origin_reasoning = origin.explanation or origin.summary
     item.origin_flow_status = origin.status.value
     item.origin_evidence = [value for value in (origin.summary, origin.explanation) if value]
+    origin_country_review_required = _apply_origin_country_mapping(item, origin)
     item.origin_citations = [
         citation.citation for citation in origin.treaty_citations if citation.citation
     ]
     for missing in [*origin.required_evidence, *origin.missing_evidence]:
         _append_missing(item, missing)
-    item.origin_review_required = bool(origin.blocking_reasons or origin.required_evidence)
+    item.origin_review_required = origin_country_review_required or bool(
+        origin.blocking_reasons or origin.required_evidence
+    )
     item.requires_proof_review = "proof_or_licence_present" in origin.required_evidence
     if origin.finality == "final":
         item.origin_confidence = ConfidenceLevel.HIGH
@@ -689,6 +696,86 @@ def _apply_declaration_origin_to_item(
         item.origin_confidence = ConfidenceLevel.LOW
     else:
         item.origin_confidence = ConfidenceLevel.MEDIUM
+
+
+def _apply_origin_country_mapping(
+    item: ProcessedLineItem,
+    origin: DeclarationOriginPreferenceResult,
+) -> bool:
+    """Normalize and repair the final item origin country.
+
+    Args:
+        item: Processed line item being assembled for the UI/export surface.
+        origin: Deterministic origin result for the same declaration line.
+
+    Returns:
+        True when missing or invalid origin country still requires review.
+    """
+
+    existing_value = item.origin_country
+    existing_normalized = _normalized_origin_country(existing_value)
+    source_value = origin.source_country
+    source_normalized = _normalized_origin_country(source_value)
+    if source_normalized and (
+        existing_normalized is None
+        or (_is_iso_origin_country(source_value) and str(existing_value or "").strip().upper() != existing_normalized)
+    ):
+        item.origin_country = source_normalized
+        logger.info(
+            "origin.normalized_origin_country country=%s source=origin_result",
+            source_normalized,
+        )
+        if existing_value and existing_value != source_normalized:
+            _append_origin_evidence(
+                item,
+                (
+                    f"Origin country value replaced from {existing_value!r} "
+                    f"with {source_normalized!r} after deterministic origin mapping."
+                ),
+            )
+        return False
+    if existing_normalized is not None:
+        item.origin_country = existing_normalized
+        logger.info(
+            "origin.normalized_origin_country country=%s source=line",
+            existing_normalized,
+        )
+        return False
+
+    item.origin_country = None
+    _append_missing(item, "source_country")
+    _append_origin_evidence(
+        item,
+        "Origin country requires review because neither the line value nor origin result normalized to a country.",
+    )
+    return True
+
+
+def _is_valid_origin_country(value: str | None) -> bool:
+    """Return whether a value is a supported ISO country code or country name.
+
+    Args:
+        value: Candidate origin country text.
+
+    Returns:
+        True when the shared country normalizer resolves the value.
+    """
+
+    return _normalized_origin_country(value) is not None
+
+
+def _normalized_origin_country(value: str | None) -> str | None:
+    return normalize_country_code(value)
+
+
+def _is_iso_origin_country(value: str | None) -> bool:
+    text = (value or "").strip()
+    return len(text) == 2 and text.upper() == text and normalize_country_code(text) == text
+
+
+def _append_origin_evidence(item: ProcessedLineItem, note: str) -> None:
+    if note and note not in item.origin_evidence:
+        item.origin_evidence.append(note)
 
 
 def _apply_synthesis_reasoning(

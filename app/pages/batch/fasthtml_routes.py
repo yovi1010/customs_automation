@@ -248,6 +248,40 @@ def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
     )
 
 
+def _classification_ui_taric_display(value: object) -> str:
+    """Return the current classification code display for review UI surfaces."""
+
+    digits = normalize_taric_digits(value)
+    if len(digits) == 10 and digits.endswith("00"):
+        return format_taric_display(digits[:8])
+    return format_taric_display(value)
+
+
+def _is_intermediate_taric_code(value: object) -> bool:
+    """Return whether a selected code is an intermediate non-declarable TARIC."""
+
+    digits = normalize_taric_digits(value)
+    return len(digits) == 10 and digits.endswith("0000")
+
+
+def _intermediate_taric_blocker_text() -> str:
+    """Return localized approval blocker copy for generic intermediate TARIC codes."""
+
+    return t("batch.intermediate_taric_blocker")
+
+
+def _append_approval_missing(existing: str, blocker: str) -> str:
+    """Append one approval blocker to existing semicolon-delimited copy."""
+
+    if not blocker:
+        return existing
+    if not existing:
+        return blocker
+    if blocker in existing:
+        return existing
+    return f"{existing}; {blocker}"
+
+
 def _item_to_dict(item: object) -> dict[str, object]:
     """Return a typed dictionary for item-like objects used by FastHTML views."""
     if isinstance(item, dict):
@@ -1333,6 +1367,8 @@ def _workflow_state(
 ) -> tuple[str, str]:
     """Return a stable workflow key and localized label for one row."""
 
+    if _is_intermediate_taric_code(item_data.get("taric_code")):
+        return "blocked", t("batch.workflow_blocked")
     if bool(item_data.get("approved")):
         return "approved", t("batch.workflow_approved")
     if _is_processing_item(item_data):
@@ -2946,7 +2982,7 @@ def _classification_inline_taric_editor(
     """Render inline TARIC editing beside the primary classification code."""
 
     value = "" if taric_code == "N/A" else taric_code
-    display_value = format_taric_display(value) if value else "—"
+    display_value = _classification_ui_taric_display(value) if value else "—"
     editor_id = f"taric-inline-editor-{job_id}-{idx}"
     input_id = f"taric-inline-input-{job_id}-{idx}"
     save_button_id = f"save-override-{job_id}-{idx}"
@@ -3472,6 +3508,9 @@ def _manual_override_script(job_id: str, idx: int) -> object:
 
     function formatTaricDisplay(value) {{
         const digits = String(value || '').replace(/\\D/g, '');
+        if (digits.length === 10 && digits.endsWith('00')) {{
+            return digits.slice(0, 4) + '.' + digits.slice(4, 6) + '.' + digits.slice(6, 8);
+        }}
         if (digits.length !== 10) return value || '';
         return digits.slice(0, 4) + '.' + digits.slice(4, 6) + '.' + digits.slice(6, 8) + '.' + digits.slice(8, 10);
     }}
@@ -3696,7 +3735,11 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
         conf = _classification_confidence_state(d)
     missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
     classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
+    raw_taric_code = d.get("taric_code", "")
+    intermediate_taric_blocked = _is_intermediate_taric_code(raw_taric_code)
     workflow_key, workflow_label = _workflow_state(d, queue_row)
+    if intermediate_taric_blocked:
+        workflow_key, workflow_label = "blocked", t("batch.workflow_blocked")
     reason_labels = (
         [t("batch.workflow_processing")]
         if is_processing_item
@@ -3713,13 +3756,20 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
             if approval_missing
             else _classification_confirmation_blocker_text(d)
         )
+    if intermediate_taric_blocked:
+        blocker_text = _intermediate_taric_blocker_text()
+        approved_reason = t("batch.review_reason_approved")
+        reason_labels = [label for label in reason_labels if label != approved_reason]
+        approval_missing = _append_approval_missing(approval_missing, blocker_text)
+        if blocker_text not in reason_labels:
+            reason_labels.append(blocker_text)
     if is_processing_item:
         approval_missing = t("batch.workflow_processing")
-    raw_taric_code = d.get("taric_code", "")
+    approved = bool(d.get("approved", False)) and not intermediate_taric_blocked
     return {
-        "select": bool(d.get("approved", False)) and not is_processing_item,
+        "select": approved and not is_processing_item,
         "description": d.get("description", ""),
-        "taric_code": format_taric_display(raw_taric_code),
+        "taric_code": _classification_ui_taric_display(raw_taric_code),
         "taric_code_raw": raw_taric_code,
         "clarification": "Resolved"
         if d.get("resolution_status") == "resolved"
@@ -3728,6 +3778,7 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
         "regulatory_review": _regulatory_review_status(d),
         "approval_blocked": bool(missing_regulatory_fields)
         or classification_confirmation_missing
+        or intermediate_taric_blocked
         or is_processing_item,
         "approval_missing": approval_missing,
         "review_issue_labels": ", ".join(reason_labels),
@@ -3741,7 +3792,7 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
         "customs_value": d.get("customs_value"),
         "duty_amount": d.get("duty_amount"),
         **_review_grid_money_payload(d),
-        "approved": d.get("approved", False),
+        "approved": approved,
         "idx": idx,
     }
 
@@ -4836,7 +4887,8 @@ def ItemDetailPanel(
 
     raw_taric_code = str(d.get("taric_code") or "").strip()
     taric_code = raw_taric_code or "N/A"
-    taric_display = format_taric_display(raw_taric_code) if raw_taric_code else "N/A"
+    taric_display = _classification_ui_taric_display(raw_taric_code) if raw_taric_code else "N/A"
+    intermediate_taric_blocked = _is_intermediate_taric_code(raw_taric_code)
     taric_desc = str(d.get("description") or "")
     hierarchy_items = []
 
@@ -4902,14 +4954,24 @@ def ItemDetailPanel(
 
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
     is_resolved = d.get("resolution_status") == "resolved"
-    is_approved = d.get("approved", False)
+    is_approved = bool(d.get("approved", False)) and not intermediate_taric_blocked
     missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
     classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
-    approval_blocked = bool(missing_regulatory_fields) or classification_confirmation_missing
+    approval_blocked = (
+        bool(missing_regulatory_fields)
+        or classification_confirmation_missing
+        or intermediate_taric_blocked
+    )
     origin_risk_ack_required = _origin_proof_missing_for_data(d) and not approval_blocked
     queue_row = build_review_queue_rows([d])[0]
     workflow_key, workflow_label = _workflow_state(d, queue_row)
     review_reasons = _review_reason_labels(d, queue_row)
+    if intermediate_taric_blocked:
+        blocker_text = _intermediate_taric_blocker_text()
+        approved_reason = t("batch.review_reason_approved")
+        review_reasons = [label for label in review_reasons if label != approved_reason]
+        if blocker_text not in review_reasons:
+            review_reasons.append(blocker_text)
     missing_information_labels = _display_string_list(d.get("missing_information"))
     recommendation_label = (
         t("batch.decision_finish_regulatory")
@@ -4932,6 +4994,8 @@ def ItemDetailPanel(
         if missing_regulatory_fields
         else _classification_confirmation_blocker_text(d)
         if classification_confirmation_missing
+        else _intermediate_taric_blocker_text()
+        if intermediate_taric_blocked
         else ""
     )
     origin_decision_display = (
@@ -5619,12 +5683,20 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
             missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
             regulatory_status = _regulatory_review_status(d)
             classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
-            approval_blocked = bool(missing_regulatory_fields) or classification_confirmation_missing
+            intermediate_taric_blocked = _is_intermediate_taric_code(d.get("taric_code"))
+            is_approved = bool(is_approved) and not intermediate_taric_blocked
+            approval_blocked = (
+                bool(missing_regulatory_fields)
+                or classification_confirmation_missing
+                or intermediate_taric_blocked
+            )
             approval_guard_title = (
                 f"Approval blocked until completed: {_field_labels(missing_regulatory_fields)}"
                 if missing_regulatory_fields
                 else _classification_confirmation_blocker_text(d)
                 if classification_confirmation_missing
+                else _intermediate_taric_blocker_text()
+                if intermediate_taric_blocked
                 else ""
             )
 
@@ -5713,7 +5785,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                         style="max-width: 250px; font-weight: 500;",
                     ),
                     Td(
-                        format_taric_display(d.get("taric_code", "")),
+                        _classification_ui_taric_display(d.get("taric_code", "")),
                         style='font-family: "JetBrains Mono", "SF Mono", monospace; color: #4b5563;',
                     ),
                     clarification_cell,
@@ -11556,6 +11628,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             "manual_signoff_label": t("batch.manual_signoff_label"),
             "review_comment_label": t("batch.review_comment_label"),
             "classification_confirmation_label": t("batch.classification_confirmation_label"),
+            "intermediate_taric_blocker": t("batch.intermediate_taric_blocker"),
             "regulatory_review_required": t("batch.evidence_status_review_required"),
             "regulatory_review_complete": t("batch.regulatory_review_complete"),
         },
@@ -11581,13 +11654,21 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         if (!text || /[A-Za-z]/.test(text)) return text;
         const digits = text.replace(/\\D/g, '');
         if (digits.length < 4) return text;
-        const groups = [digits.slice(0, 4)];
-        if (digits.length >= 6) groups.push(digits.slice(4, 6));
-        if (digits.length >= 8) groups.push(digits.slice(6, 8));
-        if (digits.length >= 10) groups.push(digits.slice(8, 10));
-        if (digits.length > 10) groups.push(digits.slice(10));
+        const displayDigits = digits.length === 10 && digits.endsWith('00')
+            ? digits.slice(0, 8)
+            : digits;
+        const groups = [displayDigits.slice(0, 4)];
+        if (displayDigits.length >= 6) groups.push(displayDigits.slice(4, 6));
+        if (displayDigits.length >= 8) groups.push(displayDigits.slice(6, 8));
+        if (displayDigits.length >= 10) groups.push(displayDigits.slice(8, 10));
+        if (displayDigits.length > 10) groups.push(displayDigits.slice(10));
         const suffixIndex = text.indexOf('*');
         return groups.filter(Boolean).join('.') + (suffixIndex >= 0 ? text.slice(suffixIndex) : '');
+    }}
+
+    function intermediateTaricBlocked(item) {{
+        const digits = String(item.taric_code || '').replace(/\\D/g, '');
+        return digits.length === 10 && digits.endsWith('0000');
     }}
 
     function regulatoryReviewState(item) {{
@@ -11666,6 +11747,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         const confidence = classificationConfidenceState(item);
         if (confidence === 'low') addIssue('low_confidence', sseI18n.issue_low_confidence);
         if (classificationConfirmationMissing(item)) addIssue('classification_confirmation', sseI18n.classification_confirmation_label);
+        if (intermediateTaricBlocked(item)) addIssue('intermediate_taric', sseI18n.intermediate_taric_blocker);
         if (regulatoryState.blocked) addIssue('blocked_regulatory_risk', sseI18n.issue_regulatory_blocked);
         const missingText = (item.missing_information || []).join(' ').toLowerCase();
         if (
@@ -11696,7 +11778,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             ? 'ready'
             : (explicitStatus === 'pending' || explicitStatus === 'processing' ? 'processing' : explicitStatus);
         const approvalStatus = normalizedStatus || (
-            item.approved ? 'approved' : (processingItemStatus(item) ? 'processing' : (hasBlockingIssue ? 'blocked' : (issues.length ? 'needs_review' : 'ready')))
+            intermediateTaricBlocked(item) ? 'blocked' : (item.approved ? 'approved' : (processingItemStatus(item) ? 'processing' : (hasBlockingIssue ? 'blocked' : (issues.length ? 'needs_review' : 'ready'))))
         );
         return {{
             issueKeys: issues,
@@ -11708,6 +11790,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
     function workflowState(item, queueState) {{
         const clarification = item.clarification || item.clarification_needed || '';
+        if (intermediateTaricBlocked(item)) return {{ key: 'blocked', label: sseI18n.workflow_blocked }};
         if (item.approved) return {{ key: 'approved', label: sseI18n.workflow_approved }};
         if (queueState.approvalStatus === 'processing' || processingItemStatus(item)) return {{ key: 'processing', label: sseI18n.workflow_processing }};
         if (queueState.approvalStatus === 'blocked') return {{ key: 'blocked', label: sseI18n.workflow_blocked }};
@@ -11750,19 +11833,20 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                     const queueState = reviewQueueState(item, regulatoryState);
                     const workflowStateValue = workflowState(item, queueState);
                     const reviewReasons = reviewReasonLabels(item, queueState);
+                    const intermediateBlocked = intermediateTaricBlocked(item);
                     const approvalMissing = queueState.approvalStatus === 'processing'
                         ? sseI18n.workflow_processing
-                        : [regulatoryState.missing, classificationBlocked ? sseI18n.classification_confirmation_label : ''].filter(Boolean).join('; ');
+                        : [regulatoryState.missing, classificationBlocked ? sseI18n.classification_confirmation_label : '', intermediateBlocked ? sseI18n.intermediate_taric_blocker : ''].filter(Boolean).join('; ');
                     // Prepare the row data
                     const rowData = {{
-                        select: item.approved || false,
+                        select: intermediateBlocked ? false : (item.approved || false),
                         description: item.description || '',
                         taric_code: formatTaricDisplay(item.taric_code || ''),
                         taric_code_raw: item.taric_code || '',
                         clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
                         classification_confidence: classificationConfidenceState(item),
                         regulatory_review: regulatoryState.status,
-                        approval_blocked: regulatoryState.blocked || classificationBlocked || queueState.approvalStatus === 'processing',
+                        approval_blocked: regulatoryState.blocked || classificationBlocked || intermediateBlocked || queueState.approvalStatus === 'processing',
                         approval_missing: approvalMissing,
                         review_issue_labels: queueState.issueLabels,
                         review_reason_labels: reviewReasons,
@@ -11777,7 +11861,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         customs_value_display: item.customs_value_display || '—',
                         duty_amount: item.duty_amount,
                         duty_amount_display: item.duty_amount_display || '—',
-                        approved: item.approved || false,
+                        approved: intermediateBlocked ? false : (item.approved || false),
                         idx: index
                     }};
 

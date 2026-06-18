@@ -52,7 +52,7 @@ def test_batch_detail_ready_and_finality_copy_are_localized_in_bulgarian() -> No
             ProcessedLineItem(
                 line_number=1,
                 description="Лаптоп",
-                taric_code="8471300000",
+                taric_code="8517130010",
                 classification_candidate_confirmed=True,
                 status=ItemStatus.SUCCESS,
             ),

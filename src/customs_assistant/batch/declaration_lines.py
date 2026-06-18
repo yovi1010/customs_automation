@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -20,6 +21,9 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
+
+
+logger = logging.getLogger(__name__)
 
 
 class DeclarationLineControlType(StrEnum):
@@ -466,33 +470,58 @@ def _origin_country_for_line(
 ) -> str | None:
     """Return the highest-priority product-origin country for a line."""
 
-    if not source_document_types:
-        return (
-            _fact_text(goods_line.origin_country)
-            or _fact_text(fact_bundle.countries.origin_country)
-            or (match.origin_country if match else None)
-        )
-
-    candidates: list[tuple[int, str]] = []
+    candidates: list[tuple[int, str, str]] = []
+    raw_candidates: list[str] = []
     for fact, field_key, fallback_document_type in (
         (goods_line.origin_country, "goods.origin_country", goods_line.source_document_type),
         (fact_bundle.countries.origin_country, "country.origin_country", DocumentType.UNKNOWN),
     ):
         if fact is None:
             continue
-        origin_country = _normalize_origin_country_text(_fact_value_text(fact))
-        if not origin_country:
-            continue
+        raw_value = _fact_value_text(fact)
         document_type = _origin_fact_document_type(
             fact,
             fallback=fallback_document_type,
             source_document_types=source_document_types,
         )
-        candidates.append((source_rank(field_key, document_type), origin_country))
+        source_document = _origin_fact_source_document(fact) or document_type.value
+        if raw_value:
+            raw_candidates.append(f"{raw_value}({source_document})")
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            logger.info(
+                "origin.atr_ignored_for_product_origin value=%s source=%s",
+                raw_value,
+                source_document,
+            )
+            continue
+        origin_country = _normalize_origin_country_text(raw_value)
+        if not origin_country:
+            continue
+        candidates.append((source_rank(field_key, document_type), origin_country, source_document))
 
+    if raw_candidates:
+        logger.info(
+            "origin.raw_candidates_found line_id=%s values=%s",
+            goods_line.line_id,
+            ";".join(raw_candidates),
+        )
     if candidates:
-        return sorted(candidates, key=lambda candidate: candidate[0])[0][1]
-    return _normalize_origin_country_text(match.origin_country) if match else None
+        _, selected_country, selected_source = sorted(candidates, key=lambda candidate: candidate[0])[0]
+        logger.info(
+            "origin.product_origin_selected country=%s source=%s",
+            selected_country,
+            selected_source,
+        )
+        return selected_country
+    if match is None:
+        return None
+    normalized_match_origin = _normalize_origin_country_text(match.origin_country)
+    if normalized_match_origin:
+        logger.info(
+            "origin.product_origin_selected country=%s source=product_master",
+            normalized_match_origin,
+        )
+    return normalized_match_origin
 
 
 def _origin_fact_document_type(
@@ -512,22 +541,123 @@ def _origin_fact_document_type(
     return fallback
 
 
+def _origin_fact_source_document(fact: DeclarationFact) -> str:
+    for anchor in fact.anchors:
+        if anchor.source_document:
+            return anchor.source_document
+    return ""
+
+
 def _normalize_origin_country_text(value: str | None) -> str | None:
     text = (value or "").strip()
     if not text:
         return None
+    stripped_label_text = _strip_origin_country_labels(text)
+    if stripped_label_text != text:
+        if not stripped_label_text:
+            _log_origin_label_fragment_rejected(text)
+            return None
+        return _normalize_origin_country_text(stripped_label_text)
     direct = normalize_country_code(text)
     if direct:
         return direct
+    override = _COUNTRY_TEXT_OVERRIDES.get(_country_text_key(text))
+    if override:
+        return override
     for parenthetical in reversed(re.findall(r"\(([^()]+)\)", text)):
         normalized = normalize_country_code(parenthetical)
         if normalized:
             return normalized
+        override = _COUNTRY_TEXT_OVERRIDES.get(_country_text_key(parenthetical))
+        if override:
+            return override
     for token in re.split(r"[/,;]", text):
         normalized = normalize_country_code(token.strip())
         if normalized:
             return normalized
+        override = _COUNTRY_TEXT_OVERRIDES.get(_country_text_key(token))
+        if override:
+            return override
+    if _is_origin_label_fragment(text):
+        _log_origin_label_fragment_rejected(text)
+        return None
+    if _country_text_key(text) in _EU_ONLY_ORIGIN_VALUES:
+        return None
+    return None
+
+
+_ORIGIN_COUNTRY_LABELS = (
+    "country",
+    "country of origin",
+    "declared origin",
+    "claimed origin",
+    "preferential origin",
+    "origin country",
+    "origin",
+    "ursprung",
+    "ursprungsland",
+    "pays d'origine",
+    "pays d origine",
+    "pays origine",
+    "origine",
+    "държава на произход",
+    "страна на произход",
+)
+
+_COUNTRY_TEXT_OVERRIDES = {
+    "deutschland": "DE",
+}
+
+_EU_ONLY_ORIGIN_VALUES = {
+    "eu",
+    "e u",
+    "european union",
+}
+
+
+def _strip_origin_country_labels(value: str) -> str:
+    text = re.sub(r"\s+", " ", value).strip(" |,.;:-")
+    for _ in range(4):
+        previous = text
+        for label in sorted(_ORIGIN_COUNTRY_LABELS, key=len, reverse=True):
+            text = re.sub(
+                rf"^(?:[-:/|]\s*)?{re.escape(label)}\s*[:#-]?\s*",
+                "",
+                text,
+                flags=re.IGNORECASE,
+            ).strip(" |,.;:-")
+        if text == previous:
+            break
     return text
+
+
+def _is_origin_label_fragment(value: str) -> bool:
+    normalized = _country_text_key(value.replace("’", "'"))
+    fragments = {
+        "country",
+        "country of origin",
+        "declared origin",
+        "claimed origin",
+        "preferential origin",
+        "origin country",
+        "origin",
+        "ursprung",
+        "ursprungsland",
+        "pays d",
+        "pays d'origine",
+        "pays d origine",
+        "pays origine",
+        "origine",
+    }
+    return normalized in fragments
+
+
+def _log_origin_label_fragment_rejected(value: str) -> None:
+    logger.info('origin.country_label_fragment_rejected value="%s"', value.strip())
+
+
+def _country_text_key(value: str) -> str:
+    return " ".join(value.casefold().replace(".", " ").split()).strip(" |,.;:-")
 
 
 def _normalize_goods_line(
@@ -733,6 +863,7 @@ def _classification_facts(
     seen: set[tuple[str, str, str, str, int | None]] = set()
     for fact in (
         *goods_line.facts(),
+        *_product_matched_supporting_hs_facts(goods_line, fact_bundle.goods.lines),
         *fact_bundle.packages.facts(),
         *fact_bundle.alternatives,
     ):
@@ -751,6 +882,67 @@ def _classification_facts(
         seen.add(key)
         facts.append(fact)
     return facts
+
+
+def _product_matched_supporting_hs_facts(
+    primary_line: DeclarationGoodsLine,
+    goods_lines: list[DeclarationGoodsLine],
+) -> list[DeclarationFact]:
+    """Return supporting-document HS/CN facts for matching product lines.
+
+    Args:
+        primary_line: Declaration line selected from the primary goods document.
+        goods_lines: All goods lines from the reconciled bundle, including
+            support documents that are not allowed to create declaration rows.
+
+    Returns:
+        HS/CN/TARIC facts from product-matched supporting lines.
+    """
+
+    supporting_facts: list[DeclarationFact] = []
+    for supporting_line in goods_lines:
+        if supporting_line is primary_line:
+            continue
+        if not _goods_lines_product_match(primary_line, supporting_line):
+            continue
+        for fact in supporting_line.facts():
+            if fact.key.casefold().endswith((".hs_code", ".document_hs_code")):
+                supporting_facts.append(fact)
+    return supporting_facts
+
+
+def _goods_lines_product_match(
+    left: DeclarationGoodsLine,
+    right: DeclarationGoodsLine,
+) -> bool:
+    left_text = _fact_text(left.description) or ""
+    right_text = _fact_text(right.description) or ""
+    if not left_text or not right_text:
+        return False
+    left_key = _compact_product_key(left_text)
+    right_key = _compact_product_key(right_text)
+    if left_key and right_key and (left_key in right_key or right_key in left_key):
+        return True
+    left_tokens = set(_product_match_tokens(left_text))
+    right_tokens = set(_product_match_tokens(right_text))
+    if not left_tokens or not right_tokens:
+        return False
+    shared = left_tokens & right_tokens
+    return len(shared) >= 2 and len(shared) / min(len(left_tokens), len(right_tokens)) >= 0.5
+
+
+def _compact_product_key(value: str) -> str:
+    return "".join(_product_match_tokens(value))
+
+
+def _product_match_tokens(value: str) -> list[str]:
+    normalized = re.sub(r"([A-Za-z])(\d)", r"\1 \2", value)
+    normalized = re.sub(r"(\d)([A-Za-z])", r"\1 \2", normalized)
+    return [
+        token
+        for token in re.split(r"\W+", normalized.casefold())
+        if len(token) >= 3 or token.isdigit()
+    ]
 
 
 def _is_classification_fact(fact: DeclarationFact) -> bool:

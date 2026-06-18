@@ -49,6 +49,25 @@ class FakeExpansionProvider:
         ]
 
 
+class FailingExpansionProvider:
+    """Document-code expansion fake that simulates a TARIC service failure."""
+
+    def __init__(self) -> None:
+        self.codes: list[str] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Raise after recording the requested document CN code."""
+
+        _ = language
+        self.codes.append(code)
+        raise OSError("TARIC expansion unavailable")
+
+
 class RecordingDutyService:
     """Duty service fake that records whether live declarability was requested."""
 
@@ -206,4 +225,39 @@ async def test_set1_document_supplied_cn_is_available_before_final_approval() ->
 
     candidate = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3901209000")
     assert provider.codes == ["39012090"]
+    source_candidate = next(candidate for candidate in workbench.candidates if candidate.taric_code == "39012090")
+    assert source_candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
     assert candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+
+
+@pytest.mark.asyncio
+async def test_generic_placeholder_with_failed_expansion_requires_declarable_taric_review() -> None:
+    """A generic same-HS placeholder must not silently win when document CN expansion fails."""
+
+    result = hostalen_classification_result().model_copy(
+        update={
+            "taric_code": "3901200000",
+            "taric_code_formatted": "3901.20.00.00",
+            "description": "Polymers of ethylene, specific gravity >= 0.94",
+            "selection_decision_source": "chapter39_primary_form_guardrail",
+        },
+        deep=True,
+    )
+    provider = FailingExpansionProvider()
+
+    workbench = await classify_declaration_line(
+        hostalen_line_with_classification_evidence(),
+        classifier=FakeClassifier(result),
+        document_code_expansion_provider=provider,
+    )
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert provider.codes == ["39012090"]
+    assert "39012090" in candidates
+    assert "3901209000" not in candidates
+    assert candidates["39012090"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
+    assert candidates["39012090"].selected is True
+    assert candidates["3901200000"].selected is False
+    action = next(action for action in workbench.review_actions if action.action_id == "declarable_taric_required")
+    assert action.blocking is True
+    assert workbench.can_advance_to_taric_enrichment is False

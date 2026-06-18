@@ -1473,7 +1473,7 @@ class GoodsExtractorMixin:
             flags=re.IGNORECASE,
         )
         description = re.sub(
-            r"\b(?:HS|CN|TARIC)\s*(?:code)?\b.*$",
+            r"\b(?:HS|CN|TARIC)\s*(?:[-/]?\s*(?:no\.?|number|code))?\b.*$",
             "",
             description,
             flags=re.IGNORECASE,

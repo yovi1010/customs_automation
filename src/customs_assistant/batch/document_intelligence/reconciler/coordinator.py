@@ -373,7 +373,14 @@ class DocumentReconciler(
         r"\b(?:produkt|product|goods\s+description|description|item)\b",
         re.IGNORECASE,
     )
-    _HS_CODE_RE = re.compile(r"\b(?:HS|CN|TARIC)\s*(?:code)?\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b", re.IGNORECASE)
+    _HS_CODE_RE = re.compile(
+        r"\b(?:"
+        r"HS\s*(?:[-/]?\s*(?:no\.?|number|code))?"
+        r"|CN\s*(?:[-/]?\s*(?:no\.?|number|code))?"
+        r"|TARIC\s*(?:[-/]?\s*(?:no\.?|number|code))?"
+        r")\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b",
+        re.IGNORECASE,
+    )
     _INVOICE_NUMBER_RE = re.compile(
         r"\b(?:(?:pro\s*forma|proforma)\s*(?:invoice)?|invoice|rechnung)\s*"
         r"(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"

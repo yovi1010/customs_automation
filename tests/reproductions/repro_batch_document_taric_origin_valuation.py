@@ -25,6 +25,9 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     GoodsDeclarationFacts,
 )
+from customs_assistant.batch.document_intelligence.reconciler.coordinator import (
+    DocumentReconciler,
+)
 from customs_assistant.batch.models import BatchJob
 from customs_assistant.core.duty_service import DutyResult
 from customs_assistant.core.models import ClassificationResult, ConfidenceLevel, Item
@@ -224,6 +227,63 @@ def _assert_certificate_origin_beats_movement_origin() -> None:
     assert origin == "DE", f"expected certificate origin DE, got {origin}"
 
 
+def _assert_bilingual_origin_label_tail_is_not_origin() -> None:
+    bundle = hostalen_document_bundle()
+    original_line = bundle.declaration_facts.goods.lines[0]
+    extracted_value = DocumentReconciler()._extract_country_line_value(
+        "Country of Origin - Pays d'origine: Germany",
+        (
+            "country of origin",
+            "declared origin",
+            "claimed origin",
+            "preferential origin",
+            "origin country",
+            "pays d'origine",
+            "pays d origine",
+        ),
+    )
+    certificate_origin = DeclarationFact(
+        key="country.origin_country",
+        category=DeclarationFactCategory.COUNTRY,
+        value=extracted_value,
+        confidence=0.95,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document="certificat_origin.pdf",
+                source_type=DocumentType.CERTIFICATE_OF_ORIGIN.value,
+                field_path="country.origin_country",
+                excerpt="Country of Origin - Pays d'origine: Germany",
+                confidence=0.95,
+            )
+        ],
+    )
+    facts = bundle.declaration_facts.model_copy(
+        update={
+            "goods": GoodsDeclarationFacts(
+                lines=[
+                    original_line.model_copy(
+                        update={"origin_country": None},
+                        deep=True,
+                    )
+                ]
+            ),
+            "countries": CountryDeclarationFacts(origin_country=certificate_origin),
+        },
+        deep=True,
+    )
+    normalization = normalize_declaration_lines(
+        facts,
+        source_document_types={
+            document.filename: document.document_type
+            for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+    )
+    origin = normalization.lines[0].origin_country
+    assert extracted_value != "Pays d", f"label fragment survived extraction: {extracted_value}"
+    assert origin == "DE", f"expected normalized origin DE, got {origin}"
+
+
 async def _assert_strict_method_a_still_fetches_duty() -> None:
     duty_service = FixedDutyService()
     orchestrator = ValuationOrchestrator(
@@ -259,7 +319,14 @@ async def main() -> None:
 
     await _assert_document_expansion_beats_generic_code()
     _assert_certificate_origin_beats_movement_origin()
+    _assert_bilingual_origin_label_tail_is_not_origin()
     await _assert_strict_method_a_still_fetches_duty()
+
+
+def test_batch_document_taric_origin_valuation_reproduction() -> None:
+    """Run SET_1 document-bundle reproductions under pytest."""
+
+    asyncio.run(main())
 
 
 if __name__ == "__main__":
