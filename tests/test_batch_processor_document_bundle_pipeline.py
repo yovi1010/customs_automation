@@ -658,8 +658,13 @@ async def test_document_bundle_path_logs_hardened_pipeline_evidence_counts(
     record = next(
         item
         for item in caplog.records
-        if item.message == "batch.decision_pipeline.selected"
+        if getattr(item, "event", "") == "batch.decision_pipeline.selected"
     )
+    assert "batch.decision_pipeline.selected" in caplog.text
+    assert "hardened_document_bundle" in caplog.text
+    assert "normalized_lines=1" in caplog.text
+    assert "document_hs_codes=1" in caplog.text
+    assert "density_present=1" in caplog.text
     assert getattr(record, "value") == "hardened_document_bundle"
     assert getattr(record, "normalized_line_count") == 1
     assert getattr(record, "document_hs_codes_count") == 1
@@ -690,10 +695,13 @@ async def test_document_bundle_with_no_lines_does_not_silently_use_legacy_classi
 
     assert processor.extractor.extract_items.call_count == 0
     assert processor.classifier.classify_item.call_count == 0
+    assert processor.valuator.extract_supporting_context.call_count == 0
     assert job.status == JobStatus.ERROR
     assert job.error is not None
-    assert "normalized declaration lines" in job.error
-    assert "Document bundle" in job.error
+    assert (
+        "Document bundle was present but no normalized declaration lines could be produced; "
+        "reviewer action required."
+    ) in job.error
 
 
 @pytest.mark.asyncio
@@ -1396,6 +1404,11 @@ async def test_non_document_bundle_keeps_legacy_path(
     record = next(
         item
         for item in caplog.records
-        if item.message == "batch.decision_pipeline.selected"
+        if getattr(item, "event", "") == "batch.decision_pipeline.selected"
     )
+    assert "batch.decision_pipeline.selected" in caplog.text
+    assert "legacy_invoice_extraction" in caplog.text
     assert getattr(record, "value") == "legacy_invoice_extraction"
+    assert getattr(record, "normalized_line_count") == 0
+    assert getattr(record, "document_hs_codes_count") == 0
+    assert getattr(record, "density_present_count") == 0

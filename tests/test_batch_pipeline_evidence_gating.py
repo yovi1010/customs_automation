@@ -532,7 +532,7 @@ async def test_batch_processing_with_confirmed_primary_commercial_invoice_can_pr
     record = next(
         item
         for item in caplog.records
-        if item.message == "batch.decision_pipeline.selected"
+        if getattr(item, "event", "") == "batch.decision_pipeline.selected"
     )
     assert getattr(record, "value") == "hardened_document_bundle"
     assert getattr(record, "normalized_line_count") == 1
@@ -565,7 +565,7 @@ async def test_batch_processing_without_document_bundle_keeps_legacy_path(
     record = next(
         item
         for item in caplog.records
-        if item.message == "batch.decision_pipeline.selected"
+        if getattr(item, "event", "") == "batch.decision_pipeline.selected"
     )
     assert getattr(record, "value") == "legacy_invoice_extraction"
     assert getattr(record, "normalized_line_count") == 0

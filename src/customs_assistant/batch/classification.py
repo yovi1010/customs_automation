@@ -367,10 +367,41 @@ def generate_clarification_prompt(
 
 
 class BatchClassifier:
-    """Handles classification and origin determination for batch processing."""
+    """Legacy ProcessedLineItem classifier for simple batch inputs.
+
+    classify_item remains available for uploads without a DocumentBundle and
+    for reclassification compatibility. Document-pack decisions must use the
+    declaration pipeline so normalized declaration facts, not scoped supporting
+    text, are the classification evidence source.
+    """
 
     def __init__(self, assistant: CustomsAssistant | None = None):
-        self.assistant = assistant or CustomsAssistant()
+        self._assistant = assistant
+
+    @property
+    def assistant(self) -> CustomsAssistant:
+        """Return the shared customs assistant, constructing it only when needed.
+
+        Returns:
+            Shared assistant used by legacy batch classification.
+        """
+
+        if self._assistant is None:
+            self._assistant = CustomsAssistant()
+        return self._assistant
+
+    @assistant.setter
+    def assistant(self, value: CustomsAssistant) -> None:
+        """Set the shared customs assistant used by legacy batch classification.
+
+        Args:
+            value: Assistant instance to reuse for legacy classification calls.
+
+        Returns:
+            None.
+        """
+
+        self._assistant = value
 
     def _get_origin_processor(self) -> OriginBatchProcessor:
         """Create an OriginBatchProcessor using the shared origin service."""

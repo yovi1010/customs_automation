@@ -324,6 +324,8 @@ class BatchValuator:
 
         Legacy-only compatibility helper: extracted SupportingDocContext must not
         be used as classification evidence for DocumentBundle customs packs.
+        Document packs carry their own DeclarationFactBundle evidence and must
+        reach classification through BatchDecisionPipeline instead.
         """
         if not additional_context_text or len(additional_context_text.strip()) < 20:
             return SupportingDocContext(raw_summary=additional_context_text)
