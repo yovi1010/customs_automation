@@ -575,14 +575,14 @@ def _build_transport_item(
         status = OriginEvidenceRequirementStatus.SATISFIED
         missing_fields: list[OriginEvidenceField] = []
         failed_evidence: list[str] = []
-    elif request.direct_transport is False:
-        status = OriginEvidenceRequirementStatus.FAILED
-        missing_fields = []
-        failed_evidence = ["Direct transport or non-alteration is not evidenced."]
     elif request.direct_transport_evidence:
         status = OriginEvidenceRequirementStatus.REVIEW_REQUIRED
         missing_fields = []
         failed_evidence = []
+    elif request.direct_transport is False:
+        status = OriginEvidenceRequirementStatus.FAILED
+        missing_fields = []
+        failed_evidence = ["Direct transport or non-alteration is not evidenced."]
     else:
         status = OriginEvidenceRequirementStatus.MISSING
         missing_fields = [OriginEvidenceField.DIRECT_TRANSPORT]

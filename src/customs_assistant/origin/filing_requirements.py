@@ -385,14 +385,14 @@ def _transport_requirement(
         status: EvidenceStatus = "present"
         missing: list[str] = []
         prompt = ""
-    elif request.direct_transport is False:
-        status = "conflicting"
-        missing = []
-        prompt = "Direct transport or non-alteration evidence is not satisfied."
     elif request.direct_transport_evidence:
         status = "needs_review"
         missing = ["direct_transport"]
         prompt = "Review supplied transport evidence for direct transport or non-alteration."
+    elif request.direct_transport is False:
+        status = "conflicting"
+        missing = []
+        prompt = "Direct transport or non-alteration evidence is not satisfied."
     else:
         status = "missing"
         missing = ["direct_transport"]

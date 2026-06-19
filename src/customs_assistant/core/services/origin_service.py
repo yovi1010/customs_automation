@@ -10,12 +10,14 @@ from typing import Protocol
 from customs_assistant.core.models import (
     ConfidenceLevel,
     DecisionFinality,
+    OriginEvidenceChecklistView,
     OriginFlowResult,
     OriginRequest,
     OriginResult,
     ReviewerOverride,
 )
 from customs_assistant.core.origin_evidence import (
+    has_claimed_transport_or_non_manipulation_evidence,
     has_confirmed_transport_or_non_manipulation_evidence,
 )
 from customs_assistant.origin.engine import OriginEngine
@@ -319,16 +321,19 @@ class OriginService:
         elif not self._proof_type_is_accepted(proof_type, result.accepted_proofs):
             blockers.append("proof of origin type is not accepted under the selected agreement")
 
-        if request.trade_direction == "import" and not self._transport_requirement_satisfied(request):
+        if request.trade_direction == "import" and not self._advisory_transport_requirement_satisfied(request):
             blockers.append("direct transport or non-manipulation evidence is required before preference can be applied")
 
         checklist = result.evidence_checklist
-        if checklist is not None and (checklist.review_required or checklist.can_claim_preference is False):
+        if checklist is not None and self._advisory_checklist_blocks_preference(checklist, request):
             blockers.append("origin evidence checklist has blocking or review-required items")
 
         evidence_pack = result.origin_evidence_pack
         if evidence_pack is not None:
-            advisory_missing = self._advisory_pack_missing_evidence(evidence_pack.missing_evidence)
+            advisory_missing = self._advisory_pack_missing_evidence(
+                evidence_pack.missing_evidence,
+                request,
+            )
             if advisory_missing:
                 blockers.extend(evidence_pack.blocking_reasons or evidence_pack.review_reasons)
         return blockers
@@ -349,7 +354,7 @@ class OriginService:
         elif not self._proof_type_is_accepted(proof_type, result.accepted_proofs):
             evidence.append("proof_of_origin_type")
 
-        if request.trade_direction == "import" and not self._transport_requirement_satisfied(request):
+        if request.trade_direction == "import" and not self._advisory_transport_requirement_satisfied(request):
             evidence.append("direct_transport_or_non_manipulation")
 
         if result.evidence_checklist is not None:
@@ -357,15 +362,54 @@ class OriginService:
 
         evidence_pack = result.origin_evidence_pack
         if evidence_pack is not None:
-            evidence.extend(self._advisory_pack_missing_evidence(evidence_pack.missing_evidence))
+            evidence.extend(
+                self._advisory_pack_missing_evidence(
+                    evidence_pack.missing_evidence,
+                    request,
+                )
+            )
         return evidence
 
-    def _advisory_pack_missing_evidence(self, missing_evidence: list[str]) -> list[str]:
+    def _advisory_pack_missing_evidence(
+        self,
+        missing_evidence: list[str],
+        request: OriginRequest,
+    ) -> list[str]:
+        ignored = {"origin_corpus_coverage"}
+        if self._advisory_transport_requirement_satisfied(request):
+            ignored.add("direct_transport")
         return [
             evidence
             for evidence in missing_evidence
-            if evidence not in {"origin_corpus_coverage"}
+            if evidence not in ignored
         ]
+
+    def _advisory_transport_requirement_satisfied(self, request: OriginRequest) -> bool:
+        """Return whether Chat has enough transport facts for advisory output."""
+
+        if request.origin_decision_channel != "chat_advisory":
+            return self._transport_requirement_satisfied(request)
+        return has_claimed_transport_or_non_manipulation_evidence(request)
+
+    def _advisory_checklist_blocks_preference(
+        self,
+        checklist: OriginEvidenceChecklistView,
+        request: OriginRequest,
+    ) -> bool:
+        """Return whether checklist gaps still need more chat facts."""
+
+        if not checklist.review_required and checklist.can_claim_preference is not False:
+            return False
+        if not self._advisory_transport_requirement_satisfied(request):
+            return True
+        non_transport_items = [
+            item
+            for item in checklist.checklist_items
+            if item.status not in {"present", "not_applicable"}
+            and "direct_transport" not in item.evidence_types
+            and "non_alteration" not in item.evidence_types
+        ]
+        return bool(non_transport_items)
 
     def _proof_type_is_rex_only(self, proof_type: str | None) -> bool:
         normalized = (proof_type or "").casefold()

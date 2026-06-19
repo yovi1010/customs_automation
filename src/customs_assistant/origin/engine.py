@@ -38,6 +38,7 @@ from customs_assistant.core.models import (
     ToleranceInfo,
 )
 from customs_assistant.core.origin_evidence import (
+    has_claimed_transport_or_non_manipulation_evidence,
     has_confirmed_transport_or_non_manipulation_evidence,
 )
 from customs_assistant.observability import record_metric_tag
@@ -2296,8 +2297,15 @@ class OriginEngine:
         # Step 3a — Proof exists → check direct transport before confirming preferential
         if request.proof_of_origin_available:
             transport_requirement_satisfied = has_confirmed_transport_or_non_manipulation_evidence(request)
+            transport_requirement_claimed = (
+                transport_requirement_satisfied
+                or (
+                    request.origin_decision_channel == "chat_advisory"
+                    and has_claimed_transport_or_non_manipulation_evidence(request)
+                )
+            )
             # MVP-205: Direct transport question (UCC Art. 71(1) condition)
-            if request.direct_transport is None and not transport_requirement_satisfied:
+            if request.direct_transport is None and not transport_requirement_claimed:
                 return OriginFlowResult(
                     status="direct_transport_required",
                     trade_direction="import",
@@ -2340,8 +2348,11 @@ class OriginEngine:
             )
 
             # Direct transport or confirmed non-manipulation evidence -> preferential
-            if transport_requirement_satisfied:
-                if self._evidence_checklist_blocks_preference(evidence_checklist):
+            if transport_requirement_claimed:
+                if (
+                    transport_requirement_satisfied
+                    and self._evidence_checklist_blocks_preference(evidence_checklist)
+                ):
                     return OriginFlowResult(
                         status="requires_more_info",
                         trade_direction="import",
@@ -2382,6 +2393,11 @@ class OriginEngine:
                     if request.direct_transport is True
                     else f"met the non-manipulation evidence requirement for goods from {request.partner_country}"
                 )
+                if not transport_requirement_satisfied:
+                    transport_explanation = (
+                        "has user-claimed non-manipulation evidence for goods "
+                        f"from {request.partner_country}, pending document review"
+                    )
                 return OriginFlowResult(
                     status="preferential",
                     trade_direction="import",

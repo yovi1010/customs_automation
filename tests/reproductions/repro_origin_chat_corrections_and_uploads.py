@@ -146,7 +146,7 @@ async def test_denmark_to_turkey_correction_updates_partner_and_clears_stale_val
 
 @pytest.mark.asyncio
 async def test_japan_transit_answer_sets_direct_transport_false_once() -> None:
-    """Transit wording should set direct_transport=False and offer finalization."""
+    """Transit wording should set direct_transport=False and ask for route evidence."""
 
     engine = MagicMock()
     engine.determine_origin = AsyncMock(
@@ -172,11 +172,11 @@ async def test_japan_transit_answer_sets_direct_transport_false_once() -> None:
     request = engine.determine_origin.await_args.args[0]
     assert request.direct_transport is False
     assert session.conversation_context.direct_transport is False
-    assert session.origin_substage == OriginSubStage.CONFIRM_NON_PREFERENTIAL
-    assert response.origin is not None
-    assert response.origin.status == "likely_does_not_qualify"
-    assert "cannot claim preferential origin" in response.message
-    assert "Shall I finalize" in (response.input_prompt or "")
+    assert session.origin_substage == OriginSubStage.ASK_DIRECT_TRANSPORT
+    assert response.origin is None
+    assert "non-manipulation evidence" in (response.input_prompt or "")
+    assert "single or through transport document" in (response.input_prompt or "")
+    assert "cannot claim preferential origin" not in response.message
 
 
 @pytest.mark.asyncio

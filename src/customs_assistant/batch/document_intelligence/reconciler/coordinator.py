@@ -505,7 +505,9 @@ class DocumentReconciler(
     _DIRECT_TRANSPORT_RE = re.compile(
         r"direct transport|transported directly|shipped directly|"
         r"no transhipment|no transshipment|single transport document|"
-        r"through bill of lading|under customs control|non[-\s]?alteration",
+        r"through bill of lading|under customs control|non[-\s]?alteration|"
+        r"non[-\s]?manipulation|not manipulated|not released for free circulation|"
+        r"bonded warehouse|temporary storage|t1 transit|ncts transit",
         re.IGNORECASE,
     )
     _COUNTRY_VALUE_RE = re.compile(r"([A-Z]{2}|[A-Za-z][A-Za-z .()/-]{1,48})")
