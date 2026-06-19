@@ -236,6 +236,8 @@ class ReconcilerMergingMixin:
                 evidence.proof_type = origin.proof_type
             if evidence.supplier_declaration is None and origin.supplier_declaration:
                 evidence.supplier_declaration = origin.supplier_declaration
+            evidence.origin_needs_review.extend(origin.origin_needs_review)
+            evidence.invalid_country_codes.extend(origin.invalid_country_codes)
             evidence.bom_facts.extend(origin.bom_facts)
             for missing in origin.missing_fields:
                 if missing not in missing_seen:
@@ -567,7 +569,14 @@ class ReconcilerMergingMixin:
     ) -> list[DocumentEvidenceUse]:
         """Return workflow evidence uses for a linked document role."""
 
-        uses: list[DocumentEvidenceUse] = []
+        if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return [
+                DocumentEvidenceUse.MOVEMENT,
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ]
+
+        uses: list[DocumentEvidenceUse] = list(record.usable_for)
         if record.role in {
             DocumentRole.SUPPORTING_GOODS_DETAIL,
             DocumentRole.SUPPORTING_PACKING,
@@ -596,11 +605,6 @@ class ReconcilerMergingMixin:
             DocumentType.CERTIFICATE,
         } and DocumentEvidenceUse.ORIGIN not in uses:
             uses.append(DocumentEvidenceUse.ORIGIN)
-        if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-            if DocumentEvidenceUse.MOVEMENT not in uses:
-                uses.append(DocumentEvidenceUse.MOVEMENT)
-            if DocumentEvidenceUse.TRANSPORT not in uses:
-                uses.append(DocumentEvidenceUse.TRANSPORT)
         if record.document_type in {
             DocumentType.FREIGHT_INVOICE,
             DocumentType.TRANSPORT_DOCUMENT,
@@ -624,7 +628,7 @@ class ReconcilerMergingMixin:
             uses.append(DocumentEvidenceUse.CLASSIFICATION)
         if record.document_type == DocumentType.FREIGHT_INVOICE and DocumentEvidenceUse.VALUATION not in uses:
             uses.append(DocumentEvidenceUse.VALUATION)
-        return uses or [DocumentEvidenceUse.REVIEW_ONLY]
+        return list(dict.fromkeys(uses)) or [DocumentEvidenceUse.REVIEW_ONLY]
 
     def _link_evidence(
         self,
@@ -679,6 +683,12 @@ class ReconcilerMergingMixin:
         for line in bundle.declaration_facts.goods.lines:
             if line.description is not None:
                 tokens.update(self._significant_word_tokens(str(line.description.value or "")))
+        for fact in (*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives):
+            if not fact.key.startswith("goods."):
+                continue
+            tokens.update(self._significant_word_tokens(str(fact.value or "")))
+            for anchor in fact.anchors:
+                tokens.update(self._significant_word_tokens(anchor.excerpt))
         return tokens
 
     def _bundle_party_tokens(self, bundle: DocumentBundle | None) -> set[str]:
@@ -773,6 +783,9 @@ class ReconcilerMergingMixin:
             values.append(candidate.description)
             values.extend(provenance.excerpt for provenance in candidate.provenance)
         for fact in bundle.declaration_facts.all_facts():
+            values.append(str(fact.value or ""))
+            values.extend(anchor.excerpt for anchor in fact.anchors)
+        for fact in bundle.declaration_facts.alternatives:
             values.append(str(fact.value or ""))
             values.extend(anchor.excerpt for anchor in fact.anchors)
         return [value for value in values if value]

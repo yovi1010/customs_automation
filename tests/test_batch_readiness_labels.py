@@ -1,10 +1,16 @@
 """Tests for batch readiness wording and filing-ready boundaries."""
 
+from pathlib import Path
+
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang, t
 from app.pages.batch.fasthtml_routes import ItemDetailPanel, review_grid_row_payload
 from customs_assistant.batch.models import ConfidenceLevel, ItemStatus, ProcessedLineItem
+from customs_assistant.batch.review_queue import ReviewQueueIssue, build_review_queue_rows
+
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
 
 
 def _ready_item() -> ProcessedLineItem:
@@ -42,3 +48,124 @@ def test_filing_ready_wording_is_not_used_for_reviewer_ready_state() -> None:
 
     assert "Filing-ready" not in html
     assert "ready for filing" not in html.lower()
+
+
+def _origin_blocked_value_ready_item() -> dict[str, object]:
+    return {
+        "line_number": 1,
+        "description": "PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        "taric_code": "3901209000",
+        "classification_candidate_confirmed": True,
+        "classification_confidence": "high",
+        "origin_country": "AL",
+        "origin_flow_status": "requires_more_info",
+        "requires_proof_review": True,
+        "missing_information": ["origin evidence", "proof_of_origin"],
+        "invoice_value": 25712.50,
+        "customs_value": 25712.50,
+        "currency": "EUR",
+        "valuation_method_used": "Method A - Transaction Value",
+        "valuation_finality": "final",
+        "status": "requires_input",
+    }
+
+
+def test_origin_only_requires_input_does_not_surface_missing_valuation() -> None:
+    """Origin blockers must not reuse the missing-valuation queue issue."""
+
+    item = _origin_blocked_value_ready_item()
+
+    row = build_review_queue_rows([item])[0]
+
+    assert ReviewQueueIssue.MISSING_ORIGIN_PROOF in row.issue_keys
+    assert ReviewQueueIssue.MISSING_VALUATION_DATA not in row.issue_keys
+
+    set_lang("bg")
+    html = to_xml(ItemDetailPanel("origin-only", 0, item))
+
+    assert "Липсват данни за стойността" not in html
+    assert "25,712.50 EUR" in html
+    assert "€ 25,712.50" in html
+
+
+def test_progressive_review_script_uses_valuation_specific_missing_signal() -> None:
+    """Live SSE row updates must not classify all requires-input rows as valuation gaps."""
+
+    source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
+        encoding="utf-8"
+    )
+    valuation_issue_block = source.split("const valuationMethod", 1)[1].split(
+        "const hasBlockingIssue",
+        1,
+    )[0]
+
+    assert "valuationFinality" in valuation_issue_block
+    assert "item.status === 'requires_input'" not in valuation_issue_block
+
+
+def test_valuation_tab_explains_eur_no_fx_and_adjustment_action() -> None:
+    """Valuation cascade cards should explain no-FX and adjustment review actions."""
+
+    set_lang("en")
+    item = {
+        **_origin_blocked_value_ready_item(),
+        "origin_country": "DE",
+        "status": "success",
+        "valuation_cascade_review": {
+            "methods": [
+                {
+                    "method_code": "A",
+                    "method_name": "Transaction Value",
+                    "article": "UCC Article 70",
+                    "status": "selected",
+                }
+            ],
+            "currency_rate": {
+                "status": "not_applicable",
+                "note": "No currency conversion needed.",
+            },
+            "incoterm": {
+                "logic": "Named-place coverage is reviewed to confirm freight and insurance reach the EU border.",
+            },
+            "related_party": {
+                "status": "not_applicable",
+                "note": "No related-party relationship was identified.",
+            },
+            "additions": [
+                {
+                    "label": "Assists, tooling, materials, or design work",
+                    "status": "needs_review",
+                    "amount": 0,
+                    "currency": "EUR",
+                }
+            ],
+        },
+    }
+
+    html = to_xml(ItemDetailPanel("valuation-action", 0, item, active_tab="valuation"))
+
+    assert "Invoice currency EUR; conversion rate 1.0." in html
+    assert "Use Valuation Overrides below to update value/duty" in html
+    assert "Assists, tooling, materials, or design work" in html
+
+
+def test_origin_tab_surfaces_certificate_and_atr_movement_only_evidence() -> None:
+    """Origin tab should show certificate evidence and distinguish A.TR movement evidence."""
+
+    set_lang("en")
+    item = {
+        **_origin_blocked_value_ready_item(),
+        "origin_country": "DE",
+        "proof_of_origin": "Certificate of origin",
+        "origin_evidence": [
+            "Certificate of origin: European Union (Germany) from certificat_origin.pdf",
+            "A.TR evidence is movement/free-circulation evidence, not product-origin proof.",
+        ],
+    }
+
+    html = to_xml(ItemDetailPanel("origin-evidence", 0, item, active_tab="origin"))
+
+    assert "DE" in html
+    assert "Certificate of origin" in html
+    assert "certificat_origin.pdf" in html
+    assert "movement/free-circulation evidence, not product-origin proof" in html

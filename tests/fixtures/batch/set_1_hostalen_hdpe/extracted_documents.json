@@ -154,7 +154,7 @@
       "filename": "A_TR.pdf",
       "document_type": "atr_movement_certificate",
       "role": "supporting_origin",
-      "evidence_uses": ["origin", "transport"],
+      "evidence_uses": ["movement", "transport", "review_only"],
       "legal_function": "movement/free-circulation evidence; not product-origin proof",
       "ocr_snippets": [
         "A.TR MOVEMENT CERTIFICATE",
@@ -175,7 +175,7 @@
       "filename": "A_TR_DE.pdf",
       "document_type": "atr_movement_certificate",
       "role": "supporting_origin",
-      "evidence_uses": ["origin", "transport"],
+      "evidence_uses": ["movement", "transport", "review_only"],
       "legal_function": "movement/free-circulation evidence; not product-origin proof",
       "ocr_snippets": [
         "A.TR WARENVERKEHRSBESCHEINIGUNG",

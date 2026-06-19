@@ -225,6 +225,21 @@ def apply_chapter39_primary_form_guardrail(
 
     target_code = _candidate_or_document_390120(candidates, evidence_profile)
     if target_code is None:
+        selected_digits = _digits(selected_code or "")
+        if selected_digits.startswith("3917"):
+            return Chapter39GuardrailOutcome(
+                applied=True,
+                selected_code=selected_digits or None,
+                blocking_review=True,
+                confidence_cap="medium",
+                high_confidence_allowed=False,
+                reason=(
+                    "Chapter 39 evidence shows polyethylene/HDPE in primary-form "
+                    "packing and no finished-article presentation, but no confirmed "
+                    "declarable 3901 TARIC candidate is available. A reviewer must "
+                    "confirm or expand the document CN before filing."
+                ),
+            )
         return Chapter39GuardrailOutcome()
 
     generated_candidate = None
@@ -270,11 +285,11 @@ def _candidate_or_document_390120(
 ) -> str | None:
     for candidate in candidates:
         code = _digits(candidate.taric_code)
-        if code.startswith("390120"):
-            return code if len(code) == 10 else POLYETHYLENE_PRIMARY_FORM_TARIC
+        if len(code) == 10 and code.startswith("390120"):
+            return code
     for code in evidence_profile.document_codes:
-        if code.startswith("390120"):
-            return code if len(code) == 10 else POLYETHYLENE_PRIMARY_FORM_TARIC
+        if len(code) == 10 and code.startswith("390120"):
+            return code
     return None
 
 

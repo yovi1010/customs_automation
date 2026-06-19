@@ -3,6 +3,7 @@
 import pytest
 
 from customs_assistant.batch.document_intelligence import (
+    DocumentEvidenceUse,
     DocumentRole,
     DocumentTriageClassifier,
     DocumentTriageDecision,
@@ -111,6 +112,13 @@ async def test_atr_forms_with_strong_title_anchors_are_specific_subtype(
     }
     assert decision.role == DocumentRole.SUPPORTING_ORIGIN
     assert decision.recommended_extraction_profile == ExtractionProfile.ORIGIN
+    assert decision.legal_function == "movement_free_circulation"
+    assert decision.usable_for == [
+        DocumentEvidenceUse.MOVEMENT,
+        DocumentEvidenceUse.TRANSPORT,
+        DocumentEvidenceUse.REVIEW_ONLY,
+    ]
+    assert DocumentEvidenceUse.ORIGIN not in decision.usable_for
     assert decision.confidence >= 0.85
     assert decision.needs_human_review is False
 

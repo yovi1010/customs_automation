@@ -1230,6 +1230,16 @@ class DocumentReconciler(
             primary_record,
             child_bundles,
         )
+        for conflict in self._detect_classification_code_conflicts(
+            declaration_facts,
+            document_records=document_records,
+            document_links=document_links,
+        ):
+            if conflict not in conflicts:
+                conflicts.append(conflict)
+            if conflict not in declaration_facts.conflicts:
+                declaration_facts.conflicts.append(conflict.model_copy(deep=True))
+        self._attach_declaration_conflicts(declaration_facts, declaration_facts.conflicts)
 
         if primary_record is None and merged_goods and "commercial_invoice_value" not in missing_information:
             missing_information.append("commercial_invoice_value")
@@ -1354,6 +1364,53 @@ class DocumentReconciler(
         for provenance in record.provenance:
             if document.page_range:
                 provenance.page_number = document.page_range[0]
+        if document.page_range:
+            self._apply_page_number_to_bundle_facts(bundle, document.page_range[0])
+
+    def _apply_page_number_to_bundle_facts(
+        self,
+        bundle: DocumentBundle,
+        page_number: int,
+    ) -> None:
+        """Attach segment page metadata to extracted evidence and facts."""
+
+        for fact in self._bundle_evidence_facts(bundle):
+            for provenance in fact.provenance:
+                if provenance.page_number is None:
+                    provenance.page_number = page_number
+        for fact in [*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives]:
+            for anchor in fact.anchors:
+                if anchor.page_number is None:
+                    anchor.page_number = page_number
+
+    def _bundle_evidence_facts(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[EvidenceFact]:
+        """Return evidence facts carried by legacy evidence containers."""
+
+        facts: list[EvidenceFact] = []
+        for fact in (
+            bundle.valuation_evidence.goods_value,
+            bundle.valuation_evidence.incoterm,
+            bundle.valuation_evidence.named_place,
+            bundle.origin_evidence.claimed_origin,
+            bundle.origin_evidence.dispatch_country,
+            bundle.origin_evidence.proof_type,
+            bundle.origin_evidence.supplier_declaration,
+            bundle.transport_evidence.route_from,
+            bundle.transport_evidence.route_to,
+        ):
+            if fact is not None:
+                facts.append(fact)
+        facts.extend(bundle.valuation_evidence.freight_amounts)
+        facts.extend(bundle.valuation_evidence.insurance_amounts)
+        facts.extend(bundle.origin_evidence.origin_needs_review)
+        facts.extend(bundle.origin_evidence.invalid_country_codes)
+        facts.extend(bundle.origin_evidence.bom_facts)
+        facts.extend(bundle.transport_evidence.freight_amounts)
+        facts.extend(bundle.transport_evidence.direct_transport_hints)
+        return facts
 
     def normalize_text(self, text_content: str) -> str:
         """Normalize OCR HTML/markdown into line-oriented plain text.

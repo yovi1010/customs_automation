@@ -22,7 +22,6 @@ from customs_assistant.batch.declaration_lines import (
     DocumentSuppliedClassificationCode,
     NormalizedDeclarationLine,
 )
-from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
 from customs_assistant.batch.document_intelligence import (
     CountryDeclarationFacts,
     CurrencyDeclarationFacts,
@@ -44,13 +43,13 @@ from customs_assistant.batch.document_intelligence import (
     PartyDeclarationFacts,
     TransportDeclarationFacts,
 )
+from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
 from customs_assistant.core.models import (
     Alternative,
     ClassificationResult,
     ConfidenceLevel,
     Item,
 )
-
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "batch" / "set_1_hostalen_hdpe"
 
@@ -741,14 +740,22 @@ def _hostalen_document_links() -> list[DocumentLink]:
             target_filename="commercial_invoice.pdf",
             relation="movement/free-circulation evidence only; not product-origin proof",
             confidence=0.85,
-            usable_for=[DocumentEvidenceUse.ORIGIN, DocumentEvidenceUse.TRANSPORT],
+            usable_for=[
+                DocumentEvidenceUse.MOVEMENT,
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ],
         ),
         DocumentLink(
             source_filename="A_TR_DE.pdf",
             target_filename="commercial_invoice.pdf",
             relation="movement/free-circulation evidence only; not product-origin proof",
             confidence=0.85,
-            usable_for=[DocumentEvidenceUse.ORIGIN, DocumentEvidenceUse.TRANSPORT],
+            usable_for=[
+                DocumentEvidenceUse.MOVEMENT,
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ],
         ),
         DocumentLink(
             source_filename="some_helper_custom_doc.pdf",

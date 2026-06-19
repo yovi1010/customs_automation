@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactCategory,
+    DeclarationGoodsLine,
     DeclarationSourceAnchor,
     DocumentBundle,
     DocumentRecord,
@@ -80,6 +81,12 @@ _ADDRESS_CONTEXT_RE = re.compile(
     r")\b",
     flags=re.IGNORECASE,
 )
+
+_SCHEMA_FIELD_ALIASES: dict[str, str] = {
+    "goods.hs_code": "goods.document_hs_code",
+    "goods.density": "goods.density_value",
+    "transport.presentation": "package.physical_presentation",
+}
 _POSTCODE_VALUE_RE = re.compile(r"^\s*\d{4,6}(?:\s+[A-Z]{3})?\s*$", flags=re.IGNORECASE)
 _POSTCODE_LINE_RE = re.compile(r"^\s*\d{4,6}\s+[\wÀ-ž].*", flags=re.UNICODE)
 _TAX_AMOUNT_LABEL_RE = re.compile(
@@ -2137,10 +2144,10 @@ OCR text:
         field_specs = {field.key: field for field in schema.fields}
         confidence = min(extraction.confidence, 0.72)
         for value in [*extraction.fields, *extraction.totals]:
-            spec = field_specs.get(value.key)
+            spec = self._schema_field_spec(field_specs, value.key)
             if spec is None or value.value in (None, ""):
                 continue
-            if self._has_selected_fact(bundle, value.key):
+            if self._has_selected_fact(bundle, spec.key):
                 bundle.declaration_facts.alternatives.append(
                     self._fact_from_schema_value(
                         value,
@@ -2161,7 +2168,7 @@ OCR text:
                 confidence=confidence,
             )
         for alternative in extraction.alternatives:
-            spec = field_specs.get(alternative.key)
+            spec = self._schema_field_spec(field_specs, alternative.key)
             if spec is None or alternative.value in (None, ""):
                 continue
             bundle.declaration_facts.alternatives.append(
@@ -2174,6 +2181,15 @@ OCR text:
                     selected=False,
                 )
             )
+
+    @staticmethod
+    def _schema_field_spec(
+        field_specs: dict[str, ReviewFieldSpec],
+        key: str,
+    ) -> ReviewFieldSpec | None:
+        """Return the canonical review-field spec for a schema key."""
+
+        return field_specs.get(key) or field_specs.get(_SCHEMA_FIELD_ALIASES.get(key, ""))
 
     def _set_selected_fact(
         self,
@@ -2273,12 +2289,12 @@ OCR text:
         filename: str,
         source_type: str,
     ) -> None:
-        """Add agent line items only when deterministic line extraction is empty."""
+        """Persist schema line-item facts without duplicating declaration rows."""
 
-        if bundle.goods_candidates or not schema.line_item_columns:
+        if not schema.line_item_columns:
             return
         currency = self._schema_currency(extraction, bundle)
-        for item in extraction.line_items:
+        for index, item in enumerate(extraction.line_items, start=1):
             candidate = self._candidate_from_item(
                 item,
                 document_type=schema.document_type,
@@ -2286,9 +2302,33 @@ OCR text:
                 filename=filename,
                 source_type=source_type,
             )
-            if candidate is not None:
+            supporting_facts = (
+                [fact.model_copy(deep=True) for fact in candidate.supporting_facts]
+                if candidate is not None
+                else self._supporting_facts_from_item(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                )
+            )
+            matched_line = self._matching_goods_line(bundle.declaration_facts.goods.lines, item)
+            if matched_line is not None:
+                self._merge_supporting_facts(matched_line, supporting_facts)
+                continue
+            if candidate is not None and not bundle.goods_candidates:
                 bundle.goods_candidates.append(candidate)
                 bundle.merged_goods_candidates.append(candidate)
+            supporting_line = self._supporting_goods_line_from_item(
+                item,
+                line_index=index,
+                document_type=schema.document_type,
+                currency=currency,
+                filename=filename,
+                source_type=source_type,
+                supporting_facts=supporting_facts,
+            )
+            if supporting_line is not None:
+                bundle.declaration_facts.goods.lines.append(supporting_line)
 
     def _apply_validation_issues(
         self,
@@ -2376,7 +2416,7 @@ OCR text:
         currency: str,
         filename: str,
         source_type: str,
-    ) -> GoodsLineCandidate | None:
+        ) -> GoodsLineCandidate | None:
         """Convert an agent line item into a review candidate."""
 
         description = " ".join(item.description.split()).strip()
@@ -2415,7 +2455,324 @@ OCR text:
             source_document_type=document_type,
             confidence=calibrated_confidence,
             provenance=provenance,
+            supporting_facts=self._supporting_facts_from_item(
+                item,
+                filename=filename,
+                source_type=source_type,
+            ),
             requires_confirmation=source_type in {"llm_inferred", "llm_extraction"},
+        )
+
+    def _supporting_facts_from_item(
+        self,
+        item: SchemaLineItem,
+        *,
+        filename: str,
+        source_type: str,
+    ) -> list[DeclarationFact]:
+        """Return classification facts carried by one schema line item."""
+
+        field_specs: tuple[tuple[str, str, DeclarationFactCategory], ...] = (
+            ("description", "goods.description", DeclarationFactCategory.GOODS),
+            ("document_hs_code", "goods.document_hs_code", DeclarationFactCategory.GOODS),
+            ("trade_name", "goods.trade_name", DeclarationFactCategory.GOODS),
+            ("material_family", "goods.material_family", DeclarationFactCategory.GOODS),
+            ("polymer_type", "goods.polymer_type", DeclarationFactCategory.GOODS),
+            ("product_form", "goods.product_form", DeclarationFactCategory.GOODS),
+            ("grade_or_application", "goods.grade_or_application", DeclarationFactCategory.GOODS),
+            ("package_form", "goods.package_form", DeclarationFactCategory.GOODS),
+            ("article_dimensions_present", "goods.article_dimensions_present", DeclarationFactCategory.GOODS),
+            ("finished_article_indicators", "goods.finished_article_indicators", DeclarationFactCategory.GOODS),
+            ("primary_form_indicators", "goods.primary_form_indicators", DeclarationFactCategory.GOODS),
+        )
+        facts: list[DeclarationFact] = []
+        calibrated_confidence = min(item.confidence, 0.72)
+        for attr_name, field_key, category in field_specs:
+            value = getattr(item, attr_name)
+            if value in (None, "", []):
+                continue
+            facts.append(
+                DeclarationFact(
+                    key=field_key,
+                    category=category,
+                    value=value,
+                    label=field_key.rsplit(".", 1)[-1].replace("_", " ").title(),
+                    confidence=calibrated_confidence,
+                    anchors=self._item_anchors(
+                        item,
+                        filename=filename,
+                        source_type=source_type,
+                        field_path=field_key,
+                    ),
+                    material=True,
+                    notes="Persisted from schema-aware line-item extraction.",
+                )
+            )
+        return facts
+
+    def _item_anchors(
+        self,
+        item: SchemaLineItem,
+        *,
+        filename: str,
+        source_type: str,
+        field_path: str,
+    ) -> list[DeclarationSourceAnchor]:
+        """Return anchored provenance for one schema line-item field."""
+
+        calibrated_confidence = min(item.confidence, 0.72)
+        anchors = [
+            DeclarationSourceAnchor(
+                source_document=provenance.source_document or filename,
+                source_type=source_type,
+                field_path=field_path,
+                excerpt=(provenance.excerpt or item.source_excerpt or item.description)[:240],
+                page_number=provenance.page_number,
+                table_id=provenance.table_id,
+                line_number=provenance.line_number,
+                row_number=provenance.line_number,
+                confidence=min(provenance.confidence, calibrated_confidence),
+            )
+            for provenance in item.source_provenance
+        ]
+        if anchors:
+            return anchors
+        return [
+            DeclarationSourceAnchor(
+                source_document=filename,
+                source_type=source_type,
+                field_path=field_path,
+                excerpt=(item.source_excerpt or item.description)[:240],
+                confidence=calibrated_confidence,
+            )
+        ]
+
+    def _matching_goods_line(
+        self,
+        goods_lines: list[DeclarationGoodsLine],
+        item: SchemaLineItem,
+    ) -> DeclarationGoodsLine | None:
+        """Return the best existing goods line for one schema item."""
+
+        item_description = " ".join(item.description.split()).strip()
+        if not item_description:
+            return None
+        for goods_line in goods_lines:
+            goods_description = " ".join(str(goods_line.description.value or "").split()).strip() if goods_line.description else ""
+            if not goods_description:
+                continue
+            if self._goods_descriptions_match(item_description, goods_description):
+                return goods_line
+        return None
+
+    def _goods_descriptions_match(
+        self,
+        left: str,
+        right: str,
+    ) -> bool:
+        """Return whether two goods descriptions refer to the same product."""
+
+        left_tokens = self._goods_match_tokens(left)
+        right_tokens = self._goods_match_tokens(right)
+        if not left_tokens or not right_tokens:
+            return False
+        left_key = "".join(left_tokens)
+        right_key = "".join(right_tokens)
+        if left_key in right_key or right_key in left_key:
+            return True
+        shared = set(left_tokens) & set(right_tokens)
+        return len(shared) >= 2 and len(shared) / min(len(left_tokens), len(right_tokens)) >= 0.5
+
+    def _goods_match_tokens(
+        self,
+        value: str,
+    ) -> list[str]:
+        """Return normalized product tokens used for row-scoped matching."""
+
+        normalized = re.sub(r"([A-Za-z])(\d)", r"\1 \2", value)
+        normalized = re.sub(r"(\d)([A-Za-z])", r"\1 \2", normalized)
+        return [
+            token
+            for token in re.split(r"\W+", normalized.casefold())
+            if len(token) >= 3 or token.isdigit()
+        ]
+
+    def _merge_supporting_facts(
+        self,
+        goods_line: DeclarationGoodsLine,
+        facts: list[DeclarationFact],
+    ) -> None:
+        """Merge row-scoped supporting facts onto an existing goods line."""
+
+        seen = {
+            (
+                fact.key,
+                str(fact.value),
+                anchor.source_document if fact.anchors else "",
+                anchor.field_path if fact.anchors else "",
+                anchor.page_number if fact.anchors else None,
+                anchor.line_number if fact.anchors else None,
+            )
+            for fact in goods_line.supporting_facts
+            for anchor in (fact.anchors[:1] or [None])
+        }
+        for fact in facts:
+            anchor = fact.anchors[0] if fact.anchors else None
+            key = (
+                fact.key,
+                str(fact.value),
+                anchor.source_document if anchor is not None else "",
+                anchor.field_path if anchor is not None else "",
+                anchor.page_number if anchor is not None else None,
+                anchor.line_number if anchor is not None else None,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            goods_line.supporting_facts.append(fact.model_copy(deep=True))
+
+    def _supporting_goods_line_from_item(
+        self,
+        item: SchemaLineItem,
+        *,
+        line_index: int,
+        document_type: DocumentType,
+        currency: str,
+        filename: str,
+        source_type: str,
+        supporting_facts: list[DeclarationFact],
+    ) -> DeclarationGoodsLine | None:
+        """Build a supporting goods line from one schema item."""
+
+        description = " ".join(item.description.split()).strip()
+        if not description and not supporting_facts:
+            return None
+        description_fact = (
+            DeclarationFact(
+                key="goods.description",
+                category=DeclarationFactCategory.GOODS,
+                value=description,
+                label="Goods description",
+                confidence=min(item.confidence, 0.72),
+                anchors=self._item_anchors(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    field_path="goods.description",
+                ),
+                material=True,
+                notes="Persisted from schema-aware line-item extraction.",
+            )
+            if description
+            else None
+        )
+        quantity_fact = (
+            DeclarationFact(
+                key="goods.quantity",
+                category=DeclarationFactCategory.GOODS,
+                value=item.quantity,
+                label="Goods quantity",
+                confidence=min(item.confidence, 0.72),
+                anchors=self._item_anchors(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    field_path="goods.quantity",
+                ),
+                material=True,
+                notes="Persisted from schema-aware line-item extraction.",
+            )
+            if item.quantity is not None
+            else None
+        )
+        unit_fact = (
+            DeclarationFact(
+                key="goods.unit",
+                category=DeclarationFactCategory.GOODS,
+                value=item.unit,
+                label="Goods unit",
+                confidence=min(item.confidence, 0.72),
+                anchors=self._item_anchors(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    field_path="goods.unit",
+                ),
+                material=True,
+                notes="Persisted from schema-aware line-item extraction.",
+            )
+            if item.unit
+            else None
+        )
+        value_text = f"{item.line_value} {item.currency or currency}".strip() if item.line_value is not None else None
+        value_fact = (
+            DeclarationFact(
+                key="goods.value",
+                category=DeclarationFactCategory.GOODS,
+                value=value_text,
+                label="Goods line value",
+                confidence=min(item.confidence, 0.72),
+                anchors=self._item_anchors(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    field_path="goods.value",
+                ),
+                material=True,
+                notes="Persisted from schema-aware line-item extraction.",
+            )
+            if value_text
+            else None
+        )
+        currency_fact = (
+            DeclarationFact(
+                key="goods.currency",
+                category=DeclarationFactCategory.GOODS,
+                value=item.currency or currency,
+                label="Goods currency",
+                confidence=min(item.confidence, 0.72),
+                anchors=self._item_anchors(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    field_path="goods.currency",
+                ),
+                material=True,
+                notes="Persisted from schema-aware line-item extraction.",
+            )
+            if item.currency or currency
+            else None
+        )
+        origin_fact = (
+            DeclarationFact(
+                key="goods.origin_country",
+                category=DeclarationFactCategory.GOODS,
+                value=item.origin_country,
+                label="Goods origin country",
+                confidence=min(item.confidence, 0.72),
+                anchors=self._item_anchors(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    field_path="goods.origin_country",
+                ),
+                material=True,
+                notes="Persisted from schema-aware line-item extraction.",
+            )
+            if item.origin_country
+            else None
+        )
+        return DeclarationGoodsLine(
+            line_id=f"schema-line-{line_index:03d}-{filename}",
+            description=description_fact,
+            quantity=quantity_fact,
+            unit=unit_fact,
+            value=value_fact,
+            currency=currency_fact,
+            origin_country=origin_fact,
+            supporting_facts=[fact.model_copy(deep=True) for fact in supporting_facts],
+            source_document_type=document_type,
+            confidence=min(item.confidence, 0.72),
         )
 
     def _bundle_needs_agent(

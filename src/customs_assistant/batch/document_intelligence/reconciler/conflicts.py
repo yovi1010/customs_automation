@@ -24,8 +24,10 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationMissingSourceWarning,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentEvidenceUse,
     DocumentInput,
     DocumentLink,
+    DocumentLinkApplicability,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,
@@ -147,6 +149,176 @@ class ReconcilerConflictMixin:
             conflict = by_key.get(fact.key)
             if conflict and conflict.explanation not in fact.contradictions:
                 fact.contradictions.append(conflict.explanation)
+
+    def _detect_classification_code_conflicts(
+        self,
+        declaration_facts: DeclarationFactBundle,
+        *,
+        document_records: list[DocumentRecord],
+        document_links: list[DocumentLink],
+    ) -> list[EvidenceConflict]:
+        """Detect unresolved conflicts between linked document tariff codes."""
+
+        source_types = {
+            record.filename: record.document_type
+            for record in document_records
+        }
+        links_by_source = {
+            link.source_filename: link
+            for link in document_links
+            if link.source_filename
+        }
+        code_facts: list[tuple[int, str, DeclarationFact]] = []
+        seen: set[tuple[str, str, str, int | None, int | None]] = set()
+        for fact in (
+            *declaration_facts.goods.facts(),
+            *declaration_facts.alternatives,
+        ):
+            if not fact.key.casefold().endswith((".hs_code", ".document_hs_code")):
+                continue
+            code = re.sub(r"\D", "", str(fact.value or ""))
+            if len(code) not in {6, 8, 10}:
+                continue
+            if not self._classification_code_fact_in_scope(
+                fact,
+                links_by_source=links_by_source,
+            ):
+                continue
+            source_document = self._first_fact_source_document(fact)
+            first_anchor = fact.anchors[0] if fact.anchors else None
+            key = (
+                fact.key,
+                code,
+                source_document,
+                first_anchor.line_number if first_anchor else None,
+                first_anchor.row_number if first_anchor else None,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            document_type = source_types.get(source_document, DocumentType.UNKNOWN)
+            code_facts.append(
+                (
+                    self._classification_code_reliability_rank(document_type),
+                    code,
+                    fact,
+                )
+            )
+        if not code_facts:
+            return []
+
+        strongest_rank = min(rank for rank, _, _ in code_facts)
+        strongest_facts = [
+            (code, fact)
+            for rank, code, fact in code_facts
+            if rank == strongest_rank
+        ]
+        strongest_codes = list(dict.fromkeys(code for code, _ in strongest_facts))
+        if len(strongest_codes) <= 1:
+            return []
+
+        provenance = [
+            anchor.to_provenance()
+            for _, fact in strongest_facts
+            for anchor in fact.anchors
+        ]
+        source_summary = self._classification_code_source_summary(strongest_facts)
+        return [
+            EvidenceConflict(
+                field_key="goods.document_hs_code",
+                values=strongest_codes,
+                severity="review_required",
+                explanation=(
+                    "Linked classification evidence contains conflicting "
+                    f"document HS/CN/TARIC codes at the same source-reliability tier: "
+                    f"{source_summary}."
+                ),
+                provenance=provenance,
+            )
+        ]
+
+    @staticmethod
+    def _classification_code_fact_in_scope(
+        fact: DeclarationFact,
+        *,
+        links_by_source: dict[str, DocumentLink],
+    ) -> bool:
+        """Return whether a tariff-code fact may affect classification review."""
+
+        if not links_by_source:
+            return True
+        source_documents = {
+            anchor.source_document
+            for anchor in fact.anchors
+            if anchor.source_document
+        }
+        if not source_documents:
+            return True
+        for source_document in source_documents:
+            link = links_by_source.get(source_document)
+            if link is None:
+                return True
+            if link.applicability == DocumentLinkApplicability.UNLINKED:
+                continue
+            if link.applicability == DocumentLinkApplicability.NEEDS_REVIEW:
+                return True
+            if (
+                link.applicability == DocumentLinkApplicability.LINKED
+                and DocumentEvidenceUse.CLASSIFICATION in link.usable_for
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _classification_code_reliability_rank(document_type: DocumentType) -> int:
+        """Return lower-is-stronger reliability rank for code conflict resolution."""
+
+        if document_type in {
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.PACKING_LIST,
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.TECHNICAL_SHEET,
+            DocumentType.BILL_OF_MATERIALS,
+        }:
+            return 0
+        if document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        }:
+            return 1
+        return 2
+
+    @staticmethod
+    def _first_fact_source_document(fact: DeclarationFact) -> str:
+        """Return the first source document for a declaration fact."""
+
+        for anchor in fact.anchors:
+            if anchor.source_document:
+                return anchor.source_document
+        return ""
+
+    @staticmethod
+    def _classification_code_source_summary(
+        code_facts: list[tuple[str, DeclarationFact]],
+    ) -> str:
+        """Return source-code pairs for reviewer-facing conflict text."""
+
+        parts: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for code, fact in code_facts:
+            source = ReconcilerConflictMixin._first_fact_source_document(fact) or "unknown source"
+            key = (source, code)
+            if key in seen:
+                continue
+            seen.add(key)
+            parts.append(f"{source}: {code}")
+        return "; ".join(parts)
 
     def _attach_missing_source_warnings(
         self,

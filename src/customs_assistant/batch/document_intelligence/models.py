@@ -171,6 +171,8 @@ class DocumentTriageDecision(BaseModel):
     rationale: str = ""
     source: str = "deterministic"
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    legal_function: str = ""
+    usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
     decision_id: str = Field(default="", description="Stable audit decision identifier")
     model_provider: str = Field(default="", description="LLM provider used for triage")
     model_id: str = Field(default="", description="LLM model identifier used for triage")
@@ -236,6 +238,8 @@ class DocumentTriageGroup(BaseModel):
     rationale: str = ""
     source: str = "deterministic"
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    legal_function: str = ""
+    usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
     decision_id: str = Field(default="", description="Stable audit decision identifier for this group")
     source_decision_ids: list[str] = Field(default_factory=list)
     model_provider: str = Field(default="", description="LLM provider used for grouped triage")
@@ -329,6 +333,8 @@ class DocumentRecord(BaseModel):
     facts: list[EvidenceFact] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    legal_function: str = ""
+    usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
     detected_languages: list[str] = Field(default_factory=list)
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[str] = Field(default_factory=list)
@@ -397,6 +403,9 @@ class GoodsLineCandidate(BaseModel):
         source_document_type: Document type where the line was found.
         confidence: Extraction confidence.
         provenance: Source evidence.
+        supporting_facts: Additional row-scoped customs facts that do not fit
+            the base goods-candidate shape but should survive into declaration
+            normalization.
         missing_information: Data required before declaration completion.
         requires_confirmation: Whether the user should confirm before use.
     """
@@ -410,6 +419,7 @@ class GoodsLineCandidate(BaseModel):
     source_document_type: DocumentType = DocumentType.UNKNOWN
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    supporting_facts: list["DeclarationFact"] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
 
@@ -1140,6 +1150,8 @@ class DeclarationGoodsLine(BaseModel):
         origin_country: Line origin country fact.
         hs_code: HS/CN/TARIC code fact when present.
         package_count: Package count fact linked to the goods row.
+        supporting_facts: Additional classification or packing facts scoped to
+            the row.
         source_document_type: Document type where the row was found.
         confidence: Aggregate goods-row confidence.
         missing_source_warnings: Row-level missing-source warnings.
@@ -1154,6 +1166,7 @@ class DeclarationGoodsLine(BaseModel):
     origin_country: DeclarationFact | None = None
     hs_code: DeclarationFact | None = None
     package_count: DeclarationFact | None = None
+    supporting_facts: list["DeclarationFact"] = Field(default_factory=list)
     source_document_type: DocumentType = DocumentType.UNKNOWN
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
@@ -1174,6 +1187,7 @@ class DeclarationGoodsLine(BaseModel):
             self.origin_country,
             self.hs_code,
             self.package_count,
+            *self.supporting_facts,
         )
 
 
@@ -1276,6 +1290,8 @@ class DocumentOriginEvidence(BaseModel):
     dispatch_country: EvidenceFact | None = None
     proof_type: EvidenceFact | None = None
     supplier_declaration: EvidenceFact | None = None
+    origin_needs_review: list[EvidenceFact] = Field(default_factory=list)
+    invalid_country_codes: list[EvidenceFact] = Field(default_factory=list)
     bom_facts: list[EvidenceFact] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)
 

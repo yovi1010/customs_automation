@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 
 from customs_assistant.batch.document_intelligence.models import (
+    DocumentEvidenceUse,
     DocumentRole,
     DocumentTriageDecision,
     DocumentTriageGroup,
@@ -321,6 +322,46 @@ _STANDALONE_FREIGHT_INVOICE_RE = re.compile(
     r"\b(freight invoice|transport invoice|invoice no\.?|invoice number|amount due|vat)\b",
     re.IGNORECASE,
 )
+_CUSTOMS_HELPER_CONTEXT_RE = re.compile(
+    r"\b("
+    r"customs\s+(?:office|authority|broker|agent|representative)|"
+    r"declaration\s+(?:no|number|reference)|"
+    r"mrn|"
+    r"single\s+administrative\s+document|"
+    r"procedure\s+40\s+00|"
+    r"release\s+for\s+free\s+circulation|"
+    r"митническо\s+(?:учреждение|представителство)|"
+    r"митнически\s+(?:агент|представител)"
+    r")\b",
+    re.IGNORECASE,
+)
+_ORIGIN_CERTIFICATE_STRUCTURE_RE = re.compile(
+    r"\b("
+    r"certificate\s+of\s+origin|"
+    r"certificat\s+d['\u2019]?origine|"
+    r"ursprungszeugnis|"
+    r"сертификат\s+за\s+произход|"
+    r"chamber\s+of\s+commerce|"
+    r"issuing\s+authority\s+certif(?:y|ies)"
+    r")\b",
+    re.IGNORECASE,
+)
+_LEGAL_MATERIAL_TYPES = {
+    DocumentType.PROOF_OF_ORIGIN,
+    DocumentType.CERTIFICATE_OF_ORIGIN,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    DocumentType.CUSTOMS_DECLARATION,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.TRANSIT_DECLARATION,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.CMR,
+}
+_LEGAL_MATERIAL_ROLES = {
+    DocumentRole.SUPPORTING_ORIGIN,
+    DocumentRole.SUPPORTING_VALUATION,
+    DocumentRole.SUPPORTING_TRANSPORT,
+}
 
 
 class DocumentTriageClassifier:
@@ -428,7 +469,19 @@ class DocumentTriageClassifier:
             deterministic.document_type != llm_decision.document_type
             or deterministic.role != llm_decision.role
         )
-        if llm_decision.confidence >= deterministic.confidence:
+        material_review_decision = (
+            self._resolve_material_disagreement(
+                text,
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+            )
+            if disagreement
+            else None
+        )
+        if material_review_decision is not None:
+            final_decision = material_review_decision
+            final_decision_reason = "legal_material_disagreement_needs_review"
+        elif llm_decision.confidence >= deterministic.confidence:
             final_decision = llm_decision
             final_decision_reason = "llm_confidence_ge_deterministic"
         elif deterministic.document_type != DocumentType.UNKNOWN:
@@ -458,6 +511,247 @@ class DocumentTriageClassifier:
                 segment_id=segment_id,
             )
         return final_decision
+
+    def _resolve_material_disagreement(
+        self,
+        text: str,
+        *,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+    ) -> DocumentTriageDecision | None:
+        """Return a conservative decision for legally material disagreements."""
+
+        if not self._is_legally_material_disagreement(deterministic, llm_decision):
+            return None
+        if self._has_strong_atr_structure(text, deterministic):
+            return deterministic.model_copy(
+                update={
+                    "legal_function": "movement_free_circulation",
+                    "usable_for": self._triage_uses_for_document(
+                        deterministic.document_type,
+                        deterministic.role,
+                    ),
+                }
+            )
+        if (
+            self._has_strong_document_family_signal(text, deterministic)
+            and not self._helper_customs_context_conflicts_with_origin(text, deterministic)
+        ):
+            return None
+
+        selected = (
+            llm_decision
+            if self._has_strong_document_family_signal(text, llm_decision)
+            else DocumentTriageDecision(
+                filename=deterministic.filename or llm_decision.filename,
+                document_type=DocumentType.UNKNOWN,
+                role=DocumentRole.UNKNOWN,
+                confidence=min(
+                    deterministic.confidence,
+                    llm_decision.confidence,
+                    max(0.0, self.confidence_threshold - 0.01),
+                ),
+                page_range=deterministic.page_range or llm_decision.page_range,
+                evidence_snippets=self._dedupe_strings(
+                    [
+                        *deterministic.evidence_snippets,
+                        *llm_decision.evidence_snippets,
+                    ],
+                    limit=5,
+                ),
+                recommended_extraction_profile=ExtractionProfile.GENERIC,
+                rationale=(
+                    "Deterministic and LLM triage disagreed on legally material "
+                    "document family; reviewer confirmation is required."
+                ),
+                source="deterministic+llm+material_review",
+                source_provenance=[
+                    *deterministic.source_provenance,
+                    *llm_decision.source_provenance,
+                ],
+                text_truncated=llm_decision.text_truncated,
+                input_chars_original=deterministic.input_chars_original,
+                input_chars_sent_to_llm=llm_decision.input_chars_sent_to_llm,
+                detected_languages=list(deterministic.detected_languages),
+                language_confidence=deterministic.language_confidence,
+                applied_language_packs=list(deterministic.applied_language_packs),
+                signal_explanation=deterministic.signal_explanation,
+            )
+        )
+        missing = self._dedupe_strings(
+            [
+                *selected.missing_signals,
+                *deterministic.missing_signals,
+                *llm_decision.missing_signals,
+                "legal_material_triage_disagreement",
+            ],
+            limit=8,
+        )
+        return selected.model_copy(
+            update={
+                "needs_human_review": True,
+                "missing_signals": missing,
+                "text_truncated": selected.text_truncated or llm_decision.text_truncated,
+                "input_chars_sent_to_llm": llm_decision.input_chars_sent_to_llm,
+                "source": self._append_source(selected.source, "material_review"),
+                "legal_function": self._legal_function_for_document_type(selected.document_type),
+                "usable_for": self._triage_uses_for_document(selected.document_type, selected.role),
+            }
+        )
+
+    def _is_legally_material_disagreement(
+        self,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+    ) -> bool:
+        """Return whether a triage disagreement can affect legal use."""
+
+        if deterministic.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
+            return False
+        return (
+            deterministic.document_type in _LEGAL_MATERIAL_TYPES
+            or llm_decision.document_type in _LEGAL_MATERIAL_TYPES
+            or deterministic.role in _LEGAL_MATERIAL_ROLES
+            or llm_decision.role in _LEGAL_MATERIAL_ROLES
+        )
+
+    def _has_strong_atr_structure(
+        self,
+        text: str,
+        decision: DocumentTriageDecision,
+    ) -> bool:
+        """Return whether deterministic A.TR form identity is strong."""
+
+        return (
+            decision.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+            and match_atr_form_identity(text) is not None
+        )
+
+    def _has_strong_document_family_signal(
+        self,
+        text: str,
+        decision: DocumentTriageDecision,
+    ) -> bool:
+        """Return whether OCR text strongly supports the decision family."""
+
+        document_type = decision.document_type
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return match_atr_form_identity(text) is not None
+        if document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
+            return self._has_origin_certificate_structure(text)
+        if document_type == DocumentType.PROOF_OF_ORIGIN:
+            return self._has_strong_preferential_origin_structure(text)
+        if document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        }:
+            return self._has_customs_helper_context(text)
+        if document_type == DocumentType.TRANSIT_DECLARATION:
+            return "transit declaration" in text.casefold() or "ncts" in text.casefold()
+        if document_type == DocumentType.BILL_OF_LADING:
+            return match_trade_token(text, group_aliases(["en"], "bill_of_lading_signals")) is not None
+        if document_type == DocumentType.CMR:
+            return match_trade_token(text, group_aliases(["en"], "cmr_signals")) is not None
+        if document_type == DocumentType.TRANSPORT_DOCUMENT:
+            return match_any_signal(text, group_aliases(["en"], "route_signals")) is not None
+        return False
+
+    def _helper_customs_context_conflicts_with_origin(
+        self,
+        text: str,
+        decision: DocumentTriageDecision,
+    ) -> bool:
+        """Return whether customs-helper context blocks origin-proof selection."""
+
+        return (
+            decision.document_type
+            in {DocumentType.PROOF_OF_ORIGIN, DocumentType.CERTIFICATE_OF_ORIGIN}
+            and self._has_customs_helper_context(text)
+            and not self._has_origin_certificate_structure(text)
+        )
+
+    def _has_customs_helper_context(self, text: str) -> bool:
+        """Return whether OCR text contains customs-helper/declaration language."""
+
+        return _CUSTOMS_HELPER_CONTEXT_RE.search(text) is not None
+
+    def _has_origin_certificate_structure(self, text: str) -> bool:
+        """Return whether OCR text has actual certificate-of-origin structure."""
+
+        return _ORIGIN_CERTIFICATE_STRUCTURE_RE.search(text) is not None
+
+    def _has_strong_preferential_origin_structure(self, text: str) -> bool:
+        """Return whether OCR text has strong preferential proof structure."""
+
+        normalized = text.casefold()
+        return bool(
+            re.search(r"\beur[-.\s]?(?:1|med)\b", normalized)
+            or re.search(r"\brex\b|registered exporter", normalized)
+            or re.search(r"\bstatement on origin\b|\borigin declaration\b", normalized)
+        ) and not self._has_customs_helper_context(text)
+
+    @staticmethod
+    def _legal_function_for_document_type(document_type: DocumentType) -> str:
+        """Return legal-function metadata for a triage document type."""
+
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return "movement_free_circulation"
+        if document_type in {
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        }:
+            return "product_origin_proof"
+        if document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+        }:
+            return "customs_or_movement_context"
+        if document_type in {
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        }:
+            return "transport_route_evidence"
+        return ""
+
+    @staticmethod
+    def _triage_uses_for_document(
+        document_type: DocumentType,
+        role: DocumentRole,
+    ) -> list[DocumentEvidenceUse]:
+        """Return allowed workflow uses for a triage decision."""
+
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return [
+                DocumentEvidenceUse.MOVEMENT,
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ]
+        if document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        }:
+            return [DocumentEvidenceUse.REVIEW_ONLY]
+        uses: list[DocumentEvidenceUse] = []
+        if role in {
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            DocumentRole.SUPPORTING_PACKING,
+        }:
+            uses.append(DocumentEvidenceUse.CLASSIFICATION)
+        if role == DocumentRole.SUPPORTING_ORIGIN:
+            uses.append(DocumentEvidenceUse.ORIGIN)
+        if role in {
+            DocumentRole.SUPPORTING_VALUATION,
+            DocumentRole.SUPPORTING_TRANSPORT,
+        }:
+            uses.append(DocumentEvidenceUse.VALUATION)
+        if role == DocumentRole.SUPPORTING_TRANSPORT:
+            uses.append(DocumentEvidenceUse.TRANSPORT)
+        return uses or [DocumentEvidenceUse.REVIEW_ONLY]
 
     async def classify_pages(
         self,
@@ -706,6 +1000,12 @@ class DocumentTriageClassifier:
                 DocumentRole.UNKNOWN,
             )
         )
+        legal_function = record.legal_function if record and record.legal_function else self._legal_function_for_document_type(document_type)
+        usable_for = (
+            list(record.usable_for)
+            if record and record.usable_for
+            else self._triage_uses_for_document(document_type, role)
+        )
         missing_signals = self._deterministic_missing_signals(
             document_type,
             normalized,
@@ -738,6 +1038,8 @@ class DocumentTriageClassifier:
             needs_human_review=needs_human_review,
             rationale=rationale,
             source="deterministic",
+            legal_function=legal_function,
+            usable_for=usable_for,
             source_provenance=[
                 EvidenceProvenance(
                     source_document=filename,
@@ -878,6 +1180,8 @@ class DocumentTriageClassifier:
                 needs_human_review=needs_human_review,
                 rationale=str(raw.get("rationale") or "")[:500],
                 source="llm",
+                legal_function=self._legal_function_for_document_type(document_type),
+                usable_for=self._triage_uses_for_document(document_type, role),
                 source_provenance=[
                     EvidenceProvenance(
                         source_document=filename,
@@ -902,6 +1206,8 @@ class DocumentTriageClassifier:
                 needs_human_review=True,
                 rationale="LLM response could not be validated.",
                 source="llm",
+                legal_function="",
+                usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
                 source_provenance=[
                     EvidenceProvenance(
                         source_document=filename,
@@ -1364,6 +1670,8 @@ class DocumentTriageClassifier:
                         rationale=decision.rationale,
                         source=decision.source,
                         source_provenance=list(decision.source_provenance),
+                        legal_function=decision.legal_function,
+                        usable_for=list(decision.usable_for),
                         decision_id=decision.decision_id,
                         source_decision_ids=[decision.decision_id] if decision.decision_id else [],
                         model_provider=decision.model_provider,
@@ -1398,6 +1706,15 @@ class DocumentTriageClassifier:
             if decision.source not in current.source.split("+"):
                 current.source = "+".join([current.source, decision.source])
             current.source_provenance.extend(decision.source_provenance)
+            if decision.legal_function and decision.legal_function not in current.legal_function.split("+"):
+                current.legal_function = "+".join(
+                    part
+                    for part in (current.legal_function, decision.legal_function)
+                    if part
+                )
+            current.usable_for = self._dedupe_evidence_uses(
+                [*current.usable_for, *decision.usable_for]
+            )
             self._merge_group_lineage(current, decision)
             current.text_truncated = current.text_truncated or decision.text_truncated
             current.input_chars_original += decision.input_chars_original
@@ -1812,3 +2129,15 @@ class DocumentTriageClassifier:
         """Deduplicate grouped string values preserving order."""
 
         return self._limit_strings(values, limit=limit, max_len=240)
+
+    @staticmethod
+    def _dedupe_evidence_uses(
+        values: list[DocumentEvidenceUse],
+    ) -> list[DocumentEvidenceUse]:
+        """Deduplicate evidence-use enums preserving order."""
+
+        deduped: list[DocumentEvidenceUse] = []
+        for value in values:
+            if value not in deduped:
+                deduped.append(value)
+        return deduped

@@ -85,6 +85,71 @@ class FakeDocumentCodeExpansionProvider:
         ]
 
 
+class EmptyDocumentCodeExpansionProvider:
+    """Document code expansion fake that records calls and returns no children."""
+
+    def __init__(self) -> None:
+        """Initialize the fake provider."""
+
+        self.codes: list[str] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Return no expanded TARIC children."""
+
+        _ = language
+        self.codes.append(code)
+        return []
+
+
+def _hostalen_line_with_document_cn_and_primary_form_evidence(
+    *,
+    finished_indicators: list[ClassificationEvidenceIndicator] | None = None,
+) -> NormalizedDeclarationLine:
+    """Return SET_1-style line evidence for workbench promotion tests."""
+
+    return NormalizedDeclarationLine(
+        line_id="decl-line-001",
+        source_line_id="goods-001",
+        description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-001",
+            trade_name="Hostalen CRP 100 Black",
+            material_family="polyethylene",
+            polymer_type="HDPE",
+            packaging_summary="935 bags on 17 pallets",
+            density_value=Decimal("0.959"),
+            density_unit="g/cm3",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    source_document="Bill_of_Landing.pdf",
+                    document_type=DocumentType.BILL_OF_LADING,
+                    role="transport",
+                )
+            ],
+            primary_form_indicators=[
+                ClassificationEvidenceIndicator(
+                    indicator_type="primary_form",
+                    value="bags",
+                    source_document="packing_list.pdf",
+                ),
+                ClassificationEvidenceIndicator(
+                    indicator_type="primary_form",
+                    value="pallets",
+                    source_document="packing_list.pdf",
+                ),
+            ],
+            finished_article_indicators=finished_indicators or [],
+        ),
+    )
+
+
 async def test_classify_declaration_line_builds_reviewable_candidate_workbench() -> None:
     """Declaration lines classify into candidates, legal context, and approval gate."""
 
@@ -277,7 +342,7 @@ async def test_classification_input_includes_attached_evidence_profile() -> None
 
 
 async def test_workbench_expands_document_code_before_approval_and_blocks_conflict() -> None:
-    """Document CN evidence becomes a 10-digit candidate before reviewer approval."""
+    """Document CN expansion promotes primary-form 3901 over model-selected 3917."""
 
     line = NormalizedDeclarationLine(
         line_id="decl-line-001",
@@ -331,11 +396,117 @@ async def test_workbench_expands_document_code_before_approval_and_blocks_confli
     expanded = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3901209000")
     assert expansion_provider.codes == ["39012090"]
     assert expanded.source == DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    assert expanded.selected is True
     assert any(candidate.taric_code == "3917211010" for candidate in workbench.candidates)
-    mismatch = next(action for action in workbench.review_actions if action.action_id == "source_code_mismatch")
-    assert mismatch.blocking is True
-    assert "physical evidence supports the document code" in mismatch.reason
+    pipe_candidate = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3917211010")
+    assert pipe_candidate.selected is False
+    assert not any(action.action_id == "source_code_mismatch" for action in workbench.review_actions)
     assert not workbench.can_advance_to_taric_enrichment
+
+
+async def test_generic_placeholder_selects_confirmed_document_taric_expansion() -> None:
+    """Confirmed document CN expansion supersedes generic 3901200000."""
+
+    line = _hostalen_line_with_document_cn_and_primary_form_evidence()
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="3901200000",
+            taric_code_formatted="3901.20.00.00",
+            description="Generic polymers of ethylene placeholder",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Initial model selected a generic heading placeholder.",
+            reasoning="Model stopped at the HS subheading.",
+            legal_notes_used=[],
+        )
+    )
+    expansion_provider = FakeDocumentCodeExpansionProvider()
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=classifier,
+        document_code_expansion_provider=expansion_provider,
+    )
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert expansion_provider.codes == ["39012090"]
+    assert candidates["3901209000"].selected is True
+    assert candidates["3901209000"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    assert candidates["3901200000"].selected is False
+
+
+async def test_unavailable_document_expansion_keeps_cn_visible_and_blocks_generic_placeholder() -> None:
+    """An unexpanded document CN is visible, but a generic 3901200000 is not filing-ready."""
+
+    line = _hostalen_line_with_document_cn_and_primary_form_evidence()
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="3901200000",
+            taric_code_formatted="3901.20.00.00",
+            description="Generic polymers of ethylene placeholder",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Initial model selected a generic heading placeholder.",
+            reasoning="Model stopped at the HS subheading.",
+            legal_notes_used=[],
+        )
+    )
+    expansion_provider = EmptyDocumentCodeExpansionProvider()
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=classifier,
+        document_code_expansion_provider=expansion_provider,
+    )
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert expansion_provider.codes == ["39012090"]
+    assert "39012090" in candidates
+    assert "3901209000" not in candidates
+    assert candidates["3901200000"].selected is False
+    assert any(
+        action.action_id == "declarable_taric_required" and action.blocking
+        for action in workbench.review_actions
+    )
+    assert workbench.can_advance_to_taric_enrichment is False
+
+
+async def test_finished_pipe_evidence_does_not_promote_primary_form_over_3917() -> None:
+    """True finished pipe indicators keep the selected 3917 candidate."""
+
+    line = _hostalen_line_with_document_cn_and_primary_form_evidence(
+        finished_indicators=[
+            ClassificationEvidenceIndicator(
+                indicator_type="finished_article",
+                value="diameter 110 mm",
+                source_document="packing_list.pdf",
+            ),
+            ClassificationEvidenceIndicator(
+                indicator_type="finished_article",
+                value="100 pieces",
+                source_document="packing_list.pdf",
+            ),
+        ]
+    )
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="3917211090",
+            taric_code_formatted="3917.21.10.90",
+            description="Rigid pipes of polymers of ethylene",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Finished pipe dimensions are present.",
+            reasoning="Model selected finished pipe heading from dimensions and pieces.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=classifier,
+        document_code_expansion_provider=FakeDocumentCodeExpansionProvider(),
+    )
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert candidates["3917211090"].selected is True
+    assert candidates["3901209000"].selected is False
 
 
 async def test_item_detail_panel_renders_classification_workbench() -> None:
