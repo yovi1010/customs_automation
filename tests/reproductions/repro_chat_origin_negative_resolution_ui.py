@@ -154,7 +154,7 @@ def test_chat_bubble_markdown_attachment_and_progress_badge_css_contract() -> No
 
 @pytest.mark.asyncio
 async def test_no_via_transit_offers_non_preferential_resolution() -> None:
-    """A negative transport answer should conclude instead of asking again."""
+    """A transit answer should ask for non-manipulation evidence next."""
 
     engine = MagicMock()
     engine.determine_origin = AsyncMock(
@@ -171,14 +171,14 @@ async def test_no_via_transit_offers_non_preferential_resolution() -> None:
 
     response = await handler.handle_turn(session, "No, it went via transit.")
 
-    assert session.origin_substage == OriginSubStage.CONFIRM_NON_PREFERENTIAL
-    assert response.origin is not None
-    assert response.origin.status == "likely_does_not_qualify"
+    engine.determine_origin.assert_awaited_once()
+    assert session.origin_substage == OriginSubStage.ASK_DIRECT_TRANSPORT
+    assert response.origin is None
     assert response.needs_input is True
-    assert "cannot claim preferential origin" in response.message
-    assert "Shall I finalize" in (response.input_prompt or "")
-    assert response.pending_question_summary == "Confirm non-preferential finalization."
-    assert "Provide non-manipulation evidence." not in (response.input_prompt or "")
+    assert "non-manipulation evidence" in (response.input_prompt or "")
+    assert "bill of lading" in (response.input_prompt or "")
+    assert response.pending_question_summary == "Confirm non-manipulation evidence for the transit route."
+    assert "cannot claim preferential origin" not in response.message
 
 
 @pytest.mark.asyncio

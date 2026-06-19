@@ -3466,7 +3466,31 @@ def _render_origin_banners(data, origin):
         else:
             transport_value = direct_transport
         normalized_transport_value = str(transport_value).strip().lower()
-        if transport_value is True or normalized_transport_value in {"present", "confirmed", "yes", "true"}:
+        transport_note_text = str(transport_note or "").casefold()
+        user_claim_without_upload = (
+            "user claims" in transport_note_text
+            or "not uploaded" in transport_note_text
+            or "not uploaded or scanned" in transport_note_text
+        )
+        if (
+            transport_value is True
+            or normalized_transport_value in {"present", "confirmed", "yes", "true"}
+        ) and user_claim_without_upload:
+            title, tone, icon = (
+                (
+                    "Доказателство за неманипулация е заявено"
+                    if _is_bg()
+                    else "Non-manipulation evidence claimed"
+                ),
+                "warning",
+                "bi-file-earmark-text",
+            )
+            body = (
+                "Потребителят заяви, че разполага с доказателство, но документът не е качен или прочетен от системата."
+                if _is_bg()
+                else "The user stated that evidence exists, but the document was not uploaded or read by the system."
+            )
+        elif transport_value is True or normalized_transport_value in {"present", "confirmed", "yes", "true"}:
             title, tone, icon = (
                 ("Директният транспорт е потвърден" if _is_bg() else "Direct transport confirmed"),
                 "success",

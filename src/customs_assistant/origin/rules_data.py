@@ -34,6 +34,7 @@ class ProofOfOriginType(str, Enum):
     EUR_MED = "EUR-MED"                     # For PEM with cumulation info
     STATEMENT_ON_INVOICE = "statement_on_invoice"  # Exporter's declaration
     ORIGIN_DECLARATION = "origin_declaration"      # For approved exporters
+    IMPORTERS_KNOWLEDGE = "importers_knowledge"    # Importer-held origin records
     REX = "REX"                             # Registered Exporter System
     FORM_A = "Form A"                       # GSP certificate
     ATR = "A.TR"                            # Customs Union movement certificate
@@ -386,11 +387,12 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         proof_requirements=ProofRequirements(
             accepted_proofs=[
                 ProofOfOriginType.ORIGIN_DECLARATION,
-                ProofOfOriginType.STATEMENT_ON_INVOICE
+                ProofOfOriginType.STATEMENT_ON_INVOICE,
+                ProofOfOriginType.IMPORTERS_KNOWLEDGE,
             ],
             approved_exporter_threshold_eur=6000,
             rex_applicable=True,
-            notes="Self-certification using origin statement. Approved exporter (REX) required above 6000 EUR threshold."
+            notes="Self-certification using an origin statement, or a claim based on importer's knowledge. Approved exporter (REX) required above 6000 EUR threshold."
         ),
         insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
         special_provisions=[

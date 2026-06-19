@@ -57,6 +57,8 @@ _ORIGIN_LABELS_EN: dict[str, str] = {
     "eur_med": "EUR-MED",
     "form_a": "Form A",
     "invoice_declaration": "Invoice Declaration",
+    "importer_knowledge": "Importer's Knowledge",
+    "importers_knowledge": "Importer's Knowledge",
     "non_alteration": "Non-Alteration Evidence",
     "origin_declaration": "Origin Declaration",
     "statement_on_invoice": "Statement on Invoice",
@@ -71,12 +73,28 @@ _ORIGIN_LABELS_BG: dict[str, str] = {
     "eur_med": "EUR-MED",
     "form_a": "Формуляр A",
     "invoice_declaration": "Декларация върху фактура",
+    "importer_knowledge": "Знание на вносителя",
+    "importers_knowledge": "Знание на вносителя",
     "non_alteration": "Доказателство за неманипулация",
     "origin_declaration": "Декларация за произход",
     "statement_on_invoice": "Декларация върху фактура",
     "statement_on_origin": "Изявление за произход",
     "supplier_declaration": "Декларация от доставчик",
 }
+
+_NON_MANIPULATION_EVIDENCE_EXAMPLES_EN: tuple[str, ...] = (
+    "single or through transport document, such as a bill of lading, CMR, air waybill, or multimodal transport document",
+    "certificate or statement of non-manipulation/customs control from the transit country, bonded warehouse, or temporary storage operator",
+    "transit customs documents, such as a T1/NCTS transit declaration or transit item list",
+    "package, container, seal, marking, or numbering evidence showing the goods are the same goods",
+)
+
+_NON_MANIPULATION_EVIDENCE_EXAMPLES_BG: tuple[str, ...] = (
+    "единен или през-транспортен документ, например коносамент, CMR, въздушна товарителница или мултимодален транспортен документ",
+    "удостоверение или декларация за неманипулация/митнически контрол от транзитната държава, митнически склад или оператор на временно складиране",
+    "транзитни митнически документи, например T1/NCTS транзитна декларация или списък на транзитните позиции",
+    "доказателства по маркировка, номера на пакети/контейнери, пломби или номерация, че стоките са същите",
+)
 
 
 def _is_bulgarian(language: str | None) -> bool:
@@ -755,6 +773,11 @@ class OriginConversationHandler:
                 return self._offer_non_preferential_resolution(session)
             return self._complete_without_more_origin_info(session, substage)
 
+        awaiting_non_manipulation_evidence = (
+            substage == OriginSubStage.ASK_DIRECT_TRANSPORT
+            and ctx.direct_transport is False
+        )
+
         # Map substage to field accumulation
         accumulated_fields = self._accumulate_answer(ctx, substage, message)
         if accumulated_fields:
@@ -763,6 +786,10 @@ class OriginConversationHandler:
         if (
             substage == OriginSubStage.ASK_DIRECT_TRANSPORT
             and ctx.direct_transport is False
+            and self._denies_non_manipulation_evidence(
+                message,
+                evidence_prompted=awaiting_non_manipulation_evidence,
+            )
             and not self._has_non_manipulation_evidence(session)
         ):
             return self._offer_non_preferential_resolution(session)
@@ -884,13 +911,20 @@ class OriginConversationHandler:
 
             case OriginSubStage.ASK_DIRECT_TRANSPORT:
                 # MVP-205: User answers whether goods travelled directly
-                direct_transport = self._parse_direct_transport_answer(message)
+                direct_transport = self._parse_direct_transport_answer(
+                    message,
+                    non_manipulation_prompted=ctx.direct_transport is False,
+                )
                 if direct_transport is not None:
                     ctx.direct_transport = direct_transport
                     changed_fields.append("direct_transport")
-                transport_evidence = self._transport_evidence_from_text(message)
+                transport_evidence = self._transport_evidence_from_text(
+                    message,
+                    non_manipulation_prompted=ctx.direct_transport is False,
+                )
                 if transport_evidence is not None:
                     ctx.origin_evidence.direct_transport = transport_evidence
+                    ctx.origin_evidence.review_required = True
                     changed_fields.append("direct_transport_evidence")
 
             case OriginSubStage.ASK_MANUFACTURING:
@@ -1267,6 +1301,55 @@ class OriginConversationHandler:
             ),
         ]
 
+    def _origin_non_manipulation_evidence_actions(
+        self,
+        session: SessionState,
+    ) -> list[SuggestedAction]:
+        """Return quick replies for transit evidence prompts."""
+
+        if session.language == "bg":
+            return [
+                SuggestedAction(
+                    id="origin_non_manipulation_available",
+                    label="Имам доказателство",
+                    target_tab="origin",
+                    message="Имам доказателства за неманипулация",
+                ),
+                SuggestedAction(
+                    id="origin_non_manipulation_unavailable",
+                    label="Няма доказателство",
+                    target_tab="origin",
+                    message="Нямам доказателство за неманипулация",
+                ),
+                SuggestedAction(
+                    id="origin_no_more_information",
+                    label="Няма повече информация",
+                    target_tab="origin",
+                    message="Нямам повече информация",
+                ),
+            ]
+
+        return [
+            SuggestedAction(
+                id="origin_non_manipulation_available",
+                label="I have evidence",
+                target_tab="origin",
+                message="I have non-manipulation evidence",
+            ),
+            SuggestedAction(
+                id="origin_non_manipulation_unavailable",
+                label="No evidence",
+                target_tab="origin",
+                message="I do not have non-manipulation evidence",
+            ),
+            SuggestedAction(
+                id="origin_no_more_information",
+                label="No more information",
+                target_tab="origin",
+                message="I do not have more information",
+            ),
+        ]
+
     def _origin_consult_actions(
         self,
         session: SessionState,
@@ -1421,14 +1504,17 @@ class OriginConversationHandler:
         """Return whether direct transport or non-manipulation evidence is present."""
 
         ctx_evidence = session.conversation_context.origin_evidence.direct_transport
-        if ctx_evidence is not None and ctx_evidence.status == "present":
+        if ctx_evidence is not None and ctx_evidence.status in {"present", "needs_review"}:
             return True
 
         if session.origin is None or session.origin.evidence is None:
             return False
 
         result_evidence = session.origin.evidence.direct_transport
-        return result_evidence is not None and result_evidence.status == "present"
+        return result_evidence is not None and result_evidence.status in {
+            "present",
+            "needs_review",
+        }
 
     def _handle_non_preferential_confirmation(
         self,
@@ -1903,7 +1989,12 @@ class OriginConversationHandler:
             "y",
         }
 
-    def _parse_direct_transport_answer(self, message: str) -> bool | None:
+    def _parse_direct_transport_answer(
+        self,
+        message: str,
+        *,
+        non_manipulation_prompted: bool = False,
+    ) -> bool | None:
         """Parse a natural direct-transport answer."""
 
         normalized = self._normalize_origin_intent(message)
@@ -1911,8 +2002,6 @@ class OriginConversationHandler:
             return None
         if re.search(r"\b(?:не знам|неизвестно|може би)\b", normalized):
             return None
-        if self._transport_evidence_from_text(message) is not None:
-            return False
         if re.search(r"\b(?:no|not|without)\s+(?:direct|directly|direct transport|direct shipment)\b", normalized):
             return False
         if re.search(r"\b(?:не|без)\s+директ", normalized):
@@ -1925,6 +2014,14 @@ class OriginConversationHandler:
             return True
         if "директен транспорт" in normalized or "пътуваха директно" in normalized:
             return True
+        if (
+            self._transport_evidence_from_text(
+                message,
+                non_manipulation_prompted=non_manipulation_prompted,
+            )
+            is not None
+        ):
+            return False
         if re.search(
             r"\b(?:no|via|through|transit|tranship|transshipped|first\s+\w+\s+travelled|first\s+\w+\s+traveled|first travelled|first traveled|not directly|not direct)\b",
             normalized,
@@ -1936,29 +2033,158 @@ class OriginConversationHandler:
             return True
         if normalized in {"директно", "директен транспорт", "директна доставка"}:
             return True
+        if non_manipulation_prompted:
+            return None
         return self._parse_bool_answer(normalized)
 
-    def _transport_evidence_from_text(self, message: str) -> OriginEvidence | None:
+    def _denies_non_manipulation_evidence(
+        self,
+        message: str,
+        *,
+        evidence_prompted: bool = False,
+    ) -> bool:
+        """Return whether the user explicitly says transit evidence is unavailable."""
+
+        normalized = self._normalize_origin_intent(message)
+        if evidence_prompted and normalized in {"no", "n", "none", "nope", "не", "няма", "нямам"}:
+            return True
+        positive_patterns = (
+            r"\b(?:i|we)\s+(?:do\s+)?have\b",
+            r"\b(?:available|hold|holding|possess|possession)\b",
+            r"\b(?:имам|има|налично|налични|разполагам)\b",
+        )
+        temporary_unavailable_patterns = (
+            r"\b(?:not uploaded|not attached|not scanned|cannot find|can't find|cant find|cannot upload|can't upload|cant upload)\b",
+            r"\b(?:не е качен|не е качено|не са качени|не мога да го намеря|не мога да ги намеря|не мога да кача)\b",
+        )
+        has_positive_claim = any(re.search(pattern, normalized) for pattern in positive_patterns)
+        has_temporary_unavailable_note = any(
+            re.search(pattern, normalized) for pattern in temporary_unavailable_patterns
+        )
+        if has_positive_claim and has_temporary_unavailable_note:
+            return False
+        evidence_terms = (
+            "non manipulation",
+            "non-manipulation",
+            "non alteration",
+            "non-alteration",
+            "customs control",
+            "customs certificate",
+            "transport evidence",
+            "transit evidence",
+            "proof documents",
+            "доказателство",
+            "доказателства",
+            "неманипулация",
+            "митнически контрол",
+            "удостоверение",
+            "документ",
+            "документи",
+        )
+        if not any(term in normalized for term in evidence_terms):
+            return False
+        denial_patterns = (
+            r"\b(?:no|none|without)\s+(?:evidence|proof|certificate|document|documents)\b",
+            r"\b(?:do not have|don't have|dont have|cannot provide|can't provide|cant provide)\b",
+            r"\b(?:нямам|няма|без|не разполагам|не мога да предоставя)\b",
+        )
+        return any(re.search(pattern, normalized) for pattern in denial_patterns)
+
+    def _transport_evidence_from_text(
+        self,
+        message: str,
+        *,
+        non_manipulation_prompted: bool = False,
+    ) -> OriginEvidence | None:
         """Build non-alteration evidence from transport proof wording."""
 
         normalized = self._normalize_origin_intent(message)
+        if self._denies_non_manipulation_evidence(
+            message,
+            evidence_prompted=non_manipulation_prompted,
+        ):
+            return None
         markers = (
             "customs control",
             "customs certificate",
+            "certificate of non manipulation",
+            "certificate of non-manipulation",
             "through bill",
+            "bill of lading",
             "single transport",
+            "single transport document",
+            "transit declaration",
+            "transit item list",
+            "temporary storage",
+            "bonded warehouse",
+            "ncts",
+            "t1",
+            "seal number",
+            "container number",
+            "package marking",
             "non manipulation",
             "non manipulation certificate",
+            "non-manipulation",
+            "non-manipulation certificate",
             "non alteration",
             "non alteration certificate",
+            "non-alteration",
+            "non-alteration certificate",
+            "митнически контрол",
+            "митническо удостоверение",
+            "удостоверение за неманипулация",
+            "доказателство за неманипулация",
+            "доказателства за неманипулация",
+            "декларация за неманипулация",
+            "транзитна декларация",
+            "списък на транзитните позиции",
+            "единен транспортен документ",
+            "коносамент",
+            "въздушна товарителница",
+            "товарителница",
+            "временно складиране",
+            "митнически склад",
+            "пломба",
+            "номер на контейнер",
+            "маркировка",
         )
-        if not any(marker in normalized for marker in markers):
+        generic_prompted_markers = (
+            "yes",
+            "y",
+            "have it",
+            "have the certificate",
+            "have the document",
+            "have the documents",
+            "have evidence",
+            "have proof",
+            "certificate",
+            "document",
+            "documents",
+            "evidence",
+            "proof",
+            "да",
+            "имам",
+            "имам го",
+            "имам ги",
+            "удостоверение",
+            "документ",
+            "документи",
+        )
+        has_specific_marker = any(marker in normalized for marker in markers)
+        has_prompted_reference = non_manipulation_prompted and any(
+            marker in normalized for marker in generic_prompted_markers
+        )
+        if not has_specific_marker and not has_prompted_reference:
             return None
         return OriginEvidence(
             evidence_type="non_alteration",
-            status="present",
+            status="needs_review",
             value=message.strip(),
-            notes="Non-manipulation or customs-control evidence supplied in chat.",
+            document_reference="User statement in chat; document not uploaded.",
+            notes=(
+                "User claims non-manipulation or customs-control evidence exists; "
+                "the document was not uploaded or scanned by the system."
+            ),
         )
 
     def _parse_proof_type(self, message: str) -> str | None:
@@ -2151,18 +2377,28 @@ class OriginConversationHandler:
             "direct transport" in normalized
             or "non manipulation" in normalized
             or "non-manipulation" in normalized
+            or "неманипулация" in normalized
             or "transit" in normalized
+            or "транзит" in normalized
             or "through" in normalized
             or "travelled" in normalized
             or "traveled" in normalized
+            or "митнически контрол" in normalized
         ):
-            direct_transport = self._parse_direct_transport_answer(message)
+            direct_transport = self._parse_direct_transport_answer(
+                message,
+                non_manipulation_prompted=ctx.direct_transport is False,
+            )
             if direct_transport is not None and direct_transport != ctx.direct_transport:
                 ctx.direct_transport = direct_transport
                 changed_fields.append("direct_transport")
-            transport_evidence = self._transport_evidence_from_text(message)
+            transport_evidence = self._transport_evidence_from_text(
+                message,
+                non_manipulation_prompted=ctx.direct_transport is False,
+            )
             if transport_evidence is not None:
                 ctx.origin_evidence.direct_transport = transport_evidence
+                ctx.origin_evidence.review_required = True
                 changed_fields.append("direct_transport_evidence")
 
         input_hs_codes = self._parse_hs_codes(message)
@@ -2921,10 +3157,7 @@ class OriginConversationHandler:
         if origin.evidence is None:
             origin.evidence = OriginEvidenceBundle()
 
-        if (
-            origin.evidence.direct_transport is not None
-            and origin.evidence.direct_transport.status == "present"
-        ):
+        if origin.evidence.direct_transport is not None:
             return
 
         confirmed = bool(ctx.direct_transport)
@@ -2984,17 +3217,13 @@ class OriginConversationHandler:
             session.origin_substage = OriginSubStage.ASK_CONSULT
             prompt = self._build_consult_question(result, session.language)
         elif next_field in {"direct_transport", "direct_transport_or_non_manipulation"}:
-            if (
-                session.conversation_context.direct_transport is False
-                and not self._has_non_manipulation_evidence(session)
-            ):
-                return self._offer_non_preferential_resolution(session)
             session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
             prompt = self._build_direct_transport_question(session, result)
         elif next_field in {
             "statement_on_origin",
             "origin_declaration",
             "proof_or_licence_present",
+            "proof_of_origin_type",
         }:
             session.origin_substage = OriginSubStage.ASK_PROOF
             prompt = self._build_origin_evidence_question(
@@ -3028,22 +3257,28 @@ class OriginConversationHandler:
     ) -> str:
         """Return a localized Origin evidence prompt for the current blocker."""
 
+        agreement = result.agreement or "избраното споразумение"
+        if next_field in {"proof_or_licence_present", "proof_of_origin_type"}:
+            proofs_str = self._origin_label_list(result.accepted_proofs, language)
+            if _is_bulgarian(language):
+                return (
+                    f"Посочете формалното доказателство за произход за претенцията по {agreement}. "
+                    f"Допустимите видове са: {proofs_str}."
+                )
+            return (
+                f"Which formal proof of origin do you have for the claim under {agreement}? "
+                f"Accepted proof types include: {proofs_str}."
+            )
+
         if not _is_bulgarian(language):
             return result.next_question or (
                 "Provide the missing origin evidence before claiming preferential treatment."
             )
 
-        agreement = result.agreement or "избраното споразумение"
         if next_field in {"statement_on_origin", "origin_declaration"}:
             return (
                 f"Предоставете валидно {_ORIGIN_LABELS_BG.get(next_field, 'доказателство за произход')} "
                 f"за стоките, преди да претендирате преференциално третиране по {agreement}."
-            )
-        if next_field in {"proof_or_licence_present", "proof_of_origin_type"}:
-            return (
-                f"Посочете формалното доказателство за произход за претенцията по {agreement}, "
-                "например изявление за произход, декларация за произход, сертификат EUR.1/EUR-MED "
-                "или знание на вносителя."
             )
         return (
             f"Предоставете липсващото доказателство за произход, преди да претендирате "
@@ -3131,11 +3366,10 @@ class OriginConversationHandler:
             return self._origin_proof_availability_actions(session)
         if next_field == "consult_if_no_proof":
             return self._origin_consult_actions(session)
-        if next_field in {
-            "direct_transport",
-            "direct_transport_or_non_manipulation",
-        }:
+        if next_field == "direct_transport":
             return self._origin_direct_transport_actions(session)
+        if next_field == "direct_transport_or_non_manipulation":
+            return self._origin_non_manipulation_evidence_actions(session)
         if next_field in {
             "origin_evidence",
             "statement_on_origin",
@@ -3169,7 +3403,7 @@ class OriginConversationHandler:
                 "consult_if_no_proof": "Потвърдете дали да се търсят алтернативи.",
                 "direct_transport": "Потвърдете директен транспорт или неманипулация.",
                 "direct_transport_or_non_manipulation": (
-                    "Предоставете доказателство за транспортния маршрут."
+                    "Потвърдете доказателство за неманипулация при транзит."
                 ),
                 "origin_evidence": "Предоставете липсващото доказателство за произход.",
             }
@@ -3187,7 +3421,7 @@ class OriginConversationHandler:
                 "consult_if_no_proof": "Confirm whether to explore alternatives.",
                 "direct_transport": "Confirm direct transport or non-manipulation.",
                 "direct_transport_or_non_manipulation": (
-                    "Provide evidence for the transit route."
+                    "Confirm non-manipulation evidence for the transit route."
                 ),
                 "origin_evidence": "Provide the missing origin evidence.",
             }
@@ -3460,6 +3694,36 @@ class OriginConversationHandler:
                 else "the partner country"
             )
         )
+        if (
+            result.next_field == "direct_transport_or_non_manipulation"
+            or session.conversation_context.direct_transport is False
+        ):
+            if session.language == "bg":
+                examples = "\n".join(
+                    f"- {example}" for example in _NON_MANIPULATION_EVIDENCE_EXAMPLES_BG
+                )
+                return (
+                    f"Потвърдихме, че маршрутът от {partner} е през транзит. "
+                    "Разполагате ли с доказателство за неманипулация или друго "
+                    "доказателство, че стоките са останали под митнически контрол "
+                    "и не са били променяни по време на транзита?\n\n"
+                    f"Примери за подходящи доказателства:\n{examples}\n\n"
+                    "Ако разполагате с такива документи, може да ги качите или да ги изброите. "
+                    "Ако ги имате, но не можете да ги намерите сега, кажете това изрично и ще "
+                    "маркирам оценката като вероятно подкрепена, но непроверена от системата."
+                )
+            examples = "\n".join(
+                f"- {example}" for example in _NON_MANIPULATION_EVIDENCE_EXAMPLES_EN
+            )
+            return (
+                f"We confirmed the route from {partner} went through transit. "
+                "Do you have non-manipulation evidence showing that the goods remained "
+                "under customs control and were not altered during transit?\n\n"
+                f"Examples of suitable evidence:\n{examples}\n\n"
+                "If you have those documents, upload them or list them. If you have them "
+                "but cannot find them now, say so and I will mark the assessment as likely "
+                "supported but not verified by the system."
+            )
         if session.language == "bg":
             return (
                 f"Пътуваха ли стоките директно от {partner} до ЕС? "
@@ -3502,10 +3766,16 @@ class OriginConversationHandler:
         language = session.language
         agreement = result.agreement or "the relevant agreement"
         explanation = self._localized_origin_complete_explanation(session, result)
+        transport_claim_note = self._unuploaded_transport_claim_note(session)
 
         if language == "bg":
             if result.status == "preferential":
-                return f"**Преференциален произход потвърден** спрямо {agreement}.\n\n{explanation}"
+                heading = (
+                    "**Вероятно отговаря за преференциален произход**"
+                    if transport_claim_note
+                    else "**Преференциален произход потвърден**"
+                )
+                return f"{heading} спрямо {agreement}.\n\n{explanation}{transport_claim_note}"
             elif result.status == "non_preferential":
                 return f"**Без преференциален произход** спрямо {agreement}.\n\n{explanation}"
             elif result.status == "conditions_not_met":
@@ -3516,7 +3786,12 @@ class OriginConversationHandler:
                 return f"Резултат от определяне на произход: {explanation}"
         else:
             if result.status == "preferential":
-                return f"**Preferential origin confirmed** under {agreement}.\n\n{explanation}"
+                heading = (
+                    "**Likely qualifies for preferential origin**"
+                    if transport_claim_note
+                    else "**Preferential origin confirmed**"
+                )
+                return f"{heading} under {agreement}.\n\n{explanation}{transport_claim_note}"
             elif result.status == "non_preferential":
                 return f"**No preferential origin** under {agreement}.\n\n{explanation}"
             elif result.status == "conditions_not_met":
@@ -3546,9 +3821,16 @@ class OriginConversationHandler:
             or "държавата партньор"
         )
         if result.status in {"preferential", "conditions_met_need_proof"}:
+            if session.conversation_context.direct_transport is False:
+                transport_text = (
+                    "има заявено доказателство за неманипулация/митнически контрол "
+                    "за транзитния маршрут"
+                )
+            else:
+                transport_text = f"са транспортирани директно от {country}"
             return (
-                f"Налично е доказателство за произход по {agreement} и стоките са "
-                f"транспортирани директно от {country}. Преференциалното тарифно "
+                f"Налично е доказателство за произход по {agreement} и стоките "
+                f"{transport_text}. Преференциалното тарифно "
                 "третиране е приложимо, ако изявлението или декларацията за произход "
                 "е валидна, идентификаторът на износителя е валиден, когато се изисква, "
                 "и записите за произход се съхраняват."
@@ -3560,6 +3842,35 @@ class OriginConversationHandler:
                 "непреференциални до експертна проверка."
             )
         return explanation or "Оценката за произход е приключена."
+
+    def _unuploaded_transport_claim_note(self, session: SessionState) -> str:
+        """Return a localized caveat for user-claimed but unuploaded transit proof."""
+
+        evidence = session.conversation_context.origin_evidence.direct_transport
+        if evidence is None:
+            return ""
+        text = " ".join(
+            value
+            for value in (
+                evidence.document_reference,
+                evidence.notes,
+            )
+            if value
+        ).casefold()
+        if "not uploaded" not in text and "not uploaded or scanned" not in text:
+            return ""
+        if session.language == "bg":
+            return (
+                "\n\nБележка: потребителят заяви, че разполага с доказателство за "
+                "неманипулация/митнически контрол, но документът не е качен или "
+                "прочетен от системата. Запазете оценката като условна до преглед "
+                "на документа."
+            )
+        return (
+            "\n\nNote: the user stated that non-manipulation/customs-control evidence "
+            "exists, but the document was not uploaded or read by the system. Keep this "
+            "assessment conditional until the document is reviewed."
+        )
 
     def _origin_completion_actions(self, session: SessionState) -> list[SuggestedAction]:
         """Return next-step quick replies after a terminal Origin consultation."""

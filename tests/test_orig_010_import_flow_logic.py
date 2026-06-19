@@ -143,6 +143,20 @@ class TestImportNorwayProofRequired:
         assert result.trade_direction == "import"
 
 
+class TestImportJapanProofRequired:
+    """Import from Japan lists EU-Japan proof bases, including importer knowledge."""
+
+    def test_accepted_proofs_contains_importers_knowledge(self):
+        engine = _make_engine()
+        req = OriginRequest(
+            trade_direction="import",
+            hs_code="8507.60",
+            partner_country="Japan",
+        )
+        result = _run(engine._import_flow(req))
+        assert "importers_knowledge" in result.accepted_proofs
+
+
 # ---------------------------------------------------------------------------
 # Ticket test case #2: Import from Norway, proof=True → preferential
 # ---------------------------------------------------------------------------
