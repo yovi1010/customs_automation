@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 
-from customs_assistant.batch.decision_synthesis import build_batch_decision_synthesis
+from customs_assistant.batch.decision_synthesis import EvidenceTableEntry, build_batch_decision_synthesis
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidate,
     DeclarationClassificationCandidateSource,
@@ -160,8 +160,10 @@ async def test_batch_processor_document_bundle_synthesis_preserves_evidence_and_
 
     job = processor.jobs[job_id]
     assert job.status == JobStatus.COMPLETE
+    assert job.job_id == job_id
     synthesis = job.decision_synthesis
     assert synthesis is not None
+    assert synthesis.shipment_id in {bundle.bundle_id, job_id}
     assert synthesis.shipment_id == bundle.bundle_id
     assert len(synthesis.line_summaries) == 1
 
@@ -179,12 +181,29 @@ async def test_batch_processor_document_bundle_synthesis_preserves_evidence_and_
         f"{entry.fact_key} {entry.value} {entry.excerpt}"
         for entry in evidence
     ).casefold()
-    assert "goods.density" in evidence_text or "density_value" in evidence_text
-    assert "0.959" in evidence_text
+    assert any(
+        entry.fact_key in {"goods.density", "goods.density_value"}
+        and "0.959" in _entry_text(entry)
+        for entry in evidence
+    )
+    assert any(
+        entry.fact_key == "goods.document_hs_code"
+        and "39012090" in _entry_text(entry)
+        for entry in evidence
+    )
+    assert any(
+        entry.fact_key.startswith("package.")
+        and "bags" in _entry_text(entry)
+        and "pallet" in _entry_text(entry)
+        for entry in evidence
+    )
+    assert any(
+        entry.fact_key in {"invoice.goods_value", "invoice.total_amount", "valuation.customs_value"}
+        and ("25712.50 eur" in _entry_text(entry) or "25,712.50 eur" in _entry_text(entry))
+        for entry in evidence
+    )
     assert "39012090" in evidence_text
-    assert "bags" in evidence_text
-    assert "pallet" in evidence_text
-    assert "25712.50 eur" in evidence_text or "25,712.50 eur" in evidence_text
+    assert "0.959" in evidence_text
 
     non_rejected_claim_text = " ".join(
         [
@@ -195,8 +214,14 @@ async def test_batch_processor_document_bundle_synthesis_preserves_evidence_and_
             line.valuation_summary,
             line.regulatory_summary,
         ]
-    ).casefold()
+    ).replace("-", " ").casefold()
     assert "finished pipe" not in non_rejected_claim_text
+
+
+def _entry_text(entry: EvidenceTableEntry) -> str:
+    """Return searchable text for one synthesis evidence entry."""
+
+    return f"{entry.fact_key} {entry.value} {entry.excerpt or ''}".casefold()
 
 
 class _FakeExpansionProvider:

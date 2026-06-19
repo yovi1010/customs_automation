@@ -385,10 +385,17 @@ def hostalen_document_bundle() -> DocumentBundle:
     """Return a deterministic SET_1 document bundle for processor tests."""
 
     facts = load_facts()
+    documents = load_documents()
     expected_line = hostalen_line_with_classification_evidence()
     evidence = expected_line.classification_evidence
     if evidence is None:
         raise AssertionError("SET_1 helper line must include classification evidence")
+    document_records = [_document_record_from_fixture(document) for document in documents.documents]
+    supporting_documents = [
+        document.filename
+        for document in documents.documents
+        if document.role not in {DocumentRole.PRIMARY_GOODS_INVOICE, DocumentRole.IGNORE}
+    ]
 
     goods_line = DeclarationGoodsLine(
         line_id=facts.normalized_line.source_line_id,
@@ -483,29 +490,98 @@ def hostalen_document_bundle() -> DocumentBundle:
             destination_country=_declaration_fact("country.destination_country", DeclarationFactCategory.COUNTRY, "BG"),
         ),
         transport=TransportDeclarationFacts(
-            route_to=_declaration_fact("transport.route_to", DeclarationFactCategory.TRANSPORT, "Sofia, Bulgaria"),
+            route_to=_declaration_fact(
+                "transport.route_to",
+                DeclarationFactCategory.TRANSPORT,
+                "Sofia, Bulgaria",
+                source_document="CMR.pdf",
+                source_type=DocumentType.CMR.value,
+                excerpt="Place designated for delivery: Sofia, Bulgaria",
+            ),
             direct_transport=_declaration_fact(
                 "transport.direct_transport",
                 DeclarationFactCategory.TRANSPORT,
                 "Bill of lading and CMR link the shipment to Sofia.",
+                source_document="CMR.pdf",
+                source_type=DocumentType.CMR.value,
+                excerpt="Place designated for delivery: Sofia, Bulgaria",
             ),
         ),
         packages=PackageDeclarationFacts(
-            package_count=_declaration_fact("package.package_count", DeclarationFactCategory.PACKAGE, str(facts.bag_count)),
-            package_type=_declaration_fact("package.package_type", DeclarationFactCategory.PACKAGE, "bags"),
-            net_weight=_declaration_fact("package.net_weight", DeclarationFactCategory.PACKAGE, f"{facts.net_weight_kg} kg"),
-            gross_weight=_declaration_fact("package.gross_weight", DeclarationFactCategory.PACKAGE, f"{facts.gross_weight_kg} kg"),
+            package_count=_declaration_fact(
+                "package.package_count",
+                DeclarationFactCategory.PACKAGE,
+                str(facts.bag_count),
+                source_document="packing_list.pdf",
+                source_type=DocumentType.PACKING_LIST.value,
+                excerpt="935 BAGS",
+            ),
+            package_type=_declaration_fact(
+                "package.package_type",
+                DeclarationFactCategory.PACKAGE,
+                "bags",
+                source_document="packing_list.pdf",
+                source_type=DocumentType.PACKING_LIST.value,
+                excerpt="935 BAGS",
+            ),
+            net_weight=_declaration_fact(
+                "package.net_weight",
+                DeclarationFactCategory.PACKAGE,
+                f"{facts.net_weight_kg} kg",
+                source_document="packing_list.pdf",
+                source_type=DocumentType.PACKING_LIST.value,
+                excerpt="NET WEIGHT 23.375 MT",
+            ),
+            gross_weight=_declaration_fact(
+                "package.gross_weight",
+                DeclarationFactCategory.PACKAGE,
+                f"{facts.gross_weight_kg} kg",
+                source_document="packing_list.pdf",
+                source_type=DocumentType.PACKING_LIST.value,
+                excerpt="GROSS WEIGHT 23.923 MT",
+            ),
         ),
         goods=GoodsDeclarationFacts(lines=[goods_line]),
         alternatives=[
-            _declaration_fact("goods.trade_name", DeclarationFactCategory.GOODS, evidence.trade_name or facts.product_trade_name),
-            _declaration_fact("goods.material_family", DeclarationFactCategory.GOODS, evidence.material_family or facts.material_family),
-            _declaration_fact("goods.polymer_type", DeclarationFactCategory.GOODS, evidence.polymer_type or "HDPE"),
-            _declaration_fact("goods.product_form", DeclarationFactCategory.GOODS, evidence.physical_form or "polyethylene compound"),
+            _declaration_fact(
+                "goods.trade_name",
+                DeclarationFactCategory.GOODS,
+                evidence.trade_name or facts.product_trade_name,
+                source_document="inspection_certificate.pdf",
+                source_type=DocumentType.INSPECTION_CERTIFICATE.value,
+                excerpt="Product: Hostalen CRP 100 Black",
+            ),
+            _declaration_fact(
+                "goods.material_family",
+                DeclarationFactCategory.GOODS,
+                evidence.material_family or facts.material_family,
+                source_document="inspection_certificate.pdf",
+                source_type=DocumentType.INSPECTION_CERTIFICATE.value,
+                excerpt="Material: HDPE polyethylene compound",
+            ),
+            _declaration_fact(
+                "goods.polymer_type",
+                DeclarationFactCategory.GOODS,
+                evidence.polymer_type or "HDPE",
+                source_document="inspection_certificate.pdf",
+                source_type=DocumentType.INSPECTION_CERTIFICATE.value,
+                excerpt="Material: HDPE polyethylene compound",
+            ),
+            _declaration_fact(
+                "goods.product_form",
+                DeclarationFactCategory.GOODS,
+                evidence.physical_form or "polyethylene compound",
+                source_document="inspection_certificate.pdf",
+                source_type=DocumentType.INSPECTION_CERTIFICATE.value,
+                excerpt="HDPE polyethylene compound",
+            ),
             _declaration_fact(
                 "goods.grade_or_application",
                 DeclarationFactCategory.GOODS,
                 evidence.grade_or_application or facts.grade_or_application,
+                source_document="commercial_invoice.pdf",
+                source_type=DocumentType.COMMERCIAL_INVOICE.value,
+                excerpt=facts.commercial_description,
             ),
             _declaration_fact(
                 "goods.density_value",
@@ -539,38 +615,40 @@ def hostalen_document_bundle() -> DocumentBundle:
                 source_type="commercial_invoice",
                 excerpt="No finished pipe dimensions visible",
             ),
-            _declaration_fact("package.bags_count", DeclarationFactCategory.PACKAGE, str(facts.bag_count)),
-            _declaration_fact("package.pallet_count", DeclarationFactCategory.PACKAGE, str(facts.pallet_count)),
+            _declaration_fact(
+                "package.bags_count",
+                DeclarationFactCategory.PACKAGE,
+                str(facts.bag_count),
+                source_document="packing_list.pdf",
+                source_type=DocumentType.PACKING_LIST.value,
+                excerpt="935 BAGS",
+            ),
+            _declaration_fact(
+                "package.pallet_count",
+                DeclarationFactCategory.PACKAGE,
+                str(facts.pallet_count),
+                source_document="packing_list.pdf",
+                source_type=DocumentType.PACKING_LIST.value,
+                excerpt="17 PALLETS",
+            ),
         ],
     )
     return DocumentBundle(
         bundle_id=facts.shipment_id,
-        documents=[
-            _document_record("commercial_invoice.pdf", DocumentType.COMMERCIAL_INVOICE, DocumentRole.PRIMARY_GOODS_INVOICE),
-            _document_record("packing_list.pdf", DocumentType.PACKING_LIST, DocumentRole.SUPPORTING_PACKING),
-            _document_record(
-                "inspection_certificate.pdf",
-                DocumentType.INSPECTION_CERTIFICATE,
-                DocumentRole.SUPPORTING_GOODS_DETAIL,
-            ),
-            _document_record("Bill_of_Landing.pdf", DocumentType.BILL_OF_LADING, DocumentRole.SUPPORTING_TRANSPORT),
-            _document_record(
-                "certificat_origin.pdf",
-                DocumentType.CERTIFICATE_OF_ORIGIN,
-                DocumentRole.SUPPORTING_ORIGIN,
-            ),
-        ],
-        document_links=[
-            DocumentLink(
-                source_filename="Bill_of_Landing.pdf",
-                target_filename="commercial_invoice.pdf",
-                relation="same shipment reference and destination",
-                confidence=0.9,
-                usable_for=[DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.VALUATION],
-            )
-        ],
+        documents=document_records,
+        document_links=_hostalen_document_links(),
         primary_goods_document="commercial_invoice.pdf",
+        supporting_documents=supporting_documents,
         declaration_facts=declaration_facts,
+    )
+
+
+def _document_record_from_fixture(document: DocumentFixture) -> DocumentRecord:
+    return _document_record(
+        document.filename,
+        document.document_type,
+        document.role,
+        page_range=_fixture_page_range(document),
     )
 
 
@@ -578,14 +656,124 @@ def _document_record(
     filename: str,
     document_type: DocumentType,
     role: DocumentRole,
+    *,
+    page_range: list[int] | None = None,
 ) -> DocumentRecord:
     return DocumentRecord(
         filename=filename,
         document_type=document_type,
         role=role,
         confidence=0.95,
-        page_range=[1],
+        page_range=page_range or [1],
     )
+
+
+def _fixture_page_range(document: DocumentFixture) -> list[int]:
+    if document.segments:
+        pages = sorted(
+            {
+                page
+                for segment in document.segments
+                for page in segment.page_range
+            }
+        )
+        return pages or [1]
+    pages = sorted(
+        {
+            fact.page_number
+            for fact in document.extracted_facts
+            if fact.page_number is not None
+        }
+    )
+    return pages or [1]
+
+
+def _hostalen_document_links() -> list[DocumentLink]:
+    return [
+        DocumentLink(
+            source_filename="packing_list.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="same Hostalen shipment; package and mass evidence supports the invoice goods line",
+            confidence=0.95,
+            usable_for=[DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.VALUATION],
+        ),
+        DocumentLink(
+            source_filename="inspection_certificate.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="same Hostalen product; technical material and density evidence supports classification",
+            confidence=0.95,
+            usable_for=[DocumentEvidenceUse.CLASSIFICATION],
+        ),
+        DocumentLink(
+            source_filename="Bill_of_Landing.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="same shipment reference and destination; supplies transport and source HS evidence",
+            confidence=0.9,
+            usable_for=[
+                DocumentEvidenceUse.CLASSIFICATION,
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.VALUATION,
+            ],
+        ),
+        DocumentLink(
+            source_filename="CMR.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="road transport document confirms delivery place Sofia",
+            confidence=0.9,
+            usable_for=[DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.VALUATION],
+        ),
+        DocumentLink(
+            source_filename="certificat_origin.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="certificate of origin identifies Germany for the Hostalen goods",
+            confidence=0.9,
+            usable_for=[DocumentEvidenceUse.ORIGIN],
+        ),
+        DocumentLink(
+            source_filename="certificat_origin__2.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="second certificate of origin corroborates Germany",
+            confidence=0.85,
+            usable_for=[DocumentEvidenceUse.ORIGIN],
+        ),
+        DocumentLink(
+            source_filename="A_TR.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="movement/free-circulation evidence only; not product-origin proof",
+            confidence=0.85,
+            usable_for=[DocumentEvidenceUse.ORIGIN, DocumentEvidenceUse.TRANSPORT],
+        ),
+        DocumentLink(
+            source_filename="A_TR_DE.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="movement/free-circulation evidence only; not product-origin proof",
+            confidence=0.85,
+            usable_for=[DocumentEvidenceUse.ORIGIN, DocumentEvidenceUse.TRANSPORT],
+        ),
+        DocumentLink(
+            source_filename="some_helper_custom_doc.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="transit support with shipment item list; customs declaration page is review-only",
+            confidence=0.8,
+            usable_for=[DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY],
+        ),
+        DocumentLink(
+            source_filename="custom_import_inv.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="customs-service invoice, excluded from goods valuation",
+            confidence=0.9,
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            exclusion_reasons=["Service invoice is not a commercial goods sale line."],
+        ),
+        DocumentLink(
+            source_filename="declaration_temp_storage.pdf",
+            target_filename="commercial_invoice.pdf",
+            relation="temporary-storage customs record retained for review only",
+            confidence=0.85,
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            exclusion_reasons=["Temporary storage record is not primary goods or valuation evidence."],
+        ),
+    ]
 
 
 def _declaration_fact(

@@ -276,20 +276,35 @@ def _log_decision_pipeline_selected(
     """
 
     logger.info(
-        "batch.decision_pipeline.selected",
+        (
+            "batch.decision_pipeline.selected value=%s normalized_lines=%s "
+            "document_hs_codes=%s primary_form_indicators=%s density_present=%s"
+        ),
+        value,
+        counts.normalized_line_count,
+        counts.document_hs_codes_count,
+        counts.primary_form_indicators_count,
+        counts.density_present_count,
         extra=counts.as_log_extra(value),
     )
 
 
 class BatchProcessor:
-    """
-    Orchestrates batch processing of invoices.
+    """Run batch jobs and adapt decision outputs for the batch UI.
+
+    BatchProcessor is the orchestration boundary, not the authoritative
+    classification engine for document packs. When an UploadedInvoice carries a
+    validated DocumentBundle, the hardened BatchDecisionPipeline owns the
+    declaration decision and this class maps its outputs back to UI-compatible
+    ProcessedLineItem rows. The legacy extraction/classification path remains
+    only for simple uploads without a document bundle.
     """
 
     def __init__(
         self,
         requests_per_minute: int | None = None,
         *,
+        assistant: CustomsAssistant | None = None,
         declaration_classifier: DeclarationClassificationProvider | None = None,
         document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
         declaration_origin_rule_provider: DeclarationOriginRuleProvider | None = None,
@@ -302,6 +317,9 @@ class BatchProcessor:
             requests_per_minute: API rate limit. If None, reads from config
                                  (CUSTOMS_BATCH_RPM env var, default 30).
                                  Increase for paid API tiers.
+            assistant: Optional legacy assistant instance. When omitted, the
+                assistant is created lazily only if the legacy path or default
+                declaration classifier needs it.
             declaration_classifier: Optional declaration-line classifier provider.
             document_code_expansion_provider: Optional provider for expanding
                 document-supplied CN codes to TARIC candidates.
@@ -312,10 +330,10 @@ class BatchProcessor:
         """
         self.jobs: dict[str, BatchJob] = {}
         self._lock = threading.Lock()
-        self.assistant = CustomsAssistant()
+        self._assistant = assistant
 
         self.extractor = DocumentExtractor()
-        self.classifier = BatchClassifier(self.assistant)
+        self.classifier = BatchClassifier(assistant)
         self.valuator = BatchValuator()
         self.aggregator = ResultAggregator()
         self.declaration_classifier = declaration_classifier
@@ -334,6 +352,38 @@ class BatchProcessor:
         self.decision_pipeline.rate_limiter = self.rate_limiter
         self.decision_pipeline.regulatory_context_extractor = self.valuator._extract_regulatory_context
         logger.info(f"BatchProcessor initialized with {rpm} RPM limit")
+
+    @property
+    def assistant(self) -> CustomsAssistant:
+        """Return the legacy customs assistant, constructing it only when needed.
+
+        Returns:
+            Shared assistant used by the legacy batch classifier and default
+            declaration classifier fallback.
+        """
+
+        if self._assistant is None:
+            classifier_assistant = getattr(self.classifier, "_assistant", None)
+            if classifier_assistant is not None:
+                self._assistant = classifier_assistant
+            else:
+                self._assistant = CustomsAssistant()
+                self.classifier.assistant = self._assistant
+        return self._assistant
+
+    @assistant.setter
+    def assistant(self, value: CustomsAssistant) -> None:
+        """Set the shared legacy customs assistant.
+
+        Args:
+            value: Assistant instance used by legacy batch classification.
+
+        Returns:
+            None.
+        """
+
+        self._assistant = value
+        self.classifier.assistant = value
 
     def _cleanup_stale_jobs(self, max_age_minutes: int = 120):
         """Remove jobs older than max_age_minutes."""
@@ -516,7 +566,7 @@ class BatchProcessor:
 
             # DocumentBundle is authoritative for multi-document customs packs. Do not
             # route document-bundle jobs through legacy ProcessedLineItem classification.
-            # BatchProcessor only runs the job and adapts hardened outputs for the UI grid.
+            # BatchProcessor remains the job runner and UI compatibility adapter here.
             if invoice.document_bundle is not None:
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
