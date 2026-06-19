@@ -72,6 +72,12 @@ class ReconcilerMergingMixin:
     _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
     _REFERENCE_TOKEN_RE = re.compile(r"\b(?=[A-Z0-9/-]*\d)(?=[A-Z0-9/-]*[A-Z])[A-Z0-9][A-Z0-9/-]{4,}\b", re.IGNORECASE)
     _WORD_TOKEN_RE = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
+    _QUANTITY_RE = re.compile(
+        r"\b(?P<amount>\d+(?:[., ]\d{3})*(?:[.,]\d+)?)\s*"
+        r"(?P<unit>kg|kgs|kilogram(?:s)?|kilo|mt|m/t|metric\s+ton(?:s)?|"
+        r"metric\s+tonne(?:s)?|ton(?:s|nes|ne)?|t)\b",
+        re.IGNORECASE,
+    )
 
     def _bundle_id(self, filenames: list[str]) -> str:
         """Return stable short bundle id from source filenames."""
@@ -469,6 +475,9 @@ class ReconcilerMergingMixin:
         support_goods = self._bundle_goods_tokens(support_bundle)
         shared_goods = sorted(primary_goods & support_goods)
         product_mismatch = bool(primary_goods and support_goods and not shared_goods)
+        primary_quantities = self._bundle_quantity_tokens(primary_bundle)
+        support_quantities = self._bundle_quantity_tokens(support_bundle)
+        shared_quantities = sorted(primary_quantities & support_quantities)
         same_parent_bundle = (
             bool(primary_record.parent_filename)
             and primary_record.parent_filename == support_record.parent_filename
@@ -476,7 +485,12 @@ class ReconcilerMergingMixin:
 
         party_overlap = self._bundle_party_tokens(primary_bundle) & self._bundle_party_tokens(support_bundle)
         date_overlap = self._bundle_date_tokens(primary_bundle) & self._bundle_date_tokens(support_bundle)
-        weak_score = int(bool(party_overlap)) + int(bool(date_overlap)) + int(bool(shared_goods))
+        medium_score = (
+            int(bool(party_overlap))
+            + int(bool(date_overlap))
+            + int(bool(shared_goods))
+            + int(bool(shared_quantities))
+        )
 
         reasons: list[str] = []
         evidence: list[EvidenceProvenance] = []
@@ -488,6 +502,8 @@ class ReconcilerMergingMixin:
             evidence.extend(self._link_evidence(support_record, "document_link.shared_item_identifier"))
         if shared_goods:
             reasons.append(f"matching goods terms: {', '.join(shared_goods[:3])}")
+        if shared_quantities:
+            reasons.append(f"matching quantity/weight: {', '.join(shared_quantities[:3])}")
         if party_overlap:
             reasons.append("shared party details")
         if date_overlap:
@@ -496,14 +512,21 @@ class ReconcilerMergingMixin:
             reasons.append("same bundled upload")
 
         has_strong_link = bool(shared_refs or shared_ids or same_parent_bundle)
-        if has_strong_link and not product_mismatch:
+        has_medium_link = medium_score >= 2 and not product_mismatch
+        if (has_strong_link or has_medium_link) and not product_mismatch:
             applicability = DocumentLinkApplicability.LINKED
             relation = "supports_primary_goods_document"
-            confidence = min(0.95, max(0.75, min(primary_record.confidence, support_record.confidence) + 0.1))
+            confidence = min(
+                0.95,
+                max(
+                    0.75 if has_strong_link else 0.7,
+                    min(primary_record.confidence, support_record.confidence) + (0.1 if has_strong_link else 0.0),
+                ),
+            )
             scope = DocumentLinkScope.ITEM if shared_ids else DocumentLinkScope.SHIPMENT
             usable_for = self._evidence_uses_for_document(support_record)
             exclusion_reasons: list[str] = []
-        elif has_strong_link or weak_score >= 2:
+        elif has_strong_link or medium_score >= 1:
             applicability = DocumentLinkApplicability.NEEDS_REVIEW
             relation = "possible_supporting_document"
             confidence = 0.55 if has_strong_link else 0.45
@@ -567,13 +590,17 @@ class ReconcilerMergingMixin:
             uses.append(DocumentEvidenceUse.TRANSPORT)
         if record.document_type in {
             DocumentType.PROOF_OF_ORIGIN,
-            DocumentType.ATR_MOVEMENT_CERTIFICATE,
             DocumentType.CERTIFICATE_OF_ORIGIN,
             DocumentType.NON_MANIPULATION_STATEMENT,
             DocumentType.SUPPLIER_DECLARATION,
             DocumentType.CERTIFICATE,
         } and DocumentEvidenceUse.ORIGIN not in uses:
             uses.append(DocumentEvidenceUse.ORIGIN)
+        if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            if DocumentEvidenceUse.MOVEMENT not in uses:
+                uses.append(DocumentEvidenceUse.MOVEMENT)
+            if DocumentEvidenceUse.TRANSPORT not in uses:
+                uses.append(DocumentEvidenceUse.TRANSPORT)
         if record.document_type in {
             DocumentType.FREIGHT_INVOICE,
             DocumentType.TRANSPORT_DOCUMENT,
@@ -582,8 +609,19 @@ class ReconcilerMergingMixin:
             DocumentType.AIR_WAYBILL,
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
         } and DocumentEvidenceUse.TRANSPORT not in uses:
             uses.append(DocumentEvidenceUse.TRANSPORT)
+        if record.document_type in {
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        } and DocumentEvidenceUse.CLASSIFICATION not in uses:
+            uses.append(DocumentEvidenceUse.CLASSIFICATION)
         if record.document_type == DocumentType.FREIGHT_INVOICE and DocumentEvidenceUse.VALUATION not in uses:
             uses.append(DocumentEvidenceUse.VALUATION)
         return uses or [DocumentEvidenceUse.REVIEW_ONLY]
@@ -666,6 +704,57 @@ class ReconcilerMergingMixin:
             if fact is not None and fact.value:
                 dates.add(re.sub(r"\D", "", str(fact.value)))
         return {date for date in dates if len(date) >= 6}
+
+    def _bundle_quantity_tokens(self, bundle: DocumentBundle | None) -> set[str]:
+        """Return normalized quantity and weight tokens from one bundle."""
+
+        tokens: set[str] = set()
+        for text in self._bundle_text_values(bundle):
+            for match in self._QUANTITY_RE.finditer(text):
+                token = self._quantity_match_token(match.group("amount"), match.group("unit"))
+                if token is not None:
+                    tokens.add(token)
+        return tokens
+
+    def _quantity_match_token(self, raw_amount: str, raw_unit: str) -> str | None:
+        """Convert a matched weight/quantity expression into a stable kg token."""
+
+        amount = self._parse_quantity_amount(raw_amount, raw_unit)
+        if amount is None:
+            return None
+        unit = raw_unit.casefold().replace(" ", "")
+        multiplier = 1000.0 if unit in {"mt", "m/t", "t"} or "ton" in unit else 1.0
+        kilograms = round(amount * multiplier)
+        if kilograms <= 0:
+            return None
+        return f"kg:{kilograms}"
+
+    def _parse_quantity_amount(self, raw_amount: str, raw_unit: str) -> float | None:
+        """Parse a localized numeric quantity with unit-aware separator handling."""
+
+        compact = raw_amount.strip().replace(" ", "")
+        if not compact:
+            return None
+        unit = raw_unit.casefold().replace(" ", "")
+        is_tonne_unit = unit in {"mt", "m/t", "t"} or "ton" in unit
+        try:
+            if "," in compact and "." in compact:
+                if compact.rfind(".") > compact.rfind(","):
+                    return float(compact.replace(",", ""))
+                return float(compact.replace(".", "").replace(",", "."))
+            if "," in compact:
+                parts = compact.split(",")
+                if len(parts[-1]) == 3 and not is_tonne_unit:
+                    return float("".join(parts))
+                return float(compact.replace(",", "."))
+            if "." in compact:
+                parts = compact.split(".")
+                if len(parts[-1]) == 3 and not is_tonne_unit:
+                    return float("".join(parts))
+                return float(compact)
+            return float(compact)
+        except ValueError:
+            return None
 
     def _bundle_text_values(self, bundle: DocumentBundle | None) -> list[str]:
         """Collect concise text values and excerpts from a document bundle."""

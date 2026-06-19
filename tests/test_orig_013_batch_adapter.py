@@ -114,7 +114,7 @@ class TestImportBatchEUR1Detected:
         request: OriginRequest = call_args.args[0]
         assert request.proof_of_origin_available is True
         assert request.proof_of_origin_type == "EUR.1"
-        assert request.partner_country == "Norway"
+        assert request.partner_country == "NO"
 
 
 # ---------------------------------------------------------------------------
@@ -540,7 +540,7 @@ class TestOcrFieldMapping:
             seller_country="Sweden",
         )
         req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8703.24")
-        assert req.partner_country == "Canada"
+        assert req.partner_country == "CA"
 
     def test_export_dispatch_country_remains_partner_country(self):
         """Export flows can still use dispatch/target country for partner context."""
@@ -549,7 +549,7 @@ class TestOcrFieldMapping:
             seller_country="Sweden",
         )
         req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
-        assert req.partner_country == "Norway"
+        assert req.partner_country == "NO"
 
     def test_import_seller_country_not_used_as_origin_partner(self):
         """Seller country alone is not country of origin for imports."""
@@ -920,7 +920,7 @@ class TestBuildOcrFieldsFromContext:
     def test_origin_country_maps_to_claimed_origin(self):
         """Explicit origin_country is treated as origin evidence."""
         fields = build_ocr_fields_from_context(origin_country="Germany")
-        assert fields.claimed_origin_country == "Germany"
+        assert fields.claimed_origin_country == "DE"
         assert fields.seller_country is None
 
     def test_invoice_header_seller_country_used(self):
@@ -937,7 +937,7 @@ class TestBuildOcrFieldsFromContext:
             origin_country="Italy",
             invoice_header={"seller_country": "France"},
         )
-        assert fields.claimed_origin_country == "Italy"
+        assert fields.claimed_origin_country == "IT"
         assert fields.seller_country == "France"
 
     def test_cert_type_dict_extracted_from_supporting_context(self):
@@ -1036,7 +1036,7 @@ class TestBuildOcrFieldsFromContext:
         assert fields.seller_country == "Germany"
         assert fields.exporter_country == "Germany"
         assert fields.manufacturer_country == "Poland"
-        assert fields.claimed_origin_country == "European Union"
+        assert fields.claimed_origin_country is None
         assert fields.input_hs_codes == ["853400"]
         assert fields.incoterm_exw_price == Decimal("800.00")
         assert fields.direct_transport is True
@@ -1109,7 +1109,7 @@ class TestBuildOcrFieldsFromContext:
             hs_code="8471.30",
         )
 
-        assert req.partner_country == "Germany"
+        assert req.partner_country == "DE"
         assert req.proof_of_origin_available is True
         assert req.proof_of_origin_type == "EUR.1"
         assert req.manufacturing_description == "Electronic component"
@@ -1571,7 +1571,7 @@ async def test_classification_maps_missing_origin_evidence_to_review_required():
     assert result.origin_review_required is True
     assert result.missing_information == ["bom_provided"]
     assert "Missing origin data: bom_provided" in (result.clarification_needed or "")
-    assert captured_requests[0].partner_country == "Canada"
+    assert captured_requests[0].partner_country == "CA"
     assert "Manufacturing location: Sofia" in (captured_requests[0].manufacturing_description or "")
 
 

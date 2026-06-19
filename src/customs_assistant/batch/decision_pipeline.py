@@ -189,6 +189,7 @@ class BatchDecisionPipeline:
             document_bundle.declaration_facts,
             source_document_types=source_document_types,
             primary_goods_document=document_bundle.primary_goods_document,
+            document_links=document_bundle.document_links,
         )
         lines = normalization.lines
         job.document_bundle = document_bundle

@@ -683,6 +683,26 @@ def _candidates_for_result(
             _digits(selected_before),
             "",
         )
+    review_codes = [
+        code
+        for code in _source_codes_for_line(line, include_review=True)
+        if code not in _source_codes_for_line(line)
+    ]
+    if review_codes:
+        promoted_seen = {_digits(candidate.taric_code) for candidate in promoted}
+        for document_code in review_codes:
+            _append_candidate(
+                promoted,
+                promoted_seen,
+                code=document_code,
+                description="Needs-review document-supplied HS/CN/TARIC code",
+                source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
+                reasoning=(
+                    "Code was extracted from a document linked as needs-review; "
+                    "it can support review but cannot make the line filing-ready by itself."
+                ),
+                selected=False,
+            )
     return promoted
 
 
@@ -994,6 +1014,15 @@ def _review_actions(
                 reason=reason,
             )
         )
+    physical_form_conflict = _physical_form_review_reason(line, selected_code)
+    if physical_form_conflict:
+        actions.append(
+            DeclarationClassificationReviewAction(
+                action_id="physical_form_conflict",
+                label="Resolve product physical form",
+                reason=physical_form_conflict,
+            )
+        )
     return actions
 
 
@@ -1063,7 +1092,11 @@ def _codes_share_prefix(left: str, right: str) -> bool:
     return left_digits[:prefix_length] == right_digits[:prefix_length]
 
 
-def _source_codes_for_line(line: NormalizedDeclarationLine) -> list[str]:
+def _source_codes_for_line(
+    line: NormalizedDeclarationLine,
+    *,
+    include_review: bool = False,
+) -> list[str]:
     codes: list[str] = []
     if line.hs_code:
         codes.append(line.hs_code)
@@ -1072,8 +1105,69 @@ def _source_codes_for_line(line: NormalizedDeclarationLine) -> list[str]:
             document_code.normalized_code
             for document_code in line.classification_evidence.document_hs_codes
             if document_code.normalized_code
+            and _document_code_can_feed_classification(
+                document_code,
+                include_review=include_review,
+            )
         )
     return list(dict.fromkeys(codes))
+
+
+def _document_code_can_feed_classification(
+    document_code: object,
+    *,
+    include_review: bool,
+) -> bool:
+    status = getattr(document_code, "shipment_match_status", "linked")
+    usable_for = set(getattr(document_code, "usable_for", ["classification"]))
+    evidence_strength = getattr(document_code, "evidence_strength", "corroborating")
+    normalization_status = getattr(document_code, "normalization_status", "normalized")
+    if normalization_status != "normalized":
+        return False
+    if status == "unlinked" or evidence_strength == "audit_only":
+        return False
+    if "classification" not in usable_for:
+        return False
+    if status == "needs_review" and not include_review:
+        return False
+    return True
+
+
+def _physical_form_review_reason(
+    line: NormalizedDeclarationLine,
+    selected_code: str | None,
+) -> str | None:
+    evidence = line.classification_evidence
+    if evidence is None:
+        return None
+    primary_linked = [
+        indicator
+        for indicator in evidence.primary_form_indicators
+        if getattr(indicator, "shipment_match_status", "linked") == "linked"
+        and "classification" in set(getattr(indicator, "usable_for", ["classification"]))
+        and getattr(indicator, "evidence_strength", "corroborating") != "audit_only"
+    ]
+    finished_linked = [
+        indicator
+        for indicator in evidence.finished_article_indicators
+        if getattr(indicator, "shipment_match_status", "linked") == "linked"
+        and "classification" in set(getattr(indicator, "usable_for", ["classification"]))
+        and getattr(indicator, "evidence_strength", "corroborating") != "audit_only"
+    ]
+    if primary_linked and finished_linked:
+        return (
+            "Matched documents contain both primary-form and finished-article "
+            "physical-form indicators; a reviewer must resolve the presentation "
+            "before filing."
+        )
+    selected_digits = _digits(selected_code or "")
+    if selected_digits.startswith("3917") and primary_linked and not finished_linked:
+        return (
+            "The selected 3917 pipe/article candidate conflicts with linked "
+            "primary-form evidence and no linked finished pipe dimensions, "
+            "pieces, coils, bundles, or cut lengths are evidenced."
+        )
+    return None
 
 
 def _join_codes(values: Iterable[object]) -> str:

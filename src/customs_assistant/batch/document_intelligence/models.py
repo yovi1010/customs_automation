@@ -80,6 +80,7 @@ class DocumentEvidenceUse(StrEnum):
     ORIGIN = "origin"
     VALUATION = "valuation"
     TRANSPORT = "transport"
+    MOVEMENT = "movement"
     REVIEW_ONLY = "review_only"
 
 

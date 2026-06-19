@@ -375,9 +375,15 @@ class DocumentReconciler(
     )
     _HS_CODE_RE = re.compile(
         r"\b(?:"
-        r"HS\s*(?:[-/]?\s*(?:no\.?|number|code))?"
-        r"|CN\s*(?:[-/]?\s*(?:no\.?|number|code))?"
-        r"|TARIC\s*(?:[-/]?\s*(?:no\.?|number|code))?"
+        r"H\.?\s*S\.?\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
+        r"|CN\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
+        r"|TARIC\s*(?:[-/]?\s*(?:no\.?|n°|number|code))?"
+        r"|taric\s+code"
+        r"|commodity\s+code"
+        r"|customs\s+tariff\s+(?:no\.?|number|code)"
+        r"|tariff\s+(?:no\.?|number|code)"
+        r"|G\.?\s*T\.?\s*[Iİ]\.?\s*P\.?"
+        r"|g[uü]mr[uü]k\s+tarife(?:\s+istatistik\s+pozisyonu)?"
         r")\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b",
         re.IGNORECASE,
     )

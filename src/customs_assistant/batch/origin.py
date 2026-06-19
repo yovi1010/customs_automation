@@ -18,7 +18,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.countries import normalize_country_name
+from customs_assistant.core.countries import normalize_country_code, normalize_country_name
 from customs_assistant.core.fact_builders import OriginCanonicalFacts
 from customs_assistant.core.models import (
     OriginEvidence,
@@ -95,10 +95,10 @@ OCR_FIELD_PRIORITY: dict[str, list[str]] = {
 
 
 def _canonical_country_text(value: str | None) -> str:
-    """Return a canonical country name when known, otherwise the original text."""
+    """Return an ISO-2 country code when known, otherwise the original text."""
 
-    country_name = normalize_country_name(value)
-    return country_name or (value or "")
+    country_code = normalize_country_code(value)
+    return country_code or (value or "")
 
 
 def _select_partner_country(ocr_fields: "OcrDocumentFields", trade_direction: str) -> str:
@@ -1036,6 +1036,75 @@ def _origin_country_from_certificate(certificate: dict[str, object]) -> str | No
     )
 
 
+_ORIGIN_COUNTRY_LABELS = (
+    "country of origin",
+    "origin country",
+    "claimed origin",
+    "declared origin",
+    "origin",
+    "ursprungsland",
+    "pays d'origine",
+    "pays d origine",
+    "origine",
+)
+_EU_ONLY_ORIGIN_VALUES = {"eu", "e u", "european union"}
+
+
+def _normalize_origin_country_value(value: object) -> str | None:
+    """Return a filing-safe ISO origin country code.
+
+    Args:
+        value: Raw OCR or structured country value.
+
+    Returns:
+        ISO-2 country code when a supported country is explicit. EU-only or
+        invalid values return ``None``.
+    """
+
+    text = _clean_text(value)
+    if not text:
+        return None
+    stripped = _strip_origin_label(text)
+    if stripped != text:
+        return _normalize_origin_country_value(stripped)
+    if _origin_key(text) in _EU_ONLY_ORIGIN_VALUES:
+        return None
+    direct = normalize_country_code(text)
+    if direct:
+        return direct
+    for parenthetical in reversed(re.findall(r"\(([^()]+)\)", text)):
+        normalized = _normalize_origin_country_value(parenthetical)
+        if normalized:
+            return normalized
+    for token in re.split(r"[/,;|]", text):
+        normalized = normalize_country_code(token.strip())
+        if normalized:
+            return normalized
+    return None
+
+
+def _strip_origin_label(value: str) -> str:
+    text = re.sub(r"\s+", " ", value).strip(" |,.;:-")
+    for label in sorted(_ORIGIN_COUNTRY_LABELS, key=len, reverse=True):
+        text = re.sub(
+            rf"^(?:[-:/|]\s*)?{re.escape(label)}\s*[:#-]?\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip(" |,.;:-")
+    return text
+
+
+def _origin_key(value: str) -> str:
+    return " ".join(value.casefold().replace(".", " ").split()).strip(" |,.;:-")
+
+
+def _normalized_origin_country_from_certificate(certificate: dict[str, object]) -> str | None:
+    """Return normalized country-of-origin evidence from an eligible certificate."""
+
+    return _normalize_origin_country_value(_origin_country_from_certificate(certificate))
+
+
 def _origin_certificate_entries(supporting_context: dict | None) -> list[dict[str, object]]:
     """Return structured origin certificate entries from supporting context."""
 
@@ -1255,7 +1324,11 @@ def build_ocr_fields_from_context(
         OcrDocumentFields populated from available data
     """
     # Explicit line-level origin is origin evidence, not seller/dispatch evidence.
-    explicit_origin_country = _clean_text(origin_country)
+    explicit_origin_country_raw = _clean_text(origin_country)
+    explicit_origin_country = _normalize_origin_country_value(explicit_origin_country_raw)
+    invalid_origin_values: list[str] = []
+    if explicit_origin_country_raw and not explicit_origin_country:
+        invalid_origin_values.append(explicit_origin_country_raw)
     seller_country = ""
     country_of_dispatch = None
     if invoice_header:
@@ -1274,12 +1347,16 @@ def build_ocr_fields_from_context(
     claimed_origin_country = explicit_origin_country
     certificate_entries = _origin_certificate_entries(supporting_context)
     if supporting_context:
-        claimed_origin_country = claimed_origin_country or _first_text(
+        supporting_origin_raw = _first_text(
             supporting_context.get("claimed_origin_country"),
             supporting_context.get("country_of_origin"),
         )
+        supporting_origin_country = _normalize_origin_country_value(supporting_origin_raw)
+        if supporting_origin_raw and not supporting_origin_country:
+            invalid_origin_values.append(supporting_origin_raw)
+        claimed_origin_country = claimed_origin_country or supporting_origin_country
     for certificate in certificate_entries:
-        claimed_origin_country = claimed_origin_country or _origin_country_from_certificate(
+        claimed_origin_country = claimed_origin_country or _normalized_origin_country_from_certificate(
             certificate
         )
 
@@ -1306,7 +1383,10 @@ def build_ocr_fields_from_context(
             )
             if movement_text and movement_text not in movement_evidence:
                 movement_evidence.append(movement_text)
-        certificate_origin_country = _origin_country_from_certificate(certificate)
+        certificate_origin_raw = _origin_country_from_certificate(certificate)
+        certificate_origin_country = _normalize_origin_country_value(certificate_origin_raw)
+        if certificate_origin_raw and not certificate_origin_country:
+            invalid_origin_values.append(certificate_origin_raw)
         if certificate_origin_country:
             country_text = " - ".join(
                 part
@@ -1397,6 +1477,10 @@ def build_ocr_fields_from_context(
             if claimed_origin_country
             else None
         )
+        for invalid_origin in invalid_origin_values:
+            add_evidence(
+                f"Invalid origin country OCR value ignored: {invalid_origin}"
+            )
         add_evidence(
             f"Country of dispatch: {country_of_dispatch}"
             if country_of_dispatch
@@ -1444,7 +1528,12 @@ def build_ocr_fields_from_context(
                 cert.get("cert_type"),
                 cert.get("number"),
             )
-            certificate_country = _origin_country_from_certificate(cert)
+            certificate_country_raw = _origin_country_from_certificate(cert)
+            certificate_country = _normalize_origin_country_value(certificate_country_raw)
+            if certificate_country_raw and not certificate_country:
+                add_evidence(
+                    f"Invalid certificate origin country ignored: {certificate_country_raw}"
+                )
             if subtype or legal_function:
                 add_evidence(
                     " - ".join(
@@ -1491,6 +1580,12 @@ def build_ocr_fields_from_context(
                 citation = _clean_text(component.get("citation"))
                 if citation:
                     citations.append(citation)
+
+    if invalid_origin_values and not supporting_context:
+        for invalid_origin in invalid_origin_values:
+            note = f"Invalid origin country OCR value ignored: {invalid_origin}"
+            if note not in evidence:
+                evidence.append(note)
 
     return OcrDocumentFields(
         seller_country=seller_country or None,

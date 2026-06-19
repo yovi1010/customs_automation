@@ -677,7 +677,7 @@ def test_document_bundle_origin_context_feeds_existing_origin_bridge():
     )
 
     assert fields.proof_type_detected == "EUR.1"
-    assert fields.claimed_origin_country == "Norway"
+    assert fields.claimed_origin_country == "NO"
     assert fields.country_of_dispatch == "Norway"
     assert fields.direct_transport is True
     assert fields.direct_transport_evidence == [

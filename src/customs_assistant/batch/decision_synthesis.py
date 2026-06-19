@@ -70,6 +70,13 @@ class EvidenceTableEntry(BaseModel):
         confidence: Extraction or reconciliation confidence from 0.0 to 1.0.
         used_for_decision: Whether this fact was decisive for the synthesis.
         note: Reviewer-facing qualification or source role.
+        shipment_match_status: Linked/review/unlinked status for this fact.
+        shipment_match_score: Document-link confidence for this fact.
+        usable_for: Workflows allowed to consume this fact.
+        source_reliability_for_field: Field-specific reliability label.
+        evidence_strength: Whether the fact decides, corroborates, conflicts,
+            or remains audit-only.
+        normalization_status: Whether the fact normalized cleanly.
     """
 
     domain: EvidenceDomain
@@ -84,6 +91,12 @@ class EvidenceTableEntry(BaseModel):
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     used_for_decision: bool = False
     note: str = ""
+    shipment_match_status: str = "linked"
+    shipment_match_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    usable_for: list[str] = Field(default_factory=list)
+    source_reliability_for_field: str = ""
+    evidence_strength: str = ""
+    normalization_status: str = ""
 
 
 class RejectedAlternativeSynthesis(BaseModel):
@@ -422,8 +435,14 @@ def _entries_from_document_codes(
             page_number=code.page_number,
             excerpt=code.excerpt,
             confidence=code.confidence,
-            used_for_decision=True,
+            used_for_decision=_evidence_item_used_for_decision(code),
             note=f"Document-supplied classification code ({code.role}).",
+            shipment_match_status=code.shipment_match_status,
+            shipment_match_score=code.shipment_match_score,
+            usable_for=list(code.usable_for),
+            source_reliability_for_field=code.source_reliability_for_field,
+            evidence_strength=code.evidence_strength,
+            normalization_status=code.normalization_status,
         )
         for code in codes
     ]
@@ -501,11 +520,30 @@ def _entries_from_indicators(
                 line_number=provenance.line_number if provenance else None,
                 excerpt=provenance.excerpt if provenance else indicator.excerpt,
                 confidence=min(indicator.confidence, provenance.confidence) if provenance else indicator.confidence,
-                used_for_decision=used_for_decision,
+                used_for_decision=used_for_decision and _evidence_item_used_for_decision(indicator),
                 note=indicator.field_path,
+                shipment_match_status=indicator.shipment_match_status,
+                shipment_match_score=indicator.shipment_match_score,
+                usable_for=list(indicator.usable_for),
+                source_reliability_for_field=indicator.source_reliability_for_field,
+                evidence_strength=indicator.evidence_strength,
+                normalization_status=indicator.normalization_status,
             )
         )
     return entries
+
+
+def _evidence_item_used_for_decision(item: object) -> bool:
+    status = getattr(item, "shipment_match_status", "linked")
+    usable_for = set(getattr(item, "usable_for", []))
+    evidence_strength = getattr(item, "evidence_strength", "")
+    normalization_status = getattr(item, "normalization_status", "normalized")
+    return (
+        status == "linked"
+        and normalization_status in {"", "normalized"}
+        and evidence_strength != "audit_only"
+        and (not usable_for or "classification" in usable_for or "packing" in usable_for)
+    )
 
 
 def _entries_from_processed_item(item: ProcessedLineItem | None) -> list[EvidenceTableEntry]:

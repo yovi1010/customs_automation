@@ -158,7 +158,7 @@ def test_certificate_of_origin_can_supply_origin_country() -> None:
         supporting_context=_certificate_of_origin_context()
     )
 
-    assert fields.claimed_origin_country == "Germany"
+    assert fields.claimed_origin_country == "DE"
     assert fields.proof_subtype == "Certificate of Origin"
     assert fields.proof_type_detected is None
     assert fields.origin_country_evidence
@@ -173,7 +173,7 @@ def test_certificate_of_origin_can_supply_origin_country() -> None:
         hs_code="3901209000",
     )
 
-    assert request.partner_country == "Germany"
+    assert request.partner_country == "DE"
     assert request.proof_of_origin_available is False
 
 
@@ -184,7 +184,7 @@ def test_combined_atr_and_certificate_keep_distinct_legal_functions() -> None:
         supporting_context=_combined_origin_context()
     )
 
-    assert fields.claimed_origin_country == "Germany"
+    assert fields.claimed_origin_country == "DE"
     assert fields.proof_type_detected is None
     assert fields.proof_subtype == "A.TR"
     assert fields.movement_evidence
@@ -204,7 +204,7 @@ def test_combined_atr_and_certificate_keep_distinct_legal_functions() -> None:
         hs_code="3901209000",
     )
 
-    assert request.partner_country == "Germany"
+    assert request.partner_country == "DE"
     assert request.proof_of_origin_type is None
     assert request.evidence.movement_evidence
 
@@ -216,7 +216,7 @@ def test_certificate_origin_germany_not_overridden_by_atr_movement_route() -> No
         supporting_context=_set1_like_origin_context()
     )
 
-    assert fields.claimed_origin_country == "Germany"
+    assert fields.claimed_origin_country == "DE"
     assert fields.proof_type_detected is None
     assert fields.movement_evidence
     assert any("A.TR" in item for item in fields.movement_evidence)
@@ -228,7 +228,7 @@ def test_certificate_origin_germany_not_overridden_by_atr_movement_route() -> No
         hs_code="3901209000",
     )
 
-    assert request.partner_country == "Germany"
+    assert request.partner_country == "DE"
     assert request.proof_of_origin_type is None
 
 

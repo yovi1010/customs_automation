@@ -16,6 +16,9 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationGoodsLine,
     DeclarationMissingSourceWarning,
     DeclarationSourceAnchor,
+    DocumentEvidenceUse,
+    DocumentLink,
+    DocumentLinkApplicability,
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
@@ -145,6 +148,15 @@ class DocumentSuppliedClassificationCode(BaseModel):
         excerpt: Short source excerpt shown to reviewers.
         confidence: Extraction confidence from 0.0 to 1.0.
         role: Classification role the source document plays.
+        source_role: Source document role or legal function, when known.
+        shipment_match_status: Whether this fact is linked to the primary
+            shipment, retained for review, or unlinked.
+        shipment_match_score: Match confidence for the source document.
+        usable_for: Workflows allowed to consume this item-level evidence.
+        source_reliability_for_field: Field-specific reliability label.
+        evidence_strength: Whether the evidence decides, corroborates,
+            conflicts, or is audit-only.
+        normalization_status: Whether the extracted code normalized cleanly.
     """
 
     code: str
@@ -155,6 +167,22 @@ class DocumentSuppliedClassificationCode(BaseModel):
     excerpt: str = ""
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     role: Literal["supporting", "source_declared", "customs_prior", "transport"] = "supporting"
+    source_role: str = ""
+    shipment_match_status: Literal["linked", "needs_review", "unlinked"] = "linked"
+    shipment_match_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    usable_for: list[
+        Literal[
+            "classification",
+            "origin",
+            "valuation",
+            "transport",
+            "movement",
+            "review_only",
+        ]
+    ] = Field(default_factory=lambda: ["classification"])
+    source_reliability_for_field: Literal["high", "medium", "low", "review_only"] = "medium"
+    evidence_strength: Literal["decisive", "corroborating", "conflicting", "audit_only"] = "corroborating"
+    normalization_status: Literal["normalized", "invalid", "ambiguous", "missing"] = "normalized"
 
     @model_validator(mode="after")
     def normalize_code(self) -> DocumentSuppliedClassificationCode:
@@ -203,9 +231,18 @@ class ClassificationEvidenceIndicator(BaseModel):
         page_number: One-based source page number when available.
         confidence: Extraction confidence from 0.0 to 1.0.
         provenance: Provenance records supporting the indicator.
+        source_role: Source document role or legal function, when known.
+        shipment_match_status: Whether this indicator is linked to the primary
+            shipment, retained for review, or unlinked.
+        shipment_match_score: Match confidence for the source document.
+        usable_for: Workflows allowed to consume this item-level evidence.
+        source_reliability_for_field: Field-specific reliability label.
+        evidence_strength: Whether the indicator decides, corroborates,
+            conflicts, or is audit-only.
+        normalization_status: Whether the indicator normalized cleanly.
     """
 
-    indicator_type: Literal["primary_form", "finished_article", "intended_use"]
+    indicator_type: Literal["primary_form", "finished_article", "intended_use", "conflict"]
     value: str
     source_document: str = ""
     field_path: str = ""
@@ -213,6 +250,22 @@ class ClassificationEvidenceIndicator(BaseModel):
     page_number: int | None = None
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    source_role: str = ""
+    shipment_match_status: Literal["linked", "needs_review", "unlinked"] = "linked"
+    shipment_match_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    usable_for: list[
+        Literal[
+            "classification",
+            "origin",
+            "valuation",
+            "transport",
+            "movement",
+            "review_only",
+        ]
+    ] = Field(default_factory=lambda: ["classification"])
+    source_reliability_for_field: Literal["high", "medium", "low", "review_only"] = "medium"
+    evidence_strength: Literal["decisive", "corroborating", "conflicting", "audit_only"] = "corroborating"
+    normalization_status: Literal["normalized", "invalid", "ambiguous", "missing"] = "normalized"
 
 
 class ClassificationEvidenceProfile(BaseModel):
@@ -241,9 +294,13 @@ class ClassificationEvidenceProfile(BaseModel):
         contradictions: Classification-relevant evidence conflicts.
         evidence_refs: Provenance records supporting the profile.
         summary: Compact reviewer-facing evidence summary.
+        shipment_match_status: Aggregate evidence linkage status.
+        shipment_match_score: Aggregate linkage confidence.
     """
 
     line_id: str
+    shipment_match_status: Literal["linked", "needs_review", "unlinked"] = "linked"
+    shipment_match_score: float = Field(default=1.0, ge=0.0, le=1.0)
     trade_name: str | None = None
     material_family: str | None = None
     polymer_type: str | None = None
@@ -343,6 +400,7 @@ def normalize_declaration_lines(
     product_master: list[ProductMasterRecord] | None = None,
     source_document_types: dict[str, DocumentType] | None = None,
     primary_goods_document: str | None = None,
+    document_links: list[DocumentLink] | None = None,
 ) -> DeclarationLineNormalizationResult:
     """Normalize extracted declaration goods facts into declaration lines.
 
@@ -354,6 +412,8 @@ def normalize_declaration_lines(
             document name. When supplied, only goods lines evidenced by this
             primary document become declaration rows; supporting documents
             remain classification/valuation evidence instead of extra rows.
+        document_links: Optional primary-shipment links used to mark evidence
+            as linked, review-only, or unlinked.
 
     Returns:
         Normalized declaration lines with duplicate/product-master controls.
@@ -372,6 +432,7 @@ def normalize_declaration_lines(
             index=index,
             product_master=records,
             source_document_types=source_document_types or {},
+            document_links=document_links or [],
         )
         for index, goods_line in enumerate(selected_goods_lines, 1)
         if goods_line.description is not None
@@ -667,6 +728,7 @@ def _normalize_goods_line(
     index: int,
     product_master: list[ProductMasterRecord],
     source_document_types: dict[str, DocumentType],
+    document_links: list[DocumentLink],
 ) -> NormalizedDeclarationLine:
     description = _fact_text(goods_line.description) or ""
     supplier = _fact_text(fact_bundle.parties.seller) or _fact_text(fact_bundle.parties.exporter)
@@ -702,6 +764,7 @@ def _normalize_goods_line(
             goods_line=goods_line,
             fact_bundle=fact_bundle,
             source_document_types=source_document_types,
+            document_links=document_links,
         ),
         missing_source_warnings=_line_warnings(goods_line),
     )
@@ -765,6 +828,7 @@ def build_classification_evidence_profile(
     goods_line: DeclarationGoodsLine,
     fact_bundle: DeclarationFactBundle,
     source_document_types: dict[str, DocumentType] | None = None,
+    document_links: list[DocumentLink] | None = None,
 ) -> ClassificationEvidenceProfile:
     """Build structured classification evidence for one declaration line.
 
@@ -773,12 +837,15 @@ def build_classification_evidence_profile(
         goods_line: Source goods-line facts.
         fact_bundle: Reconciled declaration fact bundle.
         source_document_types: Optional filename-to-document-type map used for roles.
+        document_links: Optional primary-document links used for evidence
+            status, score, and workflow use metadata.
 
     Returns:
         Auditable classification evidence profile for the line.
     """
 
-    facts = _classification_facts(goods_line, fact_bundle)
+    links_by_source = _links_by_source(document_links or [])
+    facts = _classification_facts(goods_line, fact_bundle, links_by_source=links_by_source)
     trade_name = _first_fact_text(facts, ("goods.trade_name",))
     material_family = _first_fact_text(facts, ("goods.material_family",))
     polymer_type = _first_fact_text(facts, ("goods.polymer_type",))
@@ -812,7 +879,10 @@ def build_classification_evidence_profile(
         pallet_count=pallet_count,
         physical_form=physical_form,
     )
-    primary_indicators, finished_indicators, intended_use_indicators = _classification_indicators(facts)
+    primary_indicators, finished_indicators, intended_use_indicators = _classification_indicators(
+        facts,
+        links_by_source=links_by_source,
+    )
     evidence_refs = _evidence_refs_for_facts(facts)
     physical_form_evidence = PhysicalFormEvidence(
         physical_form=physical_form,
@@ -827,9 +897,18 @@ def build_classification_evidence_profile(
         goods_line=goods_line,
         facts=facts,
         source_document_types=source_document_types or {},
+        links_by_source=links_by_source,
+    )
+    shipment_match_status, shipment_match_score = _profile_match_summary(
+        document_hs_codes,
+        primary_indicators,
+        finished_indicators,
+        intended_use_indicators,
     )
     profile = ClassificationEvidenceProfile(
         line_id=line_id,
+        shipment_match_status=shipment_match_status,
+        shipment_match_score=shipment_match_score,
         trade_name=trade_name,
         material_family=material_family,
         polymer_type=polymer_type,
@@ -858,12 +937,18 @@ def build_classification_evidence_profile(
 def _classification_facts(
     goods_line: DeclarationGoodsLine,
     fact_bundle: DeclarationFactBundle,
+    *,
+    links_by_source: dict[str, DocumentLink],
 ) -> list[DeclarationFact]:
     facts: list[DeclarationFact] = []
     seen: set[tuple[str, str, str, str, int | None]] = set()
     for fact in (
         *goods_line.facts(),
-        *_product_matched_supporting_hs_facts(goods_line, fact_bundle.goods.lines),
+        *_product_matched_supporting_hs_facts(
+            goods_line,
+            fact_bundle.goods.lines,
+            links_by_source=links_by_source,
+        ),
         *fact_bundle.packages.facts(),
         *fact_bundle.alternatives,
     ):
@@ -887,6 +972,8 @@ def _classification_facts(
 def _product_matched_supporting_hs_facts(
     primary_line: DeclarationGoodsLine,
     goods_lines: list[DeclarationGoodsLine],
+    *,
+    links_by_source: dict[str, DocumentLink],
 ) -> list[DeclarationFact]:
     """Return supporting-document HS/CN facts for matching product lines.
 
@@ -907,8 +994,54 @@ def _product_matched_supporting_hs_facts(
             continue
         for fact in supporting_line.facts():
             if fact.key.casefold().endswith((".hs_code", ".document_hs_code")):
+                if not _supporting_fact_may_create_classification_candidate(
+                    fact,
+                    links_by_source=links_by_source,
+                ):
+                    continue
                 supporting_facts.append(fact)
     return supporting_facts
+
+
+def _supporting_fact_may_create_classification_candidate(
+    fact: DeclarationFact,
+    *,
+    links_by_source: dict[str, DocumentLink],
+) -> bool:
+    """Return whether supporting HS evidence may enter classification review.
+
+    Args:
+        fact: Supporting document HS/CN/TARIC fact.
+        links_by_source: Document links keyed by source filename.
+
+    Returns:
+        True for linked classification evidence and needs-review candidate
+        evidence. Unlinked audit-only facts are suppressed.
+    """
+
+    if not links_by_source:
+        return True
+    source_documents = {
+        anchor.source_document
+        for anchor in fact.anchors
+        if anchor.source_document
+    }
+    if not source_documents:
+        return True
+    for source_document in source_documents:
+        link = links_by_source.get(source_document)
+        if link is None:
+            return True
+        if link.applicability == DocumentLinkApplicability.UNLINKED:
+            continue
+        if (
+            link.applicability == DocumentLinkApplicability.LINKED
+            and DocumentEvidenceUse.CLASSIFICATION in link.usable_for
+        ):
+            return True
+        if link.applicability == DocumentLinkApplicability.NEEDS_REVIEW:
+            return True
+    return False
 
 
 def _goods_lines_product_match(
@@ -994,6 +1127,7 @@ def _document_hs_codes(
     goods_line: DeclarationGoodsLine,
     facts: list[DeclarationFact],
     source_document_types: dict[str, DocumentType],
+    links_by_source: dict[str, DocumentLink],
 ) -> list[DocumentSuppliedClassificationCode]:
     codes: list[DocumentSuppliedClassificationCode] = []
     seen: set[tuple[str, str]] = set()
@@ -1020,6 +1154,12 @@ def _document_hs_codes(
                 fallback=fallback_document_type,
                 source_document_types=source_document_types,
             )
+            metadata = _classification_evidence_metadata(
+                source_document=source_document,
+                document_type=document_type,
+                field_key=fact.key,
+                links_by_source=links_by_source,
+            )
             codes.append(
                 DocumentSuppliedClassificationCode(
                     code=_fact_value_text(fact),
@@ -1030,6 +1170,7 @@ def _document_hs_codes(
                     excerpt=anchor.excerpt if anchor is not None else "",
                     confidence=anchor.confidence if anchor is not None else fact.confidence,
                     role=_classification_code_role(document_type),
+                    **metadata,
                 )
             )
     return codes
@@ -1045,6 +1186,11 @@ def _document_type_for_anchor(
         source_document = anchor.source_document
         if source_document in source_document_types:
             return source_document_types[source_document]
+        if anchor.source_type:
+            try:
+                return DocumentType(anchor.source_type)
+            except ValueError:
+                pass
     return fallback
 
 
@@ -1076,8 +1222,177 @@ def _classification_code_role(
     return "supporting"
 
 
+def _links_by_source(document_links: list[DocumentLink]) -> dict[str, DocumentLink]:
+    """Return document links keyed by source filename.
+
+    Args:
+        document_links: Shipment document links from the bundle.
+
+    Returns:
+        Links keyed by source filename, preferring stronger applicability.
+    """
+
+    rank = {
+        DocumentLinkApplicability.LINKED: 0,
+        DocumentLinkApplicability.NEEDS_REVIEW: 1,
+        DocumentLinkApplicability.UNLINKED: 2,
+    }
+    links: dict[str, DocumentLink] = {}
+    for link in document_links:
+        if not link.source_filename:
+            continue
+        existing = links.get(link.source_filename)
+        if existing is None or rank[link.applicability] < rank[existing.applicability]:
+            links[link.source_filename] = link
+    return links
+
+
+def _classification_evidence_metadata(
+    *,
+    source_document: str,
+    document_type: DocumentType,
+    field_key: str,
+    links_by_source: dict[str, DocumentLink],
+) -> dict[str, object]:
+    """Return item-level evidence routing metadata.
+
+    Args:
+        source_document: Source document file name.
+        document_type: Source document family.
+        field_key: Declaration fact key for field-specific reliability.
+        links_by_source: Document links keyed by source filename.
+
+    Returns:
+        Metadata accepted by classification evidence item models.
+    """
+
+    link = links_by_source.get(source_document)
+    if link is None:
+        status = "linked"
+        score = 1.0
+        usable_for = ["classification"]
+        source_role = ""
+    else:
+        status = link.applicability.value
+        score = link.confidence
+        usable_for = [use.value for use in link.usable_for] or ["review_only"]
+        source_role = link.relation
+
+    if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+        usable_for = list(dict.fromkeys([*usable_for, "movement"]))
+        if "origin" in usable_for:
+            usable_for = [use for use in usable_for if use != "origin"]
+            if "review_only" not in usable_for:
+                usable_for.append("review_only")
+        source_role = source_role or "movement_free_circulation"
+
+    reliability = _source_reliability_for_classification_field(
+        document_type=document_type,
+        field_key=field_key,
+        status=status,
+        usable_for=usable_for,
+    )
+    evidence_strength = _evidence_strength_for_routing(
+        status=status,
+        usable_for=usable_for,
+        reliability=reliability,
+    )
+    return {
+        "source_role": source_role,
+        "shipment_match_status": status,
+        "shipment_match_score": score,
+        "usable_for": usable_for,
+        "source_reliability_for_field": reliability,
+        "evidence_strength": evidence_strength,
+        "normalization_status": "normalized",
+    }
+
+
+def _source_reliability_for_classification_field(
+    *,
+    document_type: DocumentType,
+    field_key: str,
+    status: str,
+    usable_for: list[str],
+) -> Literal["high", "medium", "low", "review_only"]:
+    if status == "unlinked" or "review_only" in usable_for and "classification" not in usable_for:
+        return "review_only"
+    if status == "needs_review":
+        return "low"
+    if field_key.casefold().endswith((".hs_code", ".document_hs_code")):
+        if document_type in {
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.PACKING_LIST,
+            DocumentType.INSPECTION_CERTIFICATE,
+        }:
+            return "high"
+        if document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.TRANSPORT_DOCUMENT,
+        }:
+            return "medium"
+        return "low"
+    if document_type in {DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET}:
+        return "high"
+    if document_type in {DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.COMMERCIAL_INVOICE}:
+        return "medium"
+    return "low"
+
+
+def _evidence_strength_for_routing(
+    *,
+    status: str,
+    usable_for: list[str],
+    reliability: str,
+) -> Literal["decisive", "corroborating", "conflicting", "audit_only"]:
+    if status == "unlinked" or reliability == "review_only":
+        return "audit_only"
+    if status == "needs_review":
+        return "corroborating"
+    if "classification" in usable_for and reliability == "high":
+        return "decisive"
+    return "corroborating"
+
+
+def _profile_match_summary(
+    document_codes: list[DocumentSuppliedClassificationCode],
+    primary_indicators: list[ClassificationEvidenceIndicator],
+    finished_indicators: list[ClassificationEvidenceIndicator],
+    intended_use_indicators: list[ClassificationEvidenceIndicator],
+) -> tuple[Literal["linked", "needs_review", "unlinked"], float]:
+    """Return aggregate match status for a classification evidence profile."""
+
+    items = [*document_codes, *primary_indicators, *finished_indicators, *intended_use_indicators]
+    if not items:
+        return "linked", 1.0
+    if any(item.shipment_match_status == "linked" for item in items):
+        linked_scores = [
+            item.shipment_match_score
+            for item in items
+            if item.shipment_match_status == "linked"
+        ]
+        return "linked", max(linked_scores) if linked_scores else 1.0
+    if any(item.shipment_match_status == "needs_review" for item in items):
+        review_scores = [
+            item.shipment_match_score
+            for item in items
+            if item.shipment_match_status == "needs_review"
+        ]
+        return "needs_review", max(review_scores) if review_scores else 0.5
+    unlinked_scores = [item.shipment_match_score for item in items]
+    return "unlinked", max(unlinked_scores) if unlinked_scores else 0.0
+
+
 def _classification_indicators(
     facts: list[DeclarationFact],
+    *,
+    links_by_source: dict[str, DocumentLink],
 ) -> tuple[
     list[ClassificationEvidenceIndicator],
     list[ClassificationEvidenceIndicator],
@@ -1093,17 +1408,48 @@ def _classification_indicators(
         value_text = _fact_value_text(fact)
         scan_text = " ".join([value_text, *[anchor.excerpt for anchor in fact.anchors if anchor.excerpt]])
         if key.endswith("primary_form_indicators") and not _is_negative_indicator_text(value_text):
-            _append_indicator(primary, seen, "primary_form", value_text, fact)
+            _append_indicator(primary, seen, "primary_form", value_text, fact, links_by_source=links_by_source)
         if key.endswith("finished_article_indicators") and not _is_negative_indicator_text(value_text):
-            _append_indicator(finished, seen, "finished_article", value_text, fact)
+            _append_indicator(finished, seen, "finished_article", value_text, fact, links_by_source=links_by_source)
         if key.endswith("article_dimensions_present"):
             if _is_truthy_indicator_text(value_text):
-                _append_indicator(finished, seen, "finished_article", "article dimensions present", fact)
+                _append_indicator(
+                    finished,
+                    seen,
+                    "finished_article",
+                    "article dimensions present",
+                    fact,
+                    links_by_source=links_by_source,
+                )
             continue
 
-        _append_pattern_indicators(primary, seen, "primary_form", _PRIMARY_FORM_PATTERN, scan_text, fact)
-        _append_pattern_indicators(finished, seen, "finished_article", _FINISHED_ARTICLE_PATTERN, scan_text, fact)
-        _append_pattern_indicators(intended, seen, "intended_use", _INTENDED_USE_PATTERN, scan_text, fact)
+        _append_pattern_indicators(
+            primary,
+            seen,
+            "primary_form",
+            _PRIMARY_FORM_PATTERN,
+            scan_text,
+            fact,
+            links_by_source=links_by_source,
+        )
+        _append_pattern_indicators(
+            finished,
+            seen,
+            "finished_article",
+            _FINISHED_ARTICLE_PATTERN,
+            scan_text,
+            fact,
+            links_by_source=links_by_source,
+        )
+        _append_pattern_indicators(
+            intended,
+            seen,
+            "intended_use",
+            _INTENDED_USE_PATTERN,
+            scan_text,
+            fact,
+            links_by_source=links_by_source,
+        )
     return primary, finished, intended
 
 
@@ -1114,11 +1460,20 @@ def _append_pattern_indicators(
     pattern: re.Pattern[str],
     text: str,
     fact: DeclarationFact,
+    *,
+    links_by_source: dict[str, DocumentLink],
 ) -> None:
     for match in pattern.finditer(text):
         if _negative_before_match(text, match.start()):
             continue
-        _append_indicator(indicators, seen, indicator_type, match.group(0), fact)
+        _append_indicator(
+            indicators,
+            seen,
+            indicator_type,
+            match.group(0),
+            fact,
+            links_by_source=links_by_source,
+        )
 
 
 def _append_indicator(
@@ -1127,12 +1482,25 @@ def _append_indicator(
     indicator_type: Literal["primary_form", "finished_article", "intended_use"],
     value: str,
     fact: DeclarationFact,
+    *,
+    links_by_source: dict[str, DocumentLink],
 ) -> None:
     normalized_value = " ".join(value.split()).casefold()
     if not normalized_value:
         return
     first_anchor = fact.anchors[0] if fact.anchors else None
     source_document = first_anchor.source_document if first_anchor is not None else ""
+    document_type = _document_type_for_anchor(
+        anchor=first_anchor,
+        fallback=DocumentType.UNKNOWN,
+        source_document_types={},
+    )
+    metadata = _classification_evidence_metadata(
+        source_document=source_document,
+        document_type=document_type,
+        field_key=fact.key,
+        links_by_source=links_by_source,
+    )
     key = (indicator_type, normalized_value, source_document)
     if key in seen:
         return
@@ -1147,6 +1515,7 @@ def _append_indicator(
             page_number=first_anchor.page_number if first_anchor is not None else None,
             confidence=first_anchor.confidence if first_anchor is not None else fact.confidence,
             provenance=[anchor.to_provenance() for anchor in fact.anchors],
+            **metadata,
         )
     )
 

@@ -1136,6 +1136,31 @@ class ValuationOrchestrator:
         for warning in method_a_eligibility.warnings:
             if warning not in val_input.warnings:
                 val_input.warnings.append(warning)
+        pre_method_a_blockers = {
+            "buyer_restrictions_present",
+            "related_party_justification",
+        }
+        if strict_method_a_reason is not None and any(
+            blocker in pre_method_a_blockers for blocker in strict_method_a_blockers
+        ):
+            result = self._create_requires_input_result(
+                val_input,
+                strict_method_a_blockers,
+                strict_method_a_reason,
+            )
+            for warning in val_input.warnings:
+                note = f"WARNING: {warning}" if not warning.startswith("WARNING:") else warning
+                if note not in result.notes:
+                    result.notes.append(note)
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
 
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)

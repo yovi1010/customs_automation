@@ -75,7 +75,7 @@ def test_normalize_declaration_lines_carries_core_line_fields() -> None:
     assert line.unit == "pcs"
     assert line.value == "18000 EUR"
     assert line.currency == "EUR"
-    assert line.origin_country == "Vietnam"
+    assert line.origin_country == "VN"
     assert line.supplier == "Vietnam Laptop Co"
     assert line.hs_code == "847130"
     assert line.net_mass == "100 KG"
@@ -156,7 +156,7 @@ def test_normalize_declaration_lines_matches_product_master() -> None:
 
     assert line.sku == "BAT-48V"
     assert line.hs_code == "8507600000"
-    assert line.origin_country == "South Korea"
+    assert line.origin_country == "KR"
     assert line.product_master_match is not None
     assert line.product_master_match.score >= 0.9
     assert any(
