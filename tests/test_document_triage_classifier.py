@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from customs_assistant.batch.document_intelligence import (
+    DocumentEvidenceUse,
     DocumentRole,
     DocumentTriageClassifier,
     DocumentTriageGroup,
@@ -578,6 +579,101 @@ async def test_triage_emits_deterministic_disagreement_and_grouping_events(caplo
     assert "document_triage_deterministic_llm_disagreement" in events
     assert "document_triage_deterministic_only_success" in events
     assert "document_triage_grouping_anomaly" in events
+
+
+@pytest.mark.asyncio
+async def test_material_triage_disagreement_needs_review_not_confidence_selection() -> None:
+    """Proof/customs disagreements must not be resolved by confidence alone."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "customs_declaration",
+                "role": "ignore",
+                "confidence": 0.90,
+                "evidence_snippets": [
+                    "Customs Office Sofia",
+                    "Declaration No 26BG005807H000001",
+                ],
+                "missing_signals": [],
+                "recommended_extraction_profile": "ignore",
+                "needs_human_review": False,
+                "rationale": "Customs office and declaration number indicate a customs helper document.",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider)
+
+    decision = await classifier.classify_document(
+        "Proof of origin\n"
+        "Packing list\n"
+        "Customs Office Sofia\n"
+        "Declaration No 26BG005807H000001\n"
+        "Broker: Sanitized Customs Agency\n"
+        "Commodity code 39012090\n",
+        filename="some_helper_custom_doc.pdf",
+        page_number=3,
+    )
+
+    assert decision.needs_human_review is True
+    assert decision.document_type == DocumentType.CUSTOMS_DECLARATION
+    assert decision.document_type != DocumentType.PROOF_OF_ORIGIN
+    assert decision.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert "legal_material_triage_disagreement" in decision.missing_signals
+
+
+@pytest.mark.asyncio
+async def test_deterministic_proof_vs_llm_customs_becomes_review_not_proof() -> None:
+    """A proof/customs material disagreement should not keep deterministic proof."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "customs_declaration",
+                "role": "ignore",
+                "confidence": 0.90,
+                "evidence_snippets": ["The document is a helper customs declaration"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "ignore",
+                "needs_human_review": False,
+                "rationale": "The helper document appears customs-related.",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider)
+
+    decision = await classifier.classify_document(
+        "Proof of origin\n"
+        "Packing list\n"
+        "Goods Synthetic customs fixture goods\n"
+        "Gross weight 1,000 kg\n",
+        filename="some_helper_custom_doc.pdf",
+        page_number=3,
+    )
+
+    assert decision.needs_human_review is True
+    assert decision.document_type != DocumentType.PROOF_OF_ORIGIN
+    assert "legal_material_triage_disagreement" in decision.missing_signals
+
+
+@pytest.mark.asyncio
+async def test_helper_customs_context_suppresses_generic_origin_proof() -> None:
+    """Customs helper pages must not become proof-of-origin without certificate structure."""
+
+    decision = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_document(
+        "Proof of origin\n"
+        "Customs authority reference\n"
+        "MRN 26BG005807H000001\n"
+        "Customs broker: Sanitized Agency\n"
+        "Goods Synthetic customs fixture goods\n",
+        filename="helper_customs.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type != DocumentType.PROOF_OF_ORIGIN
+    assert decision.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
 
 
 @pytest.mark.asyncio

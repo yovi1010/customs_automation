@@ -40,7 +40,11 @@ def test_set1_atr_is_movement_evidence_not_product_origin_proof() -> None:
 
         assert atr.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
         assert atr.role == DocumentRole.SUPPORTING_ORIGIN
-        assert DocumentEvidenceUse.ORIGIN in atr.evidence_uses
+        assert atr.evidence_uses == [
+            DocumentEvidenceUse.MOVEMENT,
+            DocumentEvidenceUse.TRANSPORT,
+            DocumentEvidenceUse.REVIEW_ONLY,
+        ]
         assert atr.legal_function is not None
         assert "movement" in atr.legal_function.lower()
         assert "not product-origin proof" in atr.legal_function.lower()

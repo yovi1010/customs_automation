@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
+from customs_assistant.batch.models import ProcessedLineItem
 from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview
 
 
@@ -120,7 +120,7 @@ _VALUATION_DATA_MARKERS = {
     "deductive value",
     "computed value",
 }
-_BLOCKING_REVIEW_STATUSES = {"awaiting_data", "blocked", "missing", "needs_review"}
+_BLOCKING_REVIEW_STATUSES = {"awaiting_data", "blocked", "missing"}
 
 
 class _QueueItemView(BaseModel):
@@ -427,10 +427,8 @@ def _has_origin_proof_material(view: _QueueItemView) -> bool:
 
 
 def _is_missing_valuation_data(view: _QueueItemView) -> bool:
-    status = view.value("status")
-    if hasattr(status, "value"):
-        status = status.value
-    if status == ItemStatus.REQUIRES_INPUT or str(status).lower() == ItemStatus.REQUIRES_INPUT.value:
+    valuation_finality = _normalized_status_text(view.value("valuation_finality"))
+    if valuation_finality in {"requires_input", "requires_review", "blocked"}:
         return True
 
     method = view.text("valuation_method_used").lower()
@@ -460,6 +458,12 @@ def _is_missing_valuation_data(view: _QueueItemView) -> bool:
         or review.incoterm.review_required
         or any(adjustment.status in _BLOCKING_REVIEW_STATUSES for adjustment in review.additions + review.deductions)
     )
+
+
+def _normalized_status_text(value: object) -> str:
+    if hasattr(value, "value"):
+        value = getattr(value, "value")
+    return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
 def _approval_status(

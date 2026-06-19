@@ -26,6 +26,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationMissingSourceWarning,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentEvidenceUse,
     DocumentInput,
     DocumentLink,
     DocumentOriginEvidence,
@@ -204,6 +205,31 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "митническо представителство",
         ),
     ),
+)
+
+_CUSTOMS_HELPER_CONTEXT_RE = re.compile(
+    r"\b("
+    r"customs\s+(?:office|authority|broker|agent|representative)|"
+    r"declaration\s+(?:no|number|reference)|"
+    r"mrn|"
+    r"single\s+administrative\s+document|"
+    r"procedure\s+40\s+00|"
+    r"release\s+for\s+free\s+circulation|"
+    r"митническо\s+(?:учреждение|представителство)|"
+    r"митнически\s+(?:агент|представител)"
+    r")\b",
+    re.IGNORECASE,
+)
+_ORIGIN_CERTIFICATE_STRUCTURE_RE = re.compile(
+    r"\b("
+    r"certificate\s+of\s+origin|"
+    r"certificat\s+d['’]?origine|"
+    r"ursprungszeugnis|"
+    r"сертификат\s+за\s+произход|"
+    r"chamber\s+of\s+commerce|"
+    r"issuing\s+authority\s+certif(?:y|ies)"
+    r")\b",
+    re.IGNORECASE,
 )
 
 
@@ -575,6 +601,8 @@ class ReconcilerClassificationMixin:
             title=title,
             warnings=warnings,
             provenance=provenance,
+            legal_function=self._legal_function_for_document_type(document_type),
+            usable_for=self._evidence_uses_for_document_type(document_type, role),
             detected_languages=[language.language for language in language_context.detected_languages],
             language_confidence=round(language_context.language_confidence, 12),
             applied_language_packs=list(language_codes),
@@ -628,6 +656,16 @@ class ReconcilerClassificationMixin:
             normalized_text,
             group_aliases(language_codes, "proof_of_origin_signals"),
         )
+        if (
+            match is not None
+            and self._has_customs_helper_context(normalized_text)
+            and not self._has_origin_certificate_structure(normalized_text)
+        ):
+            logger.info(
+                "document_triage.origin_proof_suppressed_customs_helper_context",
+                extra={"matched_alias": match.alias},
+            )
+            return None
         if match is None or not is_atr_signal_alias(match.alias):
             return match
         if match_atr_form_identity(normalized_text) is not None:
@@ -636,6 +674,79 @@ class ReconcilerClassificationMixin:
         if is_atr_reference_noise_line(line):
             return None
         return match
+
+    def _has_customs_helper_context(self, text: str) -> bool:
+        """Return whether OCR text looks like a customs helper/declaration page."""
+
+        return _CUSTOMS_HELPER_CONTEXT_RE.search(text) is not None
+
+    def _has_origin_certificate_structure(self, text: str) -> bool:
+        """Return whether OCR text has actual origin-certificate structure."""
+
+        return _ORIGIN_CERTIFICATE_STRUCTURE_RE.search(text) is not None
+
+    @staticmethod
+    def _legal_function_for_document_type(document_type: DocumentType) -> str:
+        """Return the legal function attached to a detected document type."""
+
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return "movement_free_circulation"
+        if document_type in {
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        }:
+            return "product_origin_proof"
+        if document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+        }:
+            return "customs_or_movement_context"
+        if document_type in {
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        }:
+            return "transport_route_evidence"
+        return ""
+
+    @staticmethod
+    def _evidence_uses_for_document_type(
+        document_type: DocumentType,
+        role: DocumentRole,
+    ) -> list[DocumentEvidenceUse]:
+        """Return allowed evidence uses for a detected document type."""
+
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return [
+                DocumentEvidenceUse.MOVEMENT,
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ]
+        if document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        }:
+            return [DocumentEvidenceUse.REVIEW_ONLY]
+        uses: list[DocumentEvidenceUse] = []
+        if role in {
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            DocumentRole.SUPPORTING_PACKING,
+        }:
+            uses.append(DocumentEvidenceUse.CLASSIFICATION)
+        if role == DocumentRole.SUPPORTING_ORIGIN:
+            uses.append(DocumentEvidenceUse.ORIGIN)
+        if role in {
+            DocumentRole.SUPPORTING_VALUATION,
+            DocumentRole.SUPPORTING_TRANSPORT,
+        }:
+            uses.append(DocumentEvidenceUse.VALUATION)
+        if role == DocumentRole.SUPPORTING_TRANSPORT:
+            uses.append(DocumentEvidenceUse.TRANSPORT)
+        return uses or [DocumentEvidenceUse.REVIEW_ONLY]
 
     @staticmethod
     def _line_for_span(text: str, start: int, end: int) -> str:

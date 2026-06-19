@@ -13,7 +13,6 @@ from customs_assistant.classification.rules.chapter_39 import (
 )
 from customs_assistant.core.models import Item
 
-
 COUNTEREXAMPLE_PATH = (
     Path(__file__).parent / "fixtures" / "batch" / "chapter39_polymer_vs_pipe_counterexamples.json"
 )
@@ -120,8 +119,8 @@ def test_conflicting_bags_and_pipe_dimensions_fixture_requires_review() -> None:
     )
 
 
-def test_guardrail_can_generate_3901209000_from_document_hs_when_candidate_is_missing() -> None:
-    """Document-supplied 39012090 can generate a 10-digit primary-form candidate."""
+def test_guardrail_blocks_when_only_unexpanded_document_cn_is_available() -> None:
+    """Document-supplied 39012090 does not generate an unconfirmed TARIC candidate."""
 
     engine = ClassificationDecisionEngine()
     fact_set = engine.build_fact_set(
@@ -140,7 +139,7 @@ def test_guardrail_can_generate_3901209000_from_document_hs_when_candidate_is_mi
         profile,
     )
 
-    assert outcome.selected_code == "3901209000"
-    assert outcome.generated_candidate is not None
-    assert outcome.generated_candidate.taric_code == "3901209000"
-    assert "3917211010" in outcome.rejected_codes
+    assert outcome.selected_code == "3917211010"
+    assert outcome.generated_candidate is None
+    assert outcome.blocking_review is True
+    assert "no confirmed declarable 3901 TARIC candidate" in outcome.reason

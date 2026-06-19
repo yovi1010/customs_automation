@@ -116,8 +116,8 @@ async def test_set1_classification_context_includes_decisive_evidence() -> None:
 
 
 @pytest.mark.asyncio
-async def test_taric_document_code_expansion_defaults_to_local_conventional_candidate() -> None:
-    """Default document-code expansion must not require live TARIC declarability."""
+async def test_taric_document_code_expansion_does_not_invent_conventional_candidate() -> None:
+    """Default document-code expansion only returns provider-confirmed children."""
 
     duty_service = RecordingDutyService()
     provider = TaricDocumentCodeExpansionProvider(duty_service=duty_service)
@@ -125,8 +125,7 @@ async def test_taric_document_code_expansion_defaults_to_local_conventional_cand
     expansions = await provider.expand("39012090")
 
     assert duty_service.validate_declarability == [False]
-    assert [expansion.taric_code for expansion in expansions] == ["3901209000"]
-    assert expansions[0].source_code == "39012090"
+    assert expansions == []
 
 
 @pytest.mark.asyncio
@@ -187,28 +186,22 @@ async def test_set1_wrong_pipe_selection_is_blocked_by_document_code_and_physica
     )
 
     candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
-    assert candidates["3917211010"].selected is True
+    assert candidates["3917211010"].selected is False
     assert "3901209000" in candidates
     assert candidates["39012090"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
     assert candidates["3901209000"].source is (
         DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
     )
-    assert any(
-        action.action_id == "source_code_mismatch" and action.blocking
-        for action in workbench.review_actions
-    )
+    assert candidates["3901209000"].selected is True
+    assert not any(action.action_id == "source_code_mismatch" for action in workbench.review_actions)
     assert workbench.can_advance_to_taric_enrichment is False
     approved = approve_declaration_classification(
         workbench,
-        selected_taric_code="3917211010",
+        selected_taric_code="3901209000",
         reviewer="broker-regression",
-        notes="Unsafe SET_1 pipe approval attempt.",
+        notes="SET_1 primary-form approval.",
     )
-    assert any(
-        action.action_id == "source_code_mismatch" and action.blocking
-        for action in approved.review_actions
-    )
-    assert approved.can_advance_to_taric_enrichment is False
+    assert approved.can_advance_to_taric_enrichment is True
     assert_mentions_physical_rejection(pipe_reason)
 
 

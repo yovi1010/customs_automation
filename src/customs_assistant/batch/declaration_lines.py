@@ -25,7 +25,6 @@ from customs_assistant.batch.document_intelligence.source_priority import source
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -531,14 +530,12 @@ def _origin_country_for_line(
 ) -> str | None:
     """Return the highest-priority product-origin country for a line."""
 
-    candidates: list[tuple[int, str, str]] = []
+    candidates: list[tuple[int, float, str, str]] = []
     raw_candidates: list[str] = []
-    for fact, field_key, fallback_document_type in (
-        (goods_line.origin_country, "goods.origin_country", goods_line.source_document_type),
-        (fact_bundle.countries.origin_country, "country.origin_country", DocumentType.UNKNOWN),
+    for fact, field_key, fallback_document_type in _origin_country_candidate_facts(
+        goods_line,
+        fact_bundle,
     ):
-        if fact is None:
-            continue
         raw_value = _fact_value_text(fact)
         document_type = _origin_fact_document_type(
             fact,
@@ -558,7 +555,7 @@ def _origin_country_for_line(
         origin_country = _normalize_origin_country_text(raw_value)
         if not origin_country:
             continue
-        candidates.append((source_rank(field_key, document_type), origin_country, source_document))
+        candidates.append((source_rank(field_key, document_type), -fact.confidence, origin_country, source_document))
 
     if raw_candidates:
         logger.info(
@@ -567,7 +564,10 @@ def _origin_country_for_line(
             ";".join(raw_candidates),
         )
     if candidates:
-        _, selected_country, selected_source = sorted(candidates, key=lambda candidate: candidate[0])[0]
+        _, _, selected_country, selected_source = sorted(
+            candidates,
+            key=lambda candidate: (candidate[0], candidate[1]),
+        )[0]
         logger.info(
             "origin.product_origin_selected country=%s source=%s",
             selected_country,
@@ -583,6 +583,39 @@ def _origin_country_for_line(
             normalized_match_origin,
         )
     return normalized_match_origin
+
+
+def _origin_country_candidate_facts(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+) -> list[tuple[DeclarationFact, str, DocumentType]]:
+    """Return selected and retained origin facts that may affect a goods line."""
+
+    candidates: list[tuple[DeclarationFact, str, DocumentType]] = []
+    if goods_line.origin_country is not None:
+        candidates.append((goods_line.origin_country, "goods.origin_country", goods_line.source_document_type))
+    if fact_bundle.countries.origin_country is not None:
+        candidates.append((fact_bundle.countries.origin_country, "country.origin_country", DocumentType.UNKNOWN))
+    for fact in fact_bundle.alternatives:
+        field_key = _origin_candidate_field_key(fact)
+        if field_key is None:
+            continue
+        candidates.append((fact, field_key, DocumentType.UNKNOWN))
+    return candidates
+
+
+def _origin_candidate_field_key(fact: DeclarationFact) -> str | None:
+    """Return the source-priority field key for an origin fact alternative."""
+
+    if fact.key == "country.origin_country":
+        return "country.origin_country"
+    if fact.key == "origin.claimed_origin":
+        return "country.origin_country"
+    if fact.key in {"origin.origin_needs_review", "origin.invalid_country_code"}:
+        return "country.origin_country"
+    if fact.key.startswith("goods.") and fact.key.endswith(".origin_country"):
+        return "goods.origin_country"
+    return None
 
 
 def _origin_fact_document_type(
@@ -643,6 +676,10 @@ def _normalize_origin_country_text(value: str | None) -> str | None:
         _log_origin_label_fragment_rejected(text)
         return None
     if _country_text_key(text) in _EU_ONLY_ORIGIN_VALUES:
+        logger.info('origin.origin_needs_review value="%s" reason=eu_only', text.strip())
+        return None
+    if re.fullmatch(r"[A-Z]{2}", text):
+        logger.info('origin.invalid_country_code_rejected value="%s"', text.strip())
         return None
     return None
 
@@ -693,7 +730,7 @@ def _strip_origin_country_labels(value: str) -> str:
 
 
 def _is_origin_label_fragment(value: str) -> bool:
-    normalized = _country_text_key(value.replace("’", "'"))
+    normalized = _country_text_key(value.replace("\u2019", "'"))
     fragments = {
         "country",
         "country of origin",
@@ -852,7 +889,11 @@ def build_classification_evidence_profile(
     grade_or_application = _first_fact_text(facts, ("goods.grade_or_application",))
     physical_form = _first_fact_text(
         facts,
-        ("goods.product_form", "goods.package_form", "package.package_form", "package.physical_presentation"),
+        ("goods.product_form",),
+    )
+    packing_presentation = _first_fact_text(
+        facts,
+        ("package.physical_presentation", "goods.package_form", "package.package_form"),
     )
     package_count = (
         _fact_text(goods_line.package_count)
@@ -877,7 +918,7 @@ def build_classification_evidence_profile(
         package_type=package_type,
         bags_count=bags_count,
         pallet_count=pallet_count,
-        physical_form=physical_form,
+        physical_form=packing_presentation or physical_form,
     )
     primary_indicators, finished_indicators, intended_use_indicators = _classification_indicators(
         facts,
@@ -940,17 +981,25 @@ def _classification_facts(
     *,
     links_by_source: dict[str, DocumentLink],
 ) -> list[DeclarationFact]:
+    supporting_lines = _product_matched_supporting_goods_lines(
+        goods_line,
+        fact_bundle.goods.lines,
+    )
     facts: list[DeclarationFact] = []
     seen: set[tuple[str, str, str, str, int | None]] = set()
     for fact in (
         *goods_line.facts(),
-        *_product_matched_supporting_hs_facts(
-            goods_line,
-            fact_bundle.goods.lines,
+        *_supporting_classification_facts(
+            supporting_lines,
             links_by_source=links_by_source,
         ),
         *fact_bundle.packages.facts(),
-        *fact_bundle.alternatives,
+        *_classification_alternatives_for_line(
+            goods_line,
+            fact_bundle,
+            supporting_lines=supporting_lines,
+            links_by_source=links_by_source,
+        ),
     ):
         if not _is_classification_fact(fact):
             continue
@@ -969,13 +1018,11 @@ def _classification_facts(
     return facts
 
 
-def _product_matched_supporting_hs_facts(
+def _product_matched_supporting_goods_lines(
     primary_line: DeclarationGoodsLine,
     goods_lines: list[DeclarationGoodsLine],
-    *,
-    links_by_source: dict[str, DocumentLink],
-) -> list[DeclarationFact]:
-    """Return supporting-document HS/CN facts for matching product lines.
+) -> list[DeclarationGoodsLine]:
+    """Return supporting-document goods lines for the same product.
 
     Args:
         primary_line: Declaration line selected from the primary goods document.
@@ -983,35 +1030,121 @@ def _product_matched_supporting_hs_facts(
             support documents that are not allowed to create declaration rows.
 
     Returns:
-        HS/CN/TARIC facts from product-matched supporting lines.
+        Product-matched supporting goods lines.
     """
 
-    supporting_facts: list[DeclarationFact] = []
+    supporting_lines: list[DeclarationGoodsLine] = []
     for supporting_line in goods_lines:
         if supporting_line is primary_line:
             continue
         if not _goods_lines_product_match(primary_line, supporting_line):
             continue
+        supporting_lines.append(supporting_line)
+    return supporting_lines
+
+
+def _supporting_classification_facts(
+    supporting_lines: list[DeclarationGoodsLine],
+    *,
+    links_by_source: dict[str, DocumentLink],
+) -> list[DeclarationFact]:
+    """Return usable classification facts from product-matched support lines."""
+
+    supporting_facts: list[DeclarationFact] = []
+    for supporting_line in supporting_lines:
         for fact in supporting_line.facts():
-            if fact.key.casefold().endswith((".hs_code", ".document_hs_code")):
-                if not _supporting_fact_may_create_classification_candidate(
-                    fact,
-                    links_by_source=links_by_source,
-                ):
-                    continue
-                supporting_facts.append(fact)
+            if not _is_classification_fact(fact):
+                continue
+            if not _supporting_fact_may_enrich_classification_evidence(
+                fact,
+                links_by_source=links_by_source,
+            ):
+                continue
+            supporting_facts.append(fact)
     return supporting_facts
 
 
-def _supporting_fact_may_create_classification_candidate(
+def _classification_alternatives_for_line(
+    primary_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+    *,
+    supporting_lines: list[DeclarationGoodsLine],
+    links_by_source: dict[str, DocumentLink],
+) -> list[DeclarationFact]:
+    """Return bundle alternatives that apply to one declaration line."""
+
+    primary_source_documents = _goods_line_source_documents(primary_line)
+    supporting_source_documents = {
+        source_document
+        for supporting_line in supporting_lines
+        for source_document in _goods_line_source_documents(supporting_line)
+    }
+    single_line_context = len(fact_bundle.goods.lines) <= 1
+    applicable: list[DeclarationFact] = []
+    for fact in fact_bundle.alternatives:
+        if not _is_classification_fact(fact):
+            continue
+        if not _supporting_fact_may_enrich_classification_evidence(
+            fact,
+            links_by_source=links_by_source,
+        ):
+            continue
+        source_documents = {
+            anchor.source_document
+            for anchor in fact.anchors
+            if anchor.source_document
+        }
+        if not source_documents:
+            if single_line_context:
+                applicable.append(fact)
+            continue
+        if _classification_fact_matches_primary_line(fact, primary_line):
+            applicable.append(fact)
+            continue
+        if source_documents & primary_source_documents:
+            applicable.append(fact)
+            continue
+        if source_documents & supporting_source_documents:
+            applicable.append(fact)
+            continue
+        if single_line_context:
+            applicable.append(fact)
+    return applicable
+
+
+def _classification_fact_matches_primary_line(
+    fact: DeclarationFact,
+    primary_line: DeclarationGoodsLine,
+) -> bool:
+    """Return whether a classification fact excerpt names the primary product."""
+
+    description = _fact_text(primary_line.description) or ""
+    if not description:
+        return False
+    excerpt = " ".join(anchor.excerpt for anchor in fact.anchors if anchor.excerpt)
+    if not excerpt:
+        return False
+    left_tokens = set(_product_match_tokens(description))
+    right_tokens = set(_product_match_tokens(excerpt))
+    if not left_tokens or not right_tokens:
+        return False
+    shared = left_tokens & right_tokens
+    if len(shared) >= 2:
+        return True
+    left_key = _compact_product_key(description)
+    right_key = _compact_product_key(excerpt)
+    return bool(left_key and right_key and (left_key in right_key or right_key in left_key))
+
+
+def _supporting_fact_may_enrich_classification_evidence(
     fact: DeclarationFact,
     *,
     links_by_source: dict[str, DocumentLink],
 ) -> bool:
-    """Return whether supporting HS evidence may enter classification review.
+    """Return whether supporting classification evidence may enrich a line.
 
     Args:
-        fact: Supporting document HS/CN/TARIC fact.
+        fact: Supporting document classification or packing fact.
         links_by_source: Document links keyed by source filename.
 
     Returns:
@@ -1315,7 +1448,9 @@ def _source_reliability_for_classification_field(
     status: str,
     usable_for: list[str],
 ) -> Literal["high", "medium", "low", "review_only"]:
-    if status == "unlinked" or "review_only" in usable_for and "classification" not in usable_for:
+    if status == "unlinked" or (
+        "review_only" in usable_for and "classification" not in usable_for
+    ):
         return "review_only"
     if status == "needs_review":
         return "low"

@@ -15,35 +15,35 @@ from fasthtml.core import to_xml
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel, review_grid_row_payload
+from customs_assistant.batch.decision_pipeline import (
+    _apply_declaration_origin_to_item,
+    _is_valid_origin_country,
+)
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidateSource,
     DocumentCodeCandidateExpansion,
     classify_declaration_line,
 )
+from customs_assistant.batch.declaration_lines import (
+    _normalize_origin_country_text,
+    normalize_declaration_lines,
+)
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPreferenceResult,
     DeclarationOriginPreferenceStatus,
-)
-from customs_assistant.batch.decision_pipeline import (
-    _apply_declaration_origin_to_item,
-    _is_valid_origin_country,
 )
 from customs_assistant.batch.document_intelligence import (
     CountryDeclarationFacts,
     DeclarationFact,
     DeclarationFactCategory,
     DeclarationGoodsLine,
-    DocumentInput,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentInput,
     DocumentRecord,
     DocumentRole,
     DocumentType,
     GoodsDeclarationFacts,
-)
-from customs_assistant.batch.declaration_lines import (
-    _normalize_origin_country_text,
-    normalize_declaration_lines,
 )
 from customs_assistant.batch.document_intelligence.reconciler.coordinator import (
     DocumentReconciler,
@@ -705,8 +705,8 @@ async def test_document_bundle_with_no_lines_does_not_silently_use_legacy_classi
 
 
 @pytest.mark.asyncio
-async def test_document_bundle_pipeline_blocks_wrong_pipe_candidate() -> None:
-    """A wrong SET_1 pipe candidate is blocked by document code and physical evidence."""
+async def test_document_bundle_pipeline_promotes_document_expansion_over_wrong_pipe() -> None:
+    """A wrong SET_1 pipe candidate is superseded by confirmed document expansion."""
 
     wrong_result = hostalen_classification_result(selected_code="3917211010").model_copy(
         update={
@@ -737,8 +737,9 @@ async def test_document_bundle_pipeline_blocks_wrong_pipe_candidate() -> None:
     assert candidates["3901209000"].source is (
         DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
     )
-    mismatch = next(action for action in workbench.review_actions if action.action_id == "source_code_mismatch")
-    assert mismatch.blocking is True
+    assert candidates["3901209000"].selected is True
+    assert candidates["3917211010"].selected is False
+    assert not any(action.action_id == "source_code_mismatch" for action in workbench.review_actions)
     item = job.items[0]
     assert item.status == ItemStatus.REQUIRES_INPUT
     assert item.filing_readiness is not None
@@ -751,13 +752,13 @@ async def test_document_bundle_pipeline_blocks_wrong_pipe_candidate() -> None:
             line_summary.classification_decision,
             line_summary.classification_reasoning,
             " ".join(line_summary.blockers),
+            " ".join(alternative.reason_rejected for alternative in item.alternatives),
             " ".join(action.reason for action in workbench.review_actions),
         ]
     ).lower()
     assert "3917211010" in review_text
     assert "document" in review_text
-    assert "physical evidence" in review_text
-    assert "conflict" in review_text or "conflicts" in review_text
+    assert "primary-form" in review_text or "3901209000" in review_text
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import re
 from collections.abc import Sequence
@@ -52,6 +53,7 @@ from customs_assistant.batch.trade_dates import (
     parse_trade_document_date,
 )
 from customs_assistant.core.config import get_config
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
     ConfirmationRequest,
     EvidenceConflict,
@@ -64,6 +66,16 @@ logger = logging.getLogger(__name__)
 
 class OriginExtractorMixin:
     """Mixin for origin evidence extraction helpers."""
+
+    _HTML_ROW_RE = re.compile(r"(?is)<tr\b[^>]*>(.*?)</tr>")
+    _HTML_CELL_RE = re.compile(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>")
+    _HTML_TAG_RE = re.compile(r"(?is)<[^>]+>")
+    _MARKDOWN_SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
+    _EU_ONLY_ORIGIN_VALUES = {
+        "eu",
+        "e u",
+        "european union",
+    }
 
     _COUNTRY_VALUE_LABELS: tuple[str, ...] = (
         "country of origin",
@@ -172,31 +184,25 @@ class OriginExtractorMixin:
                     notes="Supplier declaration wording found in supporting document.",
                 )
 
-            if evidence.claimed_origin is None:
-                origin_value = self._extract_country_line_value(
+            origin_value = self._extract_country_line_value(
+                stripped,
+                origin_country_labels,
+                context_values=self._nearby_country_context_values(
                     stripped,
-                    origin_country_labels,
-                    context_values=self._nearby_country_context_values(
-                        stripped,
-                        lines=lines,
-                        line_index=line_index,
-                        labels=origin_country_labels,
-                    ),
+                    lines=lines,
+                    line_index=line_index,
+                    labels=origin_country_labels,
+                ),
+            )
+            if origin_value:
+                self._record_claimed_origin_candidate(
+                    evidence,
+                    origin_value,
+                    filename=filename,
+                    source_type=source_type,
+                    line=stripped,
+                    line_number=line_number,
                 )
-                if origin_value:
-                    evidence.claimed_origin = self._make_fact(
-                        key="origin.claimed_origin",
-                        value=origin_value,
-                        label="Claimed origin",
-                        filename=filename,
-                        source_type=source_type,
-                        line=stripped,
-                        line_number=line_number,
-                        confidence=reconciler_confidence("origin_claimed_country"),
-                        material=True,
-                        requires_confirmation=True,
-                        notes="Claimed origin country found in OCR text.",
-                    )
 
             if evidence.dispatch_country is None:
                 dispatch_value = self._extract_country_line_value(
@@ -253,6 +259,98 @@ class OriginExtractorMixin:
 
         return evidence
 
+    def _record_claimed_origin_candidate(
+        self,
+        evidence: DocumentOriginEvidence,
+        origin_value: str,
+        *,
+        filename: str,
+        source_type: str,
+        line: str,
+        line_number: int,
+    ) -> None:
+        """Record a claimed-origin candidate without promoting invalid values."""
+
+        normalized_country = self._normalize_claimed_origin_country(origin_value)
+        if normalized_country:
+            if (
+                evidence.claimed_origin is None
+                or not self._normalize_claimed_origin_country(str(evidence.claimed_origin.value))
+            ):
+                evidence.claimed_origin = self._make_fact(
+                    key="origin.claimed_origin",
+                    value=origin_value,
+                    label="Claimed origin",
+                    filename=filename,
+                    source_type=source_type,
+                    line=line,
+                    line_number=line_number,
+                    confidence=reconciler_confidence("origin_claimed_country"),
+                    material=True,
+                    requires_confirmation=True,
+                    notes="Claimed origin country found in OCR text.",
+                )
+            return
+
+        if self._is_eu_only_origin_value(origin_value):
+            evidence.origin_needs_review.append(
+                self._make_fact(
+                    key="origin.origin_needs_review",
+                    value=origin_value,
+                    label="Origin needs review",
+                    filename=filename,
+                    source_type=source_type,
+                    line=line,
+                    line_number=line_number,
+                    confidence=reconciler_confidence("origin_claimed_country"),
+                    material=True,
+                    requires_confirmation=True,
+                    notes="EU-only origin wording is not a product-origin country.",
+                )
+            )
+            return
+
+        evidence.invalid_country_codes.append(
+            self._make_fact(
+                key="origin.invalid_country_code",
+                value=origin_value,
+                label="Invalid origin country evidence",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("origin_claimed_country"),
+                material=True,
+                requires_confirmation=True,
+                notes="Rejected origin value because it is not a supported country code or country name.",
+            )
+        )
+
+    def _normalize_claimed_origin_country(self, value: str | None) -> str | None:
+        """Normalize a claimed-origin value enough to separate valid from invalid."""
+
+        text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
+        if not text:
+            return None
+        direct = normalize_country_code(text)
+        if direct:
+            return direct
+        for parenthetical in reversed(re.findall(r"\(([^()]+)\)", text)):
+            normalized = normalize_country_code(parenthetical)
+            if normalized:
+                return normalized
+        for token in re.split(r"[/,;]", text):
+            normalized = normalize_country_code(token.strip())
+            if normalized:
+                return normalized
+        return None
+
+    def _is_eu_only_origin_value(self, value: str | None) -> bool:
+        """Return whether a claimed-origin value identifies only the EU."""
+
+        key = " ".join((value or "").casefold().replace(".", " ").split()).strip(" |,.;:-")
+        return key in self._EU_ONLY_ORIGIN_VALUES
+
     def _extract_country_line_value(
         self,
         line: str,
@@ -293,16 +391,59 @@ class OriginExtractorMixin:
         """Return candidate country values from nearby OCR/table context."""
 
         context_values = list(self._same_row_country_context_values(line, None))
-        for following_line in lines[line_index + 1 : line_index + 3]:
+        context_values.extend(self._country_context_values_from_rows(self._table_rows(line), labels))
+        for following_line in lines[line_index + 1 : line_index + 4]:
             stripped = following_line.strip()
             if not stripped:
                 continue
+            row_values = self._country_context_values_from_rows(self._table_rows(stripped), labels)
+            if row_values:
+                context_values.extend(row_values)
+                break
             if self._line_has_any_label(stripped, labels) and not self._country_value_from_text(stripped, labels):
                 continue
             context_values.append(stripped)
             context_values.extend(self._following_table_cells(stripped, 0))
             break
         return context_values
+
+    def _country_context_values_from_rows(
+        self,
+        rows: Sequence[str],
+        labels: Sequence[str],
+    ) -> list[str]:
+        """Return right-cell and below-row values from parsed table rows."""
+
+        values: list[str] = []
+        for row_index, row in enumerate(rows):
+            cells = self._table_cells(row)
+            if len(cells) < 2:
+                continue
+            for cell_index, cell in enumerate(cells):
+                if not self._line_has_any_label(cell, labels):
+                    continue
+                values.extend(self._country_value_cells(cells[cell_index + 1 :], labels))
+                if row_index + 1 < len(rows):
+                    values.extend(self._country_value_cells(self._table_cells(rows[row_index + 1]), labels))
+                break
+        return values
+
+    def _country_value_cells(
+        self,
+        cells: Sequence[str],
+        labels: Sequence[str],
+    ) -> list[str]:
+        """Return table cells that can contain country values."""
+
+        values: list[str] = []
+        for cell in cells:
+            cleaned = cell.strip(" |,.;:-")
+            if not cleaned:
+                continue
+            if self._line_has_any_label(cleaned, labels) and not self._country_value_from_text(cleaned, labels):
+                continue
+            values.append(cleaned)
+        return values
 
     def _same_row_country_context_values(
         self,
@@ -327,15 +468,41 @@ class OriginExtractorMixin:
 
         return [cell for cell in self._table_cells(line)[start_index:] if cell]
 
-    @staticmethod
-    def _table_cells(line: str) -> list[str]:
+    def _table_cells(self, line: str) -> list[str]:
         """Split an OCR row into likely table cells."""
 
-        if "|" in line:
-            return [cell.strip(" ,.;:-") for cell in line.strip().strip("|").split("|")]
-        if "\t" in line:
-            return [cell.strip(" ,.;:-") for cell in line.split("\t")]
+        text = html.unescape(line.strip())
+        html_cells = self._HTML_CELL_RE.findall(text)
+        if html_cells:
+            return self._clean_table_cells(html_cells)
+        if "|" in text:
+            return self._clean_table_cells(text.strip().strip("|").split("|"))
+        if "\t" in text:
+            return self._clean_table_cells(text.split("\t"))
+        if re.search(r"\S\s{2,}\S", text):
+            return self._clean_table_cells(re.split(r"\s{2,}", text))
         return []
+
+    def _table_rows(self, line: str) -> list[str]:
+        """Split an OCR line into HTML table rows when row tags are present."""
+
+        text = html.unescape(line.strip())
+        rows = self._HTML_ROW_RE.findall(text)
+        return rows or [line]
+
+    def _clean_table_cells(self, cells: Sequence[str]) -> list[str]:
+        """Normalize parsed table-cell text."""
+
+        cleaned_cells: list[str] = []
+        for cell in cells:
+            cleaned = self._HTML_TAG_RE.sub(" ", html.unescape(cell))
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" |,.;:-")
+            if not cleaned:
+                continue
+            if self._MARKDOWN_SEPARATOR_CELL_RE.fullmatch(cleaned):
+                continue
+            cleaned_cells.append(cleaned)
+        return cleaned_cells
 
     def _country_value_from_text(
         self,

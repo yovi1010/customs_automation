@@ -15,9 +15,15 @@ from app.pages.batch.fasthtml_routes import (
     DetectedDocumentsPanel,
     DocumentEvidencePanel,
 )
+from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidateSource,
     DocumentCodeCandidateExpansion,
+)
+from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+from customs_assistant.batch.declaration_valuation import (
+    declaration_valuation_input_from_lines,
+    declaration_valuation_shipment_input_from_bundle,
 )
 from customs_assistant.batch.document_intelligence import (
     CountryDeclarationFacts,
@@ -51,12 +57,6 @@ from customs_assistant.batch.models import (
     ItemStatus,
     JobStatus,
     UploadedInvoice,
-)
-from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
-from customs_assistant.batch.declaration_lines import normalize_declaration_lines
-from customs_assistant.batch.declaration_valuation import (
-    declaration_valuation_input_from_lines,
-    declaration_valuation_shipment_input_from_bundle,
 )
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.models import (
@@ -652,8 +652,8 @@ async def test_batch_decision_pipeline_maps_hardened_outputs_to_grid_items() -> 
 
 
 @pytest.mark.asyncio
-async def test_batch_decision_pipeline_blocks_set1_pipe_selection_against_document_code() -> None:
-    """The pipeline preserves document-expanded candidates and blocks SET_1 mismatches."""
+async def test_batch_decision_pipeline_promotes_set1_document_expansion_over_pipe() -> None:
+    """The pipeline promotes confirmed document-expanded primary-form candidates."""
 
     bundle = _primary_invoice_bundle()
     result = await BatchDecisionPipeline().run(
@@ -666,17 +666,15 @@ async def test_batch_decision_pipeline_blocks_set1_pipe_selection_against_docume
 
     workbench = result.classification_workbenches[0]
     candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
-    assert candidates["3917211010"].selected is True
+    assert candidates["3917211010"].selected is False
     assert candidates["39012090"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
     assert candidates["3901209000"].source is (
         DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
     )
-    assert any(
-        action.action_id == "source_code_mismatch" and action.blocking
-        for action in workbench.review_actions
-    )
+    assert candidates["3901209000"].selected is True
+    assert not any(action.action_id == "source_code_mismatch" for action in workbench.review_actions)
     assert workbench.can_advance_to_taric_enrichment is False
-    assert result.processed_items[0].taric_code == "3917211010"
+    assert result.processed_items[0].taric_code == "3901209000"
     assert result.processed_items[0].status == ItemStatus.REQUIRES_INPUT
 
 

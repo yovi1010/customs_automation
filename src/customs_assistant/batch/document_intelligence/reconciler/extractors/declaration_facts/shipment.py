@@ -32,6 +32,9 @@ from customs_assistant.batch.document_intelligence.models import (
     TransportEvidence,
     ValuationEvidence,
 )
+from customs_assistant.batch.document_intelligence.reconciler.hs_cn_taric import (
+    extract_labeled_tariff_code_facts,
+)
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
     combined_aliases,
@@ -174,12 +177,122 @@ class ShipmentFactExtractorMixin:
             valuation_evidence=valuation_evidence,
         )
         bundle.goods.lines.extend(self._goods_declaration_lines_from_candidates(goods_candidates))
+        self._attach_labeled_tariff_code_facts(
+            bundle,
+            extract_labeled_tariff_code_facts(
+                normalized_text,
+                filename=filename,
+                source_type=source_type,
+                page_number=(
+                    document_record.page_range[0]
+                    if len(document_record.page_range) == 1
+                    else None
+                ),
+            ),
+        )
         self._backfill_goods_value_from_invoice_lines(
             bundle,
             document_record=document_record,
             goods_candidates=goods_candidates,
         )
         return bundle
+
+    def _attach_labeled_tariff_code_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        facts: list[DeclarationFact],
+    ) -> None:
+        """Attach deterministic labeled tariff-code facts to goods context."""
+
+        if not facts:
+            return
+        for fact in facts:
+            line = self._matching_tariff_fact_goods_line(bundle.goods.lines, fact)
+            self._append_declaration_alternative(bundle, fact)
+            if line is not None:
+                self._append_goods_line_supporting_fact(line, fact)
+
+    def _matching_tariff_fact_goods_line(
+        self,
+        goods_lines: list[DeclarationGoodsLine],
+        fact: DeclarationFact,
+    ) -> DeclarationGoodsLine | None:
+        """Return the goods line best supported by a tariff-code fact."""
+
+        if len(goods_lines) == 1:
+            return goods_lines[0]
+        excerpt = " ".join(anchor.excerpt for anchor in fact.anchors if anchor.excerpt)
+        excerpt_tokens = self._tariff_fact_match_tokens(excerpt)
+        if not excerpt_tokens:
+            return None
+        best_line: DeclarationGoodsLine | None = None
+        best_score = 0
+        for line in goods_lines:
+            if line.description is None:
+                continue
+            description_tokens = self._tariff_fact_match_tokens(str(line.description.value or ""))
+            if not description_tokens:
+                continue
+            score = len(excerpt_tokens & description_tokens)
+            if score > best_score:
+                best_line = line
+                best_score = score
+        return best_line if best_score >= 2 else None
+
+    @staticmethod
+    def _tariff_fact_match_tokens(value: str) -> set[str]:
+        """Return significant tokens for matching code facts to goods rows."""
+
+        normalized = re.sub(r"([A-Za-z])(\d)", r"\1 \2", value)
+        normalized = re.sub(r"(\d)([A-Za-z])", r"\1 \2", normalized)
+        return {
+            token
+            for token in re.split(r"\W+", normalized.casefold())
+            if len(token) >= 3 or token.isdigit()
+        }
+
+    def _append_goods_line_supporting_fact(
+        self,
+        line: DeclarationGoodsLine,
+        fact: DeclarationFact,
+    ) -> None:
+        """Append a supporting fact to a goods line once."""
+
+        key = self._fact_dedup_key(fact)
+        existing = {
+            self._fact_dedup_key(existing_fact)
+            for existing_fact in line.supporting_facts
+        }
+        if key not in existing:
+            line.supporting_facts.append(fact.model_copy(deep=True))
+
+    def _append_declaration_alternative(
+        self,
+        bundle: DeclarationFactBundle,
+        fact: DeclarationFact,
+    ) -> None:
+        """Retain an unmatched deterministic fact without duplicates."""
+
+        key = self._fact_dedup_key(fact)
+        existing = {
+            self._fact_dedup_key(existing_fact)
+            for existing_fact in bundle.alternatives
+        }
+        if key not in existing:
+            bundle.alternatives.append(fact.model_copy(deep=True))
+
+    @staticmethod
+    def _fact_dedup_key(fact: DeclarationFact) -> tuple[str, str, str, int | None, int | None]:
+        """Return a stable key for deterministic fact de-duplication."""
+
+        anchor = fact.anchors[0] if fact.anchors else None
+        return (
+            fact.key,
+            str(fact.value),
+            anchor.source_document if anchor is not None else "",
+            anchor.line_number if anchor is not None else None,
+            anchor.row_number if anchor is not None else None,
+        )
 
     def _backfill_goods_value_from_invoice_lines(
         self,
@@ -704,6 +817,11 @@ class ShipmentFactExtractorMixin:
                 category=DeclarationFactCategory.COUNTRY,
                 label="Origin country",
             )
+        for review_fact in (
+            *origin_evidence.origin_needs_review,
+            *origin_evidence.invalid_country_codes,
+        ):
+            self._retain_origin_review_fact(bundle, review_fact)
         if bundle.countries.dispatch_country is None and origin_evidence.dispatch_country:
             bundle.countries.dispatch_country = self._fact_to_declaration_fact(
                 origin_evidence.dispatch_country,
@@ -744,6 +862,36 @@ class ShipmentFactExtractorMixin:
                     label="Freight currency",
                     value=currency,
                 )
+
+    def _retain_origin_review_fact(
+        self,
+        bundle: DeclarationFactBundle,
+        fact: EvidenceFact,
+    ) -> None:
+        """Retain invalid or review-only origin evidence as an alternative fact."""
+
+        retained = self._fact_to_declaration_fact(
+            fact,
+            key=fact.key,
+            category=DeclarationFactCategory.COUNTRY,
+            label=fact.label or "Origin review evidence",
+        )
+        retained.material = True
+        retained.requires_confirmation = True
+        retained_key = (
+            retained.key,
+            str(retained.value).casefold(),
+            retained.anchors[0].source_document if retained.anchors else "",
+        )
+        for existing in bundle.alternatives:
+            existing_key = (
+                existing.key,
+                str(existing.value).casefold(),
+                existing.anchors[0].source_document if existing.anchors else "",
+            )
+            if existing_key == retained_key:
+                return
+        bundle.alternatives.append(retained)
 
     def _goods_declaration_lines_from_candidates(
         self,
@@ -855,6 +1003,10 @@ class ShipmentFactExtractorMixin:
                     currency=currency,
                     origin_country=origin_country,
                     hs_code=hs_fact,
+                    supporting_facts=[
+                        fact.model_copy(deep=True)
+                        for fact in candidate.supporting_facts
+                    ],
                     source_document_type=candidate.source_document_type,
                     confidence=candidate.confidence,
                 )

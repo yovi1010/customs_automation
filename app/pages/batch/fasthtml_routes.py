@@ -524,6 +524,7 @@ def _localized_valuation_review_text(value: object) -> str:
         "non-eur invoice requires an exchange rate for valuation review.": t(
             "batch.valuation_note_exchange_rate_missing"
         ),
+        "no currency conversion needed.": t("batch.valuation_note_no_currency_conversion"),
         "named-place coverage is reviewed to confirm freight and insurance reach the eu border.": t(
             "batch.valuation_note_incoterm_named_place"
         ),
@@ -557,6 +558,16 @@ def _localized_valuation_method_row_label(method: dict[str, object]) -> str:
         return f"{t('batch.valuation_method_prefix')} {method_code} - {method_name}"
     return method_name or _review_value_text(method.get("method_code")) or ""
 
+
+def _currency_rate_review_note(currency_rate: dict[str, object]) -> str:
+    """Return explicit currency-rate review copy for the valuation card."""
+
+    note = _localized_valuation_review_text(currency_rate.get("note"))
+    if note:
+        return note
+    if _review_status_key(currency_rate.get("status")) == "not_applicable":
+        return t("batch.valuation_note_no_currency_conversion")
+    return ""
 
 
 def _review_status_badge(status: object) -> object:
@@ -711,7 +722,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                 Div(t("batch.currency_rate"), style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
                 _review_status_badge(currency_rate.get("status")),
                 Div(
-                    _localized_valuation_review_text(currency_rate.get("note")),
+                    _currency_rate_review_note(currency_rate),
                     style="font-size:12px; color:#334155; margin-top:4px;",
                 ),
                 style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
@@ -752,6 +763,11 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                 )
                 for item in visible_adjustments
             ],
+            Div(
+                t("batch.valuation_adjustment_action_hint"),
+                cls="vibe-valuation-adjustment-action",
+                style="font-size:12px; color:#64748B; margin-top:8px;",
+            ),
             style="padding:12px; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:12px;",
         )
         if visible_adjustments
@@ -1600,7 +1616,7 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
                 ),
                 Ul(
                     *[
-                        Li(_humanize_snake_case_display(warning), style="font-size:0.8125rem; color:#854D0E;")
+                        Li(_origin_diagnostic_display(warning), style="font-size:0.8125rem; color:#854D0E;")
                         for warning in annex_warnings
                     ],
                     style="padding-left:1rem; margin-bottom:0;",
@@ -1619,7 +1635,7 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
                 ),
                 Ul(
                     *[
-                        Li(_humanize_snake_case_display(warning), style="font-size:0.8125rem; color:#854D0E;")
+                        Li(_origin_diagnostic_display(warning), style="font-size:0.8125rem; color:#854D0E;")
                         for warning in certificate_warnings
                     ],
                     style="padding-left:1rem; margin-bottom:0;",
@@ -2195,7 +2211,12 @@ def _origin_reasoning_display(item_data: dict[str, object]) -> str:
 def _origin_diagnostic_display(value: object) -> str:
     """Return localized display copy for origin diagnostic evidence."""
 
-    text = _humanize_snake_case_display(value)
+    raw_text = _review_value_text(value)
+    text = (
+        raw_text
+        if re.search(r"\.[A-Za-z0-9]{2,5}\b", raw_text)
+        else _humanize_snake_case_display(value)
+    )
     if not text:
         return ""
     key = text.strip().lower()
@@ -11760,8 +11781,10 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             addIssue('missing_origin_proof', sseI18n.issue_missing_origin);
         }}
         const valuationMethod = String(item.valuation_method_used || '').toLowerCase();
+        const valuationFinality = String(item.valuation_finality || '').toLowerCase().replace(/[-\\s]+/g, '_');
+        const valuationBlocked = ['requires_input', 'requires_review', 'blocked'].includes(valuationFinality);
         if (
-            item.status === 'requires_input' ||
+            valuationBlocked ||
             valuationMethod.includes('awaiting') ||
             valuationMethod.includes('missing') ||
             missingText.includes('valuation') ||

@@ -52,6 +52,7 @@ from customs_assistant.batch.trade_dates import (
     parse_trade_document_date,
 )
 from customs_assistant.core.config import get_config
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
     ConfirmationRequest,
     EvidenceConflict,
@@ -443,6 +444,13 @@ class PartyFactExtractorMixin:
             )
             if not value:
                 continue
+            if not self._is_valid_country_declaration_value(value):
+                logger.info(
+                    'origin.invalid_country_code_rejected value="%s" source=%s',
+                    value,
+                    filename,
+                )
+                continue
             setattr(
                 bundle.countries,
                 attr,
@@ -460,3 +468,19 @@ class PartyFactExtractorMixin:
                     requires_confirmation=True,
                 ),
             )
+
+    def _is_valid_country_declaration_value(self, value: str | None) -> bool:
+        """Return whether a country declaration value resolves to a country."""
+
+        text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
+        if not text:
+            return False
+        if normalize_country_code(text):
+            return True
+        for parenthetical in reversed(re.findall(r"\(([^()]+)\)", text)):
+            if normalize_country_code(parenthetical):
+                return True
+        for token in re.split(r"[/,;]", text):
+            if normalize_country_code(token.strip()):
+                return True
+        return False

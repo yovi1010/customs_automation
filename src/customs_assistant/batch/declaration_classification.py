@@ -114,12 +114,6 @@ class TaricDocumentCodeExpansionProvider:
         digits = _digits(code)
         if len(digits) != 8:
             return []
-        conventional_candidate = DocumentCodeCandidateExpansion(
-            source_code=digits,
-            taric_code=f"{digits}00",
-            description="Document-supplied CN expanded with TARIC default suffix",
-            confidence=0.65,
-        )
         children = await self.duty_service.get_valid_children(
             digits,
             max_results=20,
@@ -136,11 +130,6 @@ class TaricDocumentCodeExpansionProvider:
             for child_code, description in children
             if _digits(child_code).startswith(digits)
         ]
-        if all(
-            _digits(expansion.taric_code) != conventional_candidate.taric_code
-            for expansion in expansions
-        ):
-            return [conventional_candidate, *expansions]
         return expansions
 
 
@@ -649,6 +638,7 @@ def _candidates_for_result(
         selected_before or "",
     )
     promoted = _promote_specific_document_expansion(candidates)
+    promoted = _promote_primary_form_over_pipe(promoted, line)
     selected_after = _selected_candidate(promoted)
     logger.info(
         "classification.selected_candidate_after_promotion line_id=%s code=%s",
@@ -865,6 +855,141 @@ def _promote_specific_document_expansion(
     )
 
 
+def _promote_primary_form_over_pipe(
+    candidates: list[DeclarationClassificationCandidate],
+    line: NormalizedDeclarationLine,
+) -> list[DeclarationClassificationCandidate]:
+    """Select a valid 3901 candidate over 3917 for primary-form polyethylene."""
+
+    selected_index = next(
+        (index for index, candidate in enumerate(candidates) if candidate.selected),
+        None,
+    )
+    if selected_index is None:
+        return candidates
+    selected = candidates[selected_index]
+    if not _digits(selected.taric_code).startswith("3917"):
+        return candidates
+    if not _has_strong_primary_form_without_finished_article(line):
+        return candidates
+
+    replacement_index = _strongest_primary_form_candidate_index(candidates)
+    if replacement_index is None:
+        return candidates
+
+    promoted: list[DeclarationClassificationCandidate] = []
+    for index, candidate in enumerate(candidates):
+        if index == replacement_index:
+            suffix = (
+                " Selected because linked document evidence shows HDPE/polyethylene "
+                "in primary-form packing and no finished pipe/article indicators."
+            )
+            promoted.append(
+                candidate.model_copy(
+                    update={
+                        "selected": True,
+                        "reasoning": (
+                            candidate.reasoning
+                            if suffix in candidate.reasoning
+                            else f"{candidate.reasoning}{suffix}"
+                        ),
+                    },
+                    deep=True,
+                )
+            )
+        elif index == selected_index:
+            suffix = (
+                " Superseded because linked primary-form evidence supports heading "
+                "3901 and no finished pipe dimensions, pieces, coils, bundles, or "
+                "cut lengths are evidenced."
+            )
+            promoted.append(
+                candidate.model_copy(
+                    update={
+                        "selected": False,
+                        "reasoning": (
+                            candidate.reasoning
+                            if suffix in candidate.reasoning
+                            else f"{candidate.reasoning}{suffix}"
+                        ),
+                    },
+                    deep=True,
+                )
+            )
+        else:
+            promoted.append(candidate.model_copy(update={"selected": False}, deep=True))
+    return promoted
+
+
+def _has_strong_primary_form_without_finished_article(
+    line: NormalizedDeclarationLine,
+) -> bool:
+    """Return whether line evidence supports primary forms, not finished articles."""
+
+    evidence = line.classification_evidence
+    if evidence is None:
+        return False
+    primary_indicators = [
+        indicator
+        for indicator in evidence.primary_form_indicators
+        if getattr(indicator, "shipment_match_status", "linked") == "linked"
+        and "classification" in set(getattr(indicator, "usable_for", ["classification"]))
+        and getattr(indicator, "evidence_strength", "corroborating") != "audit_only"
+    ]
+    finished_indicators = [
+        indicator
+        for indicator in evidence.finished_article_indicators
+        if getattr(indicator, "shipment_match_status", "linked") == "linked"
+        and "classification" in set(getattr(indicator, "usable_for", ["classification"]))
+        and getattr(indicator, "evidence_strength", "corroborating") != "audit_only"
+    ]
+    if not primary_indicators or finished_indicators:
+        return False
+    material_text = " ".join(
+        value
+        for value in (
+            evidence.material_family,
+            evidence.polymer_type,
+            evidence.physical_form,
+            evidence.packaging_summary,
+            line.description,
+        )
+        if value
+    ).casefold()
+    has_polyethylene = any(
+        term in material_text
+        for term in ("polyethylene", "hdpe", "high density polyethylene", "hostalen")
+    )
+    has_3901_document_code = any(
+        code.normalized_code.startswith("3901")
+        for code in evidence.document_hs_codes
+        if code.normalized_code
+    )
+    return has_polyethylene or has_3901_document_code
+
+
+def _strongest_primary_form_candidate_index(
+    candidates: list[DeclarationClassificationCandidate],
+) -> int | None:
+    """Return the strongest non-generic 3901 TARIC candidate index."""
+
+    ranked: list[tuple[int, int]] = []
+    source_rank = {
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED: 0,
+        DeclarationClassificationCandidateSource.DETERMINISTIC_RULE: 1,
+        DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE: 2,
+        DeclarationClassificationCandidateSource.MODEL_PRIMARY: 3,
+    }
+    for index, candidate in enumerate(candidates):
+        digits = _digits(candidate.taric_code)
+        if len(digits) != 10 or not digits.startswith("3901") or _generic_hs_placeholder(digits):
+            continue
+        ranked.append((source_rank.get(candidate.source, 9), index))
+    if not ranked:
+        return None
+    return min(ranked)[1]
+
+
 def _select_candidate_over_generic(
     candidates: list[DeclarationClassificationCandidate],
     *,
@@ -914,6 +1039,23 @@ def _generic_hs_placeholder(code: str) -> bool:
     return len(code) == 10 and code[6:] == "0000"
 
 
+def _generic_placeholder_has_more_specific_source_code(
+    line: NormalizedDeclarationLine,
+    selected_code: str,
+) -> bool:
+    """Return whether source evidence supersedes a generic same-HS placeholder."""
+
+    selected_digits = _digits(selected_code)
+    if not _generic_hs_placeholder(selected_digits):
+        return False
+    return any(
+        len(source_digits) >= 8
+        and source_digits[:6] == selected_digits[:6]
+        and source_digits[:8] != selected_digits[:8]
+        for source_digits in (_digits(code) for code in _source_codes_for_line(line, include_review=True))
+    )
+
+
 def _document_expansion_supersedes_generic(
     candidate: DeclarationClassificationCandidate,
     selected_digits: str,
@@ -958,7 +1100,11 @@ def _review_actions(
 ) -> list[DeclarationClassificationReviewAction]:
     actions: list[DeclarationClassificationReviewAction] = []
     selected_code = decision.selected_taric_code or _selected_candidate(candidates)
-    if not selected_code or len(_digits(selected_code)) != 10:
+    if (
+        not selected_code
+        or len(_digits(selected_code)) != 10
+        or _generic_placeholder_has_more_specific_source_code(line, selected_code)
+    ):
         actions.append(
             DeclarationClassificationReviewAction(
                 action_id="declarable_taric_required",
@@ -997,6 +1143,16 @@ def _review_actions(
                 label="Review classification warning",
                 reason=warning.message,
                 blocking=warning.severity in {"review_required", "blocked"},
+            )
+        )
+    if line.classification_evidence and line.classification_evidence.contradictions:
+        conflict = line.classification_evidence.contradictions[0]
+        reason = conflict.explanation or "Conflicting classification evidence requires reviewer resolution."
+        actions.append(
+            DeclarationClassificationReviewAction(
+                action_id="classification_evidence_conflict",
+                label="Resolve classification evidence conflict",
+                reason=reason,
             )
         )
     source_codes = _source_codes_for_line(line)

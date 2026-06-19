@@ -325,8 +325,8 @@ def test_chapter39_guardrail_blocks_conflicting_primary_and_finished_evidence() 
 
 
 @pytest.mark.asyncio
-async def test_classifier_pipeline_applies_chapter39_guardrail_without_live_services() -> None:
-    """Classifier post-processing promotes generated 3901209000 from document evidence."""
+async def test_classifier_pipeline_blocks_unexpanded_document_cn_without_live_services() -> None:
+    """Classifier post-processing blocks rather than inventing a TARIC from document CN."""
 
     app_config = SimpleNamespace(
         taric_version="fixture-2026",
@@ -367,12 +367,13 @@ async def test_classifier_pipeline_applies_chapter39_guardrail_without_live_serv
 
     updated = await classifier._apply_deterministic_candidate_pipeline(item, result)
 
-    assert updated.taric_code == "3901209000"
-    assert updated.selection_decision_source == "chapter39_primary_form_guardrail"
+    assert updated.taric_code == "3917211010"
+    assert updated.needs_clarification is True
+    assert updated.requires_final_confirmation is True
+    assert "primary-form versus finished-article presentation" in updated.clarification_blockers
     assert any(
-        alternative.code == "3917211010"
-        and "Heading 3917 covers finished tubes" in alternative.reason_rejected
-        for alternative in updated.alternatives
+        "no confirmed declarable 3901 TARIC candidate" in note
+        for note in updated.fact_validation_notes
     )
 
 
