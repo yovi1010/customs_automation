@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 from datetime import date
@@ -52,7 +53,12 @@ from customs_assistant.batch.duty_treatment import (
     resolve_duty_treatment,
 )
 from customs_assistant.batch.filing_readiness import update_filing_readiness
-from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
+from customs_assistant.batch.models import (
+    BatchJob,
+    ItemStatus,
+    OriginEvidenceAttachment,
+    ProcessedLineItem,
+)
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
@@ -1014,11 +1020,11 @@ def _apply_declaration_origin_to_item(
     item.origin_rule = origin.selected_rule.rule_text if origin.selected_rule else None
     item.origin_reasoning = origin.explanation or origin.summary
     item.origin_flow_status = origin.status.value
-    item.origin_evidence = [value for value in (origin.summary, origin.explanation) if value]
+    item.proof_of_origin = origin.proof_type or item.proof_of_origin
+    item.origin_evidence = _origin_display_evidence(origin)
     origin_country_review_required = _apply_origin_country_mapping(item, origin)
-    item.origin_citations = [
-        citation.citation for citation in origin.treaty_citations if citation.citation
-    ]
+    item.origin_citations = _origin_display_citations(origin)
+    _apply_origin_proof_attachments(item, origin)
     for missing in [*origin.required_evidence, *origin.missing_evidence]:
         _append_missing(item, missing)
     item.origin_review_required = origin_country_review_required
@@ -1031,6 +1037,106 @@ def _apply_declaration_origin_to_item(
         item.origin_confidence = ConfidenceLevel.LOW
     else:
         item.origin_confidence = ConfidenceLevel.MEDIUM
+
+
+def _origin_display_evidence(origin: DeclarationOriginPreferenceResult) -> list[str]:
+    """Return reviewer-facing Origin evidence from separated result states."""
+
+    values: list[str] = []
+    values.extend(value for value in (origin.summary, origin.explanation) if value)
+    if origin.country_of_origin_result is not None:
+        values.extend(origin.country_of_origin_result.evidence)
+        values.extend(origin.country_of_origin_result.conflicts)
+    if origin.duty_treatment_result is not None:
+        values.extend(origin.duty_treatment_result.evidence)
+        values.extend(origin.duty_treatment_result.notes)
+    return _dedupe_strings(values)
+
+
+def _origin_display_citations(origin: DeclarationOriginPreferenceResult) -> list[str]:
+    """Return Origin citations including document-derived country evidence."""
+
+    values = [citation.citation for citation in origin.treaty_citations if citation.citation]
+    if origin.country_of_origin_result is not None:
+        values.extend(origin.country_of_origin_result.citations)
+    if origin.duty_treatment_result is not None:
+        values.extend(_document_like_values(origin.duty_treatment_result.evidence))
+    return _dedupe_strings(values)
+
+
+def _apply_origin_proof_attachments(
+    item: ProcessedLineItem,
+    origin: DeclarationOriginPreferenceResult,
+) -> None:
+    """Populate digital proof metadata from document-bundle origin results."""
+
+    country_result = origin.country_of_origin_result
+    if country_result is None:
+        return
+    proof_type = origin.proof_type or item.proof_of_origin
+    proof_citations = _document_like_values(country_result.citations)
+    if not proof_type and not proof_citations:
+        return
+    summary_lines = _dedupe_strings(country_result.evidence)
+    for index, citation in enumerate(proof_citations or country_result.citations or [], start=1):
+        filename = _filename_from_document_reference(citation)
+        if not filename:
+            continue
+        if any(attachment.filename == filename for attachment in item.origin_evidence_attachments):
+            continue
+        digest = hashlib.sha256(
+            f"{origin.line_id}|{filename}|{citation}|{proof_type or ''}".encode()
+        ).hexdigest()
+        item.origin_evidence_attachments.append(
+            OriginEvidenceAttachment(
+                attachment_id=f"document-origin-proof-{origin.line_id}-{index}",
+                filename=filename,
+                sha256=digest,
+                mime_type="application/octet-stream",
+                size_bytes=0,
+                extraction_status="extracted"
+                if country_result.country_code or proof_type
+                else "no_structured_facts",
+                extracted_origin_country=country_result.country_code,
+                proof_type=proof_type,
+                summary_lines=summary_lines,
+                source_text_excerpt="; ".join(summary_lines)[:2000],
+                applied_to_row_indices=[max(item.line_number - 1, 0)],
+            )
+        )
+
+
+def _document_like_values(values: list[str]) -> list[str]:
+    """Return citation-like strings that contain a source filename."""
+
+    return [
+        value
+        for value in values
+        if _filename_from_document_reference(value) is not None
+    ]
+
+
+def _filename_from_document_reference(value: str) -> str | None:
+    """Return a source filename from a document reference string."""
+
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    token = cleaned.split("#", 1)[0].split(" field=", 1)[0].strip()
+    if not token or "." not in token:
+        return None
+    return token
+
+
+def _dedupe_strings(values: list[str]) -> list[str]:
+    """Return non-empty strings once, preserving source order."""
+
+    deduped: list[str] = []
+    for value in values:
+        cleaned = str(value or "").strip()
+        if cleaned and cleaned not in deduped:
+            deduped.append(cleaned)
+    return deduped
 
 
 def _apply_origin_country_mapping(

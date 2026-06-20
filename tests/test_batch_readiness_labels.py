@@ -7,6 +7,7 @@ from fasthtml.core import to_xml
 from app.i18n import set_lang, t
 from app.pages.batch.fasthtml_routes import (
     ItemDetailPanel,
+    _build_review_grid_script,
     review_grid_row_payload,
 )
 from customs_assistant.batch.models import ConfidenceLevel, ItemStatus, ProcessedLineItem
@@ -156,6 +157,20 @@ def test_progressive_review_script_uses_valuation_specific_missing_signal() -> N
     assert "'requires_review'" not in valuation_issue_block
     assert "item.status === 'requires_input'" not in valuation_issue_block
     assert "valuation_assumption_review" in valuation_issue_block
+
+
+def test_progressive_review_script_refreshes_open_detail_panel_with_active_tab() -> None:
+    """Live row updates should refresh the open side panel from latest item state."""
+
+    script = str(_build_review_grid_script("spr-072", [_ready_item()], is_progressive=True))
+
+    assert "function refreshOpenBatchItemDetails(index)" in script
+    assert "document.getElementById('active-tab-spr-072-' + index)" in script
+    assert (
+        "'/batch/item/spr-072/' + index + '/detail?active_tab=' + "
+        "encodeURIComponent(activeTab)"
+    ) in script
+    assert "refreshOpenBatchItemDetails(rowData.idx)" in script
 
 
 def test_valuation_tab_explains_eur_no_fx_and_adjustment_action() -> None:

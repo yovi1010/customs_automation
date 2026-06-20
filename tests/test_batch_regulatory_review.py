@@ -1,8 +1,8 @@
 """Tests for batch TARIC regulatory review guards."""
 
+import hashlib
 import os
 import sys
-import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -19,10 +19,12 @@ sys.path.insert(0, SRC_DIR)
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+from app.uploads import ValidatedUpload
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
     JobStatus,
+    OriginEvidenceAttachment,
     ProcessedLineItem,
     RegulatoryReviewField,
 )
@@ -36,7 +38,6 @@ from customs_assistant.core.models import (
     QuotaExposure,
     TaricMeasureRisk,
 )
-from app.uploads import ValidatedUpload
 
 
 class _FakeClassifier:
@@ -641,3 +642,61 @@ def test_origin_evidence_upload_records_metadata_and_detects_conflict(monkeypatc
         assert job.items[0].status == ItemStatus.REQUIRES_INPUT
         assert job.items[0].requires_proof_review is True
         assert "origin evidence country conflict" in job.items[0].missing_information
+
+
+def test_item_detail_route_preserves_origin_tab_with_latest_evidence() -> None:
+    """Reopened side panels should render current job item Origin evidence."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        item = ProcessedLineItem(
+            line_number=1,
+            description="HDPE pipe",
+            taric_code="3901209000",
+            origin_country="DE",
+            status=ItemStatus.SUCCESS,
+            origin_flow_status="review_required",
+            origin_reasoning="Country of origin extracted from certificate evidence.",
+            origin_evidence=[
+                "Certificate of origin: European Union (Germany) from certificat_origin.pdf",
+                "A.TR evidence is movement/free-circulation evidence, not product-origin proof.",
+            ],
+            origin_citations=[
+                "certificat_origin.pdf#pages=1 field=origin.proof_type",
+                "atr.pdf#pages=1 field=origin.movement_certificate_type",
+            ],
+            origin_evidence_attachments=[
+                OriginEvidenceAttachment(
+                    attachment_id="att-spr-072",
+                    filename="certificat_origin.pdf",
+                    sha256="b" * 64,
+                    mime_type="application/pdf",
+                    size_bytes=2048,
+                    extraction_status="extracted",
+                    extracted_origin_country="DE",
+                    proof_type="certificate_of_origin",
+                    summary_lines=["Country of Origin: Germany"],
+                    applied_to_row_indices=[0],
+                )
+            ],
+        )
+        job = BatchJob(
+            job_id="spr-072-detail",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).get(f"/batch/item/{job.job_id}/0/detail?active_tab=origin")
+
+        assert response.status_code == 200
+        html = response.text
+        origin_button = html.split('data-detail-tab="origin"', 1)[1].split("</button>", 1)[0]
+        assert "is-active" in origin_button
+        assert "certificat_origin.pdf" in html
+        assert "certificate_of_origin" in html
+        assert "DE" in html
+        assert "vibe-origin-proof-card" in html
+        assert "movement/free-circulation evidence, not product-origin proof" in html

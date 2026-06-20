@@ -6243,6 +6243,30 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     }}
     window.refreshBatchReviewActiveRow = refreshBatchReviewActiveRow;
 
+    function activeBatchDetailTab(index) {{
+        const activeInput = document.getElementById('active-tab-{job_id}-' + index);
+        if (!activeInput || !activeInput.value) return 'classification';
+        return ['classification', 'origin', 'valuation'].includes(activeInput.value)
+            ? activeInput.value
+            : 'classification';
+    }}
+
+    function refreshOpenBatchItemDetails(index) {{
+        if (window.lastSelectedRowIdx !== index) return;
+        const target = document.getElementById('detail-panel-container');
+        if (!target || !window.htmx || typeof window.htmx.ajax !== 'function') return;
+        const activeTab = activeBatchDetailTab(index);
+        window.htmx.ajax(
+            'GET',
+            '/batch/item/{job_id}/' + index + '/detail?active_tab=' + encodeURIComponent(activeTab),
+            {{
+                target: '#detail-panel-container',
+                swap: 'outerHTML'
+            }}
+        );
+    }}
+    window.refreshOpenBatchItemDetails = refreshOpenBatchItemDetails;
+
     function autoSizeFinancialColumns(api) {{
         if (!api || typeof api.autoSizeColumns !== 'function') return;
         window.setTimeout(function() {{
@@ -6346,6 +6370,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         autoSizeFinancialColumns(gridApi);
         syncApproveSelectedButton(gridApi);
         refreshBatchReviewActiveRow(gridApi);
+        refreshOpenBatchItemDetails(rowData.idx);
     }}
     window.updateBatchReviewRow = updateBatchReviewRow;
 
@@ -11975,6 +12000,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
                     // Flash the row for visual feedback
                     window.reviewGridApi.flashCells({{ rowNodes: [rowNode] }});
+                    if (window.refreshOpenBatchItemDetails) {{
+                        window.refreshOpenBatchItemDetails(index);
+                    }}
                 }}
             }}
         }});

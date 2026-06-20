@@ -689,6 +689,7 @@ class ProcessedLineItem(BaseModel):
     preference_agreement: str | None = None
     origin_rule: str | None = None
     origin_reasoning: str | None = None
+    proof_of_origin: str | None = None
     required_documents: list[str] = Field(default_factory=list)
     origin_confidence: ConfidenceLevel | None = None
     origin_flow_status: str | None = None  # OriginFlowResult.status from batch adapter (ORIG-013)

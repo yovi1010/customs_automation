@@ -5730,7 +5730,7 @@ async def post(request, job_id: str, idx: int, session=None):
 
 
 @rt("/batch/item/{job_id}/{idx}/detail")
-def get(job_id: str, idx: int):
+def get(job_id: str, idx: int, active_tab: str = ""):
     """Return inline side panel for item details, with OOB table row highlighting."""
     from fasthtml.common import Div, Tbody
 
@@ -5738,9 +5738,11 @@ def get(job_id: str, idx: int):
     if not job or idx >= len(job.items):
         return ""
 
+    detail_tab = _batch_detail_active_tab(active_tab) if active_tab else "classification"
+
     # Return detail panel with OOB swap of table body to highlight active row
     return Div(
-        ItemDetailPanel(job_id, idx, job.items[idx]),
+        ItemDetailPanel(job_id, idx, job.items[idx], active_tab=detail_tab),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",

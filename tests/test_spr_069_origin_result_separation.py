@@ -145,6 +145,16 @@ async def test_atr_customs_union_route_does_not_become_product_origin_proof() ->
     assert item.duty_treatment_result is not None
     assert item.duty_treatment_result.route == "customs_union"
     assert item.requires_proof_review is False
+    assert item.proof_of_origin == "certificate_of_origin"
+    assert item.origin_evidence_attachments
+    assert item.origin_evidence_attachments[0].filename == "certificat_origin.pdf"
+    assert item.origin_evidence_attachments[0].proof_type == "certificate_of_origin"
+    assert item.origin_evidence_attachments[0].extracted_origin_country == "DE"
+    assert item.origin_evidence_attachments[0].extraction_status == "extracted"
+    assert any(
+        evidence == "A.TR movement/free-circulation evidence; not product-origin proof."
+        for evidence in item.origin_evidence
+    )
 
 
 async def test_missing_origin_country_blocks_country_even_when_agreement_selected() -> None:
