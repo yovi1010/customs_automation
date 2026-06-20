@@ -1146,17 +1146,31 @@ def _review_actions(
             )
         )
     if line.classification_evidence and line.classification_evidence.contradictions:
-        conflict = line.classification_evidence.contradictions[0]
-        reason = conflict.explanation or "Conflicting classification evidence requires reviewer resolution."
+        actions.extend(
+            _review_actions_for_classification_contradictions(
+                line,
+                selected_code=selected_code,
+            )
+        )
+    code_conflict_reason = _competing_tariff_code_conflict_reason(line)
+    if code_conflict_reason and not _has_review_action(
+        actions,
+        "competing_tariff_code_conflict",
+    ):
         actions.append(
             DeclarationClassificationReviewAction(
-                action_id="classification_evidence_conflict",
-                label="Resolve classification evidence conflict",
-                reason=reason,
+                action_id="competing_tariff_code_conflict",
+                label="Resolve competing tariff code conflict",
+                reason=code_conflict_reason,
             )
         )
     source_codes = _source_codes_for_line(line)
-    if source_codes and selected_code and not any(_codes_share_prefix(source_code, selected_code) for source_code in source_codes):
+    if (
+        not code_conflict_reason
+        and source_codes
+        and selected_code
+        and not any(_codes_share_prefix(source_code, selected_code) for source_code in source_codes)
+    ):
         reason = "The classified TARIC code does not align with the code extracted from source documents."
         if line.classification_evidence and line.classification_evidence.primary_form_indicators:
             reason = (
@@ -1180,6 +1194,101 @@ def _review_actions(
             )
         )
     return actions
+
+
+def _has_review_action(
+    actions: list[DeclarationClassificationReviewAction],
+    action_id: str,
+) -> bool:
+    """Return whether a review action ID is already present."""
+
+    return any(action.action_id == action_id for action in actions)
+
+
+def _review_actions_for_classification_contradictions(
+    line: NormalizedDeclarationLine,
+    *,
+    selected_code: str | None,
+) -> list[DeclarationClassificationReviewAction]:
+    """Return typed review actions for classification contradictions."""
+
+    evidence = line.classification_evidence
+    if evidence is None:
+        return []
+    actions: list[DeclarationClassificationReviewAction] = []
+    for conflict in evidence.contradictions:
+        if _conflict_is_description_typo(conflict, line, selected_code):
+            actions.append(
+                DeclarationClassificationReviewAction(
+                    action_id="source_document_description_typo",
+                    label="Review source-document description typo",
+                    reason=conflict.explanation
+                    or "A supporting document description appears inconsistent with stronger product evidence.",
+                    blocking=False,
+                )
+            )
+            continue
+        if _conflict_is_tariff_code_conflict(conflict):
+            actions.append(
+                DeclarationClassificationReviewAction(
+                    action_id="competing_tariff_code_conflict",
+                    label="Resolve competing tariff code conflict",
+                    reason=conflict.explanation
+                    or "Source documents contain competing tariff codes that require reviewer resolution.",
+                )
+            )
+            continue
+        if _conflict_is_product_form_conflict(conflict):
+            continue
+        actions.append(
+            DeclarationClassificationReviewAction(
+                action_id="classification_evidence_conflict",
+                label="Resolve classification evidence conflict",
+                reason=conflict.explanation
+                or "Conflicting classification evidence requires reviewer resolution.",
+            )
+        )
+    return actions
+
+
+def _conflict_is_description_typo(
+    conflict: object,
+    line: NormalizedDeclarationLine,
+    selected_code: str | None,
+) -> bool:
+    """Return whether a description conflict is a non-blocking source typo."""
+
+    field_key = getattr(conflict, "field_key", "").casefold()
+    if "description" not in field_key and "material" not in field_key:
+        return False
+    if _competing_tariff_code_conflict_reason(line):
+        return False
+    evidence = line.classification_evidence
+    if evidence is None:
+        return False
+    selected_digits = _digits(selected_code or "")
+    source_codes = _source_codes_for_line(line)
+    if source_codes and selected_digits and not any(
+        _codes_share_prefix(source_code, selected_digits)
+        for source_code in source_codes
+    ):
+        return False
+    has_positive_primary_evidence = bool(evidence.primary_form_indicators or evidence.document_hs_codes)
+    return has_positive_primary_evidence
+
+
+def _conflict_is_tariff_code_conflict(conflict: object) -> bool:
+    """Return whether a contradiction is specifically about tariff codes."""
+
+    field_key = getattr(conflict, "field_key", "").casefold()
+    return any(token in field_key for token in ("tariff", "taric", "hs_code", "cn_code", "document_hs_code"))
+
+
+def _conflict_is_product_form_conflict(conflict: object) -> bool:
+    """Return whether a contradiction belongs to product-form review."""
+
+    field_key = getattr(conflict, "field_key", "").casefold()
+    return any(token in field_key for token in ("product_form", "physical_form", "finished_article", "primary_form"))
 
 
 def _can_advance(
@@ -1267,6 +1376,33 @@ def _source_codes_for_line(
             )
         )
     return list(dict.fromkeys(codes))
+
+
+def _competing_tariff_code_conflict_reason(
+    line: NormalizedDeclarationLine,
+) -> str | None:
+    """Return a blocking reason when source documents provide competing codes."""
+
+    evidence = line.classification_evidence
+    if evidence is None:
+        return None
+    source_codes = [
+        document_code
+        for document_code in evidence.document_hs_codes
+        if document_code.normalized_code
+        and _document_code_can_feed_classification(document_code, include_review=False)
+    ]
+    for left_index, left_code in enumerate(source_codes):
+        for right_code in source_codes[left_index + 1 :]:
+            if _codes_share_prefix(left_code.normalized_code, right_code.normalized_code):
+                continue
+            return (
+                "Source documents contain competing HS/CN/TARIC codes "
+                f"{left_code.normalized_code} ({left_code.source_document or left_code.document_type.value}) "
+                f"and {right_code.normalized_code} ({right_code.source_document or right_code.document_type.value}); "
+                "a reviewer must resolve the tariff conflict before filing."
+            )
+    return None
 
 
 def _document_code_can_feed_classification(

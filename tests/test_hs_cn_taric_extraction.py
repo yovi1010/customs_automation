@@ -234,7 +234,7 @@ def test_conflicting_linked_document_codes_create_review_blocker() -> None:
     )
 
     assert any(
-        action.action_id == "classification_evidence_conflict" and action.blocking
+        action.action_id == "competing_tariff_code_conflict" and action.blocking
         for action in workbench.review_actions
     )
 
