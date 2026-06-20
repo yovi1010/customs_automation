@@ -5,10 +5,12 @@ from pathlib import Path
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang, t
-from app.pages.batch.fasthtml_routes import ItemDetailPanel, review_grid_row_payload
+from app.pages.batch.fasthtml_routes import (
+    ItemDetailPanel,
+    review_grid_row_payload,
+)
 from customs_assistant.batch.models import ConfidenceLevel, ItemStatus, ProcessedLineItem
 from customs_assistant.batch.review_queue import ReviewQueueIssue, build_review_queue_rows
-
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
@@ -87,6 +89,56 @@ def test_origin_only_requires_input_does_not_surface_missing_valuation() -> None
     assert "25,712.50 EUR" in html
     assert "€ 25,712.50" in html
 
+    row_payload = review_grid_row_payload(0, item)
+    assert "Липсват данни за стойността" not in row_payload["review_reason_summary"]
+    assert "произход" in row_payload["review_reason_summary"].casefold()
+
+
+def test_dap_freight_assumption_is_not_missing_valuation_data() -> None:
+    """DAP freight split assumptions are review reasons, not missing value data."""
+
+    set_lang("en")
+    item = {
+        **_origin_blocked_value_ready_item(),
+        "requires_proof_review": False,
+        "missing_information": [],
+        "incoterm": "DAP",
+        "valuation_finality": "requires_review",
+        "valuation_review_required_assumptions": [
+            "unsplit_freight_to_eu_border",
+        ],
+    }
+
+    row = build_review_queue_rows([item])[0]
+    row_payload = review_grid_row_payload(0, item)
+
+    assert ReviewQueueIssue.MISSING_VALUATION_DATA not in row.issue_keys
+    assert ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW in row.issue_keys
+    assert "Freight split not quantified" in row_payload["review_reason_summary"]
+    assert "Missing Valuation Data" not in row_payload["review_reason_summary"]
+
+
+def test_missing_invoice_amount_surfaces_missing_valuation_data() -> None:
+    """Missing invoice amount remains a missing valuation data issue."""
+
+    set_lang("bg")
+    item = {
+        **_origin_blocked_value_ready_item(),
+        "requires_proof_review": False,
+        "missing_information": ["commercial_invoice_value"],
+        "invoice_value": None,
+        "customs_value": None,
+        "currency": "EUR",
+        "valuation_method_used": "Requires More Information",
+        "valuation_finality": "requires_input",
+    }
+
+    row = build_review_queue_rows([item])[0]
+    html = to_xml(ItemDetailPanel("missing-value", 0, item))
+
+    assert ReviewQueueIssue.MISSING_VALUATION_DATA in row.issue_keys
+    assert "Липсват данни за стойността" in html
+
 
 def test_progressive_review_script_uses_valuation_specific_missing_signal() -> None:
     """Live SSE row updates must not classify all requires-input rows as valuation gaps."""
@@ -99,8 +151,11 @@ def test_progressive_review_script_uses_valuation_specific_missing_signal() -> N
         1,
     )[0]
 
-    assert "valuationFinality" in valuation_issue_block
+    assert "missingCoreValue" in valuation_issue_block
+    assert "normalizedMissing.includes('invoice amount')" in valuation_issue_block
+    assert "'requires_review'" not in valuation_issue_block
     assert "item.status === 'requires_input'" not in valuation_issue_block
+    assert "valuation_assumption_review" in valuation_issue_block
 
 
 def test_valuation_tab_explains_eur_no_fx_and_adjustment_action() -> None:

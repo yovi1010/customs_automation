@@ -21,6 +21,7 @@ class ReviewQueueIssue(StrEnum):
     BLOCKED_REGULATORY_RISK = "blocked_regulatory_risk"
     MISSING_ORIGIN_PROOF = "missing_origin_proof"
     MISSING_VALUATION_DATA = "missing_valuation_data"
+    VALUATION_ASSUMPTION_REVIEW = "valuation_assumption_review"
     DUPLICATE_PRODUCT = "duplicate_product"
 
 
@@ -91,6 +92,7 @@ _ISSUE_LABELS: dict[ReviewQueueIssue, str] = {
     ReviewQueueIssue.BLOCKED_REGULATORY_RISK: "Regulatory blocked",
     ReviewQueueIssue.MISSING_ORIGIN_PROOF: "Missing origin proof",
     ReviewQueueIssue.MISSING_VALUATION_DATA: "Missing valuation data",
+    ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW: "Valuation assumption review",
     ReviewQueueIssue.DUPLICATE_PRODUCT: "Duplicate product",
 }
 _UNASSIGNED_OWNER = "__unassigned__"
@@ -108,6 +110,9 @@ _ORIGIN_PROOF_MARKERS = {
 }
 _VALUATION_DATA_MARKERS = {
     "valuation",
+    "commercial invoice value",
+    "currency",
+    "invoice amount",
     "invoice value",
     "customs value",
     "incoterm",
@@ -338,6 +343,8 @@ def _issue_keys_for_view(view: _QueueItemView, duplicate_keys: set[str]) -> list
         issues.append(ReviewQueueIssue.MISSING_ORIGIN_PROOF)
     if _is_missing_valuation_data(view):
         issues.append(ReviewQueueIssue.MISSING_VALUATION_DATA)
+    if _is_valuation_assumption_review(view):
+        issues.append(ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW)
     key = _duplicate_key(view)
     if _explicit_duplicate_flag(view) or (key is not None and key in duplicate_keys):
         issues.append(ReviewQueueIssue.DUPLICATE_PRODUCT)
@@ -427,16 +434,22 @@ def _has_origin_proof_material(view: _QueueItemView) -> bool:
 
 
 def _is_missing_valuation_data(view: _QueueItemView) -> bool:
+    method = view.text("valuation_method_used").lower()
+    missing_text = _normalized_missing_text(view.value("missing_information"))
     valuation_finality = _normalized_status_text(view.value("valuation_finality"))
-    if valuation_finality in {"requires_input", "requires_review", "blocked"}:
+
+    if _missing_core_valuation_value(view, method, valuation_finality, missing_text):
         return True
 
-    method = view.text("valuation_method_used").lower()
     if any(marker in method for marker in ("awaiting", "missing", "manual input")):
         return True
 
-    missing_text = " ".join(_string_list(view.value("missing_information"))).lower()
     if any(marker in missing_text for marker in _VALUATION_DATA_MARKERS):
+        return True
+
+    if valuation_finality in {"requires_input", "blocked"} and (
+        "valuation" in missing_text or "method" in method or "requires more information" in method
+    ):
         return True
 
     review = _valuation_review(view.value("valuation_cascade_review"))
@@ -458,6 +471,51 @@ def _is_missing_valuation_data(view: _QueueItemView) -> bool:
         or review.incoterm.review_required
         or any(adjustment.status in _BLOCKING_REVIEW_STATUSES for adjustment in review.additions + review.deductions)
     )
+
+
+def _is_valuation_assumption_review(view: _QueueItemView) -> bool:
+    if _string_list(view.value("valuation_review_required_assumptions")):
+        return True
+    review = _valuation_review(view.value("valuation_cascade_review"))
+    return bool(
+        review is not None
+        and getattr(review, "review_required", False)
+        and not _is_missing_valuation_data(view)
+    )
+
+
+def _missing_core_valuation_value(
+    view: _QueueItemView,
+    method: str,
+    valuation_finality: str,
+    missing_text: str,
+) -> bool:
+    has_valuation_context = bool(
+        method
+        or valuation_finality
+        or view.value("valuation_cascade_review") is not None
+        or any(marker in missing_text for marker in _VALUATION_DATA_MARKERS)
+    )
+    if not has_valuation_context:
+        return False
+    if _value_missing(view.value("invoice_value")):
+        return True
+    if _value_missing(view.value("customs_value")):
+        return True
+    if _value_missing(view.value("currency")) and not _value_missing(view.value("invoice_value")):
+        return True
+    return False
+
+
+def _value_missing(value: object) -> bool:
+    if value is None:
+        return True
+    text = str(value).strip()
+    return text == "" or text.lower() in {"none", "null", "n/a", "na", "-", "—"}
+
+
+def _normalized_missing_text(value: object) -> str:
+    return " ".join(_string_list(value)).lower().replace("_", " ").replace("-", " ")
 
 
 def _normalized_status_text(value: object) -> str:

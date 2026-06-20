@@ -1344,6 +1344,9 @@ def _review_issue_display_label(issue: ReviewQueueIssue) -> str:
         ReviewQueueIssue.BLOCKED_REGULATORY_RISK: t("batch.issue_regulatory_blocked"),
         ReviewQueueIssue.MISSING_ORIGIN_PROOF: t("batch.issue_missing_origin"),
         ReviewQueueIssue.MISSING_VALUATION_DATA: t("batch.issue_missing_valuation"),
+        ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW: t(
+            "batch.issue_valuation_assumption_review"
+        ),
         ReviewQueueIssue.DUPLICATE_PRODUCT: t("batch.issue_duplicate"),
     }
     return labels.get(issue, review_queue_issue_label(issue))
@@ -1411,6 +1414,11 @@ def _review_reason_labels(
     if clarification and item_data.get("resolution_status") != "resolved":
         reasons.append(t("batch.review_reason_clarification"))
     for issue in queue_row.issue_keys:
+        if issue == ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW:
+            for label in _valuation_assumption_review_labels(item_data):
+                if label not in reasons:
+                    reasons.append(label)
+            continue
         label = _humanize_snake_case_display(_review_issue_display_label(issue))
         if label not in reasons:
             reasons.append(label)
@@ -1421,6 +1429,23 @@ def _review_reason_labels(
             else t("batch.review_reason_ready")
         )
     return [_humanize_snake_case_display(reason) for reason in reasons]
+
+
+def _valuation_assumption_review_labels(item_data: dict[str, object]) -> list[str]:
+    """Return reviewer-facing labels for valuation assumptions needing review."""
+
+    labels: list[str] = []
+    for raw_assumption in _string_list(
+        item_data.get("valuation_review_required_assumptions")
+    ):
+        key = _review_label_lookup_key(raw_assumption)
+        if "unsplit freight" in key or "freight split" in key:
+            labels.append(t("batch.valuation_assumption_unsplit_freight"))
+        else:
+            labels.append(_humanize_snake_case_display(raw_assumption))
+    if not labels:
+        labels.append(t("batch.issue_valuation_assumption_review"))
+    return list(dict.fromkeys(label for label in labels if label))
 
 
 def _review_focus_counts(items: list[object]) -> dict[str, int]:
@@ -5004,6 +5029,7 @@ def ItemDetailPanel(
     default_open_section = (
         "valuation"
         if ReviewQueueIssue.MISSING_VALUATION_DATA in queue_row.issue_keys
+        or ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW in queue_row.issue_keys
         else "origin"
         if ReviewQueueIssue.MISSING_ORIGIN_PROOF in queue_row.issue_keys
         else "classification"
@@ -11632,6 +11658,12 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             "issue_regulatory_blocked": t("batch.issue_regulatory_blocked"),
             "issue_missing_origin": t("batch.issue_missing_origin"),
             "issue_missing_valuation": t("batch.issue_missing_valuation"),
+            "issue_valuation_assumption_review": t(
+                "batch.issue_valuation_assumption_review"
+            ),
+            "valuation_assumption_unsplit_freight": t(
+                "batch.valuation_assumption_unsplit_freight"
+            ),
             "reason_clarification": t("batch.review_reason_clarification"),
             "reason_ready": t("batch.review_reason_ready"),
             "reason_approved": t("batch.review_reason_approved"),
@@ -11756,6 +11788,31 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         return String(item.classification_confidence || 'medium').toLowerCase();
     }}
 
+    function valueMissing(value) {{
+        if (value === null || value === undefined) return true;
+        const text = String(value).trim().toLowerCase();
+        return text === '' || ['none', 'null', 'n/a', 'na', '-', '—'].includes(text);
+    }}
+
+    function normalizedMissingText(item) {{
+        return (item.missing_information || []).join(' ').toLowerCase().replace(/[_-]+/g, ' ');
+    }}
+
+    function valuationAssumptionLabels(item) {{
+        const assumptions = Array.isArray(item.valuation_review_required_assumptions)
+            ? item.valuation_review_required_assumptions
+            : [];
+        const labels = [];
+        assumptions.forEach(function(raw) {{
+            const key = String(raw || '').toLowerCase().replace(/[_-]+/g, ' ');
+            const label = key.includes('unsplit freight') || key.includes('freight split')
+                ? sseI18n.valuation_assumption_unsplit_freight
+                : String(raw || '').replace(/[_-]+/g, ' ').replace(/\\b\\w/g, function(ch) {{ return ch.toUpperCase(); }});
+            if (label && !labels.includes(label)) labels.push(label);
+        }});
+        return labels;
+    }}
+
     function reviewQueueState(item, regulatoryState) {{
         const issues = [];
         const labels = [];
@@ -11782,16 +11839,41 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         }}
         const valuationMethod = String(item.valuation_method_used || '').toLowerCase();
         const valuationFinality = String(item.valuation_finality || '').toLowerCase().replace(/[-\\s]+/g, '_');
-        const valuationBlocked = ['requires_input', 'requires_review', 'blocked'].includes(valuationFinality);
+        const normalizedMissing = normalizedMissingText(item);
+        const valuationContext = Boolean(
+            valuationMethod ||
+            valuationFinality ||
+            item.valuation_cascade_review ||
+            normalizedMissing.includes('valuation') ||
+            normalizedMissing.includes('invoice amount') ||
+            normalizedMissing.includes('invoice value') ||
+            normalizedMissing.includes('customs value') ||
+            normalizedMissing.includes('currency')
+        );
+        const missingCoreValue = valuationContext && (
+            valueMissing(item.invoice_value) ||
+            valueMissing(item.customs_value) ||
+            (valueMissing(item.currency) && !valueMissing(item.invoice_value))
+        );
         if (
-            valuationBlocked ||
+            missingCoreValue ||
             valuationMethod.includes('awaiting') ||
             valuationMethod.includes('missing') ||
-            missingText.includes('valuation') ||
-            missingText.includes('invoice value') ||
-            missingText.includes('customs value')
+            valuationMethod.includes('manual input') ||
+            normalizedMissing.includes('valuation') ||
+            normalizedMissing.includes('invoice amount') ||
+            normalizedMissing.includes('invoice value') ||
+            normalizedMissing.includes('customs value') ||
+            normalizedMissing.includes('currency')
         ) {{
             addIssue('missing_valuation_data', sseI18n.issue_missing_valuation);
+        }}
+        const valuationAssumptions = valuationAssumptionLabels(item);
+        if (valuationAssumptions.length) {{
+            addIssue('valuation_assumption_review', sseI18n.issue_valuation_assumption_review);
+            valuationAssumptions.forEach(function(label) {{
+                if (!labels.includes(label)) labels.push(label);
+            }});
         }}
         const hasBlockingIssue = issues.some(function(issue) {{
             return ['blocked_regulatory_risk', 'missing_origin_proof', 'missing_valuation_data'].includes(issue);

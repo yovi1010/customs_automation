@@ -473,6 +473,8 @@
         "issue_regulatory_blocked": "Регулаторно блокиран",
         "issue_missing_origin": "Липсва доказателство за произход",
         "issue_missing_valuation": "Липсват данни за стойността",
+        "issue_valuation_assumption_review": "Преглед на допускане за стойността",
+        "valuation_assumption_unsplit_freight": "Разделянето на транспорта не е количествено определено",
         "issue_duplicate": "Дублиран продукт",
         "workflow_all": "Всички състояния",
         "workflow_blocked": "Блокиран",

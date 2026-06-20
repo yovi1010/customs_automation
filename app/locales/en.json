@@ -473,6 +473,8 @@
         "issue_regulatory_blocked": "Regulatory Blocked",
         "issue_missing_origin": "Missing Origin Proof",
         "issue_missing_valuation": "Missing Valuation Data",
+        "issue_valuation_assumption_review": "Valuation Assumption Review",
+        "valuation_assumption_unsplit_freight": "Freight split not quantified",
         "issue_duplicate": "Duplicate Product",
         "workflow_all": "All States",
         "workflow_blocked": "Blocked",
