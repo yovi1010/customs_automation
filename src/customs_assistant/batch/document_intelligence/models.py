@@ -73,6 +73,16 @@ class DocumentLinkScope(StrEnum):
     UNKNOWN = "unknown"
 
 
+class DocumentShipmentLinkage(StrEnum):
+    """How a document relates to the declaration shipment."""
+
+    PRIMARY_CURRENT_SHIPMENT = "primary_current_shipment"
+    CURRENT_TRANSPORT_OR_MOVEMENT = "current_transport_or_movement"
+    UPSTREAM_SUPPLIER_CHAIN = "upstream_supplier_chain"
+    CUSTOMS_HELPER = "customs_helper"
+    UNLINKED_REVIEW_ONLY = "unlinked_review_only"
+
+
 class DocumentEvidenceUse(StrEnum):
     """Customs workflows allowed to consume a linked supporting document."""
 
@@ -288,6 +298,8 @@ class DocumentLink(BaseModel):
         scope: Whether the relationship applies to the whole shipment or a
             particular item.
         usable_for: Domain workflows allowed to consume the evidence.
+        shipment_linkage: Per-shipment linkage class used to gate decisive
+            fact extraction.
         exclusion_reasons: Reviewer-facing reasons the document was not used.
     """
 
@@ -299,6 +311,7 @@ class DocumentLink(BaseModel):
     applicability: DocumentLinkApplicability = DocumentLinkApplicability.LINKED
     scope: DocumentLinkScope = DocumentLinkScope.SHIPMENT
     usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
+    shipment_linkage: DocumentShipmentLinkage = DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
     exclusion_reasons: list[str] = Field(default_factory=list)
 
 
@@ -1559,6 +1572,9 @@ class DocumentBundle(BaseModel):
         excluded_notes = self.excluded_supporting_document_notes()
         if excluded_notes:
             context["excluded_supporting_documents"] = excluded_notes
+        corroboration_notes = self.upstream_origin_corroboration_notes()
+        if corroboration_notes:
+            context["origin_corroboration"] = corroboration_notes
         return context
 
     def linked_supporting_documents(
@@ -1581,13 +1597,42 @@ class DocumentBundle(BaseModel):
         for link in self.document_links:
             if link.target_filename != self.primary_goods_document:
                 continue
-            if link.applicability != DocumentLinkApplicability.LINKED:
-                continue
-            if usable_for is not None and usable_for not in link.usable_for:
+            if not _link_is_decisive_for(link, usable_for):
                 continue
             if link.source_filename not in documents:
                 documents.append(link.source_filename)
         return documents
+
+    def upstream_origin_corroboration_notes(self) -> list[str]:
+        """Return upstream origin facts retained as corroboration.
+
+        Returns:
+            Reviewer-facing notes for upstream origin evidence that may support
+            review but must not drive product-origin selection by itself.
+        """
+
+        upstream_documents = {
+            link.source_filename
+            for link in self.document_links
+            if link.target_filename == self.primary_goods_document
+            and link.applicability == DocumentLinkApplicability.LINKED
+            and link.shipment_linkage == DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
+            and DocumentEvidenceUse.ORIGIN in link.usable_for
+        }
+        if not upstream_documents:
+            return []
+
+        notes: list[str] = []
+        for fact in self.origin_evidence.origin_needs_review:
+            if not self._fact_has_allowed_source(fact, upstream_documents):
+                continue
+            value = self._fact_value_text(fact)
+            citation = self._fact_citation(fact)
+            if value and citation:
+                notes.append(f"Upstream origin corroboration from {citation}: {value}.")
+            elif value:
+                notes.append(f"Upstream origin corroboration: {value}.")
+        return notes
 
     def excluded_supporting_document_notes(self) -> list[str]:
         """Return reviewer-facing notes for excluded support documents.
@@ -1834,3 +1879,19 @@ class DocumentBundle(BaseModel):
             parts.append(f"line {provenance.line_number}")
         citation = " ".join(parts).strip()
         return citation or None
+
+
+def _link_is_decisive_for(
+    link: DocumentLink,
+    usable_for: DocumentEvidenceUse | None,
+) -> bool:
+    """Return whether a document link may drive final fact selection."""
+
+    if link.applicability != DocumentLinkApplicability.LINKED:
+        return False
+    if usable_for is not None and usable_for not in link.usable_for:
+        return False
+    return link.shipment_linkage in {
+        DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT,
+        DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT,
+    }

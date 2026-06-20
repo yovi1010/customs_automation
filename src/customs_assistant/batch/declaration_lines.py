@@ -19,6 +19,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentEvidenceUse,
     DocumentLink,
     DocumentLinkApplicability,
+    DocumentShipmentLinkage,
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
@@ -527,9 +528,11 @@ def _origin_country_for_line(
     *,
     match: ProductMasterMatch | None,
     source_document_types: dict[str, DocumentType],
+    document_links: list[DocumentLink],
 ) -> str | None:
     """Return the highest-priority product-origin country for a line."""
 
+    links_by_source = _links_by_source(document_links)
     candidates: list[tuple[int, float, str, str]] = []
     raw_candidates: list[str] = []
     for fact, field_key, fallback_document_type in _origin_country_candidate_facts(
@@ -545,6 +548,18 @@ def _origin_country_for_line(
         source_document = _origin_fact_source_document(fact) or document_type.value
         if raw_value:
             raw_candidates.append(f"{raw_value}({source_document})")
+        if not _origin_fact_source_may_decide(
+            fact,
+            source_document=source_document,
+            links_by_source=links_by_source,
+            source_document_types=source_document_types,
+        ):
+            logger.info(
+                "origin.linkage_rejected_for_product_origin value=%s source=%s",
+                raw_value,
+                source_document,
+            )
+            continue
         if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
             logger.info(
                 "origin.atr_ignored_for_product_origin value=%s source=%s",
@@ -640,6 +655,72 @@ def _origin_fact_source_document(fact: DeclarationFact) -> str:
         if anchor.source_document:
             return anchor.source_document
     return ""
+
+
+def _origin_fact_source_may_decide(
+    fact: DeclarationFact,
+    *,
+    source_document: str,
+    links_by_source: dict[str, DocumentLink],
+    source_document_types: dict[str, DocumentType],
+) -> bool:
+    """Return whether a source can decide product-origin country."""
+
+    source_documents = {
+        anchor.source_document
+        for anchor in fact.anchors
+        if anchor.source_document
+    } or ({source_document} if source_document else set())
+    proof_document = _fact_is_origin_proof_document(
+        fact,
+        source_document_types=source_document_types,
+    )
+    for document in source_documents:
+        link = links_by_source.get(document)
+        if link is None:
+            continue
+        if link.shipment_linkage in {
+            DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN,
+            DocumentShipmentLinkage.CUSTOMS_HELPER,
+            DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY,
+        }:
+            return False
+        if link.applicability != DocumentLinkApplicability.LINKED:
+            return False
+        if link.usable_for and DocumentEvidenceUse.ORIGIN not in link.usable_for:
+            return False
+        if proof_document:
+            continue
+    return True
+
+
+def _fact_is_origin_proof_document(
+    fact: DeclarationFact,
+    *,
+    source_document_types: dict[str, DocumentType],
+) -> bool:
+    """Return whether the fact comes from an origin-proof document family."""
+
+    for anchor in fact.anchors:
+        if anchor.source_document in source_document_types and source_document_types[anchor.source_document] in {
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        }:
+            return True
+        if not anchor.source_type:
+            continue
+        try:
+            document_type = DocumentType(anchor.source_type)
+        except ValueError:
+            continue
+        if document_type in {
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        }:
+            return True
+    return False
 
 
 def _normalize_origin_country_text(value: str | None) -> str | None:
@@ -790,6 +871,7 @@ def _normalize_goods_line(
             fact_bundle,
             match=match,
             source_document_types=source_document_types,
+            document_links=document_links,
         ),
         supplier=supplier or (match.supplier if match else None),
         hs_code=_fact_text(goods_line.hs_code) or (match.taric_code if match else None),
@@ -1165,6 +1247,8 @@ def _supporting_fact_may_enrich_classification_evidence(
         link = links_by_source.get(source_document)
         if link is None:
             return True
+        if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
+            continue
         if link.applicability == DocumentLinkApplicability.UNLINKED:
             continue
         if (
@@ -1406,7 +1490,7 @@ def _classification_evidence_metadata(
         usable_for = ["classification"]
         source_role = ""
     else:
-        status = link.applicability.value
+        status = _classification_status_for_link(link)
         score = link.confidence
         usable_for = [use.value for use in link.usable_for] or ["review_only"]
         source_role = link.relation
@@ -1478,6 +1562,18 @@ def _source_reliability_for_classification_field(
     if document_type in {DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.COMMERCIAL_INVOICE}:
         return "medium"
     return "low"
+
+
+def _classification_status_for_link(
+    link: DocumentLink,
+) -> Literal["linked", "needs_review", "unlinked"]:
+    """Return existing classification status after shipment-linkage gating."""
+
+    if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
+        return "unlinked"
+    if link.shipment_linkage == DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN:
+        return "needs_review"
+    return link.applicability.value
 
 
 def _evidence_strength_for_routing(

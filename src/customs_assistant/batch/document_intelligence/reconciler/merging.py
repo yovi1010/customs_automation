@@ -26,6 +26,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentLink,
     DocumentLinkApplicability,
     DocumentLinkScope,
+    DocumentShipmentLinkage,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,
@@ -515,13 +516,21 @@ class ReconcilerMergingMixin:
 
         has_strong_link = bool(shared_refs or shared_ids or same_parent_bundle)
         has_medium_link = medium_score >= 2 and not product_mismatch
-        if (has_strong_link or has_medium_link) and not product_mismatch:
+        has_current_origin_proof = self._has_current_origin_proof(
+            support_record,
+            support_bundle,
+        )
+        if (has_strong_link or has_medium_link or has_current_origin_proof) and not product_mismatch:
             applicability = DocumentLinkApplicability.LINKED
-            relation = "supports_primary_goods_document"
+            relation = (
+                "supports_primary_origin_document"
+                if has_current_origin_proof and not (has_strong_link or has_medium_link)
+                else "supports_primary_goods_document"
+            )
             confidence = min(
                 0.95,
                 max(
-                    0.75 if has_strong_link else 0.7,
+                    0.75 if has_strong_link or has_current_origin_proof else 0.7,
                     min(primary_record.confidence, support_record.confidence) + (0.1 if has_strong_link else 0.0),
                 ),
             )
@@ -551,6 +560,13 @@ class ReconcilerMergingMixin:
             if product_mismatch:
                 exclusion_reasons.append("goods description differs from the primary commercial invoice")
 
+        shipment_linkage = self._shipment_linkage_for_document(
+            support_record,
+            applicability=applicability,
+            has_strong_link=has_strong_link,
+            shared_goods=bool(shared_goods),
+            shared_quantities=bool(shared_quantities),
+        )
         return DocumentLink(
             source_filename=support_record.filename,
             target_filename=primary_record.filename,
@@ -560,8 +576,76 @@ class ReconcilerMergingMixin:
             applicability=applicability,
             scope=scope,
             usable_for=usable_for,
+            shipment_linkage=shipment_linkage,
             exclusion_reasons=exclusion_reasons,
         )
+
+    def _has_current_origin_proof(
+        self,
+        record: DocumentRecord,
+        bundle: DocumentBundle | None,
+    ) -> bool:
+        """Return whether a support document has usable origin-country proof."""
+
+        if record.document_type not in {
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        }:
+            return False
+        if (
+            record.role != DocumentRole.SUPPORTING_ORIGIN
+            and DocumentEvidenceUse.ORIGIN not in record.usable_for
+        ):
+            return False
+        if bundle is None or bundle.origin_evidence.claimed_origin is None:
+            return False
+        return any(
+            provenance.source_document == record.filename
+            for provenance in bundle.origin_evidence.claimed_origin.provenance
+        )
+
+    def _shipment_linkage_for_document(
+        self,
+        record: DocumentRecord,
+        *,
+        applicability: DocumentLinkApplicability,
+        has_strong_link: bool,
+        shared_goods: bool,
+        shared_quantities: bool,
+    ) -> DocumentShipmentLinkage:
+        """Classify a support document's shipment relationship."""
+
+        if applicability == DocumentLinkApplicability.UNLINKED:
+            return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+        if record.document_type in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.SERVICE_INVOICE,
+            DocumentType.PAYMENT_ORDER,
+        }:
+            return DocumentShipmentLinkage.CUSTOMS_HELPER
+        if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
+        if (
+            applicability == DocumentLinkApplicability.LINKED
+            and record.document_type
+            in {
+                DocumentType.CERTIFICATE_OF_ORIGIN,
+                DocumentType.PROOF_OF_ORIGIN,
+                DocumentType.SUPPLIER_DECLARATION,
+            }
+        ):
+            return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+        if DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(record):
+            return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
+        if shared_goods and not has_strong_link and not shared_quantities:
+            return DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
+        if applicability == DocumentLinkApplicability.NEEDS_REVIEW:
+            return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+        return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
 
     def _evidence_uses_for_document(
         self,
