@@ -68,6 +68,8 @@ from customs_assistant.valuation.method_6_fallback import (
 )
 from customs_assistant.valuation.method_common import (
     ValuationMethodMetadata,
+)
+from customs_assistant.valuation.method_common import (
     normalize_country_of_origin as _normalize_country_name_or_code,
 )
 from customs_assistant.valuation.models import (
@@ -993,14 +995,30 @@ class ValuationOrchestrator:
                 transport = TransportInvoiceExtraction(**reconciliation_result.transport_data)
                 val_input = self.apply_transport_data(val_input, transport)
                 logger.info(
-                    "Transport data merged: freight_to_eu_border=%s, freight_internal_eu=%s, split_detected=%s",
+                    (
+                        "Transport data merged: freight_to_eu_border_present=%s, "
+                        "freight_internal_eu_present=%s, split_detected=%s"
+                    ),
+                    transport.freight_to_eu_border is not None,
+                    transport.freight_internal_eu is not None,
+                    transport.freight_split_detected,
+                )
+                logger.debug(
+                    "Transport data merged raw freight_to_eu_border=%s freight_internal_eu=%s split_detected=%s",
                     transport.freight_to_eu_border,
                     transport.freight_internal_eu,
                     transport.freight_split_detected,
                 )
             except Exception as e:
-                logger.warning("Failed to merge transport data: %s — proceeding without it.", e)
-                val_input.warnings.append(f"Transport invoice data could not be applied: {e}")
+                error_type = type(e).__name__
+                logger.warning(
+                    "Failed to merge transport data: reason=%s proceeding_without_transport_data",
+                    error_type,
+                )
+                logger.debug("Failed to merge transport data raw exception", exc_info=True)
+                val_input.warnings.append(
+                    f"Transport invoice data could not be applied: {error_type}"
+                )
 
         return await self.calculate(
             val_input,

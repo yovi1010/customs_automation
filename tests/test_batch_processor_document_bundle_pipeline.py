@@ -1012,15 +1012,26 @@ def test_document_bundle_origin_prefers_certificate_over_movement_line_fact(
 
     assert normalization.lines[0].origin_country == "DE"
     messages = [record.getMessage() for record in caplog.records]
-    assert any("origin.raw_candidates_found" in message for message in messages)
-    assert any("Turkey(A_TR.pdf)" in message for message in messages)
-    assert any("European Union (Germany)(certificat_origin.pdf)" in message for message in messages)
     assert any(
-        "origin.atr_ignored_for_product_origin value=Turkey source=A_TR.pdf" in message
+        "origin.candidates_found" in message
+        and "candidate_count=2" in message
+        and "source_count=2" in message
         for message in messages
     )
     assert any(
-        "origin.product_origin_selected country=DE source=certificat_origin.pdf" in message
+        (
+            "origin.candidate_rejected reason=atr_movement_not_product_origin_proof "
+            "source_type=atr_movement_certificate field_path=goods.origin_country confidence=0.90"
+        )
+        in message
+        for message in messages
+    )
+    assert any(
+        (
+            "origin.product_origin_selected country=DE source_type=certificate_of_origin "
+            "field_path=country.origin_country confidence=0.95 reason=accepted_certificate_origin_field"
+        )
+        in message
         for message in messages
     )
 
@@ -1177,7 +1188,7 @@ def test_extract_country_line_value_rejects_bilingual_label_only(
     )
     messages = [record.getMessage() for record in caplog.records]
     assert any(
-        'origin.country_label_fragment_rejected value="Pays d\'origine"' in message
+        "origin.country_label_fragment_rejected reason=label_fragment" in message
         for message in messages
     )
 
@@ -1238,7 +1249,11 @@ def test_normalize_origin_country_rejects_labels_and_eu_without_member_state(
     assert _normalize_origin_country_text("EU (Germany)") == "DE"
     assert _normalize_origin_country_text("European Union") is None
     messages = [record.getMessage() for record in caplog.records]
-    assert any('origin.country_label_fragment_rejected value="Pays d"' in message for message in messages)
+    assert any(
+        "origin.country_label_fragment_rejected reason=label_fragment" in message
+        for message in messages
+    )
+    assert any("origin.origin_needs_review reason=eu_only" in message for message in messages)
 
 
 def test_document_bundle_origin_ignores_bilingual_label_fragment() -> None:

@@ -63,6 +63,13 @@ from customs_assistant.core.models import (
 logger = logging.getLogger(__name__)
 
 
+def _log_invalid_country_code_rejected(value: str, *, source: str) -> None:
+    logger.info(
+        "origin.invalid_country_code_rejected reason=unsupported_untrusted_country_value"
+    )
+    logger.debug('origin.invalid_country_code_rejected_raw value="%s" source=%s', value, source)
+
+
 class PartyFactExtractorMixin:
     """Mixin for party and country declaration fact extraction helpers."""
 
@@ -449,11 +456,7 @@ class PartyFactExtractorMixin:
             if not value:
                 continue
             if not self._is_valid_country_declaration_value(value):
-                logger.info(
-                    'origin.invalid_country_code_rejected value="%s" source=%s',
-                    value,
-                    filename,
-                )
+                _log_invalid_country_code_rejected(value, source=filename)
                 continue
             notes = ""
             if attr == "origin_country":

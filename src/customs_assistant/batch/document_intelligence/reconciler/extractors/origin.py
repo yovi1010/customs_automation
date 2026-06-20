@@ -64,6 +64,11 @@ from customs_assistant.core.models import (
 logger = logging.getLogger(__name__)
 
 
+def _log_origin_label_fragment_rejected(value: str) -> None:
+    logger.info("origin.country_label_fragment_rejected reason=label_fragment")
+    logger.debug('origin.country_label_fragment_rejected_raw value="%s"', value.strip())
+
+
 class OriginExtractorMixin:
     """Mixin for origin evidence extraction helpers."""
 
@@ -595,11 +600,11 @@ class OriginExtractorMixin:
 
         cleaned = self._strip_repeated_country_labels(value, labels)
         if cleaned and self._is_country_label_fragment(cleaned):
-            logger.info('origin.country_label_fragment_rejected value="%s"', cleaned.strip())
+            _log_origin_label_fragment_rejected(cleaned)
             return None
         if not cleaned:
             if value.strip():
-                logger.info('origin.country_label_fragment_rejected value="%s"', value.strip())
+                _log_origin_label_fragment_rejected(value)
             return None
         cleaned = re.split(
             r"\b(?:invoice|certificate|statement|declaration|hs|cn|taric|date|no\.?)\b",
@@ -609,7 +614,7 @@ class OriginExtractorMixin:
         )[0]
         cleaned = cleaned.strip(" |,.;:-")
         if cleaned and self._is_country_label_fragment(cleaned):
-            logger.info('origin.country_label_fragment_rejected value="%s"', cleaned.strip())
+            _log_origin_label_fragment_rejected(cleaned)
             return None
         if not cleaned:
             return None
@@ -617,7 +622,7 @@ class OriginExtractorMixin:
         if not country_value:
             return None
         if self._is_country_label_fragment(country_value):
-            logger.info('origin.country_label_fragment_rejected value="%s"', country_value.strip())
+            _log_origin_label_fragment_rejected(country_value)
             return None
         return country_value
 

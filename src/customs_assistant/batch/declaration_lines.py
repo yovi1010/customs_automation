@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Literal
@@ -27,6 +28,18 @@ from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _OriginCountryCandidate:
+    rank: int
+    confidence_sort: float
+    country: str
+    source_document: str
+    source_type: str
+    field_path: str
+    confidence: float
+    decision_reason: str
 
 
 class DeclarationLineControlType(StrEnum):
@@ -533,13 +546,15 @@ def _origin_country_for_line(
     """Return the highest-priority product-origin country for a line."""
 
     links_by_source = _links_by_source(document_links)
-    candidates: list[tuple[int, float, str, str]] = []
+    candidates: list[_OriginCountryCandidate] = []
     raw_candidates: list[str] = []
+    raw_candidate_sources: set[str] = set()
     for fact, field_key, fallback_document_type in _origin_country_candidate_facts(
         goods_line,
         fact_bundle,
     ):
         raw_value = _fact_value_text(fact)
+        field_path = _origin_fact_field_path(fact, fallback=field_key)
         document_type = _origin_fact_document_type(
             fact,
             fallback=fallback_document_type,
@@ -548,56 +563,147 @@ def _origin_country_for_line(
         source_document = _origin_fact_source_document(fact) or document_type.value
         if raw_value:
             raw_candidates.append(f"{raw_value}({source_document})")
+            raw_candidate_sources.add(source_document)
         if not _origin_fact_source_may_decide(
             fact,
             source_document=source_document,
             links_by_source=links_by_source,
             source_document_types=source_document_types,
         ):
-            logger.info(
-                "origin.linkage_rejected_for_product_origin value=%s source=%s",
-                raw_value,
-                source_document,
+            _log_origin_candidate_rejected(
+                "shipment_linkage_not_decisive",
+                raw_value=raw_value,
+                source_document=source_document,
+                document_type=document_type,
+                field_path=field_path,
+                confidence=fact.confidence,
             )
             continue
         if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-            logger.info(
-                "origin.atr_ignored_for_product_origin value=%s source=%s",
-                raw_value,
-                source_document,
+            _log_origin_candidate_rejected(
+                "atr_movement_not_product_origin_proof",
+                raw_value=raw_value,
+                source_document=source_document,
+                document_type=document_type,
+                field_path=field_path,
+                confidence=fact.confidence,
             )
             continue
         origin_country = _normalize_origin_country_text(raw_value)
         if not origin_country:
             continue
-        candidates.append((source_rank(field_key, document_type), -fact.confidence, origin_country, source_document))
+        candidates.append(
+            _OriginCountryCandidate(
+                rank=source_rank(field_key, document_type),
+                confidence_sort=-fact.confidence,
+                country=origin_country,
+                source_document=source_document,
+                source_type=document_type.value,
+                field_path=field_path,
+                confidence=fact.confidence,
+                decision_reason=_origin_decision_reason(field_key, document_type),
+            )
+        )
 
     if raw_candidates:
         logger.info(
+            "origin.candidates_found line_id=%s candidate_count=%s source_count=%s",
+            goods_line.line_id,
+            len(raw_candidates),
+            len(raw_candidate_sources),
+        )
+        logger.debug(
             "origin.raw_candidates_found line_id=%s values=%s",
             goods_line.line_id,
             ";".join(raw_candidates),
         )
     if candidates:
-        _, _, selected_country, selected_source = sorted(
+        selected = sorted(
             candidates,
-            key=lambda candidate: (candidate[0], candidate[1]),
+            key=lambda candidate: (candidate.rank, candidate.confidence_sort),
         )[0]
         logger.info(
-            "origin.product_origin_selected country=%s source=%s",
-            selected_country,
-            selected_source,
+            (
+                "origin.product_origin_selected country=%s source_type=%s "
+                "field_path=%s confidence=%.2f reason=%s"
+            ),
+            selected.country,
+            selected.source_type,
+            selected.field_path,
+            selected.confidence,
+            selected.decision_reason,
         )
-        return selected_country
+        logger.debug(
+            "origin.product_origin_selected_source country=%s source=%s field_path=%s",
+            selected.country,
+            selected.source_document,
+            selected.field_path,
+        )
+        return selected.country
     if match is None:
         return None
     normalized_match_origin = _normalize_origin_country_text(match.origin_country)
     if normalized_match_origin:
         logger.info(
-            "origin.product_origin_selected country=%s source=product_master",
+            (
+                "origin.product_origin_selected country=%s "
+                "source_type=product_master field_path=product_master.origin_country "
+                "confidence=%.2f reason=accepted_product_master_origin"
+            ),
             normalized_match_origin,
+            match.score,
         )
     return normalized_match_origin
+
+
+def _log_origin_candidate_rejected(
+    reason: str,
+    *,
+    raw_value: str,
+    source_document: str,
+    document_type: DocumentType,
+    field_path: str,
+    confidence: float,
+) -> None:
+    logger.info(
+        (
+            "origin.candidate_rejected reason=%s source_type=%s "
+            "field_path=%s confidence=%.2f"
+        ),
+        reason,
+        document_type.value,
+        field_path,
+        confidence,
+    )
+    if raw_value:
+        logger.debug(
+            "origin.candidate_rejected_raw reason=%s source=%s field_path=%s value=%r",
+            reason,
+            source_document,
+            field_path,
+            raw_value,
+        )
+
+
+def _origin_fact_field_path(fact: DeclarationFact, *, fallback: str) -> str:
+    for anchor in fact.anchors:
+        if anchor.field_path:
+            return anchor.field_path
+    return fallback
+
+
+def _origin_decision_reason(field_key: str, document_type: DocumentType) -> str:
+    if document_type in {
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        DocumentType.PROOF_OF_ORIGIN,
+        DocumentType.SUPPLIER_DECLARATION,
+    }:
+        return "accepted_certificate_origin_field"
+    if field_key == "goods.origin_country":
+        return "accepted_goods_origin_field"
+    if field_key == "country.origin_country":
+        return "accepted_country_origin_field"
+    return "accepted_origin_field"
 
 
 def _origin_country_candidate_facts(
@@ -757,10 +863,12 @@ def _normalize_origin_country_text(value: str | None) -> str | None:
         _log_origin_label_fragment_rejected(text)
         return None
     if _country_text_key(text) in _EU_ONLY_ORIGIN_VALUES:
-        logger.info('origin.origin_needs_review value="%s" reason=eu_only', text.strip())
+        logger.info("origin.origin_needs_review reason=eu_only")
+        logger.debug('origin.origin_needs_review_raw value="%s" reason=eu_only', text.strip())
         return None
     if re.fullmatch(r"[A-Z]{2}", text):
-        logger.info('origin.invalid_country_code_rejected value="%s"', text.strip())
+        logger.info("origin.invalid_country_code_rejected reason=unsupported_untrusted_iso_token")
+        logger.debug('origin.invalid_country_code_rejected_raw value="%s"', text.strip())
         return None
     return None
 
@@ -832,7 +940,8 @@ def _is_origin_label_fragment(value: str) -> bool:
 
 
 def _log_origin_label_fragment_rejected(value: str) -> None:
-    logger.info('origin.country_label_fragment_rejected value="%s"', value.strip())
+    logger.info("origin.country_label_fragment_rejected reason=label_fragment")
+    logger.debug('origin.country_label_fragment_rejected_raw value="%s"', value.strip())
 
 
 def _country_text_key(value: str) -> str:
