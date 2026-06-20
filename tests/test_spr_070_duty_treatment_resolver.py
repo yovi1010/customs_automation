@@ -1,0 +1,333 @@
+"""SPR-070 deterministic duty-treatment resolver tests."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+from customs_assistant.batch.decision_pipeline import _apply_duty_treatment_resolution
+from customs_assistant.batch.document_intelligence.models import (
+    CountryDeclarationFacts,
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DocumentBundle,
+)
+from customs_assistant.batch.duty_treatment import (
+    DUTY_TREATMENT_REVIEW,
+    EU_TR_CUSTOMS_UNION_ATR,
+    MFN_DUTY,
+    PREFERENTIAL_AGREEMENT,
+    UNRESOLVED_DUTY_RATE,
+    DutyTreatmentResolverInput,
+    resolve_duty_treatment,
+)
+from customs_assistant.batch.filing_readiness import update_filing_readiness
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+from customs_assistant.batch.origin_results import DutyTreatmentResult
+from customs_assistant.core.models import ValuationResult
+
+
+def _resolver_input(
+    *,
+    dispatch_country: str | None = "Turkiye",
+    origin_country: str | None = "DE",
+    taric_code: str = "3901209000",
+    proof_types: list[str] | None = None,
+    selected_agreement: str | None = None,
+    preference_eligible: bool = False,
+    default_duty_rate: Decimal | None = Decimal("6.5"),
+) -> DutyTreatmentResolverInput:
+    """Return baseline resolver input for industrial polyethylene imports."""
+
+    return DutyTreatmentResolverInput(
+        line_id="spr-070-line",
+        taric_code=taric_code,
+        declaration_date=date(2026, 6, 20),
+        import_member_state="EU",
+        dispatch_country=dispatch_country,
+        non_preferential_origin=origin_country,
+        proof_types=proof_types or [],
+        selected_agreement=selected_agreement,
+        preference_eligible=preference_eligible,
+        customs_value=Decimal("1000"),
+        default_duty_rate=default_duty_rate,
+        measure_source="fixture-2026-06-20",
+    )
+
+
+def test_turkiye_dispatch_with_atr_resolves_zero_customs_union_duty() -> None:
+    """Industrial CN 3901209000 with valid A.TR resolves to 0% customs-union duty."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(proof_types=["A.TR"])
+    )
+
+    assert result.duty_rate == Decimal("0")
+    assert result.duty_amount == Decimal("0.00")
+    assert result.treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert result.route == "customs_union"
+    assert result.review_required is False
+    assert "A.TR/free-circulation evidence" in result.evidence_used
+
+
+def test_turkiye_atr_for_unsupported_cn_code_requires_manual_review() -> None:
+    """A.TR does not silently grant 0% duty outside deterministic CN scope."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(taric_code="0101210000", proof_types=["A.TR"])
+    )
+
+    assert result.duty_rate == Decimal("6.5")
+    assert result.duty_amount == Decimal("65.00")
+    assert result.treatment_basis == DUTY_TREATMENT_REVIEW
+    assert result.route == "manual_review"
+    assert result.review_required is True
+    assert result.why_not_preferential is not None
+    assert "manual duty review" in result.why_not_preferential
+    assert "A.TR/free-circulation evidence" in result.evidence_used
+
+
+def test_turkiye_dispatch_without_atr_keeps_default_with_explicit_review_reason() -> None:
+    """Default duty is explicit and review-required when A.TR evidence is missing."""
+
+    result = resolve_duty_treatment(_resolver_input())
+
+    assert result.duty_rate == Decimal("6.5")
+    assert result.duty_amount == Decimal("65.00")
+    assert result.treatment_basis == MFN_DUTY
+    assert result.review_required is True
+    assert result.why_not_preferential == "A.TR/free-circulation evidence missing."
+    assert result.required_actions == ["atr_free_circulation_evidence"]
+
+
+def test_albania_origin_does_not_drive_preference_when_atr_movement_applies() -> None:
+    """Product origin AL does not become a preference proof; A.TR movement is separate."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(origin_country="AL", proof_types=["A.TR"])
+    )
+
+    assert result.treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert result.duty_rate == Decimal("0")
+    assert any("non_preferential_origin=AL" in value for value in result.evidence_used)
+    assert "A.TR movement/free-circulation treatment" in (result.why_not_preferential or "")
+
+
+def test_ambiguous_origin_with_valid_atr_can_resolve_duty_while_origin_reviews() -> None:
+    """A.TR can resolve duty treatment even when product origin remains ambiguous."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(origin_country=None, proof_types=["A.TR"])
+    )
+
+    assert result.treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert result.duty_rate == Decimal("0")
+    assert result.review_required is False
+
+
+def test_selected_preferential_agreement_resolves_zero_duty_without_atr() -> None:
+    """Filing-ready preferential origin remains selected without A.TR evidence."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(
+            dispatch_country="United Kingdom",
+            origin_country="GB",
+            proof_types=["statement_on_origin"],
+            selected_agreement="EU-UK Trade and Cooperation Agreement",
+            preference_eligible=True,
+            default_duty_rate=None,
+        )
+    )
+
+    assert result.duty_rate == Decimal("0")
+    assert result.duty_amount == Decimal("0.00")
+    assert result.treatment_basis == PREFERENTIAL_AGREEMENT
+    assert result.route == "preferential_agreement"
+    assert result.review_required is False
+    assert (
+        "selected_agreement=EU-UK Trade and Cooperation Agreement"
+        in result.evidence_used
+    )
+
+
+def test_selected_agreement_without_ready_preference_uses_default_duty() -> None:
+    """Agreement context alone does not silently grant preferential duty."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(
+            dispatch_country="United Kingdom",
+            origin_country="GB",
+            proof_types=["statement_on_origin"],
+            selected_agreement="EU-UK Trade and Cooperation Agreement",
+            preference_eligible=False,
+            default_duty_rate=Decimal("6.5"),
+        )
+    )
+
+    assert result.duty_rate == Decimal("6.5")
+    assert result.duty_amount == Decimal("65.00")
+    assert result.treatment_basis == MFN_DUTY
+    assert result.route == "ordinary_duty"
+    assert result.review_required is False
+    assert (
+        "selected_agreement=EU-UK Trade and Cooperation Agreement"
+        in result.evidence_used
+    )
+
+
+def test_unresolved_default_duty_blocks_without_silent_fallback() -> None:
+    """Unresolved duty rate leaves amount unset and requires treatment review."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(proof_types=[], default_duty_rate=None)
+    )
+
+    assert result.duty_rate is None
+    assert result.duty_amount is None
+    assert result.treatment_basis == UNRESOLVED_DUTY_RATE
+    assert result.review_required is True
+    assert "Default duty rate is unresolved" in (result.why_not_preferential or "")
+
+
+def test_pipeline_mapping_blocks_approval_when_duty_rate_unresolved() -> None:
+    """Batch item mapping does not silently keep a fallback when duty is unresolved."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="spr-070-line",
+        description="HDPE resin",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=1000,
+        duty_treatment_result=DutyTreatmentResult(
+            line_id="spr-070-line",
+            route="ordinary_duty",
+            status="not_selected",
+        ),
+    )
+    result = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method A - Transaction Value",
+        duty_rate=None,
+        duty_amount=None,
+    )
+
+    _apply_duty_treatment_resolution(
+        item,
+        result,
+        job=BatchJob(job_id="spr-070", invoice_date=date(2026, 6, 20)),
+        bundle=DocumentBundle(
+            declaration_facts=DeclarationFactBundle(
+                countries=CountryDeclarationFacts(
+                    dispatch_country=DeclarationFact(
+                        key="country.dispatch_country",
+                        category=DeclarationFactCategory.COUNTRY,
+                        value="Turkiye",
+                    )
+                )
+            )
+        ),
+    )
+    update_filing_readiness(item)
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert item.duty_treatment_basis == UNRESOLVED_DUTY_RATE
+    assert item.duty_treatment_review_required is True
+    assert "duty_treatment_review" in item.missing_information
+    assert item.filing_readiness is not None
+    assert item.filing_readiness.declaration_ready is False
+
+
+def test_pipeline_mapping_keeps_preferential_agreement_without_atr() -> None:
+    """Batch mapping keeps valid preference as zero duty when no A.TR applies."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="spr-070-preference",
+        description="Originating product",
+        taric_code="3901209000",
+        origin_country="GB",
+        customs_value=1000,
+        preference_eligible=True,
+        preference_agreement="EU-UK Trade and Cooperation Agreement",
+        duty_treatment_result=DutyTreatmentResult(
+            line_id="spr-070-preference",
+            route="preferential_agreement",
+            status="not_selected",
+        ),
+    )
+    result = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method A - Transaction Value",
+        duty_rate=Decimal("6.5"),
+        duty_amount=Decimal("65"),
+    )
+
+    _apply_duty_treatment_resolution(
+        item,
+        result,
+        job=BatchJob(job_id="spr-070", invoice_date=date(2026, 6, 20)),
+        bundle=DocumentBundle(),
+    )
+    update_filing_readiness(item)
+
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert item.duty_treatment_basis == PREFERENTIAL_AGREEMENT
+    assert item.duty_treatment_review_required is False
+    assert "duty_treatment_review" not in item.missing_information
+    assert item.duty_treatment_result is not None
+    assert (
+        "selected_agreement=EU-UK Trade and Cooperation Agreement"
+        in item.duty_treatment_result.evidence_used
+    )
+
+
+def test_pipeline_mapping_does_not_apply_agreement_when_preference_unresolved() -> None:
+    """Batch mapping does not grant zero duty from agreement name alone."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="spr-070-unresolved-preference",
+        description="Unresolved preference product",
+        taric_code="3901209000",
+        origin_country="GB",
+        customs_value=1000,
+        preference_eligible=None,
+        preference_agreement="EU-UK Trade and Cooperation Agreement",
+        duty_treatment_result=DutyTreatmentResult(
+            line_id="spr-070-unresolved-preference",
+            route="preferential_agreement",
+            status="not_selected",
+        ),
+    )
+    result = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method A - Transaction Value",
+        duty_rate=Decimal("6.5"),
+        duty_amount=Decimal("65"),
+    )
+
+    _apply_duty_treatment_resolution(
+        item,
+        result,
+        job=BatchJob(job_id="spr-070", invoice_date=date(2026, 6, 20)),
+        bundle=DocumentBundle(),
+    )
+    update_filing_readiness(item)
+
+    assert item.duty_rate == 6.5
+    assert item.duty_amount == 65.0
+    assert item.duty_treatment_basis == MFN_DUTY
+    assert item.duty_treatment_review_required is False
+    assert "duty_treatment_review" not in item.missing_information
+    assert item.duty_treatment_result is not None
+    assert item.duty_treatment_result.treatment_basis == MFN_DUTY

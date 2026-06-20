@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -55,6 +56,13 @@ class DutyTreatmentResult(BaseModel):
         evidence: Evidence supporting the route.
         required_actions: Actions needed before treatment can be finalized.
         notes: Reviewer-facing notes.
+        duty_rate: Resolved ad valorem duty rate percentage.
+        duty_amount: Resolved duty amount in EUR.
+        treatment_basis: Canonical basis for the duty treatment decision.
+        measure_source: Tariff measure source/date/version used for the rate.
+        evidence_used: Evidence values used by the resolver.
+        review_required: Whether a reviewer must resolve treatment before approval.
+        why_not_preferential: Reason preferential treatment was not applied.
     """
 
     line_id: str
@@ -66,6 +74,13 @@ class DutyTreatmentResult(BaseModel):
     evidence: list[str] = Field(default_factory=list)
     required_actions: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    duty_rate: Decimal | None = None
+    duty_amount: Decimal | None = None
+    treatment_basis: str = ""
+    measure_source: str = ""
+    evidence_used: list[str] = Field(default_factory=list)
+    review_required: bool = False
+    why_not_preferential: str | None = None
 
 
 class PreferenceOriginResult(BaseModel):

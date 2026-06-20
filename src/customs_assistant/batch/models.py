@@ -726,6 +726,11 @@ class ProcessedLineItem(BaseModel):
     customs_value: float | None = None
     duty_rate: float | None = None
     duty_amount: float | None = None
+    duty_treatment_basis: str | None = None
+    duty_measure_source: str | None = None
+    duty_evidence_used: list[str] = Field(default_factory=list)
+    duty_treatment_review_required: bool = False
+    why_not_preferential: str | None = None
     duty_amount_override: float | None = Field(default=None, ge=0)
     duty_breakdown: str | None = None  # Markdown string explaining calculation
     regulatory_measure_type_ids: list[int] = Field(default_factory=list)

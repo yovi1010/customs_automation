@@ -391,6 +391,7 @@ def _looks_valuation_missing_key(value: str) -> bool:
             "method_e",
             "related_party",
             "customs_value",
+            "duty",
         )
     )
 

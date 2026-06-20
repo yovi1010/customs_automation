@@ -47,6 +47,10 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRecord,
     DocumentType,
 )
+from customs_assistant.batch.duty_treatment import (
+    DutyTreatmentResolverInput,
+    resolve_duty_treatment,
+)
 from customs_assistant.batch.filing_readiness import update_filing_readiness
 from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
@@ -241,6 +245,8 @@ class BatchDecisionPipeline:
                 self._apply_declaration_valuation_to_item(
                     item,
                     valuation_line,
+                    job=job,
+                    bundle=document_bundle,
                     language=language,
                 )
             elif job.invoice_date is None:
@@ -374,6 +380,8 @@ class BatchDecisionPipeline:
         item: ProcessedLineItem,
         valuation_line: DeclarationValuationLineWorksheet,
         *,
+        job: BatchJob,
+        bundle: DocumentBundle,
         language: str,
     ) -> None:
         result = valuation_line.valuation_result
@@ -408,6 +416,12 @@ class BatchDecisionPipeline:
             item.duty_amount = float(result.duty_amount) if result.duty_amount is not None else None
         if valuation_line.duty.status == "manual_required":
             item.duty_amount = None
+        _apply_duty_treatment_resolution(
+            item,
+            result,
+            job=job,
+            bundle=bundle,
+        )
         for action in valuation_line.review_actions:
             if action.blocking:
                 _append_missing(item, action.field_path or action.action_id)
@@ -446,6 +460,96 @@ class BatchDecisionPipeline:
                 completeness_line=completeness_by_line.get(line_id),
             )
             item.status = ItemStatus.REQUIRES_INPUT if has_blockers else ItemStatus.SUCCESS
+
+
+def _apply_duty_treatment_resolution(
+    item: ProcessedLineItem,
+    result: ValuationResult,
+    *,
+    job: BatchJob,
+    bundle: DocumentBundle,
+) -> None:
+    """Resolve and apply explicit duty-treatment basis to a batch item."""
+
+    treatment = resolve_duty_treatment(
+        DutyTreatmentResolverInput(
+            line_id=item.line_id or str(item.line_number),
+            taric_code=item.taric_code or "",
+            declaration_date=job.invoice_date,
+            import_member_state=job.target_market or "EU",
+            dispatch_country=_dispatch_country_from_bundle(bundle),
+            non_preferential_origin=item.origin_country,
+            proof_types=_proof_types_for_duty_treatment(item),
+            selected_agreement=item.preference_agreement,
+            preference_eligible=item.preference_eligible is True,
+            customs_value=result.customs_value,
+            default_duty_rate=None if item.preference_eligible else result.duty_rate,
+            measure_source=_duty_measure_source(result),
+        )
+    )
+    item.duty_treatment_result = treatment
+    item.duty_treatment_basis = treatment.treatment_basis or None
+    item.duty_measure_source = treatment.measure_source or None
+    item.duty_evidence_used = list(treatment.evidence_used)
+    item.duty_treatment_review_required = treatment.review_required
+    item.why_not_preferential = treatment.why_not_preferential
+
+    item.duty_rate = float(treatment.duty_rate) if treatment.duty_rate is not None else None
+    item.duty_amount = float(treatment.duty_amount) if treatment.duty_amount is not None else None
+
+    if treatment.treatment_basis:
+        item.duty_breakdown = _append_sentence(
+            item.duty_breakdown,
+            f"Duty treatment basis: {treatment.treatment_basis}.",
+        )
+    if treatment.why_not_preferential:
+        item.duty_breakdown = _append_sentence(
+            item.duty_breakdown,
+            treatment.why_not_preferential,
+        )
+    if treatment.review_required:
+        _append_missing(item, "duty_treatment_review")
+        if treatment.why_not_preferential:
+            item.error_message = treatment.why_not_preferential
+
+
+def _dispatch_country_from_bundle(bundle: DocumentBundle) -> str | None:
+    countries = bundle.declaration_facts.countries
+    return _fact_text(countries.dispatch_country) or _fact_text(bundle.origin_evidence.dispatch_country)
+
+
+def _proof_types_for_duty_treatment(item: ProcessedLineItem) -> list[str]:
+    values: list[str] = []
+    treatment = item.duty_treatment_result
+    if treatment is not None and treatment.route == "customs_union":
+        values.append("A.TR")
+    if treatment is not None:
+        values.extend(treatment.evidence)
+        values.extend(treatment.evidence_used)
+        values.extend(treatment.notes)
+    if item.preference_origin_result is not None:
+        values.extend(item.preference_origin_result.missing_evidence)
+    return values
+
+
+def _duty_measure_source(result: ValuationResult) -> str:
+    for value in (
+        result.taric_version,
+        result.model_provider,
+        result.valuation_method,
+    ):
+        if value:
+            return str(value)
+    return "valuation_result"
+
+
+def _append_sentence(existing: str | None, sentence: str) -> str:
+    if not existing:
+        return sentence
+    if sentence in existing:
+        return existing
+    separator = "\n" if "\n" in existing else " "
+    return f"{existing.rstrip()}{separator}{sentence}"
 
 
 def _declaration_evidence_ids(lineage: list[DeclarationEvidenceLineage]) -> list[str]:
