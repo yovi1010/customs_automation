@@ -108,6 +108,104 @@ def test_invalid_ce_origin_is_retained_only_as_invalid_evidence() -> None:
     assert _normalized_line(bundle).origin_country == "DE"
 
 
+def test_mixed_case_origin_fragment_is_rejected_before_country_normalization() -> None:
+    """Mixed-case OCR fragments like Al must not beat a real origin field."""
+
+    bundle = _bundle_with_supporting_origin(
+        "Certificate of Origin\n"
+        "Consignee / Al\u0131c\u0131\n"
+        "Al\n"
+        "Country of Origin: Al\n"
+        "Country of Origin - Pays d'origine - Ursprungsland\n"
+        "European Union (Germany)"
+    )
+
+    assert bundle.origin_evidence.claimed_origin is not None
+    assert bundle.origin_evidence.claimed_origin.value == "European Union (Germany)"
+    assert "Al" in [fact.value for fact in bundle.origin_evidence.invalid_country_codes]
+    assert _normalized_line(bundle).origin_country == "DE"
+
+
+def test_rejected_origin_fragment_never_becomes_final_country() -> None:
+    """Audit-only invalid origin candidates must not feed declaration lines."""
+
+    bundle = _bundle_with_supporting_origin(
+        "Certificate of Origin\n"
+        "Consignee / Al\u0131c\u0131\n"
+        "Country of Origin: Al"
+    )
+
+    assert bundle.origin_evidence.claimed_origin is None
+    assert [fact.value for fact in bundle.origin_evidence.invalid_country_codes] == ["Al"]
+    assert any(
+        fact.key == "origin.invalid_country_code" and fact.value == "Al"
+        for fact in bundle.declaration_facts.alternatives
+    )
+    assert _normalized_line(bundle).origin_country is None
+
+
+def test_uppercase_iso_origin_code_is_accepted_from_labelled_country_code_field() -> None:
+    """Explicit uppercase ISO origin code fields remain trusted."""
+
+    bundle = _bundle_with_supporting_origin(
+        "<table><tr><td>Origin country code</td><td>AL</td></tr></table>"
+    )
+
+    assert bundle.origin_evidence.claimed_origin is not None
+    assert bundle.origin_evidence.claimed_origin.value == "AL"
+    assert _normalized_line(bundle).origin_country == "AL"
+
+
+def test_unlabelled_iso_like_fragments_do_not_become_origin_country() -> None:
+    """Unlabelled OCR fragments such as IN or CE are ignored as country values."""
+
+    bundle = _bundle_with_supporting_origin(
+        "Certificate of Origin\n"
+        "Consignee / Al\u0131c\u0131\n"
+        "IN\n"
+        "CE\n"
+        "Country of Origin: Germany"
+    )
+
+    assert [fact.value for fact in bundle.origin_evidence.invalid_country_codes] == []
+    assert _normalized_line(bundle).origin_country == "DE"
+
+
+def test_certificate_transport_origin_conflict_keeps_certificate_selection() -> None:
+    """Conflicting certificate and transport countries surface a diagnostic."""
+
+    bundle = DocumentReconciler(parallel_enabled=False).reconcile_documents(
+        [
+            DocumentInput(
+                filename="invoice.pdf",
+                text=PRIMARY_INVOICE,
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            DocumentInput(
+                filename="certificat_origin.pdf",
+                text="Certificate of Origin\nCountry of Origin: Germany",
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+                confirmed_role=DocumentRole.SUPPORTING_ORIGIN,
+            ),
+            DocumentInput(
+                filename="cmr.pdf",
+                text="CMR\nCountry of Origin: AL\nFrom: Tirana\nTo: Sofia",
+                confirmed_document_type=DocumentType.CMR,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ]
+    )
+
+    assert _normalized_line(bundle).origin_country == "DE"
+    conflict = next(
+        conflict for conflict in bundle.declaration_facts.conflicts if conflict.field_key == "country.origin_country"
+    )
+    assert conflict.values == ["Germany", "AL"]
+    assert "Selected certificate_of_origin evidence" in conflict.explanation
+
+
 def test_eu_only_origin_is_review_evidence_not_country() -> None:
     """EU-only origin wording is retained for review but not normalized as origin."""
 

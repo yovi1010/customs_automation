@@ -79,10 +79,14 @@ class OriginExtractorMixin:
 
     _COUNTRY_VALUE_LABELS: tuple[str, ...] = (
         "country of origin",
+        "country of origin code",
         "declared origin",
         "claimed origin",
         "preferential origin",
         "origin country",
+        "origin country code",
+        "country code",
+        "iso country code",
         "country",
         "origin",
         "ursprung",
@@ -111,10 +115,14 @@ class OriginExtractorMixin:
         lines = normalized_text.splitlines()
         origin_country_labels = (
             "country of origin",
+            "country of origin code",
             "declared origin",
             "claimed origin",
             "preferential origin",
             "origin country",
+            "origin country code",
+            "country code",
+            "iso country code",
             "pays d'origine",
             "pays d origine",
             "pays origine",
@@ -332,18 +340,58 @@ class OriginExtractorMixin:
         text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
         if not text:
             return None
-        direct = normalize_country_code(text)
+        direct = self._normalize_field_aware_country_value(text, allow_bare_iso_code=True)
         if direct:
             return direct
         for parenthetical in reversed(re.findall(r"\(([^()]+)\)", text)):
-            normalized = normalize_country_code(parenthetical)
+            normalized = self._normalize_field_aware_country_value(
+                parenthetical,
+                allow_bare_iso_code=True,
+            )
             if normalized:
                 return normalized
         for token in re.split(r"[/,;]", text):
-            normalized = normalize_country_code(token.strip())
+            normalized = self._normalize_field_aware_country_value(
+                token.strip(),
+                allow_bare_iso_code=True,
+            )
             if normalized:
                 return normalized
         return None
+
+    def _normalize_field_aware_country_value(
+        self,
+        value: str | None,
+        *,
+        allow_bare_iso_code: bool,
+    ) -> str | None:
+        """Normalize a country value using OCR-fragment-aware ISO-code rules.
+
+        Args:
+            value: Candidate country value from an extracted field.
+            allow_bare_iso_code: Whether a bare two-letter uppercase ISO code is
+                trusted in this field context.
+
+        Returns:
+            ISO 3166-1 alpha-2 code, or ``None`` when the candidate is not
+            trusted enough to become a country value.
+
+        Raises:
+            None.
+        """
+
+        text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
+        if not text:
+            return None
+        bare_alpha2 = re.fullmatch(r"[A-Za-z]{2}", text)
+        if bare_alpha2:
+            if not allow_bare_iso_code or text != text.upper():
+                return None
+            return normalize_country_code(text)
+        prefix_match = re.match(r"^([A-Za-z]{2})\s*[-\u2013\u2014:]", text)
+        if prefix_match and prefix_match.group(1) != prefix_match.group(1).upper():
+            return None
+        return normalize_country_code(text)
 
     def _is_eu_only_origin_value(self, value: str | None) -> bool:
         """Return whether a claimed-origin value identifies only the EU."""
@@ -368,6 +416,8 @@ class OriginExtractorMixin:
             match = pattern.search(line)
             if not match:
                 continue
+            if self._is_origin_document_heading(line, label):
+                continue
             country_value = self._country_value_from_text(match.group("value"), labels)
             if country_value:
                 return country_value
@@ -379,6 +429,19 @@ class OriginExtractorMixin:
                 if country_value:
                     return country_value
         return None
+
+    def _is_origin_document_heading(self, line: str, label: str) -> bool:
+        """Return whether an ``origin`` match is only a document title."""
+
+        if label.casefold() != "origin":
+            return False
+        normalized = " ".join(line.casefold().split()).strip(" |,.;:-")
+        return normalized in {
+            "certificate of origin",
+            "proof of origin",
+            "statement of origin",
+            "declaration of origin",
+        }
 
     def _nearby_country_context_values(
         self,

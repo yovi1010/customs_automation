@@ -612,7 +612,7 @@ def _origin_candidate_field_key(fact: DeclarationFact) -> str | None:
     if fact.key == "origin.claimed_origin":
         return "country.origin_country"
     if fact.key in {"origin.origin_needs_review", "origin.invalid_country_code"}:
-        return "country.origin_country"
+        return None
     if fact.key.startswith("goods.") and fact.key.endswith(".origin_country"):
         return "goods.origin_country"
     return None

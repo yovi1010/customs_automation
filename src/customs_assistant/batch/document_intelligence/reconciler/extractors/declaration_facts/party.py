@@ -391,10 +391,14 @@ class PartyFactExtractorMixin:
                 "origin_country",
                 (
                     "country of origin",
+                    "country of origin code",
                     "declared origin",
                     "claimed origin",
                     "preferential origin",
                     "origin country",
+                    "origin country code",
+                    "country code",
+                    "iso country code",
                     "origin",
                     "ursprung",
                     "ursprungsland",
@@ -475,12 +479,18 @@ class PartyFactExtractorMixin:
         text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
         if not text:
             return False
-        if normalize_country_code(text):
+        if self._normalize_field_aware_country_value(text, allow_bare_iso_code=True):
             return True
         for parenthetical in reversed(re.findall(r"\(([^()]+)\)", text)):
-            if normalize_country_code(parenthetical):
+            if self._normalize_field_aware_country_value(
+                parenthetical,
+                allow_bare_iso_code=True,
+            ):
                 return True
         for token in re.split(r"[/,;]", text):
-            if normalize_country_code(token.strip()):
+            if self._normalize_field_aware_country_value(
+                token.strip(),
+                allow_bare_iso_code=True,
+            ):
                 return True
         return False
