@@ -285,6 +285,10 @@ class OriginExtractorMixin:
                 evidence.claimed_origin is None
                 or not self._normalize_claimed_origin_country(str(evidence.claimed_origin.value))
             ):
+                notes = "Claimed origin country found in OCR text."
+                parenthetical_country = self._eu_parenthetical_country_value(origin_value)
+                if parenthetical_country:
+                    notes = f"{notes} EU parent; country in parentheses {parenthetical_country}."
                 evidence.claimed_origin = self._make_fact(
                     key="origin.claimed_origin",
                     value=origin_value,
@@ -296,7 +300,7 @@ class OriginExtractorMixin:
                     confidence=reconciler_confidence("origin_claimed_country"),
                     material=True,
                     requires_confirmation=True,
-                    notes="Claimed origin country found in OCR text.",
+                    notes=notes,
                 )
             return
 
@@ -398,6 +402,21 @@ class OriginExtractorMixin:
 
         key = " ".join((value or "").casefold().replace(".", " ").split()).strip(" |,.;:-")
         return key in self._EU_ONLY_ORIGIN_VALUES
+
+    def _eu_parenthetical_country_value(self, value: str | None) -> str | None:
+        """Return the parenthetical country when an EU parent value refines it."""
+
+        text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
+        match = re.fullmatch(r"(?P<parent>.+?)\s*\((?P<country>[^()]+)\)", text)
+        if not match:
+            return None
+        parent = match.group("parent").strip(" |,.;:-")
+        country = match.group("country").strip(" |,.;:-")
+        if not self._is_eu_only_origin_value(parent):
+            return None
+        if not self._normalize_field_aware_country_value(country, allow_bare_iso_code=True):
+            return None
+        return country
 
     def _extract_country_line_value(
         self,
@@ -594,14 +613,28 @@ class OriginExtractorMixin:
             return None
         if not cleaned:
             return None
-        value_match = self._COUNTRY_VALUE_RE.search(cleaned)
-        if not value_match:
+        country_value = self._country_candidate_from_cleaned_value(cleaned)
+        if not country_value:
             return None
-        country_value = value_match.group(1).strip(" |,.;:-")
         if self._is_country_label_fragment(country_value):
             logger.info('origin.country_label_fragment_rejected value="%s"', country_value.strip())
             return None
         return country_value
+
+    def _country_candidate_from_cleaned_value(self, cleaned: str) -> str | None:
+        """Return a Unicode-aware whole-field country candidate."""
+
+        text = cleaned.strip(" |,.;:-")
+        if not text:
+            return None
+        if self._normalize_claimed_origin_country(text) or self._is_eu_only_origin_value(text):
+            return text
+        if not re.search(r"[,;|]", text):
+            return text
+        value_match = self._COUNTRY_VALUE_RE.search(text)
+        if not value_match:
+            return None
+        return value_match.group(1).strip(" |,.;:-")
 
     def _strip_repeated_country_labels(
         self,

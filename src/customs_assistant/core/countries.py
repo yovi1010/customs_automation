@@ -43,7 +43,17 @@ _COUNTRIES: Final[tuple[CountryReference, ...]] = (
     CountryReference(code="CH", name="Switzerland", aliases=("Swiss", "Швейцария")),
     CountryReference(code="CN", name="China", aliases=("People's Republic of China", "PRC", "Китай")),
     CountryReference(code="CZ", name="Czechia", aliases=("Czech Republic", "Чехия", "Чешка република")),
-    CountryReference(code="DE", name="Germany", aliases=("Германия",)),
+    CountryReference(
+        code="DE",
+        name="Germany",
+        aliases=(
+            "Deutschland",
+            "Duitsland",
+            "Allemagne",
+            "Almanya",
+            "Германия",
+        ),
+    ),
     CountryReference(code="DK", name="Denmark", aliases=("Дания",)),
     CountryReference(code="EE", name="Estonia", aliases=("Естония",)),
     CountryReference(code="EG", name="Egypt", aliases=("Египет",)),

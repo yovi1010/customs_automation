@@ -111,6 +111,13 @@ def test_country_normalization_supports_iso2_names_and_aliases() -> None:
     assert normalize_country_code("САЩ") == "US"
     assert normalize_country_code("Мароко") == "MA"
     assert normalize_country_code("Сърбия") == "RS"
+    assert normalize_country_code("Almanya") == "DE"
+    assert normalize_country_code("ALMANYA") == "DE"
+    assert normalize_country_code("Deutschland") == "DE"
+    assert normalize_country_code("Duitsland") == "DE"
+    assert normalize_country_code("Allemagne") == "DE"
+    assert normalize_country_code("Германия") == "DE"
+    assert normalize_country_code("ALMANYA TEXTILE") is None
     assert normalize_country_name("CA") == "Canada"
     assert normalize_country_name("Япония") == "Japan"
     assert normalize_country_name("NO") == "Norway"

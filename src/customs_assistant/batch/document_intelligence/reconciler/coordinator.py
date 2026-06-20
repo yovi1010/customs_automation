@@ -510,7 +510,7 @@ class DocumentReconciler(
         r"bonded warehouse|temporary storage|t1 transit|ncts transit",
         re.IGNORECASE,
     )
-    _COUNTRY_VALUE_RE = re.compile(r"([A-Z]{2}|[A-Za-z][A-Za-z .()/-]{1,48})")
+    _COUNTRY_VALUE_RE = re.compile(r"([^\W\d_][^\d_,;|]{1,80}|[A-Z]{2})", re.UNICODE)
 
     def __init__(self, *, parallel_enabled: bool | None = None) -> None:
         """Initialize the stateless reconciler coordinator.

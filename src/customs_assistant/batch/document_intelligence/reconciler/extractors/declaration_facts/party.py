@@ -455,6 +455,11 @@ class PartyFactExtractorMixin:
                     filename,
                 )
                 continue
+            notes = ""
+            if attr == "origin_country":
+                parenthetical_country = self._eu_parenthetical_country_value(value)
+                if parenthetical_country:
+                    notes = f"EU parent; country in parentheses {parenthetical_country}."
             setattr(
                 bundle.countries,
                 attr,
@@ -470,6 +475,7 @@ class PartyFactExtractorMixin:
                     confidence=reconciler_confidence("country_fact"),
                     material=attr in {"origin_country", "dispatch_country"},
                     requires_confirmation=True,
+                    notes=notes,
                 ),
             )
 

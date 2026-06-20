@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine, normalize_declaration_lines
+from customs_assistant.batch.declaration_lines import (
+    NormalizedDeclarationLine,
+    _normalize_origin_country_text,
+    normalize_declaration_lines,
+)
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentInput,
@@ -73,6 +77,7 @@ def test_certificate_origin_html_right_cell_normalizes_parenthetical_country() -
     assert bundle.origin_evidence.claimed_origin.value == "European Union (Germany)"
     assert bundle.origin_evidence.claimed_origin.provenance[0].source_document == "certificat_origin.pdf"
     assert bundle.origin_evidence.claimed_origin.provenance[0].page_number == 1
+    assert "EU parent; country in parentheses Germany." in bundle.origin_evidence.claimed_origin.notes
     assert _normalized_line(bundle).origin_country == "DE"
 
 
@@ -87,6 +92,39 @@ def test_certificate_origin_below_cell_variant_normalizes_parenthetical_country(
     assert bundle.origin_evidence.claimed_origin is not None
     assert bundle.origin_evidence.claimed_origin.value == "European Union (Germany)"
     assert _normalized_line(bundle).origin_country == "DE"
+
+
+def test_certificate_origin_accepts_multilingual_germany_aliases() -> None:
+    """Country aliases from common EU trade document languages normalize safely."""
+
+    for origin_value in ("ALMANYA", "Deutschland", "Duitsland", "Allemagne", "Германия"):
+        bundle = _bundle_with_supporting_origin(f"Country of Origin: {origin_value}")
+
+        assert bundle.origin_evidence.claimed_origin is not None
+        assert bundle.origin_evidence.claimed_origin.value == origin_value
+        assert _normalized_line(bundle).origin_country == "DE"
+
+
+def test_certificate_origin_accepts_slash_separated_alias_and_country_name() -> None:
+    """Alias lists such as Almanya / Germany normalize via whole-value tokens."""
+
+    bundle = _bundle_with_supporting_origin("Country of Origin: Almanya / Germany")
+
+    assert bundle.origin_evidence.claimed_origin is not None
+    assert bundle.origin_evidence.claimed_origin.value == "Almanya / Germany"
+    assert _normalize_origin_country_text("Almanya / Germany") == "DE"
+    assert _normalized_line(bundle).origin_country == "DE"
+
+
+def test_country_aliases_do_not_match_unsafe_substrings() -> None:
+    """Alias matching must not accept company or material text by substring."""
+
+    bundle = _bundle_with_supporting_origin("Country of Origin: ALMANYA TEXTILE")
+
+    assert bundle.origin_evidence.claimed_origin is None
+    assert [fact.value for fact in bundle.origin_evidence.invalid_country_codes] == ["ALMANYA TEXTILE"]
+    assert _normalize_origin_country_text("ALMANYA TEXTILE") is None
+    assert _normalized_line(bundle).origin_country is None
 
 
 def test_invalid_ce_origin_is_retained_only_as_invalid_evidence() -> None:
