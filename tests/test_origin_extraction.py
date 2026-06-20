@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from customs_assistant.batch.decision_pipeline import _origin_context_from_line
 from customs_assistant.batch.declaration_lines import (
     NormalizedDeclarationLine,
     _normalize_origin_country_text,
     normalize_declaration_lines,
+)
+from customs_assistant.batch.declaration_origin import (
+    DeclarationOriginLineContext,
+    _proof_evidence_state,
 )
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
@@ -16,6 +21,7 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.reconciler.coordinator import (
     DocumentReconciler,
 )
+from customs_assistant.batch.models import BatchJob
 
 PRIMARY_INVOICE = (
     "Commercial Invoice\n"
@@ -63,6 +69,16 @@ def _normalized_line(bundle: DocumentBundle) -> NormalizedDeclarationLine:
     )
     assert result.lines
     return result.lines[0]
+
+
+def _origin_context(bundle: DocumentBundle) -> DeclarationOriginLineContext:
+    """Return declaration-origin context for the first normalized line."""
+
+    return _origin_context_from_line(
+        _normalized_line(bundle).model_copy(update={"hs_code": "3901209000"}),
+        job=BatchJob(job_id="spr-068", trade_direction="import"),
+        bundle=bundle,
+    )
 
 
 def test_certificate_origin_html_right_cell_normalizes_parenthetical_country() -> None:
@@ -275,3 +291,111 @@ def test_certificate_origin_outranks_invoice_route_country() -> None:
     )
 
     assert _normalized_line(bundle).origin_country == "DE"
+
+
+def test_certificate_document_populates_declaration_origin_proof_context() -> None:
+    """Certificate documents propagate product-origin proof into line context."""
+
+    bundle = _bundle_with_supporting_origin("Certificate of Origin\nCountry of Origin: Germany")
+
+    context = _origin_context(bundle)
+    proof_failure, proof_missing = _proof_evidence_state(context, ["certificate_of_origin"])
+
+    assert context.proof_available is True
+    assert context.proof_type == "certificate_of_origin"
+    assert context.proof_citation is not None
+    assert "certificat_origin.pdf#pages=1" in context.proof_citation
+    assert "origin.proof_type" in context.proof_citation
+    assert context.proof_evidence
+    assert context.proof_evidence[0].status == "needs_review"
+    assert context.proof_evidence[0].value == "certificate_of_origin"
+    assert context.proof_evidence[0].citation is not None
+    assert context.proof_evidence[0].citation.confidence > 0
+    assert proof_failure is None
+    assert "proof_or_licence_present" not in proof_missing
+
+
+def test_atr_only_populates_movement_evidence_not_product_origin_proof() -> None:
+    """A.TR alone remains movement evidence and leaves origin proof missing."""
+
+    bundle = _bundle_with_supporting_origin(
+        "A.TR Movement Certificate\n"
+        "Country of exportation: Germany\n"
+        "Country of destination: Turkey",
+        certificate_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    )
+
+    context = _origin_context(bundle)
+    proof_failure, proof_missing = _proof_evidence_state(context, [])
+
+    assert context.proof_available is None
+    assert context.proof_type is None
+    assert context.proof_evidence == []
+    assert context.movement_evidence
+    assert context.movement_evidence[0].evidence_type == "atr"
+    assert context.movement_evidence[0].value == "A.TR"
+    assert "not product-origin proof" in context.movement_evidence[0].notes
+    assert proof_failure is None
+    assert proof_missing == ["proof_or_licence_present"]
+
+
+def test_certificate_and_atr_keep_distinct_context_evidence_labels() -> None:
+    """Certificate proof and A.TR movement evidence remain separate context items."""
+
+    bundle = DocumentReconciler(parallel_enabled=False).reconcile_documents(
+        [
+            DocumentInput(
+                filename="invoice.pdf",
+                text=PRIMARY_INVOICE,
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            DocumentInput(
+                filename="certificat_origin.pdf",
+                text="Certificate of Origin\nCountry of Origin: Germany",
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+                confirmed_role=DocumentRole.SUPPORTING_ORIGIN,
+                page_range=[1],
+            ),
+            DocumentInput(
+                filename="A_TR.pdf",
+                text="A.TR Movement Certificate\nCountry of exportation: Germany\nDestination: Turkey",
+                confirmed_document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                confirmed_role=DocumentRole.SUPPORTING_ORIGIN,
+                page_range=[1],
+            ),
+        ]
+    )
+
+    context = _origin_context(bundle)
+
+    assert context.proof_available is True
+    assert context.proof_type == "certificate_of_origin"
+    assert context.proof_evidence
+    assert context.movement_evidence
+    assert context.proof_evidence[0].value == "certificate_of_origin"
+    assert context.movement_evidence[0].value == "A.TR"
+    assert context.proof_evidence[0].citation is not None
+    assert context.movement_evidence[0].citation is not None
+    assert context.proof_evidence[0].citation.title == "Proof of origin"
+    assert context.movement_evidence[0].citation.title == "A.TR movement certificate"
+
+
+def test_certificate_present_with_unreadable_country_keeps_proof_but_requires_origin_review() -> None:
+    """Unreadable certificate country still supplies proof presence for review."""
+
+    bundle = _bundle_with_supporting_origin("Certificate of Origin\nCountry of Origin: XX")
+
+    context = _origin_context(bundle)
+    proof_failure, proof_missing = _proof_evidence_state(context, ["certificate_of_origin"])
+
+    assert bundle.origin_evidence.claimed_origin is None
+    assert [fact.value for fact in bundle.origin_evidence.invalid_country_codes] == ["XX"]
+    assert context.source_country is None
+    assert context.proof_available is True
+    assert context.proof_type == "certificate_of_origin"
+    assert context.proof_evidence
+    assert context.proof_evidence[0].status == "needs_review"
+    assert proof_failure is None
+    assert "proof_or_licence_present" not in proof_missing

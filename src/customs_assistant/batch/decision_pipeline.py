@@ -44,6 +44,8 @@ from customs_assistant.batch.declaration_valuation import (
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DocumentBundle,
+    DocumentRecord,
+    DocumentType,
 )
 from customs_assistant.batch.filing_readiness import update_filing_readiness
 from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
@@ -52,13 +54,19 @@ from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
-from customs_assistant.core.models import Alternative, ConfidenceLevel, ValuationResult
+from customs_assistant.core.models import (
+    Alternative,
+    Citation,
+    ConfidenceLevel,
+    EvidenceFact,
+    OriginEvidence,
+    ValuationResult,
+)
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationLineWorksheet,
     DeclarationValuationProvider,
     DeclarationValuationWorksheet,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -548,6 +556,9 @@ def _origin_context_from_line(
     direct_transport = None
     if direct_transport_fact or (job.supporting_context and job.supporting_context.direct_transport_hint is True):
         direct_transport = True
+    proof_evidence = _origin_proof_evidence_from_bundle(bundle)
+    movement_evidence = _origin_movement_evidence_from_bundle(bundle)
+    first_proof = proof_evidence[0] if proof_evidence else None
     return DeclarationOriginLineContext(
         line_id=line.line_id,
         taric_code=_digits(line.hs_code or ""),
@@ -560,6 +571,222 @@ def _origin_context_from_line(
         total_weight_kg=_decimal_from_text(line.net_mass),
         direct_transport=direct_transport,
         direct_transport_evidence=direct_transport_evidence,
+        proof_available=True if first_proof is not None else None,
+        proof_type=first_proof.value if first_proof is not None else None,
+        proof_citation=first_proof.document_reference if first_proof is not None else None,
+        proof_evidence=proof_evidence,
+        movement_evidence=movement_evidence,
+    )
+
+
+def _origin_proof_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvidence]:
+    """Return product-origin proof evidence from a document bundle."""
+
+    proofs: list[OriginEvidence] = []
+    proof_fact = bundle.origin_evidence.proof_type
+    if proof_fact is not None and not _is_atr_proof_value(str(proof_fact.value)):
+        proof_type = _canonical_proof_type_from_fact(bundle, proof_fact)
+        proofs.append(
+            OriginEvidence(
+                evidence_type=_proof_evidence_type(proof_type),
+                status="needs_review" if proof_fact.requires_confirmation else "present",
+                value=proof_type,
+                country=_fact_text(bundle.declaration_facts.countries.origin_country),
+                document_reference=_document_reference_from_fact(proof_fact),
+                citation=_citation_from_fact(proof_fact, source_type="origin_proof"),
+                notes=proof_fact.notes or "Proof of origin detected in supporting documents.",
+            )
+        )
+        return proofs
+
+    for record in bundle.documents:
+        proof_type = _proof_type_from_document_record(record)
+        if proof_type is None:
+            continue
+        proofs.append(
+            OriginEvidence(
+                evidence_type=_proof_evidence_type(proof_type),
+                status="needs_review",
+                value=proof_type,
+                country=_fact_text(bundle.declaration_facts.countries.origin_country),
+                document_reference=_document_reference_from_record(record, "origin.proof_type"),
+                citation=_citation_from_document_record(
+                    record,
+                    source_type="origin_proof",
+                    title="Certificate of origin",
+                    field_path="origin.proof_type",
+                ),
+                notes="Certificate of origin document attached; reviewer validation required before filing.",
+            )
+        )
+    return proofs
+
+
+def _origin_movement_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvidence]:
+    """Return A.TR movement/free-circulation evidence from a document bundle."""
+
+    movement: list[OriginEvidence] = []
+    proof_fact = bundle.origin_evidence.proof_type
+    if proof_fact is not None and _is_atr_proof_value(str(proof_fact.value)):
+        movement.append(
+            OriginEvidence(
+                evidence_type="atr",
+                status="needs_review" if proof_fact.requires_confirmation else "present",
+                value="A.TR",
+                document_reference=_document_reference_from_fact(proof_fact),
+                citation=_citation_from_fact(proof_fact, source_type="origin_movement"),
+                notes="A.TR movement/free-circulation evidence; not product-origin proof.",
+            )
+        )
+
+    seen_references = {item.document_reference for item in movement if item.document_reference}
+    for record in bundle.documents:
+        if record.document_type is not DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            continue
+        reference = _document_reference_from_record(record, "origin.movement_certificate_type")
+        if reference in seen_references:
+            continue
+        movement.append(
+            OriginEvidence(
+                evidence_type="atr",
+                status="needs_review",
+                value="A.TR",
+                document_reference=reference,
+                citation=_citation_from_document_record(
+                    record,
+                    source_type="origin_movement",
+                    title="A.TR movement certificate",
+                    field_path="origin.movement_certificate_type",
+                ),
+                notes=record.legal_function
+                or "A.TR movement/free-circulation evidence; not product-origin proof.",
+            )
+        )
+        seen_references.add(reference)
+    return movement
+
+
+def _proof_type_from_document_record(record: DocumentRecord) -> str | None:
+    """Return canonical product-origin proof type for a document record."""
+
+    if record.document_type is DocumentType.CERTIFICATE_OF_ORIGIN:
+        return "certificate_of_origin"
+    if record.document_type is DocumentType.PROOF_OF_ORIGIN:
+        return "proof_of_origin"
+    return None
+
+
+def _canonical_proof_type_from_fact(bundle: DocumentBundle, fact: EvidenceFact) -> str:
+    """Return canonical proof type for a fact when its source document is typed."""
+
+    if fact.provenance:
+        source_document = fact.provenance[0].source_document
+        for record in bundle.documents:
+            if record.filename != source_document:
+                continue
+            proof_type = _proof_type_from_document_record(record)
+            if proof_type is not None:
+                return proof_type
+    return str(fact.value)
+
+
+def _proof_evidence_type(proof_type: str) -> str:
+    """Return a valid OriginEvidence evidence_type for a proof value."""
+
+    normalized = re.sub(r"[^a-z0-9]+", "_", proof_type.strip().lower()).strip("_")
+    if normalized in {"eur_1", "eur1"}:
+        return "eur1"
+    if normalized in {"eur_med", "eurmed"}:
+        return "eur_med"
+    if normalized == "rex":
+        return "rex"
+    if normalized in {"statement_on_origin", "origin_statement"}:
+        return "statement_on_origin"
+    if normalized in {"origin_declaration", "declaration_of_origin"}:
+        return "origin_declaration"
+    if normalized == "form_a":
+        return "form_a"
+    if normalized == "supplier_declaration":
+        return "supplier_declaration"
+    if normalized == "long_term_supplier_declaration":
+        return "long_term_supplier_declaration"
+    return "other"
+
+
+def _is_atr_proof_value(value: str) -> bool:
+    """Return whether a proof-looking value is actually A.TR movement evidence."""
+
+    return re.sub(r"[^a-z0-9]", "", value.lower()) == "atr"
+
+
+def _document_reference_from_fact(fact: EvidenceFact) -> str | None:
+    """Return filename/page/field reference for an evidence fact."""
+
+    if not fact.provenance:
+        return None
+    provenance = fact.provenance[0]
+    return _document_reference(
+        provenance.source_document,
+        page_number=provenance.page_number,
+        field_path=provenance.field_path or fact.key,
+    )
+
+
+def _document_reference_from_record(record: DocumentRecord, field_path: str) -> str:
+    """Return filename/page/field reference for a document record."""
+
+    page_number = record.page_range[0] if record.page_range else None
+    return _document_reference(record.filename, page_number=page_number, field_path=field_path)
+
+
+def _document_reference(
+    filename: str,
+    *,
+    page_number: int | None,
+    field_path: str,
+) -> str:
+    """Return a compact reviewer-facing document anchor."""
+
+    page_suffix = f"#pages={page_number}" if page_number is not None else ""
+    field_suffix = f" field={field_path}" if field_path else ""
+    return f"{filename}{page_suffix}{field_suffix}".strip()
+
+
+def _citation_from_fact(fact: EvidenceFact, *, source_type: str) -> Citation | None:
+    """Return a citation for an extracted evidence fact."""
+
+    if not fact.provenance:
+        return None
+    provenance = fact.provenance[0]
+    return Citation(
+        source_type=source_type,
+        title=fact.label or fact.key,
+        citation=_document_reference_from_fact(fact) or provenance.source_document,
+        excerpt=provenance.excerpt,
+        confidence=provenance.confidence,
+        legal_weight="document_evidence",
+    )
+
+
+def _citation_from_document_record(
+    record: DocumentRecord,
+    *,
+    source_type: str,
+    title: str,
+    field_path: str,
+) -> Citation:
+    """Return a citation for a typed supporting document."""
+
+    provenance = record.provenance[0] if record.provenance else None
+    excerpt = provenance.excerpt if provenance is not None else record.title
+    confidence = provenance.confidence if provenance is not None else record.confidence
+    return Citation(
+        source_type=source_type,
+        title=title,
+        citation=_document_reference_from_record(record, field_path),
+        excerpt=excerpt,
+        confidence=confidence,
+        legal_weight="document_evidence",
     )
 
 

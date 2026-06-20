@@ -15,6 +15,7 @@ from customs_assistant.core.models import (
     DecisionFinality,
     OriginClaimEvidencePack,
     OriginClaimEvidencePackRequest,
+    OriginEvidence,
     OriginFlowResult,
     OriginRequest,
     ReviewerOverride,
@@ -166,6 +167,8 @@ class DeclarationOriginLineContext(BaseModel):
         proof_available: Whether proof of origin is available.
         proof_type: Detected or reviewer-selected proof type.
         proof_citation: Source citation for the proof.
+        proof_evidence: Proof-of-origin evidence items from documents.
+        movement_evidence: Customs-union movement/free-circulation evidence.
         tolerance_percent: Explicit tolerance override, when known.
         tolerance_basis: Explicit tolerance basis override.
     """
@@ -198,6 +201,8 @@ class DeclarationOriginLineContext(BaseModel):
     proof_available: bool | None = None
     proof_type: str | None = None
     proof_citation: str | None = None
+    proof_evidence: list[OriginEvidence] = Field(default_factory=list)
+    movement_evidence: list[OriginEvidence] = Field(default_factory=list)
     tolerance_percent: Decimal | None = Field(default=None, ge=Decimal("0"))
     tolerance_basis: Literal["value_exw", "weight"] | None = None
 
