@@ -16,6 +16,11 @@ from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
+from customs_assistant.batch.origin_results import (
+    CountryOfOriginResult,
+    DutyTreatmentResult,
+    PreferenceOriginResult,
+)
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.models import (
@@ -29,8 +34,10 @@ from customs_assistant.core.models import (
     TaricMeasureRisk,
     ValuationCascadeReview,
 )
-from customs_assistant.valuation.declaration_worksheet import DeclarationValuationLineWorksheet
-from customs_assistant.valuation.declaration_worksheet import DeclarationValuationWorksheet
+from customs_assistant.valuation.declaration_worksheet import (
+    DeclarationValuationLineWorksheet,
+    DeclarationValuationWorksheet,
+)
 from customs_assistant.valuation.models import ProvisionalValuation, TransportInvoiceExtraction
 
 
@@ -685,6 +692,9 @@ class ProcessedLineItem(BaseModel):
     required_documents: list[str] = Field(default_factory=list)
     origin_confidence: ConfidenceLevel | None = None
     origin_flow_status: str | None = None  # OriginFlowResult.status from batch adapter (ORIG-013)
+    country_of_origin_result: CountryOfOriginResult | None = None
+    duty_treatment_result: DutyTreatmentResult | None = None
+    preference_origin_result: PreferenceOriginResult | None = None
     missing_information: list[str] = Field(default_factory=list)  # Fields needing human review
     requires_proof_review: bool = False  # AUDIT-005: True when OCR missed proof but preference may apply
     origin_review_required: bool = False  # True when missing origin evidence blocks determination

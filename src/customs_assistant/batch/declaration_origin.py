@@ -10,8 +10,15 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, Field, field_validator
 
+from customs_assistant.batch.origin_results import (
+    CountryOfOriginResult,
+    DutyTreatmentResult,
+    PreferenceOriginResult,
+)
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
     Citation,
+    ConfidenceLevel,
     DecisionFinality,
     OriginClaimEvidencePack,
     OriginClaimEvidencePackRequest,
@@ -246,6 +253,9 @@ class DeclarationOriginPreferenceResult(BaseModel):
         warnings: Non-blocking caveats.
         explanation: Detailed reviewer-facing explanation.
         summary: Compact line summary.
+        country_of_origin_result: Product country result independent from preference.
+        duty_treatment_result: Duty treatment route/state independent from preference.
+        preference_origin_result: Preferential-origin/PSR result state.
         origin_evidence_pack: Filing-prep proof, authorization, and document pack.
     """
 
@@ -275,6 +285,9 @@ class DeclarationOriginPreferenceResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     explanation: str = ""
     summary: str = ""
+    country_of_origin_result: CountryOfOriginResult | None = None
+    duty_treatment_result: DutyTreatmentResult | None = None
+    preference_origin_result: PreferenceOriginResult | None = None
     origin_evidence_pack: OriginClaimEvidencePack | None = None
 
     def to_origin_flow_result(self) -> OriginFlowResult:
@@ -962,6 +975,119 @@ def _rule_citation(
     )
 
 
+def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryOfOriginResult:
+    """Return product country result without preference/agreement blockers."""
+
+    country_code = normalize_country_code(context.source_country)
+    if country_code is None:
+        return CountryOfOriginResult(
+            line_id=context.line_id,
+            source_value=context.source_country,
+            status="missing",
+            confidence=ConfidenceLevel.LOW,
+            evidence=["Product country of origin is missing or unreadable."],
+        )
+
+    evidence: list[str] = []
+    citations: list[str] = []
+    for proof in context.proof_evidence:
+        if proof.notes:
+            evidence.append(proof.notes)
+        if proof.document_reference:
+            citations.append(proof.document_reference)
+        if proof.citation is not None and proof.citation.citation:
+            citations.append(proof.citation.citation)
+    if not evidence:
+        evidence.append(
+            f"Product country of origin determined from declaration/source value {context.source_country!r}."
+        )
+    return CountryOfOriginResult(
+        line_id=context.line_id,
+        country_code=country_code,
+        source_value=context.source_country,
+        status="present",
+        confidence=ConfidenceLevel.HIGH if context.proof_evidence else ConfidenceLevel.LOW,
+        evidence=_dedupe(evidence),
+        citations=_dedupe(citations),
+    )
+
+
+def _duty_treatment_result(
+    context: DeclarationOriginLineContext,
+    *,
+    agreement_slug: str | None,
+    agreement_name: str,
+) -> DutyTreatmentResult:
+    """Return minimal duty treatment state separate from country origin."""
+
+    movement_evidence = [
+        evidence
+        for evidence in context.movement_evidence
+        if evidence.evidence_type == "atr"
+    ]
+    if movement_evidence:
+        evidence_values = _dedupe(
+            [
+                value
+                for item in movement_evidence
+                for value in (
+                    item.notes,
+                    item.document_reference,
+                    item.citation.citation if item.citation is not None else None,
+                )
+                if value
+            ]
+        )
+        return DutyTreatmentResult(
+            line_id=context.line_id,
+            route="customs_union",
+            status="requires_review",
+            treatment_name="EU-Turkiye customs union (A.TR movement evidence)",
+            evidence=evidence_values,
+            required_actions=["manual_treatment_review"],
+            notes=["A.TR is movement/free-circulation evidence, not product-origin proof."],
+        )
+    if agreement_slug is not None:
+        return DutyTreatmentResult(
+            line_id=context.line_id,
+            route="preferential_agreement",
+            status="selected",
+            treatment_name=agreement_name or agreement_slug,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            required_actions=[],
+            notes=["Preferential agreement selected; PSR/proof evidence controls preference readiness."],
+        )
+    return DutyTreatmentResult(
+        line_id=context.line_id,
+        route="ordinary_duty",
+        status="not_selected",
+        treatment_name="Ordinary duty / no preferential treatment selected",
+        required_actions=["agreement_selection"],
+        notes=[
+            "No preferential agreement or treatment is selected; product country remains available for duty lookup."
+        ],
+    )
+
+
+def _preference_origin_result(
+    result: DeclarationOriginPreferenceResult,
+) -> PreferenceOriginResult:
+    """Return preferential-origin state from the deterministic preference result."""
+
+    return PreferenceOriginResult(
+        line_id=result.line_id,
+        status=result.status.value,
+        agreement_slug=result.agreement_slug,
+        agreement_name=result.agreement_name,
+        preference_eligible=result.preference_eligible,
+        missing_evidence=list(result.missing_evidence),
+        required_evidence=list(result.required_evidence),
+        blocking_reasons=list(result.blocking_reasons),
+        summary=result.summary,
+    )
+
+
 def _build_result(
     *,
     context: DeclarationOriginLineContext,
@@ -1007,6 +1133,12 @@ def _build_result(
         warnings=final_warnings,
         explanation=explanation,
         summary=summary,
+        country_of_origin_result=_country_of_origin_result(context),
+        duty_treatment_result=_duty_treatment_result(
+            context,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+        ),
         origin_evidence_pack=origin_evidence_pack,
     )
     canonical_flow = OriginService.apply_finality_to_flow(
@@ -1020,6 +1152,7 @@ def _build_result(
     result.legal_basis = list(canonical_flow.legal_basis)
     result.override_applied = canonical_flow.override_applied
     result.applied_override = canonical_flow.applied_override
+    result.preference_origin_result = _preference_origin_result(result)
     return result
 
 

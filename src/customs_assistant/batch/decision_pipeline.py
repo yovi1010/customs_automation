@@ -902,6 +902,9 @@ def _apply_declaration_origin_to_item(
     item: ProcessedLineItem,
     origin: DeclarationOriginPreferenceResult,
 ) -> None:
+    item.country_of_origin_result = origin.country_of_origin_result
+    item.duty_treatment_result = origin.duty_treatment_result
+    item.preference_origin_result = origin.preference_origin_result
     item.preference_eligible = origin.preference_eligible
     item.preference_agreement = origin.agreement_name or origin.agreement_slug
     item.origin_rule = origin.selected_rule.rule_text if origin.selected_rule else None
@@ -914,11 +917,11 @@ def _apply_declaration_origin_to_item(
     ]
     for missing in [*origin.required_evidence, *origin.missing_evidence]:
         _append_missing(item, missing)
-    item.origin_review_required = origin_country_review_required or bool(
-        origin.blocking_reasons or origin.required_evidence
-    )
+    item.origin_review_required = origin_country_review_required
     item.requires_proof_review = "proof_or_licence_present" in origin.required_evidence
-    if origin.finality == "final":
+    if origin.country_of_origin_result is not None:
+        item.origin_confidence = origin.country_of_origin_result.confidence
+    elif origin.finality == "final":
         item.origin_confidence = ConfidenceLevel.HIGH
     elif origin.required_evidence or origin.blocking_reasons:
         item.origin_confidence = ConfidenceLevel.LOW
