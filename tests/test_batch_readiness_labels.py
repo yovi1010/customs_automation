@@ -8,6 +8,7 @@ from app.i18n import set_lang, t
 from app.pages.batch.fasthtml_routes import (
     ItemDetailPanel,
     _build_review_grid_script,
+    _display_string_list,
     review_grid_row_payload,
 )
 from customs_assistant.batch.models import ConfidenceLevel, ItemStatus, ProcessedLineItem
@@ -93,6 +94,63 @@ def test_origin_only_requires_input_does_not_surface_missing_valuation() -> None
     row_payload = review_grid_row_payload(0, item)
     assert "Липсват данни за стойността" not in row_payload["review_reason_summary"]
     assert "произход" in row_payload["review_reason_summary"].casefold()
+
+
+def test_duty_pending_value_ready_item_does_not_surface_missing_valuation() -> None:
+    """Duty lookup blockers are separate from missing customs value data."""
+
+    set_lang("bg")
+    item = {
+        **_origin_blocked_value_ready_item(),
+        "requires_proof_review": False,
+        "origin_review_required": False,
+        "missing_information": ["duty_treatment_review", "duty_rate_override"],
+        "duty_rate": None,
+        "duty_amount": None,
+        "duty_treatment_review_required": True,
+        "valuation_cascade_review": {
+            "blocking_reasons": [
+                "Confirmed duty rate is required before landed cost is final."
+            ],
+            "review_required": True,
+        },
+    }
+
+    row = build_review_queue_rows([item])[0]
+    row_payload = review_grid_row_payload(0, item)
+    html = to_xml(ItemDetailPanel("duty-pending", 0, item))
+
+    assert ReviewQueueIssue.DUTY_RATE_PENDING in row.issue_keys
+    assert ReviewQueueIssue.MISSING_VALUATION_DATA not in row.issue_keys
+    assert t("batch.issue_duty_rate_pending") in row_payload["review_reason_summary"]
+    assert "Липсват данни за стойността" not in row_payload["review_reason_summary"]
+    assert "Липсват данни за стойността" not in html
+
+
+def test_review_reason_detail_labels_hide_internal_keys() -> None:
+    """Decision summary details should use action copy, not raw workflow keys."""
+
+    set_lang("en")
+    labels = _display_string_list(
+        [
+            "reviewer_decision_required",
+            "classification_evidence_conflict",
+            "agreement_selection",
+            "duty_treatment_review",
+            "decl-line-001:Cascade blocker:1",
+            "duty_rate_override",
+            "sale_for_export",
+        ]
+    )
+
+    assert "Reviewer must approve the AI draft" in labels
+    assert "Confirm classification: document evidence conflicts" in labels
+    assert "Select a preferential agreement or mark no preference claim" in labels
+    assert "Confirm duty treatment (A.TR, MFN, or preference)" in labels
+    assert "Enter or confirm duty rate" in labels
+    assert "Confirm sale for export to the EU" in labels
+    assert not any("decl-line" in label for label in labels)
+    assert not any("_" in label for label in labels)
 
 
 def test_dap_freight_assumption_is_not_missing_valuation_data() -> None:

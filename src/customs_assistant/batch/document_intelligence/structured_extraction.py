@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
@@ -130,6 +131,17 @@ _FREIGHT_AMOUNT_LABEL_RE = re.compile(
     r")\b",
     flags=re.IGNORECASE,
 )
+_ORIGIN_PROOF_ATR_LABELS = {
+    "atr",
+    "atrmovementcertificate",
+    "dolasimbelgesi",
+    "dolasimbelgesimovementcertificateatr",
+}
+_ORIGIN_PROOF_CERTIFICATE_LABELS = {
+    "certificateoforigin",
+    "mensesahadetnamesi",
+    "mensesahadetnamesicertificateoforigin",
+}
 
 
 def _line_item_example_value(key: str, field_type: str) -> object:
@@ -2887,7 +2899,13 @@ OCR text:
     ) -> CustomsMetadataValue:
         """Normalize amount values with detected currency when possible."""
 
-        if spec.field_type != ReviewFieldType.MONEY or value in (None, ""):
+        if value in (None, ""):
+            return value
+        if spec.key == "origin.proof_type":
+            return self._normalized_origin_proof_type(value)
+        if spec.key == "reference.transport_reference":
+            return " ".join(str(value).split()).strip()
+        if spec.field_type != ReviewFieldType.MONEY:
             return value
         text = " ".join(str(value).split()).strip()
         if re.search(r"\b[A-Z]{3}\b", text):
@@ -2896,6 +2914,31 @@ OCR text:
         if currency and self._parse_decimal(text) is not None:
             return f"{text} {currency}"
         return text
+
+    @staticmethod
+    def _normalized_origin_proof_type(value: CustomsMetadataValue) -> CustomsMetadataValue:
+        """Return a stable proof-type identifier for common document labels."""
+
+        text = " ".join(str(value).split()).strip()
+        folded = DocumentObjectExtractionAgent._fold_for_label_match(text)
+        compact = re.sub(r"[^a-z0-9]+", "", folded)
+        if compact in _ORIGIN_PROOF_ATR_LABELS or "dolasimbelgesi" in compact:
+            return "A.TR"
+        if (
+            compact in _ORIGIN_PROOF_CERTIFICATE_LABELS
+            or "certificateoforigin" in compact
+            or "mensesahadetnamesi" in compact
+        ):
+            return "certificate_of_origin"
+        return text
+
+    @staticmethod
+    def _fold_for_label_match(value: str) -> str:
+        """Normalize localized OCR labels for deterministic comparisons."""
+
+        decomposed = unicodedata.normalize("NFKD", value)
+        without_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+        return without_marks.replace("ı", "i").replace("İ", "I").casefold()
 
     def _value_matches_type(
         self,

@@ -7,8 +7,14 @@ import logging
 from decimal import Decimal
 from types import SimpleNamespace
 
-from customs_assistant.batch.declaration_lines import _log_origin_candidate_rejected
+from customs_assistant.batch.declaration_lines import (
+    _log_origin_candidate_rejected,
+    _log_origin_label_fragment_rejected as _log_line_origin_label_fragment_rejected,
+)
 from customs_assistant.batch.document_intelligence.models import DocumentType
+from customs_assistant.batch.document_intelligence.reconciler.extractors.origin import (
+    _log_origin_label_fragment_rejected,
+)
 from customs_assistant.batch.document_intelligence.reconciler.extractors.declaration_facts.party import (
     _log_invalid_country_code_rejected,
 )
@@ -84,6 +90,30 @@ def test_party_country_rejection_info_logs_redact_sensitive_source_filename(capl
     assert "origin.invalid_country_code_rejected" in log_text
     assert SENSITIVE_SOURCE_DOCUMENT not in log_text
     assert SENSITIVE_COMPANY not in log_text
+
+
+def test_origin_label_fragment_rejections_are_debug_only(caplog) -> None:
+    """Label-only country candidates should not create noisy INFO audit events."""
+
+    extractor_logger = "customs_assistant.batch.document_intelligence.reconciler.extractors.origin"
+    line_logger = "customs_assistant.batch.declaration_lines"
+    caplog.set_level(logging.INFO, logger=extractor_logger)
+    caplog.set_level(logging.INFO, logger=line_logger)
+
+    _log_origin_label_fragment_rejected("Country of Origin")
+    _log_line_origin_label_fragment_rejected("Country of Origin")
+
+    assert "origin.country_label_fragment_rejected" not in caplog.text
+
+    caplog.clear()
+    caplog.set_level(logging.DEBUG, logger=extractor_logger)
+    caplog.set_level(logging.DEBUG, logger=line_logger)
+
+    _log_origin_label_fragment_rejected("Country of Origin")
+    _log_line_origin_label_fragment_rejected("Country of Origin")
+
+    assert "origin.country_label_fragment_rejected" in caplog.text
+    assert "Country of Origin" in caplog.text
 
 
 def test_debug_origin_logging_includes_raw_candidate_when_enabled() -> None:

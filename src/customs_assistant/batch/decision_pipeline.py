@@ -80,6 +80,9 @@ from customs_assistant.valuation.declaration_worksheet import (
 
 logger = logging.getLogger(__name__)
 
+_ATR_EVIDENCE_RE = re.compile(r"\bA\s*\.?\s*T\s*\.?\s*R\s*\.?\b", re.IGNORECASE)
+_RESOLVED_DUTY_REVIEW_FIELDS = {"duty_rate_override", "duty_amount_override"}
+
 
 class AsyncRateLimiter(Protocol):
     """Minimal async rate limiter contract used by the decision pipeline."""
@@ -430,6 +433,8 @@ class BatchDecisionPipeline:
         )
         for action in valuation_line.review_actions:
             if action.blocking:
+                if _duty_review_action_resolved_by_treatment(item, action):
+                    continue
                 _append_missing(item, action.field_path or action.action_id)
         for missing in result.missing_information:
             _append_missing(item, missing)
@@ -526,16 +531,64 @@ def _dispatch_country_from_bundle(bundle: DocumentBundle) -> str | None:
 
 def _proof_types_for_duty_treatment(item: ProcessedLineItem) -> list[str]:
     values: list[str] = []
+
+    def append(value: str | None) -> None:
+        if not value:
+            return
+        text = str(value).strip()
+        if text and text not in values:
+            values.append(text)
+        if _is_atr_evidence_text(text) and "A.TR" not in values:
+            values.append("A.TR")
+
     treatment = item.duty_treatment_result
     if treatment is not None and treatment.route == "customs_union":
-        values.append("A.TR")
+        append("A.TR")
     if treatment is not None:
-        values.extend(treatment.evidence)
-        values.extend(treatment.evidence_used)
-        values.extend(treatment.notes)
+        for value in [*treatment.evidence, *treatment.evidence_used, *treatment.notes]:
+            append(value)
+    for attachment in item.origin_evidence_attachments:
+        append(attachment.proof_type)
+        append(attachment.filename)
+        append(attachment.source_text_excerpt)
+        for line in attachment.summary_lines:
+            append(line)
+        for warning in attachment.warnings:
+            append(warning)
+    for value in [*item.origin_evidence, *item.origin_citations, *item.duty_evidence_used]:
+        append(value)
     if item.preference_origin_result is not None:
-        values.extend(item.preference_origin_result.missing_evidence)
+        for value in item.preference_origin_result.missing_evidence:
+            append(value)
     return values
+
+
+def _is_atr_evidence_text(value: str) -> bool:
+    """Return whether reviewer evidence text identifies an A.TR document."""
+
+    return bool(_ATR_EVIDENCE_RE.search(value))
+
+
+def _duty_review_action_resolved_by_treatment(
+    item: ProcessedLineItem,
+    action: object,
+) -> bool:
+    """Return whether a valuation duty blocker is stale after duty treatment."""
+
+    if item.duty_rate is None:
+        return False
+    field_path = str(getattr(action, "field_path", "") or "").strip()
+    if field_path in _RESOLVED_DUTY_REVIEW_FIELDS:
+        return True
+    action_text = " ".join(
+        str(getattr(action, field, "") or "")
+        for field in ("action_id", "label", "reason")
+    ).casefold()
+    return "duty" in action_text and (
+        "rate" in action_text
+        or "amount" in action_text
+        or "landed cost" in action_text
+    )
 
 
 def _duty_measure_source(result: ValuationResult) -> str:
@@ -751,7 +804,10 @@ def _origin_movement_evidence_from_bundle(bundle: DocumentBundle) -> list[Origin
 
     seen_references = {item.document_reference for item in movement if item.document_reference}
     for record in bundle.documents:
-        if record.document_type is not DocumentType.ATR_MOVEMENT_CERTIFICATE:
+        if (
+            record.document_type is not DocumentType.ATR_MOVEMENT_CERTIFICATE
+            and not _document_record_has_atr_evidence(record)
+        ):
             continue
         reference = _document_reference_from_record(record, "origin.movement_certificate_type")
         if reference in seen_references:
@@ -774,6 +830,35 @@ def _origin_movement_evidence_from_bundle(bundle: DocumentBundle) -> list[Origin
         )
         seen_references.add(reference)
     return movement
+
+
+def _document_record_has_atr_evidence(record: DocumentRecord) -> bool:
+    """Return whether a document record carries A.TR movement evidence text."""
+
+    values: list[str] = [
+        record.filename,
+        record.title,
+        record.legal_function,
+        record.matched_alias or "",
+        record.page_source_summary,
+    ]
+    values.extend(str(warning) for warning in record.warnings)
+    for fact in record.facts:
+        values.extend(
+            str(getattr(fact, field, "") or "")
+            for field in ("key", "value", "label", "notes")
+        )
+        values.extend(
+            str(getattr(provenance, field, "") or "")
+            for provenance in getattr(fact, "provenance", [])
+            for field in ("field_path", "excerpt", "source_document")
+        )
+    for provenance in record.provenance:
+        values.extend(
+            str(getattr(provenance, field, "") or "")
+            for field in ("field_path", "excerpt", "source_document")
+        )
+    return any(_is_atr_evidence_text(value) for value in values if value)
 
 
 def _proof_type_from_document_record(record: DocumentRecord) -> str | None:
@@ -1071,36 +1156,77 @@ def _apply_origin_proof_attachments(
     """Populate digital proof metadata from document-bundle origin results."""
 
     country_result = origin.country_of_origin_result
-    if country_result is None:
+    if country_result is not None:
+        proof_type = origin.proof_type or item.proof_of_origin
+        proof_citations = _document_like_values(country_result.citations)
+        if proof_type or proof_citations:
+            summary_lines = _dedupe_strings(country_result.evidence)
+            for index, citation in enumerate(
+                proof_citations or country_result.citations or [],
+                start=1,
+            ):
+                filename = _filename_from_document_reference(citation)
+                if not filename:
+                    continue
+                if any(
+                    attachment.filename == filename
+                    for attachment in item.origin_evidence_attachments
+                ):
+                    continue
+                digest = hashlib.sha256(
+                    f"{origin.line_id}|{filename}|{citation}|{proof_type or ''}".encode()
+                ).hexdigest()
+                item.origin_evidence_attachments.append(
+                    OriginEvidenceAttachment(
+                        attachment_id=f"document-origin-proof-{origin.line_id}-{index}",
+                        filename=filename,
+                        sha256=digest,
+                        mime_type="application/octet-stream",
+                        size_bytes=0,
+                        extraction_status="extracted"
+                        if country_result.country_code or proof_type
+                        else "no_structured_facts",
+                        extracted_origin_country=country_result.country_code,
+                        proof_type=proof_type,
+                        summary_lines=summary_lines,
+                        source_text_excerpt="; ".join(summary_lines)[:2000],
+                        applied_to_row_indices=[max(item.line_number - 1, 0)],
+                    )
+                )
+
+    treatment = origin.duty_treatment_result
+    if treatment is None or treatment.route != "customs_union":
         return
-    proof_type = origin.proof_type or item.proof_of_origin
-    proof_citations = _document_like_values(country_result.citations)
-    if not proof_type and not proof_citations:
-        return
-    summary_lines = _dedupe_strings(country_result.evidence)
-    for index, citation in enumerate(proof_citations or country_result.citations or [], start=1):
+    movement_citations = _document_like_values(treatment.evidence)
+    movement_summary = _dedupe_strings(
+        [
+            *treatment.evidence,
+            *treatment.evidence_used,
+            *treatment.notes,
+            "A.TR movement/free-circulation evidence; not product-origin proof.",
+        ]
+    )
+    for index, citation in enumerate(movement_citations or treatment.evidence, start=1):
         filename = _filename_from_document_reference(citation)
         if not filename:
             continue
         if any(attachment.filename == filename for attachment in item.origin_evidence_attachments):
             continue
         digest = hashlib.sha256(
-            f"{origin.line_id}|{filename}|{citation}|{proof_type or ''}".encode()
+            f"{origin.line_id}|{filename}|{citation}|A.TR".encode()
         ).hexdigest()
         item.origin_evidence_attachments.append(
             OriginEvidenceAttachment(
-                attachment_id=f"document-origin-proof-{origin.line_id}-{index}",
+                attachment_id=f"document-origin-movement-{origin.line_id}-{index}",
                 filename=filename,
                 sha256=digest,
                 mime_type="application/octet-stream",
                 size_bytes=0,
-                extraction_status="extracted"
-                if country_result.country_code or proof_type
-                else "no_structured_facts",
-                extracted_origin_country=country_result.country_code,
-                proof_type=proof_type,
-                summary_lines=summary_lines,
-                source_text_excerpt="; ".join(summary_lines)[:2000],
+                extraction_status="extracted",
+                extracted_origin_country=None,
+                proof_type="A.TR",
+                summary_lines=movement_summary,
+                source_text_excerpt="; ".join(movement_summary)[:2000],
                 applied_to_row_indices=[max(item.line_number - 1, 0)],
             )
         )

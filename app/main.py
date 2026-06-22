@@ -1029,6 +1029,23 @@ function batchOcrConfirmedMap() {
     return window.__batchOcrConfirmedDocumentIds;
 }
 
+window.mergeBatchOcrConfirmedIntoReviewCache = function() {
+    var cache = window.__batchReviewFieldCache || {};
+    var confirmedMap = batchOcrConfirmedMap();
+    Object.keys(cache).forEach(function(fileId) {
+        if (cache[fileId] && cache[fileId].field_document_review_confirmed === 'true') {
+            confirmedMap[fileId] = true;
+        }
+    });
+    Object.keys(confirmedMap).forEach(function(fileId) {
+        if (!confirmedMap[fileId]) return;
+        cache[fileId] = cache[fileId] || {};
+        cache[fileId].field_document_review_confirmed = 'true';
+    });
+    window.__batchReviewFieldCache = cache;
+    return cache;
+};
+
 function setBatchOcrOptionStatus(option, confirmed) {
     if (!option) return;
     var status = confirmed ? 'confirmed' : 'pending';
@@ -1051,6 +1068,7 @@ function setBatchOcrOptionStatus(option, confirmed) {
 
 function syncBatchOcrConfirmedState() {
     var confirmedMap = batchOcrConfirmedMap();
+    window.mergeBatchOcrConfirmedIntoReviewCache && window.mergeBatchOcrConfirmedIntoReviewCache();
     var options = batchOcrDocumentOptions();
     var confirmedCount = 0;
     options.forEach(function(option) {
@@ -1125,11 +1143,17 @@ window.switchVerifyTab = function(fileId, idx, total) {
     
     var panes = document.querySelectorAll('.verify-pdf-pane');
     panes.forEach(function(p) { 
+        p.hidden = true;
+        p.setAttribute('aria-hidden', 'true');
+        p.classList.remove('is-active');
         p.style.setProperty('display', 'none', 'important'); 
     });
     
     var pane = document.getElementById('verify-pdf-pane-' + fileId);
     if (pane) {
+        pane.hidden = false;
+        pane.setAttribute('aria-hidden', 'false');
+        pane.classList.add('is-active');
         pane.style.setProperty('display', 'flex', 'important');
         void pane.offsetHeight;
     } else {
@@ -1137,12 +1161,17 @@ window.switchVerifyTab = function(fileId, idx, total) {
     }
     
     window.updateBatchOcrConfirmButton(idx, total);
-    if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
-        window.__pdfLazyInits[fileId]();
-        delete window.__pdfLazyInits[fileId];
-    } else if (window.__pdfViewers && window.__pdfViewers[fileId] && typeof window.__pdfViewers[fileId].init === 'function') {
-        window.__pdfViewers[fileId].init();
-    }
+    requestAnimationFrame(function() {
+        var viewer = window.__pdfViewers && window.__pdfViewers[fileId];
+        if (viewer && typeof viewer.resizeToContainer === 'function') viewer.resizeToContainer(false);
+        if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
+            window.__pdfLazyInits[fileId]();
+            delete window.__pdfLazyInits[fileId];
+        } else if (window.__pdfViewers && window.__pdfViewers[fileId] && typeof window.__pdfViewers[fileId].init === 'function') {
+            window.__pdfViewers[fileId].init();
+        }
+        if (window.__prefetchBatchPdfViewers) window.__prefetchBatchPdfViewers(fileId);
+    });
 };
 
 window.switchVerifyDocumentOption = function(option) {
@@ -1200,19 +1229,31 @@ window.findNextUnconfirmedBatchOcrDocument = function() {
 };
 
 window.handleBatchOcrReviewSubmit = function(event) {
+    if (window.__batchOcrAllowFinalSubmit) {
+        window.__batchOcrAllowFinalSubmit = false;
+        return true;
+    }
     var button = document.getElementById('batch-ocr-confirm-btn');
     if (button && button.disabled) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         return false;
     }
     if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
-    var state = syncBatchOcrConfirmedState();
-    if (state.total > 0 && state.confirmedCount >= state.total) {
-        return true;
-    }
-    if (event && typeof event.preventDefault === 'function') event.preventDefault();
     window.markBatchOcrDocumentConfirmed(batchOcrActiveFileId());
     var nextOption = window.findNextUnconfirmedBatchOcrDocument();
+    var state = syncBatchOcrConfirmedState();
+    if (!nextOption && state.total > 0 && state.confirmedCount >= state.total) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        var form = button ? button.closest('form') : null;
+        if (!form && event && event.target && event.target.tagName === 'FORM') form = event.target;
+        if (form) {
+            window.__batchOcrAllowFinalSubmit = true;
+            if (typeof form.requestSubmit === 'function') form.requestSubmit();
+            else form.submit();
+        }
+        return false;
+    }
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
     if (nextOption) {
         window.switchVerifyDocumentOption(nextOption);
     } else {
@@ -1232,6 +1273,7 @@ _ocr_page_result_cache: dict[int, list[OcrPageResult]] = {}
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _document_bundle_cache: dict[int, DocumentBundle] = {}
 _session_file_map: dict[int, str] = {}
+_ocr_task_cache: dict[int, asyncio.Task[str]] = {}
 _BATCH_ORIGIN_CONFIG_SESSION_KEY = "batch_origin_config"
 
 
@@ -1241,6 +1283,9 @@ def _clear_session_ocr_cache(session_id: str):
         fid for fid, sid in _session_file_map.items() if sid == session_id
     ]
     for fid in file_ids_to_clear:
+        task = _ocr_task_cache.pop(fid, None)
+        if task is not None and not task.done():
+            task.cancel()
         _ocr_cache.pop(fid, None)
         _ocr_page_text_cache.pop(fid, None)
         _ocr_page_result_cache.pop(fid, None)
@@ -1359,6 +1404,57 @@ def _review_state_from_form(form) -> dict[int, dict[str, object]]:
             if isinstance(key, str) and isinstance(value, (str, int, float, bool))
         }
     return state
+
+
+def _review_confirmation_truthy(value: object) -> bool:
+    """Return whether a review-state value means the document was confirmed."""
+
+    return str(value or "").strip().casefold() in {"1", "true", "yes", "on", "confirmed"}
+
+
+def _pending_ocr_review_file_ids(
+    files: list[dict],
+    form,
+    review_state: dict[int, dict[str, object]],
+) -> list[int]:
+    """Return uploaded file IDs that have not been confirmed in OCR review.
+
+    Args:
+        files: Uploaded files visible in the OCR verification panel.
+        form: Submitted verification form data.
+        review_state: Document-scoped review fields posted by the UI.
+
+    Returns:
+        File IDs that still need explicit reviewer confirmation.
+    """
+
+    active_file_id = _active_document_id_from_form(form)
+    pending_ids: list[int] = []
+    for file_record in files:
+        file_id = int(file_record["id"])
+        fields = dict(review_state.get(file_id, {}))
+        if file_id == active_file_id:
+            active_confirmation = _form_text(form, "field_document_review_confirmed")
+            if active_confirmation is not None:
+                fields["field_document_review_confirmed"] = active_confirmation
+        if not _review_confirmation_truthy(fields.get("field_document_review_confirmed")):
+            pending_ids.append(file_id)
+    return pending_ids
+
+
+def _confirmed_ocr_review_file_ids(
+    files: list[dict],
+    form,
+    review_state: dict[int, dict[str, object]],
+) -> list[int]:
+    """Return uploaded file IDs confirmed in OCR review."""
+
+    pending_ids = set(_pending_ocr_review_file_ids(files, form, review_state))
+    return [
+        int(file_record["id"])
+        for file_record in files
+        if int(file_record["id"]) not in pending_ids
+    ]
 
 
 def _segment_review_fields_for_file(
@@ -3376,6 +3472,80 @@ def _cache_ocr_failure_text(row: object, session_id: str, exc: Exception) -> str
     return fallback_text
 
 
+def _finalize_ocr_batch_file_task(
+    file_id: int,
+    row: object,
+    session_id: str,
+    task: asyncio.Task[str],
+) -> None:
+    """Finalize an asynchronous OCR preload task.
+
+    Args:
+        file_id: Uploaded batch file identifier.
+        row: Batch file row associated with the task.
+        session_id: Current session identifier.
+        task: Completed OCR task.
+
+    Returns:
+        None.
+    """
+
+    if _ocr_task_cache.get(file_id) is task:
+        _ocr_task_cache.pop(file_id, None)
+    try:
+        text_data = task.result()
+    except asyncio.CancelledError:
+        logger.info("Document OCR preloading cancelled for file_id=%s", file_id)
+        return
+    except Exception as exc:
+        logger.warning("Document OCR preloading failed: %s", exc)
+        _cache_ocr_failure_text(row, session_id, exc)
+        return
+    if file_id not in _ocr_cache:
+        _ocr_cache[file_id] = text_data
+        _session_file_map[file_id] = session_id
+
+
+def _start_ocr_batch_file_task(
+    row: object,
+    session_id: str,
+) -> asyncio.Task[str] | None:
+    """Start OCR for one batch file without blocking the polling request.
+
+    Args:
+        row: Batch file row to preload.
+        session_id: Current session identifier.
+
+    Returns:
+        Existing or newly started OCR task, or None when OCR is already cached.
+
+    Raises:
+        ValueError: If the row has no valid batch file id.
+    """
+
+    file_id = _batch_row_id(row)
+    if file_id is None:
+        raise ValueError("Batch file row has no valid id.")
+    if file_id in _ocr_cache:
+        return None
+    existing_task = _ocr_task_cache.get(file_id)
+    if existing_task is not None and not existing_task.done():
+        return existing_task
+    _ocr_task_cache.pop(file_id, None)
+    _session_file_map[file_id] = session_id
+    task = asyncio.create_task(_ocr_and_triage_batch_file(row, session_id))
+    _ocr_task_cache[file_id] = task
+    task.add_done_callback(
+        lambda completed_task: _finalize_ocr_batch_file_task(
+            file_id,
+            row,
+            session_id,
+            completed_task,
+        )
+    )
+    return task
+
+
 def _emit_broker_event(event: BrokerWorkflowEvent) -> None:
     """Emit broker workflow analytics without interrupting the UI path.
 
@@ -3887,6 +4057,9 @@ def delete(id: int, session):
     session_id = session.get("session_id") or ""
     deleted_row = _get_session_batch_file(session_id, id)
     deleted_was_primary = bool(_batch_row_value(deleted_row, "is_primary", False))
+    task = _ocr_task_cache.pop(id, None)
+    if task is not None and not task.done():
+        task.cancel()
     _ocr_cache.pop(id, None)
     _ocr_page_text_cache.pop(id, None)
     _ocr_page_result_cache.pop(id, None)
@@ -3988,7 +4161,7 @@ async def get(session):
     next_file = _next_ocr_batch_file(ordered_ocr_files)
     if next_file is not None:
         try:
-            await _ocr_and_triage_batch_file(next_file, session_id)
+            _start_ocr_batch_file_task(next_file, session_id)
         except Exception as preload_exc:
             logger.warning(
                 "Document OCR preloading failed: %s",
@@ -4067,6 +4240,41 @@ async def post(request, session):
                 _ocr_page_text_cache.get(file_id),
                 session_id,
             )
+    review_state = _review_state_from_form(form)
+    pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
+    confirmed_review_ids = _confirmed_ocr_review_file_ids(files, form, review_state)
+    if pending_review_ids:
+        target_file_id = (
+            active_file_id
+            if active_file_id in pending_review_ids
+            else pending_review_ids[0]
+        )
+        target_file = next(
+            (
+                file_record
+                for file_record in files
+                if int(file_record["id"]) == int(target_file_id)
+            ),
+            primary_file,
+        )
+        target_text = ocr_text if target_file_id == active_file_id else _ocr_cache.get(target_file_id, "")
+        if not target_text:
+            try:
+                target_text = await _ocr_and_triage_batch_file(target_file, session_id)
+            except Exception as exc:
+                logger.warning("Pending OCR verification reload failed: %s", exc)
+                target_text = _cache_ocr_failure_text(target_file, session_id, exc)
+        warning = t("ocr.pending_review_warning").format(count=len(pending_review_ids))
+        return OcrVerificationPanel(
+            int(target_file_id),
+            extracted_text=target_text,
+            session_id=session_id,
+            evidence_bundle=_document_bundle_cache.get(int(target_file_id)),
+            triage_result=_triage_cache.get(int(target_file_id)),
+            page_results=_ocr_page_result_cache.get(int(target_file_id)),
+            warning_message=warning,
+            confirmed_file_ids=set(confirmed_review_ids),
+        )
     _context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
         files,
         form,
@@ -4096,6 +4304,7 @@ async def post(request, session):
             page_results=_ocr_page_result_cache.get(active_file_id_for_panel),
             validation_report=validation_report,
             warning_message=blocking_message,
+            confirmed_file_ids=set(confirmed_review_ids),
         )
 
     primary_extraction_text = _primary_verified_invoice_text(

@@ -66,6 +66,8 @@ def test_set1_item_detail_panel_renders_origin_and_valuation_caveats() -> None:
     assert "25,712.50 eur" in lower_html
     assert "dap sofia" in lower_html
     assert "no separable post-border deduction" in lower_html
+    assert "eu-turkiye customs union" in lower_html
+    assert "0% duty" in lower_html
 
 
 def test_set1_audit_json_embeds_decision_synthesis_selected_rejected_and_evidence() -> None:
@@ -94,4 +96,6 @@ def test_set1_audit_json_embeds_decision_synthesis_selected_rejected_and_evidenc
     assert "39012090" in evidence_values
     assert "Germany" in evidence_values
     assert "25712.50 EUR" in evidence_values
+    assert "EU-Turkiye customs union (A.TR movement evidence): 0% duty" in evidence_values
     assert "Batch Decision Synthesis" in export.markdown
+    assert "Duty treatment: EU-Turkiye customs union (A.TR movement evidence): 0% duty" in export.markdown

@@ -79,6 +79,9 @@ async def test_certificate_country_survives_missing_agreement_selection() -> Non
     assert result.country_of_origin_result.confidence == ConfidenceLevel.HIGH
     assert result.preference_origin_result is not None
     assert result.preference_origin_result.required_evidence == ["agreement_selection"]
+    assert "mandatory line context" not in result.explanation
+    assert "Select a preferential agreement" in result.explanation
+    assert "does not prove preferential origin by itself" in result.explanation
     assert result.duty_treatment_result is not None
     assert result.duty_treatment_result.route == "ordinary_duty"
     assert result.duty_treatment_result.status == "not_selected"
@@ -151,6 +154,10 @@ async def test_atr_customs_union_route_does_not_become_product_origin_proof() ->
     assert item.origin_evidence_attachments[0].proof_type == "certificate_of_origin"
     assert item.origin_evidence_attachments[0].extracted_origin_country == "DE"
     assert item.origin_evidence_attachments[0].extraction_status == "extracted"
+    assert any(
+        attachment.filename == "A_TR.pdf" and attachment.proof_type == "A.TR"
+        for attachment in item.origin_evidence_attachments
+    )
     assert any(
         evidence == "A.TR movement/free-circulation evidence; not product-origin proof."
         for evidence in item.origin_evidence

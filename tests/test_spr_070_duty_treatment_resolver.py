@@ -5,13 +5,19 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from customs_assistant.batch.decision_pipeline import _apply_duty_treatment_resolution
+from customs_assistant.batch.decision_pipeline import (
+    _apply_duty_treatment_resolution,
+    _origin_movement_evidence_from_bundle,
+)
 from customs_assistant.batch.document_intelligence.models import (
     CountryDeclarationFacts,
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
     DocumentBundle,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
 )
 from customs_assistant.batch.duty_treatment import (
     DUTY_TREATMENT_REVIEW,
@@ -23,9 +29,9 @@ from customs_assistant.batch.duty_treatment import (
     resolve_duty_treatment,
 )
 from customs_assistant.batch.filing_readiness import update_filing_readiness
-from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+from customs_assistant.batch.models import BatchJob, OriginEvidenceAttachment, ProcessedLineItem
 from customs_assistant.batch.origin_results import DutyTreatmentResult
-from customs_assistant.core.models import ValuationResult
+from customs_assistant.core.models import EvidenceProvenance, ValuationResult
 
 
 def _resolver_input(
@@ -240,6 +246,98 @@ def test_pipeline_mapping_blocks_approval_when_duty_rate_unresolved() -> None:
     assert "duty_treatment_review" in item.missing_information
     assert item.filing_readiness is not None
     assert item.filing_readiness.declaration_ready is False
+
+
+def test_pipeline_mapping_resolves_atr_attachment_to_zero_duty() -> None:
+    """Line-level A.TR evidence drives customs-union treatment before duty review."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="spr-070-atr-attachment",
+        description="HDPE resin",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=1000,
+        origin_evidence_attachments=[
+            OriginEvidenceAttachment(
+                attachment_id="atr-attachment",
+                filename="ATR.pdf",
+                sha256="0" * 64,
+                mime_type="application/pdf",
+                size_bytes=100,
+                extraction_status="extracted",
+                proof_type="A.TR",
+                summary_lines=[
+                    "A.TR movement/free-circulation evidence; not product-origin proof."
+                ],
+            )
+        ],
+    )
+    result = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method A - Transaction Value",
+        duty_rate=None,
+        duty_amount=None,
+    )
+
+    _apply_duty_treatment_resolution(
+        item,
+        result,
+        job=BatchJob(job_id="spr-070", invoice_date=date(2026, 6, 20)),
+        bundle=DocumentBundle(
+            declaration_facts=DeclarationFactBundle(
+                countries=CountryDeclarationFacts(
+                    dispatch_country=DeclarationFact(
+                        key="country.dispatch_country",
+                        category=DeclarationFactCategory.COUNTRY,
+                        value="Turkiye",
+                    )
+                )
+            )
+        ),
+    )
+
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert item.duty_treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert item.duty_treatment_review_required is False
+    assert item.duty_treatment_result is not None
+    assert "proof=A.TR" in item.duty_treatment_result.evidence_used
+
+
+def test_atr_movement_evidence_can_be_read_from_document_metadata() -> None:
+    """A.TR evidence on customs-document metadata is movement evidence."""
+
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="some_helper_custom_doc.pdf",
+                document_type=DocumentType.CUSTOMS_DECLARATION,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+                title="Turkish customs declaration",
+                legal_function="A.TR Dolaşım Belgesi (V)",
+                provenance=[
+                    EvidenceProvenance(
+                        source_document="some_helper_custom_doc.pdf",
+                        field_path="origin.movement_certificate_type",
+                        excerpt="18.01.2024/9925855467 A.TR Dolaşım Belgesi (V)",
+                        confidence=0.82,
+                    )
+                ],
+            )
+        ]
+    )
+
+    evidence = _origin_movement_evidence_from_bundle(bundle)
+
+    assert evidence
+    assert evidence[0].value == "A.TR"
+    assert evidence[0].evidence_type == "atr"
+    assert evidence[0].document_reference == (
+        "some_helper_custom_doc.pdf field=origin.movement_certificate_type"
+    )
 
 
 def test_pipeline_mapping_keeps_preferential_agreement_without_atr() -> None:

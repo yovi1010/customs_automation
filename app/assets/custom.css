@@ -6404,8 +6404,7 @@ button.vibe-approve-selected-btn {
 .verification-left {
     flex: 1.15 !important;
     min-width: 0 !important;
-    overflow-x: auto !important;
-    overflow-y: auto !important;
+    overflow: hidden !important;
     position: relative !important;
     display: flex !important;
     border: 1px solid #E2E8F0 !important;
@@ -7523,8 +7522,20 @@ button.vibe-approve-selected-btn {
     flex-direction: column !important;
     background: #F8FAFC !important;
     overflow: hidden !important;
+    flex: 1 1 auto !important;
     height: 100% !important;
+    min-width: 0 !important;
     width: 100% !important;
+}
+
+.verify-pdf-pane[hidden],
+.verify-pdf-pane[aria-hidden="true"] {
+    display: none !important;
+}
+
+.verify-pdf-pane[aria-hidden="false"],
+.verify-pdf-pane.is-active {
+    display: flex !important;
 }
 
 .pdf-viewer-toolbar {
@@ -7674,16 +7685,22 @@ button.vibe-approve-selected-btn {
     flex: 1 !important;
     overflow: auto !important;
     display: flex !important;
-    justify-content: center !important;
+    justify-content: flex-start !important;
     align-items: flex-start !important;
     padding: 1rem !important;
     background: #CBD5E1 !important;
+    contain: layout paint !important;
     min-height: 0 !important;
+    min-width: 0 !important;
+    scrollbar-gutter: stable both-edges !important;
 }
 
 .pdf-canvas-inner {
     cursor: grab !important;
     display: inline-block !important;
+    flex: 0 0 auto !important;
+    margin: 0 auto !important;
+    max-width: none !important;
 }
 
 .pdf-canvas-inner:active {
@@ -7692,6 +7709,8 @@ button.vibe-approve-selected-btn {
 
 .pdf-canvas-inner canvas {
     display: block !important;
+    flex: 0 0 auto !important;
+    max-width: none !important;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
 }
 
@@ -10461,6 +10480,25 @@ button.vibe-approve-selected-btn {
     flex-wrap: wrap !important;
     gap: 4px !important;
     min-width: 0 !important;
+}
+
+.vibe-segment-eligibility {
+    align-items: center !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 4px !important;
+    min-width: 0 !important;
+}
+
+.vibe-segment-eligibility-badge {
+    background: #FEF3C7 !important;
+    border-radius: 6px !important;
+    color: #92400E !important;
+    display: inline-flex !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1.35 !important;
+    padding: 3px 8px !important;
 }
 
 .vibe-segment-footer {

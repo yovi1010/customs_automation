@@ -12,6 +12,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis  # noqa: TC001
+from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem  # noqa: TC001
 from customs_assistant.core.display import format_taric_display
 from customs_assistant.declaration.compliance import DeclarationComplianceProfile  # noqa: TC001
@@ -271,6 +272,7 @@ def _line_summary(
                 f"Customs value: {_money(item.customs_value)} EUR" if item.customs_value is not None else "",
                 f"Duty rate: {_money(item.duty_rate)}%" if item.duty_rate is not None else "",
                 f"Duty amount: {_money(item.duty_amount)} EUR" if item.duty_amount is not None else "",
+                f"Duty treatment: {_duty_treatment_label(item)}" if _duty_treatment_label(item) else "",
                 (
                     f"Duty amount override: {_money(item.duty_amount_override)} EUR"
                     if item.duty_amount_override is not None
@@ -326,6 +328,21 @@ def _line_summary(
         warnings=tuple(_dedupe(warnings)),
         manual_confirmations=tuple(confirmations),
     )
+
+
+def _duty_treatment_label(item: ProcessedLineItem) -> str:
+    """Return the audit-facing duty-treatment label for a batch line."""
+
+    treatment = item.duty_treatment_result
+    basis = item.duty_treatment_basis or (treatment.treatment_basis if treatment else "")
+    route = treatment.route if treatment else ""
+    if basis == EU_TR_CUSTOMS_UNION_ATR or route == "customs_union":
+        return "EU-Turkiye customs union (A.TR movement evidence): 0% duty"
+    if treatment is not None and treatment.treatment_name:
+        if item.duty_rate is not None:
+            return f"{treatment.treatment_name}: {_money(item.duty_rate)}% duty"
+        return treatment.treatment_name
+    return ""
 
 
 def _origin_acknowledgement_summary_line(item: ProcessedLineItem) -> str:

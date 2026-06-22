@@ -940,8 +940,10 @@ def _is_origin_label_fragment(value: str) -> bool:
 
 
 def _log_origin_label_fragment_rejected(value: str) -> None:
-    logger.info("origin.country_label_fragment_rejected reason=label_fragment")
-    logger.debug('origin.country_label_fragment_rejected_raw value="%s"', value.strip())
+    logger.debug(
+        'origin.country_label_fragment_rejected reason=label_fragment value="%s"',
+        value.strip(),
+    )
 
 
 def _country_text_key(value: str) -> str:

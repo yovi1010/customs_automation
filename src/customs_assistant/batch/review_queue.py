@@ -21,6 +21,7 @@ class ReviewQueueIssue(StrEnum):
     BLOCKED_REGULATORY_RISK = "blocked_regulatory_risk"
     MISSING_ORIGIN_PROOF = "missing_origin_proof"
     MISSING_VALUATION_DATA = "missing_valuation_data"
+    DUTY_RATE_PENDING = "duty_rate_pending"
     VALUATION_ASSUMPTION_REVIEW = "valuation_assumption_review"
     DUPLICATE_PRODUCT = "duplicate_product"
 
@@ -92,6 +93,7 @@ _ISSUE_LABELS: dict[ReviewQueueIssue, str] = {
     ReviewQueueIssue.BLOCKED_REGULATORY_RISK: "Regulatory blocked",
     ReviewQueueIssue.MISSING_ORIGIN_PROOF: "Missing origin proof",
     ReviewQueueIssue.MISSING_VALUATION_DATA: "Missing valuation data",
+    ReviewQueueIssue.DUTY_RATE_PENDING: "Duty rate/treatment pending",
     ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW: "Valuation assumption review",
     ReviewQueueIssue.DUPLICATE_PRODUCT: "Duplicate product",
 }
@@ -126,6 +128,15 @@ _VALUATION_DATA_MARKERS = {
     "computed value",
 }
 _BLOCKING_REVIEW_STATUSES = {"awaiting_data", "blocked", "missing"}
+_DUTY_RATE_REVIEW_MARKERS = {
+    "ad valorem",
+    "duty amount",
+    "duty rate",
+    "duty treatment",
+    "landed cost",
+    "manual duty",
+    "tariff rate",
+}
 
 
 class _QueueItemView(BaseModel):
@@ -343,6 +354,8 @@ def _issue_keys_for_view(view: _QueueItemView, duplicate_keys: set[str]) -> list
         issues.append(ReviewQueueIssue.MISSING_ORIGIN_PROOF)
     if _is_missing_valuation_data(view):
         issues.append(ReviewQueueIssue.MISSING_VALUATION_DATA)
+    if _is_duty_rate_pending(view):
+        issues.append(ReviewQueueIssue.DUTY_RATE_PENDING)
     if _is_valuation_assumption_review(view):
         issues.append(ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW)
     key = _duplicate_key(view)
@@ -456,7 +469,7 @@ def _is_missing_valuation_data(view: _QueueItemView) -> bool:
     if review is None:
         return False
     if review.blocking_reasons:
-        return True
+        return any(not _is_duty_rate_review_text(reason) for reason in review.blocking_reasons)
     for method_review in review.methods:
         if method_review.status in {"awaiting_data", "blocked"}:
             return True
@@ -471,6 +484,30 @@ def _is_missing_valuation_data(view: _QueueItemView) -> bool:
         or review.incoterm.review_required
         or any(adjustment.status in _BLOCKING_REVIEW_STATUSES for adjustment in review.additions + review.deductions)
     )
+
+
+def _is_duty_rate_pending(view: _QueueItemView) -> bool:
+    if _value_missing(view.value("customs_value")):
+        return False
+    duty_rate_missing = _value_missing(view.value("duty_rate"))
+    duty_amount_missing = _value_missing(view.value("duty_amount"))
+    if not duty_rate_missing and not duty_amount_missing:
+        return False
+
+    missing_text = _normalized_missing_text(view.value("missing_information"))
+    if view.bool_value("duty_treatment_review_required"):
+        return True
+    if any(marker in missing_text for marker in _DUTY_RATE_REVIEW_MARKERS):
+        return True
+
+    treatment = _mapping_value(view.value("duty_treatment_result"))
+    if treatment is not None and str(treatment.get("review_required") or "").lower() == "true":
+        return True
+
+    review = _valuation_review(view.value("valuation_cascade_review"))
+    if review is None:
+        return False
+    return any(_is_duty_rate_review_text(reason) for reason in review.blocking_reasons)
 
 
 def _is_valuation_assumption_review(view: _QueueItemView) -> bool:
@@ -524,6 +561,11 @@ def _normalized_status_text(value: object) -> str:
     return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
+def _is_duty_rate_review_text(value: object) -> bool:
+    text = _normalized_missing_text(value)
+    return any(marker in text for marker in _DUTY_RATE_REVIEW_MARKERS)
+
+
 def _approval_status(
     view: _QueueItemView,
     issues: list[ReviewQueueIssue],
@@ -537,6 +579,7 @@ def _approval_status(
         ReviewQueueIssue.BLOCKED_REGULATORY_RISK in issues
         or ReviewQueueIssue.MISSING_ORIGIN_PROOF in issues
         or ReviewQueueIssue.MISSING_VALUATION_DATA in issues
+        or ReviewQueueIssue.DUTY_RATE_PENDING in issues
     ):
         return ReviewQueueApprovalStatus.BLOCKED
     if issues:

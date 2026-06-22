@@ -430,7 +430,7 @@ async def determine_declaration_origin_preference(
             status=DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
             missing_evidence=missing,
             warnings=warnings,
-            explanation="Origin preference cannot be determined until mandatory line context is complete.",
+            explanation=_baseline_missing_explanation(missing),
         )
 
     coverage_warning = _agreement_country_warning(context, agreement_slug)
@@ -632,6 +632,22 @@ def _baseline_missing(
     if not context.destination_market:
         missing.append("destination_market")
     return missing
+
+
+def _baseline_missing_explanation(missing: list[str]) -> str:
+    if "agreement_selection" in missing:
+        return (
+            "Select a preferential agreement, choose A.TR customs-union treatment, "
+            "or mark no preferential claim. A generic certificate of origin supports "
+            "country origin only; it does not prove preferential origin by itself."
+        )
+    if "source_country" in missing and "destination_market" in missing:
+        return "Confirm the source country and destination market before assessing preferential origin."
+    if "source_country" in missing:
+        return "Confirm the source country before assessing preferential origin."
+    if "destination_market" in missing:
+        return "Confirm the destination market before assessing preferential origin."
+    return "Complete the missing origin context before assessing preferential origin."
 
 
 async def _candidate_rules(
@@ -1365,7 +1381,11 @@ def _append_missing_action(
     selected_rule: DeclarationOriginPsrRule | None,
 ) -> None:
     labels: dict[str, tuple[str, str, ReviewFieldKey | None]] = {
-        "agreement_selection": ("Select preference agreement", "agreement_selection", None),
+        "agreement_selection": (
+            "Select preference agreement or no-preference treatment",
+            "agreement_selection",
+            None,
+        ),
         "source_country": ("Confirm source country", "country_context", None),
         "destination_market": ("Confirm destination market", "country_context", None),
         "product_specific_rule": ("Load product-specific rule", "psr_selection", None),
@@ -1427,9 +1447,18 @@ def _append_missing_action(
         label=label,
         category=category,
         field_key=field_key,
-        reason=f"Origin preference determination requires {missing_key}.",
+        reason=_missing_action_reason(missing_key),
         citation=selected_rule.source_citation if selected_rule else None,
     )
+
+
+def _missing_action_reason(missing_key: str) -> str:
+    if missing_key == "agreement_selection":
+        return (
+            "Choose a preferential agreement, A.TR customs-union treatment, "
+            "or no preference claim before relying on origin preference."
+        )
+    return f"Origin preference determination requires {missing_key}."
 
 
 def _append_action(

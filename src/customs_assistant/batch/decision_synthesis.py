@@ -14,6 +14,7 @@ from customs_assistant.batch.declaration_classification import (
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFactCategory,
 )
+from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -585,6 +586,17 @@ def _entries_from_processed_item(item: ProcessedLineItem | None) -> list[Evidenc
                 note=item.origin_reasoning or "",
             )
         )
+    duty_treatment = _duty_treatment_display(item)
+    if duty_treatment:
+        entries.append(
+            EvidenceTableEntry(
+                domain="valuation",
+                fact_key="duty_treatment",
+                value=duty_treatment,
+                used_for_decision=item.duty_rate is not None,
+                note=_duty_treatment_note(item),
+            )
+        )
     return entries
 
 
@@ -859,10 +871,60 @@ def _valuation_summary(
     if incoterm:
         parts.append(_sentence(incoterm))
     if item:
+        duty_treatment = _duty_treatment_display(item)
+        if duty_treatment:
+            parts.append(f"Duty treatment: {duty_treatment}.")
+    if item:
         parts.extend(_sentence(assumption) for assumption in item.valuation_review_required_assumptions)
     if not parts:
         return "Valuation conclusion is not available."
     return " ".join(_dedupe_text(parts))
+
+
+def _duty_treatment_display(item: ProcessedLineItem) -> str:
+    """Return a concise duty-treatment label for synthesis surfaces."""
+
+    treatment = item.duty_treatment_result
+    basis = item.duty_treatment_basis or (treatment.treatment_basis if treatment else "")
+    route = treatment.route if treatment else ""
+    if basis == EU_TR_CUSTOMS_UNION_ATR or route == "customs_union":
+        return f"EU-Turkiye customs union (A.TR movement evidence): {_duty_rate_text(item)} duty"
+    if treatment and treatment.treatment_name:
+        rate = _duty_rate_text(item)
+        suffix = f": {rate} duty" if rate != "pending" else ""
+        return f"{treatment.treatment_name}{suffix}"
+    if item.duty_rate is not None:
+        return f"Default duty: {_duty_rate_text(item)}"
+    return ""
+
+
+def _duty_treatment_note(item: ProcessedLineItem) -> str:
+    """Return the qualification note for duty-treatment evidence."""
+
+    treatment = item.duty_treatment_result
+    basis = item.duty_treatment_basis or (treatment.treatment_basis if treatment else "")
+    route = treatment.route if treatment else ""
+    if basis == EU_TR_CUSTOMS_UNION_ATR or route == "customs_union":
+        return "A.TR is movement/free-circulation evidence, not proof of product origin."
+    if item.why_not_preferential:
+        return item.why_not_preferential
+    if treatment and treatment.notes:
+        return " ".join(_dedupe_text(treatment.notes))
+    return ""
+
+
+def _duty_rate_text(item: ProcessedLineItem) -> str:
+    """Return a display duty-rate percentage."""
+
+    value = item.duty_rate
+    if value is None and item.duty_treatment_result is not None:
+        value = item.duty_treatment_result.duty_rate
+    decimal = _decimal_or_none(value)
+    if decimal is None:
+        return "pending"
+    if decimal == decimal.to_integral_value():
+        return f"{decimal.quantize(Decimal('1'))}%"
+    return f"{decimal.normalize()}%"
 
 
 def _valuation_value(

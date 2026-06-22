@@ -211,6 +211,9 @@ async def test_set1_hardened_document_bundle_preserves_decisive_evidence() -> No
     assert "pallets" in evidence_text
     assert "Germany" in evidence_text
     assert "25712.50" in evidence_text
+    assert "EU-Turkiye customs union" in evidence_text
+    assert "0% duty" in evidence_text
+    assert "not proof of product origin" in evidence_text
 
     assert len(evidence.document_hs_codes) > 0
     assert evidence.density_value is not None
@@ -318,8 +321,8 @@ def _set1_documents() -> list[DocumentInput]:
             A.TR MOVEMENT CERTIFICATE
             Invoice No: INV-SET1-2024
             Shipment Ref: SET1-SHIP-2024
-            Exporter country Germany
-            Consigned to Turkey
+            Country of dispatch: Turkiye
+            Country of destination: Bulgaria
             Goods: PE - HDPE PIPE - HOSTALEN CRP100 BLACK
             Net weight: 23,375 kg
             """,

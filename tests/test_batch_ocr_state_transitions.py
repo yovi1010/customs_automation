@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
+import time
 from pathlib import Path
 
 from fasthtml.core import to_xml
+from starlette.testclient import TestClient
 
 import app.pages.batch.fasthtml_routes as batch_routes
 from app.i18n import set_lang
@@ -46,6 +50,9 @@ def test_ocr_verification_does_not_nest_batch_view_and_submits_active_document(m
     assert 'id="batch-view"' not in html
     assert 'hx-target="#batch-view"' in html
     assert 'hx-swap="innerHTML"' in html
+    assert 'id="batch-ocr-confirm-btn"' in html
+    assert 'type="button"' in html
+    assert "handleBatchOcrReviewSubmit(event)" in html
     assert 'id="document-file-id"' in html
     assert 'name="ocr_text"' in html
     assert 'name="ocr_text_raw"' not in html
@@ -132,6 +139,52 @@ def test_ocr_queue_progress_prioritizes_primary_and_cache_state(monkeypatch) -> 
                 app_main._ocr_cache[file_id] = previous_cache[file_id] or ""
 
 
+def test_ocr_polling_returns_progress_without_waiting_for_ocr(monkeypatch) -> None:
+    """OCR polling should start OCR in the background and return progress promptly."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    import app.main as app_main
+
+    file_id = 93132
+    files: list[dict[str, object]] = [
+        {
+            "id": file_id,
+            "filename": "slow_invoice.pdf",
+            "content": b"%PDF-1.4\nslow fixture",
+            "is_primary": True,
+            "mime_type": "application/pdf",
+        }
+    ]
+
+    async def slow_ocr(_row: object, _session_id: str) -> str:
+        await asyncio.sleep(0.5)
+        app_main._ocr_cache[file_id] = "COMMERCIAL INVOICE"
+        return "COMMERCIAL INVOICE"
+
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(app_main, "_ocr_and_triage_batch_file", slow_ocr)
+    app_main._ocr_cache.pop(file_id, None)
+    app_main._ocr_task_cache.pop(file_id, None)
+    app_main._session_file_map.pop(file_id, None)
+
+    try:
+        with TestClient(app_main.app) as client:
+            start = time.perf_counter()
+            response = client.get("/batch/ocr/run")
+            elapsed = time.perf_counter() - start
+
+            assert response.status_code < 400
+            assert elapsed < 0.4
+            assert 'id="upload-progress-container"' in response.text
+            assert file_id in app_main._ocr_task_cache or file_id in app_main._ocr_cache
+    finally:
+        app_main._ocr_cache.pop(file_id, None)
+        app_main._ocr_task_cache.pop(file_id, None)
+        app_main._session_file_map.pop(file_id, None)
+
+
 def test_verify_context_strip_supports_document_scoped_oob_updates() -> None:
     """Document warning context should be replaceable when the dropdown selection changes."""
 
@@ -180,8 +233,11 @@ def test_pdf_viewer_can_retry_initialization_after_dropdown_switch() -> None:
     assert "window.switchVerifyTab(fileId, idx, total);" in main_source
     assert "window.restoreBatchReviewFields" in main_source
     assert "window.applyBatchVerifyMode" in main_source
+    assert "viewer.resizeToContainer" in main_source
     assert "init:     function() {{ initViewer(); }}," in route_source
-    assert "requestAnimationFrame(function() {{ initViewer(); }});" in route_source
+    assert "preload:  function() {{ return preloadViewer(); }}," in route_source
+    assert "window.__prefetchBatchPdfViewers" in route_source
+    assert "requestAnimationFrame(function() {{ initViewer(); }});" not in route_source
 
 
 def test_verification_layout_keeps_document_panes_tall_and_page_scrollable() -> None:
@@ -197,6 +253,95 @@ def test_verification_layout_keeps_document_panes_tall_and_page_scrollable() -> 
     assert ".pdf-viewer-wrapper" in css and "width: 100% !important;" in css
 
 
+def test_inactive_pdf_panes_are_hidden_even_with_viewer_display_override() -> None:
+    """Inactive PDF panes should not render as a row of tiny document previews."""
+
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert '.verify-pdf-pane[aria-hidden="true"]' in css
+    assert ".verify-pdf-pane[hidden]" in css
+    assert "display: none !important;" in css
+    assert "pane.setAttribute('aria-hidden', 'false')" in main_source
+    assert "pane.hidden = false" in main_source
+    assert "p.setAttribute('aria-hidden', 'true')" in main_source
+    assert "p.hidden = true" in main_source
+    assert 'data_pdf_pane="true"' in route_source
+    assert 'hidden=None if is_active_pane else "hidden"' in route_source
+
+
+def test_pdf_zoom_remeasures_visible_container_before_rendering() -> None:
+    """Zooming should not keep a thumbnail-sized fit scale after pane activation."""
+
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert "function viewerSize()" in route_source
+    assert "function resizeToContainer(renderAfter)" in route_source
+    assert "resizeToContainer(true)" in route_source
+    assert "var nextFitScale = size.width / natural.width;" in route_source
+    assert "updateZoomLabel(); resizeToContainer(true);" in route_source
+    assert "ensurePdfLoaded().then(function()" in route_source
+    assert "window.__pdfPrefetchRunning" in route_source
+    assert "Math.min(ids.length, 3)" in route_source
+    assert "justify-content: flex-start !important;" in css
+    assert "flex: 0 0 auto !important;" in css
+    assert "max-width: none !important;" in css
+
+
+def test_ocr_review_prewarm_is_throttled() -> None:
+    """Background prewarm should not burst all document/PDF requests at once."""
+
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert "Math.min(ids.length,2)" in route_source
+    assert "function warm(i)" in route_source
+    assert "fetch('/batch/file/'+id+'/stream'" not in route_source
+
+
+def test_ocr_review_state_flush_preserves_confirmed_documents() -> None:
+    """Caching edited fields must not erase previously confirmed document IDs."""
+
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert "window.mergeBatchOcrConfirmedIntoReviewCache" in main_source
+    assert "field_document_review_confirmed = 'true'" in main_source
+    assert "existing.field_document_review_confirmed === 'true'" in route_source
+    assert "window.mergeBatchOcrConfirmedIntoReviewCache();" in route_source
+
+
+def test_ocr_review_totals_parser_handles_european_thousands_format() -> None:
+    """The review totals UI should parse 25.712,50 EUR as 25712.50."""
+
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert "lastComma > lastDot" in route_source
+    assert "raw.replace(/\\\\./g, '').replace(',', '.')" in route_source
+    assert "commaFraction.length === 2" in route_source
+
+
+def test_segment_eligibility_badges_have_spacing_styles() -> None:
+    """Segment eligibility labels should not concatenate into one unreadable line."""
+
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert ".vibe-segment-eligibility" in css
+    assert "gap: 4px !important;" in css
+    assert ".vibe-segment-eligibility-badge" in css
+
+
 def test_post_confirm_handoff_does_not_render_empty_trampoline() -> None:
     """After OCR confirm, status polling should render visible review content."""
 
@@ -205,6 +350,152 @@ def test_post_confirm_handoff_does_not_render_empty_trampoline() -> None:
     assert 'Template(WorkflowHeader("review"))' in main_source
     assert main_source.count("return ProgressiveReviewTable(job_id, job)") >= 2
     assert 'hx_get=f"/batch/review/{job_id}"' not in main_source
+
+
+def test_ocr_review_submit_gate_runs_after_current_document_confirmation() -> None:
+    """OCR review should only continue after the active document is confirmed."""
+
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    match = re.search(
+        r"window\.handleBatchOcrReviewSubmit = function\(event\) \{(?P<body>.*?)\n\};",
+        main_source,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    body = match.group("body")
+
+    assert body.index("window.markBatchOcrDocumentConfirmed") < body.index(
+        "confirmedCount >= state.total"
+    )
+    assert "!nextOption" in body
+    assert "__batchOcrAllowFinalSubmit" in body
+    assert "form.requestSubmit()" in body
+
+
+def test_partial_ocr_document_confirmation_blocks_final_handoff() -> None:
+    """A 12-document OCR review must not advance after only two confirmations."""
+
+    import app.main as app_main
+
+    files = [
+        {"id": idx, "filename": f"document_{idx}.pdf", "is_primary": idx == 1}
+        for idx in range(1, 13)
+    ]
+    files[1]["filename"] = "A_TR.pdf"
+    form = {
+        "document_file_id": "2",
+        "field_review_state_json": json.dumps(
+            {
+                "1": {"field_document_review_confirmed": "true"},
+                "2": {"field_document_review_confirmed": "true"},
+            }
+        ),
+    }
+
+    pending_ids = app_main._pending_ocr_review_file_ids(
+        files,
+        form,
+        app_main._review_state_from_form(form),
+    )
+
+    assert pending_ids == list(range(3, 13))
+
+
+def test_complete_ocr_document_confirmation_allows_final_handoff() -> None:
+    """The OCR confirmation guard should clear only when every document is confirmed."""
+
+    import app.main as app_main
+
+    files = [
+        {"id": idx, "filename": f"document_{idx}.pdf", "is_primary": idx == 1}
+        for idx in range(1, 13)
+    ]
+    form = {
+        "document_file_id": "12",
+        "field_review_state_json": json.dumps(
+            {
+                str(idx): {"field_document_review_confirmed": "true"}
+                for idx in range(1, 13)
+            }
+        ),
+    }
+
+    assert (
+        app_main._pending_ocr_review_file_ids(
+            files,
+            form,
+            app_main._review_state_from_form(form),
+        )
+        == []
+    )
+
+
+def test_process_confirmed_route_blocks_when_ocr_documents_remain_pending(monkeypatch) -> None:
+    """The server must not submit a batch job while OCR document approvals are partial."""
+
+    import app.main as app_main
+
+    set_lang("en")
+    files = [
+        {
+            "id": idx,
+            "filename": f"document_{idx}.pdf",
+            "is_primary": idx == 1,
+            "content": b"%PDF-1.4\nfixture",
+            "mime_type": "application/pdf",
+        }
+        for idx in range(1, 13)
+    ]
+    files[1]["filename"] = "A_TR.pdf"
+
+    async def no_op_triage(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def fake_ocr(row: object, _session_id: str) -> str:
+        filename = str(row["filename"])
+        return f"OCR TEXT FOR {filename}"
+
+    def fail_submit(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("batch job submitted before all OCR docs were confirmed")
+
+    monkeypatch.setattr(app_main, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(batch_routes, "get_session_batch_files", lambda _session_id: files)
+    monkeypatch.setattr(app_main, "_triage_ocr_text_for_file", no_op_triage)
+    monkeypatch.setattr(app_main, "_ocr_and_triage_batch_file", fake_ocr)
+    monkeypatch.setattr(app_main.batch_processor, "submit_job", fail_submit)
+
+    touched_ids = [file["id"] for file in files]
+    previous_cache = {file_id: app_main._ocr_cache.get(file_id) for file_id in touched_ids}
+    try:
+        for file_id in touched_ids:
+            app_main._ocr_cache[file_id] = f"OCR TEXT FOR document_{file_id}.pdf"
+        response = TestClient(app_main.app).post(
+            "/batch/process/confirmed",
+            data={
+                "document_file_id": "2",
+                "document_filename": "A_TR.pdf",
+                "ocr_text": "A.TR MOVEMENT CERTIFICATE",
+                "field_review_state_json": json.dumps(
+                    {
+                        "1": {"field_document_review_confirmed": "true"},
+                        "2": {"field_document_review_confirmed": "true"},
+                    }
+                ),
+            },
+        )
+    finally:
+        for file_id in touched_ids:
+            app_main._ocr_cache.pop(file_id, None)
+            if previous_cache[file_id] is not None:
+                app_main._ocr_cache[file_id] = previous_cache[file_id] or ""
+
+    assert response.status_code == 200
+    assert (
+        "10 document(s) still need OCR verification" in response.text
+        or "остават 10 документа за OCR проверка" in response.text
+    )
+    assert "document_3.pdf" in response.text
+    assert "upload-progress-container" not in response.text
 
 
 def test_verify_ocr_populates_from_batch_extractor(monkeypatch) -> None:

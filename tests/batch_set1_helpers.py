@@ -16,6 +16,7 @@ from customs_assistant.batch.decision_synthesis import (
     EvidenceTableEntry,
     RejectedAlternativeSynthesis,
 )
+from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceIndicator,
     ClassificationEvidenceProfile,
@@ -44,6 +45,7 @@ from customs_assistant.batch.document_intelligence import (
     TransportDeclarationFacts,
 )
 from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
+from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.core.models import (
     Alternative,
     ClassificationResult,
@@ -940,6 +942,24 @@ def hostalen_processed_item() -> ProcessedLineItem:
         currency=decision.valuation.currency,
         incoterm=f"{decision.valuation.incoterm} {decision.valuation.incoterm_named_place}",
         valuation_method_used=decision.valuation.valuation_method,
+        duty_rate=0.0,
+        duty_amount=0.0,
+        duty_treatment_basis=EU_TR_CUSTOMS_UNION_ATR,
+        duty_treatment_result=DutyTreatmentResult(
+            line_id=facts.normalized_line.line_id,
+            route="customs_union",
+            status="selected",
+            treatment_name="EU-Turkiye customs union (A.TR)",
+            duty_rate=Decimal("0"),
+            duty_amount=Decimal("0.00"),
+            treatment_basis=EU_TR_CUSTOMS_UNION_ATR,
+            evidence=["A.TR movement certificate"],
+            evidence_used=["proof=A.TR"],
+            notes=["A.TR is movement/free-circulation evidence, not proof of product origin."],
+            review_required=False,
+        ),
+        duty_evidence_used=["A.TR movement certificate"],
+        duty_breakdown="Duty treatment: EU-Turkiye customs union (A.TR movement evidence): 0% duty.",
         valuation_review_required_assumptions=decision.valuation.warnings,
         regulatory_warnings=decision.valuation.warnings,
         classification_candidate_confirmed=True,
@@ -1050,6 +1070,18 @@ def hostalen_line_synthesis() -> BatchLineDecisionSynthesis:
             used_for_decision=True,
             note="Commercial invoice goods value.",
         ),
+        EvidenceTableEntry(
+            domain="valuation",
+            fact_key="duty_treatment",
+            value="EU-Turkiye customs union (A.TR movement evidence): 0% duty",
+            source_document="A_TR.pdf",
+            document_type="atr_movement_certificate",
+            page=1,
+            excerpt="A.TR movement certificate",
+            confidence=0.9,
+            used_for_decision=True,
+            note="A.TR is movement/free-circulation evidence, not proof of product origin.",
+        ),
     ]
 
     return BatchLineDecisionSynthesis(
@@ -1081,7 +1113,8 @@ def hostalen_line_synthesis() -> BatchLineDecisionSynthesis:
         valuation_summary=(
             f"Customs value {decision.valuation.customs_value} {decision.valuation.currency} "
             "from the commercial invoice. DAP Sofia; no separable post-border deduction "
-            "was evidenced."
+            "was evidenced. Duty treatment: EU-Turkiye customs union "
+            "(A.TR movement evidence): 0% duty."
         ),
         regulatory_summary="No line-level regulatory blockers in the fixture.",
         evidence_table=evidence,

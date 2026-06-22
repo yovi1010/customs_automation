@@ -330,15 +330,26 @@ _MACHINE_STATUS_PREFIX_RE = re.compile(
     r"^\s*(?:REQUIRES_MORE_INFO|BLOCKED|AWAITING_DATA)\s*:\s*",
     re.IGNORECASE,
 )
+_MACHINE_REVIEW_DETAIL_RE = re.compile(
+    r"^\s*decl-line-[^:]+:\s*cascade blocker:\s*\d+\s*$",
+    re.IGNORECASE,
+)
 _REVIEW_LABEL_TRANSLATION_KEYS: dict[str, str] = {
     "additional taric code": "batch.additional_taric_code_label",
     "additional taric codes": "batch.additional_taric_codes_label",
+    "agreement selection": "batch.review_reason_agreement_selection",
+    "atr free circulation evidence": "batch.review_reason_atr_free_circulation_evidence",
     "classification candidate confirmation": "batch.classification_confirmation_label",
+    "classification evidence conflict": "batch.review_reason_classification_evidence_conflict",
     "commercial invoice value": "batch.commercial_invoice_value_label",
+    "certificate of origin": "batch.origin_certificate_country_only",
     "country of origin": "batch.country_of_origin",
     "country of origin is required for duty calculation": "batch.origin_required_for_duty",
+    "duty rate override": "batch.review_reason_duty_rate_override",
+    "duty treatment review": "batch.review_reason_duty_treatment_review",
     "invoice value": "batch.invoice_value_label",
     "manual signoff": "batch.manual_signoff_label",
+    "manual treatment review": "batch.review_reason_duty_treatment_review",
     "manufacturer": "batch.manufacturer_label",
     "origin country": "batch.country_of_origin",
     "origin evidence": "batch.doc_type_proof_of_origin",
@@ -346,6 +357,8 @@ _REVIEW_LABEL_TRANSLATION_KEYS: dict[str, str] = {
     "proof/licence present": "batch.proof_licence_present_label",
     "quota claim": "batch.quota_claim_label",
     "review comment": "batch.review_comment_label",
+    "reviewer decision required": "batch.review_reason_reviewer_decision_required",
+    "sale for export": "batch.review_reason_sale_for_export",
     "valuation data": "batch.valuation_data_label",
 }
 
@@ -392,6 +405,8 @@ def _humanize_snake_case_display(value: object) -> str:
     text = _strip_machine_status_prefix(_review_value_text(value))
     if not text:
         return ""
+    if _MACHINE_REVIEW_DETAIL_RE.match(text):
+        return ""
     translation_key = _review_copy_translation_key(text)
     if translation_key:
         return t(translation_key)
@@ -416,7 +431,12 @@ def _humanize_snake_case_display(value: object) -> str:
 def _display_string_list(value: object) -> list[str]:
     """Normalize UI list values and humanize machine-style field keys."""
 
-    return [_humanize_snake_case_display(item) for item in _string_list(value)]
+    labels: list[str] = []
+    for item in _string_list(value):
+        label = _humanize_snake_case_display(item)
+        if label:
+            labels.append(label)
+    return labels
 
 
 def _render_batch_source_cards(
@@ -1344,6 +1364,7 @@ def _review_issue_display_label(issue: ReviewQueueIssue) -> str:
         ReviewQueueIssue.BLOCKED_REGULATORY_RISK: t("batch.issue_regulatory_blocked"),
         ReviewQueueIssue.MISSING_ORIGIN_PROOF: t("batch.issue_missing_origin"),
         ReviewQueueIssue.MISSING_VALUATION_DATA: t("batch.issue_missing_valuation"),
+        ReviewQueueIssue.DUTY_RATE_PENDING: t("batch.issue_duty_rate_pending"),
         ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW: t(
             "batch.issue_valuation_assumption_review"
         ),
@@ -5029,6 +5050,7 @@ def ItemDetailPanel(
     default_open_section = (
         "valuation"
         if ReviewQueueIssue.MISSING_VALUATION_DATA in queue_row.issue_keys
+        or ReviewQueueIssue.DUTY_RATE_PENDING in queue_row.issue_keys
         or ReviewQueueIssue.VALUATION_ASSUMPTION_REVIEW in queue_row.issue_keys
         else "origin"
         if ReviewQueueIssue.MISSING_ORIGIN_PROOF in queue_row.issue_keys
@@ -6990,10 +7012,33 @@ def OcrTextPanel(
         var match = text.match(/[-+]?\\d[\\d\\s.,]*/);
         if (!match) return null;
         var raw = match[0].replace(/\\s/g, '');
-        if (raw.indexOf(',') >= 0 && raw.indexOf('.') >= 0) {{
-            raw = raw.replace(/,/g, '');
+        var lastComma = raw.lastIndexOf(',');
+        var lastDot = raw.lastIndexOf('.');
+        if (lastComma >= 0 && lastDot >= 0) {{
+            if (lastComma > lastDot) {{
+                raw = raw.replace(/\\./g, '').replace(',', '.');
+            }} else {{
+                raw = raw.replace(/,/g, '');
+            }}
         }} else if (raw.indexOf(',') >= 0) {{
-            raw = raw.replace(',', '.');
+            var commaFraction = raw.split(',').pop() || '';
+            raw = commaFraction.length === 2
+                ? raw.replace(/\\./g, '').replace(',', '.')
+                : raw.replace(/,/g, '');
+        }} else if (raw.indexOf('.') >= 0) {{
+            var dotParts = raw.split('.');
+            if (
+                dotParts.length > 2 &&
+                dotParts.slice(1).every(function(part) {{ return part.length === 3; }})
+            ) {{
+                raw = dotParts.join('');
+            }} else if (
+                dotParts.length === 2 &&
+                dotParts[1].length === 3 &&
+                dotParts[0].replace(/^[-+]/, '').length <= 3
+            ) {{
+                raw = dotParts.join('');
+            }}
         }}
         var parsed = Number(raw);
         return Number.isFinite(parsed) ? parsed : null;
@@ -7144,6 +7189,9 @@ def OcrTextPanel(
 
     window.flushBatchReviewState = function() {{
         var input = reviewStateInput();
+        if (window.mergeBatchOcrConfirmedIntoReviewCache) {{
+            window.mergeBatchOcrConfirmedIntoReviewCache();
+        }}
         if (input) input.value = JSON.stringify(window.__batchReviewFieldCache || {{}});
     }};
 
@@ -7152,12 +7200,19 @@ def OcrTextPanel(
         var panel = document.getElementById('document-evidence-panel');
         if (!fileId || !panel) return;
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        var existing = window.__batchReviewFieldCache[fileId] || {{}};
         var fields = {{}};
         panel.querySelectorAll('[name^="field_"]').forEach(function(input) {{
             if (!input.name || input.name === 'field_review_state_json') return;
             if (isHiddenSegmentDetailField(input)) return;
             fields[input.name] = input.value || '';
         }});
+        if (
+            existing.field_document_review_confirmed === 'true' ||
+            (window.__batchOcrConfirmedDocumentIds && window.__batchOcrConfirmedDocumentIds[fileId])
+        ) {{
+            fields.field_document_review_confirmed = 'true';
+        }}
         window.__batchReviewFieldCache[fileId] = fields;
         window.flushBatchReviewState();
     }};
@@ -8321,6 +8376,52 @@ def _decimal_from_text(value: object) -> Decimal | None:
         return Decimal(_normalize_amount_token(match.group(0)))
     except InvalidOperation:
         return None
+
+
+def _amounts_match(left: Decimal, right: Decimal) -> bool:
+    """Return whether two amounts match at the displayed cent precision."""
+
+    return abs(left - right) <= Decimal("0.005")
+
+
+def _is_scaled_amount(small_amount: Decimal, large_amount: Decimal) -> bool:
+    """Return whether an OCR numeric amount likely lost a thousands separator."""
+
+    if small_amount == 0 or large_amount <= small_amount:
+        return False
+    for multiplier in (Decimal("100"), Decimal("1000"), Decimal("10000")):
+        if _amounts_match(small_amount * multiplier, large_amount):
+            return True
+    return False
+
+
+def _decimal_from_fact(
+    fact: DeclarationFact | None,
+    *,
+    comparable_total: Decimal | None = None,
+) -> Decimal | None:
+    """Return a display amount from a declaration fact and its source anchors."""
+
+    if fact is None:
+        return None
+    value_amount = _decimal_from_text(fact.value)
+    anchor_amounts = [
+        amount
+        for amount in (_decimal_from_text(anchor.excerpt) for anchor in fact.anchors)
+        if amount is not None
+    ]
+    if comparable_total is not None:
+        for amount in anchor_amounts:
+            if _amounts_match(amount, comparable_total):
+                return amount
+        if value_amount is not None and _is_scaled_amount(value_amount, comparable_total):
+            return comparable_total
+    if value_amount is not None:
+        for amount in anchor_amounts:
+            if _is_scaled_amount(value_amount, amount):
+                return amount
+        return value_amount
+    return anchor_amounts[0] if anchor_amounts else None
 
 
 def _money_text(amount: Decimal | None, currency: str = "") -> str:
@@ -10077,8 +10178,14 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
         ),
         Decimal("0"),
     )
-    invoice_total = _decimal_from_text(bundle.declaration_facts.invoice.total_amount.value) if bundle.declaration_facts.invoice.total_amount else None
-    goods_value = _decimal_from_text(bundle.declaration_facts.invoice.goods_value.value) if bundle.declaration_facts.invoice.goods_value else None
+    invoice_total = _decimal_from_fact(
+        bundle.declaration_facts.invoice.total_amount,
+        comparable_total=line_total,
+    )
+    goods_value = _decimal_from_fact(
+        bundle.declaration_facts.invoice.goods_value,
+        comparable_total=line_total,
+    )
     freight_total = (
         sum(
             (
@@ -10483,6 +10590,7 @@ def OcrVerificationPanel(
     page_results: list[OcrPageResult] | None = None,
     validation_report: DocumentValidationReport | None = None,
     warning_message: str | None = None,
+    confirmed_file_ids: set[int] | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -10498,6 +10606,7 @@ def OcrVerificationPanel(
     # Get the active file
     active_file = next((f for f in files if f["id"] == active_file_id), files[0])
     active_index = files.index(active_file)
+    confirmed_ids = set(confirmed_file_ids or set())
 
     # Build one PDF pane per file.  All are rendered into the DOM; non-active panes
     # are hidden via display:none and their PDF.js viewer is lazily initialised on
@@ -10507,7 +10616,7 @@ def OcrVerificationPanel(
         is_active_pane = f["id"] == active_file_id
         fid = f["id"]
         ext = f["filename"].split(".")[-1].lower()
-        pane_style = "" if is_active_pane else "display:none;"
+        pane_cls = "verify-pdf-pane is-active" if is_active_pane else "verify-pdf-pane"
 
         if ext == "pdf":
             pdf_url = f"/batch/file/{fid}/stream"
@@ -10586,15 +10695,47 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     var pdfUrl = '{pdf_url}';
     var currentPage = 1;
     var pdfDoc = null;
+    var loadPromise = null;
     var rendering = false;
     var initStarted = false;
     var dpr = window.devicePixelRatio || 1;
-    // fitScale: scale that fits the full page in the viewer at 100% zoom
+    // fitScale: scale that fits page width in the viewer at 100% zoom
     var fitScale = 1.0;
     // zoomFactor: user zoom multiplier (1.0 = fit-to-screen)
     var zoomFactor = 1.0;
 
     function getScale() {{ return fitScale * zoomFactor; }}
+
+    function viewerSize() {{
+        var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+        var pane = document.getElementById('verify-pdf-pane-' + fid);
+        var left = document.getElementById('verification-left');
+        var width = wrapper && wrapper.clientWidth ? wrapper.clientWidth : 0;
+        var height = wrapper && wrapper.clientHeight ? wrapper.clientHeight : 0;
+        if (width < 240 && pane && pane.clientWidth) width = Math.max(width, pane.clientWidth);
+        if (width < 240 && left && left.clientWidth) width = Math.max(width, left.clientWidth);
+        if (height < 240 && pane && pane.clientHeight) height = Math.max(height, pane.clientHeight - 56);
+        if (height < 240 && left && left.clientHeight) height = Math.max(height, left.clientHeight - 56);
+        if (width < 240) width = 600;
+        if (height < 240) height = 800;
+        return {{
+            width: Math.max(width - 32, 240),
+            height: Math.max(height - 32, 320)
+        }};
+    }}
+
+    function resizeToContainer(renderAfter) {{
+        if (!pdfDoc) return Promise.resolve();
+        return pdfDoc.getPage(currentPage).then(function(page) {{
+            var natural = page.getViewport({{ scale: 1.0 }});
+            var size = viewerSize();
+            var nextFitScale = size.width / natural.width;
+            fitScale = Math.max(nextFitScale, 0.1);
+            if (renderAfter) renderPage(currentPage);
+        }}).catch(function() {{
+            if (renderAfter) renderPage(currentPage);
+        }});
+    }}
 
     function updateZoomLabel() {{
         var el = document.getElementById('pdf-zoom-level-' + fid);
@@ -10635,37 +10776,50 @@ window.__pdfViewers = window.__pdfViewers || {{}};
         }}).catch(function() {{ rendering = false; }});
     }}
 
-    function initViewer() {{
-        if (pdfDoc) {{ renderPage(currentPage); return; }}
-        if (initStarted) return;
-        if (typeof pdfjsLib === 'undefined') {{ setTimeout(initViewer, 100); return; }}
+    function ensurePdfLoaded() {{
+        if (pdfDoc) return Promise.resolve(pdfDoc);
+        if (loadPromise) return loadPromise;
+        if (typeof pdfjsLib === 'undefined') {{
+            return new Promise(function(resolve) {{
+                setTimeout(function() {{ resolve(ensurePdfLoaded()); }}, 100);
+            }});
+        }}
         initStarted = true;
         pdfjsLib.GlobalWorkerOptions.workerSrc =
             'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-        pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {{
+        loadPromise = pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {{
             pdfDoc = pdf;
             var pageCountEl = document.getElementById('pdf-page-count-' + fid);
             if (pageCountEl) pageCountEl.textContent = pdf.numPages;
             var pageInputEl = document.getElementById('pdf-page-input-' + fid);
             if (pageInputEl) pageInputEl.max = String(pdf.numPages);
-            pdf.getPage(1).then(function(page) {{
-                var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
-                var cw = (wrapper && wrapper.clientWidth  > 0) ? wrapper.clientWidth  - 32 : 600;
-                var ch = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight - 32 : 800;
-                var natural = page.getViewport({{ scale: 1.0 }});
-                // Fit the full page (both dimensions) in the visible pane
-                fitScale = Math.min(cw / natural.width, ch / natural.height);
-                fitScale = Math.max(fitScale, 0.1);
-                renderPage(currentPage);
-            }}).catch(function() {{ renderPage(currentPage); }});
-        }}).catch(function(err) {{ initStarted = false; console.error('PDF.js error:', err); }});
+            return pdf;
+        }}).catch(function(err) {{
+            loadPromise = null;
+            initStarted = false;
+            console.error('PDF.js error:', err);
+            throw err;
+        }});
+        return loadPromise;
+    }}
+
+    function preloadViewer() {{
+        return ensurePdfLoaded().catch(function() {{}});
+    }}
+
+    function initViewer() {{
+        ensurePdfLoaded().then(function() {{
+            resizeToContainer(false).then(function() {{ renderPage(currentPage); }});
+        }}).catch(function() {{}});
     }}
 
     // Register this viewer instance
     window.__pdfViewers[fid] = {{
         init:     function() {{ initViewer(); }},
-        zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); }},
-        zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); }},
+        preload:  function() {{ return preloadViewer(); }},
+        resizeToContainer: function(renderAfter) {{ resizeToContainer(Boolean(renderAfter)); }},
+        zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.10).toFixed(2), 5.0); updateZoomLabel(); resizeToContainer(true); }},
+        zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.10).toFixed(2), 0.10); updateZoomLabel(); resizeToContainer(true); }},
         prevPage: function() {{ if (currentPage > 1) {{ currentPage--; renderPage(currentPage); }} }},
         nextPage: function() {{ if (pdfDoc && currentPage < pdfDoc.numPages) {{ currentPage++; renderPage(currentPage); }} }},
         jumpToPage: function(pageNum) {{
@@ -10677,15 +10831,10 @@ window.__pdfViewers = window.__pdfViewers || {{}};
         }}
     }};
 
-    // Active pane: defer via setTimeout(0) so the DOM is fully laid out before
-    // PDF.js measures clientWidth/clientHeight and loads the document.
-    // Inactive panes: lazy-init on first tab click (avoid sizing a display:none canvas).
-    if ({"true" if is_active_pane else "false"}) {{
-        requestAnimationFrame(function() {{ initViewer(); }});
-    }} else {{
-        window.__pdfLazyInits = window.__pdfLazyInits || {{}};
-        window.__pdfLazyInits[{fid}] = function() {{ initViewer(); }};
-    }}
+    // Pane activation is coordinated by switchVerifyTab after inactive panes are
+    // hidden, so PDF.js never measures against a compressed thumbnail layout.
+    window.__pdfLazyInits = window.__pdfLazyInits || {{}};
+    window.__pdfLazyInits[{fid}] = function() {{ initViewer(); }};
 }})();
 
 // Single persistent delegation handler — registered once globally.
@@ -10731,6 +10880,48 @@ if (!window.__pdfPageInputHandlerRegistered) {{
     }}, false);
 }}
 
+if (!window.__pdfPrefetchRegistered) {{
+    window.__pdfPrefetchRegistered = true;
+    window.__prefetchBatchPdfViewers = function(activeFileId) {{
+        var viewers = window.__pdfViewers || {{}};
+        var ids = Object.keys(viewers).filter(function(id) {{ return String(id) !== String(activeFileId); }});
+        var schedule = window.requestIdleCallback || function(cb) {{ return setTimeout(cb, 120); }};
+        if (window.__pdfPrefetchRunning) return;
+        window.__pdfPrefetchRunning = true;
+        function preloadNext(index) {{
+            if (index >= Math.min(ids.length, 3)) {{
+                window.__pdfPrefetchRunning = false;
+                return;
+            }}
+            schedule(function() {{
+                var viewer = viewers[ids[index]];
+                var result = viewer && typeof viewer.preload === 'function'
+                    ? viewer.preload()
+                    : Promise.resolve();
+                Promise.resolve(result).finally(function() {{
+                    setTimeout(function() {{ preloadNext(index + 1); }}, 250);
+                }});
+            }}, {{ timeout: 800 + index * 250 }});
+        }}
+        preloadNext(0);
+    }};
+}}
+
+if (!window.__pdfResizeHandlerRegistered) {{
+    window.__pdfResizeHandlerRegistered = true;
+    var pdfResizeTimer = null;
+    window.addEventListener('resize', function() {{
+        clearTimeout(pdfResizeTimer);
+        pdfResizeTimer = setTimeout(function() {{
+            var activePane = document.querySelector('.verify-pdf-pane.is-active');
+            if (!activePane || !activePane.id) return;
+            var fid = parseInt(activePane.id.replace('verify-pdf-pane-', ''), 10);
+            var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+            if (viewer && typeof viewer.resizeToContainer === 'function') viewer.resizeToContainer(true);
+        }}, 120);
+    }});
+}}
+
 // Drag-to-pan — registered once per file-id.
 window.__pdfDragHandlers = window.__pdfDragHandlers || {{}};
 if (!window.__pdfDragHandlers[{fid}]) {{
@@ -10768,9 +10959,11 @@ if (!window.__pdfDragHandlers[{fid}]) {{
     }})();
 }}
 """),
-                cls="pdf-viewer-wrapper verify-pdf-pane",
+                cls=f"pdf-viewer-wrapper {pane_cls}",
                 id=f"verify-pdf-pane-{fid}",
-                style=pane_style,
+                hidden=None if is_active_pane else "hidden",
+                aria_hidden="false" if is_active_pane else "true",
+                data_pdf_pane="true",
             )
         else:
             pane = Div(
@@ -10778,9 +10971,11 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     src=f"/batch/file/{fid}/stream",
                     style="max-width: 100%; max-height: 100%; object-fit: contain;",
                 ),
-                cls="d-flex justify-content-center align-items-center h-100 verify-pdf-pane",
+                cls=f"d-flex justify-content-center align-items-center h-100 {pane_cls}",
                 id=f"verify-pdf-pane-{fid}",
-                style=pane_style,
+                hidden=None if is_active_pane else "hidden",
+                aria_hidden="false" if is_active_pane else "true",
+                data_pdf_pane="true",
             )
         pdf_panes.append(pane)
 
@@ -10809,7 +11004,11 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                             ),
                             Button(
                                 Span(
-                                    cls="vibe-document-status-icon pending",
+                                    cls=(
+                                        "vibe-document-status-icon confirmed"
+                                        if active_file["id"] in confirmed_ids
+                                        else "vibe-document-status-icon pending"
+                                    ),
                                     id="vibe-verify-document-current-status",
                                     aria_hidden="true",
                                 ),
@@ -10819,7 +11018,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                     id="vibe-verify-document-current",
                                 ),
                                 Span(
-                                    f"0/{len(files)}",
+                                    f"{len(confirmed_ids)}/{len(files)}",
                                     cls="vibe-verify-document-count",
                                     id="batch-ocr-confirmed-count",
                                 ),
@@ -10835,11 +11034,19 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                 *[
                                     Button(
                                         Span(
-                                            cls="vibe-document-status-icon pending",
+                                            cls=(
+                                                "vibe-document-status-icon confirmed"
+                                                if f["id"] in confirmed_ids
+                                                else "vibe-document-status-icon pending"
+                                            ),
                                             aria_hidden="true",
                                         ),
                                         Span(
-                                            t("ocr.document_pending"),
+                                            (
+                                                t("ocr.document_confirmed")
+                                                if f["id"] in confirmed_ids
+                                                else t("ocr.document_pending")
+                                            ),
                                             cls="visually-hidden",
                                             data_status_label="true",
                                         ),
@@ -10853,7 +11060,8 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                         ),
                                         type="button",
                                         cls=(
-                                            "dropdown-item vibe-verify-document-option pending"
+                                            "dropdown-item vibe-verify-document-option "
+                                            + ("confirmed" if f["id"] in confirmed_ids else "pending")
                                             + (" active" if f["id"] == active_file_id else "")
                                         ),
                                         data_batch_ocr_doc_option="true",
@@ -10866,7 +11074,9 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                                             total=len(files),
                                             filename=f["filename"],
                                         ),
-                                        data_review_status="pending",
+                                        data_review_status=(
+                                            "confirmed" if f["id"] in confirmed_ids else "pending"
+                                        ),
                                         onclick="window.switchVerifyDocumentOption && window.switchVerifyDocumentOption(this)",
                                     )
                                     for idx, f in enumerate(files)
@@ -10898,13 +11108,14 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         I(cls="bi bi-check-circle me-2"),
                         Span(confirm_label, id="batch-ocr-confirm-text"),
                         id="batch-ocr-confirm-btn",
-                        type="submit",
+                        type="button",
                         data_confirm_template=t("ocr.confirm_document"),
                         data_confirm_next_label=t("ocr.confirm_next"),
                         data_complete_label=t("ocr.complete_review"),
                         data_finish_count_template=t("ocr.finish_review_count"),
                         data_pending_label=t("ocr.document_pending"),
                         data_confirmed_label=t("ocr.document_confirmed"),
+                        onclick="return window.handleBatchOcrReviewSubmit ? window.handleBatchOcrReviewSubmit(event) : true",
                         cls="vibe-btn-action fw-semibold",
                     ),
                     cls="vibe-verify-sticky-header",
@@ -10946,7 +11157,16 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         Script(
             "(function(){var ids=["
             + ",".join(str(f["id"]) for f in files if f["id"] != active_file_id)
-            + "];ids.forEach(function(id){fetch('/batch/verify/'+id,{priority:'low'}).catch(function(){})});})();"
+            + "];function warm(i){if(i>=Math.min(ids.length,2))return;"
+            + "setTimeout(function(){fetch('/batch/verify/'+ids[i],{priority:'low'}).catch(function(){}).finally(function(){warm(i+1);});},700);}"
+            + "warm(0);})();"
+        ),
+        Script(
+            "(function(){"
+            f"window.__batchOcrConfirmedDocumentIds={json.dumps({str(fid): True for fid in confirmed_ids})};"
+            "if(window.mergeBatchOcrConfirmedIntoReviewCache) window.mergeBatchOcrConfirmedIntoReviewCache();"
+            "if(window.syncBatchOcrConfirmedState) window.syncBatchOcrConfirmedState();"
+            "})();"
         ),
         Script(
             "requestAnimationFrame(function(){"
@@ -11683,6 +11903,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             "issue_regulatory_blocked": t("batch.issue_regulatory_blocked"),
             "issue_missing_origin": t("batch.issue_missing_origin"),
             "issue_missing_valuation": t("batch.issue_missing_valuation"),
+            "issue_duty_rate_pending": t("batch.issue_duty_rate_pending"),
             "issue_valuation_assumption_review": t(
                 "batch.issue_valuation_assumption_review"
             ),
@@ -11823,6 +12044,13 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         return (item.missing_information || []).join(' ').toLowerCase().replace(/[_-]+/g, ' ');
     }}
 
+    function dutyRateReviewText(value) {{
+        const text = String(value || '').toLowerCase().replace(/[_-]+/g, ' ');
+        return ['ad valorem', 'duty amount', 'duty rate', 'duty treatment', 'landed cost', 'manual duty', 'tariff rate'].some(function(marker) {{
+            return text.includes(marker);
+        }});
+    }}
+
     function valuationAssumptionLabels(item) {{
         const assumptions = Array.isArray(item.valuation_review_required_assumptions)
             ? item.valuation_review_required_assumptions
@@ -11893,6 +12121,19 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         ) {{
             addIssue('missing_valuation_data', sseI18n.issue_missing_valuation);
         }}
+        const cascadeBlockers = item.valuation_cascade_review && Array.isArray(item.valuation_cascade_review.blocking_reasons)
+            ? item.valuation_cascade_review.blocking_reasons
+            : [];
+        const dutyPending = !valueMissing(item.customs_value)
+            && (valueMissing(item.duty_rate) || valueMissing(item.duty_amount))
+            && (
+                item.duty_treatment_review_required ||
+                dutyRateReviewText(normalizedMissing) ||
+                cascadeBlockers.some(dutyRateReviewText)
+            );
+        if (dutyPending) {{
+            addIssue('duty_rate_pending', sseI18n.issue_duty_rate_pending);
+        }}
         const valuationAssumptions = valuationAssumptionLabels(item);
         if (valuationAssumptions.length) {{
             addIssue('valuation_assumption_review', sseI18n.issue_valuation_assumption_review);
@@ -11901,7 +12142,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             }});
         }}
         const hasBlockingIssue = issues.some(function(issue) {{
-            return ['blocked_regulatory_risk', 'missing_origin_proof', 'missing_valuation_data'].includes(issue);
+            return ['blocked_regulatory_risk', 'missing_origin_proof', 'missing_valuation_data', 'duty_rate_pending'].includes(issue);
         }});
         const explicitStatus = String(item.approval_status || '').toLowerCase().replace(/[-\\s]+/g, '_');
         const normalizedStatus = explicitStatus === 'reviewed' || explicitStatus === 'prepared'
