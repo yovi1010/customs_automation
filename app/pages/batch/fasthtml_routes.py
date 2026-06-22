@@ -64,6 +64,15 @@ from customs_assistant.core.models import EvidenceProvenance, TaricAdditionalCod
 _TARIC_NOMENCLATURE_DESCRIPTIONS: dict[str, str] | None = None
 _ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT = 150
 _FILENAME_REF_RE = re.compile(r"^[\w .()\\/-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt)$", re.IGNORECASE)
+_FILENAME_TOKEN_RE = re.compile(r"\b[\w.-]+\.(?:pdf|png|jpe?g|xlsx?|csv|docx?|txt)\b", re.IGNORECASE)
+_BACKEND_REFERENCE_RE = re.compile(
+    r"(?:#pages=|#page=|\bfield=|\bsha-?256\b|[a-f0-9]{32,})",
+    re.IGNORECASE,
+)
+_BG_NOMENCLATURE_DESCRIPTION_OVERRIDES: dict[str, str] = {
+    "39012090": "Друг",
+    "3901209000": "Друг",
+}
 
 
 @dataclass(frozen=True)
@@ -325,6 +334,15 @@ def _review_value_text(value: object) -> str:
     return text
 
 
+def _is_backend_reference(value: object) -> bool:
+    """Return whether text is raw provenance/debug data not fit for reviewers."""
+
+    text = _review_value_text(value)
+    if not text:
+        return False
+    return bool(_BACKEND_REFERENCE_RE.search(text))
+
+
 _SNAKE_CASE_DISPLAY_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _MACHINE_STATUS_PREFIX_RE = re.compile(
     r"^\s*(?:REQUIRES_MORE_INFO|BLOCKED|AWAITING_DATA)\s*:\s*",
@@ -493,6 +511,15 @@ def _is_filename_reference(value: object) -> bool:
     if not text:
         return False
     return bool(_FILENAME_REF_RE.match(text))
+
+
+def _filename_reference_tokens(value: object) -> list[str]:
+    """Return filename-looking tokens embedded in reviewer-facing text."""
+
+    text = _review_value_text(value)
+    if not text or _is_backend_reference(text):
+        return []
+    return [Path(match.group(0)).name for match in _FILENAME_TOKEN_RE.finditer(text)]
 
 
 def _mapping_text(value: dict[str, object], *keys: str) -> str:
@@ -932,6 +959,17 @@ def _clean_nomenclature_description(
     product = str(product_description or "").strip()
     if product and text.casefold() == product.casefold():
         return ""
+    if ":" in text:
+        leaf = next(
+            (
+                part.strip(" \t\r\n.-")
+                for part in reversed(text.split(":"))
+                if part.strip(" \t\r\n.-")
+            ),
+            "",
+        )
+        if leaf:
+            text = leaf
     return text
 
 
@@ -1058,6 +1096,11 @@ def _classification_nomenclature_description(
     """Return nomenclature text for CN/TARIC hierarchy rows."""
 
     level_code = clean_taric_code[:level_length]
+    if get_lang() == "bg":
+        override = _BG_NOMENCLATURE_DESCRIPTION_OVERRIDES.get(level_code)
+        if override:
+            return override
+
     cache_description = _taric_cache_description(level_code)
     if cache_description:
         return cache_description
@@ -1620,7 +1663,9 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
     origin_diagnostics = [
         item
         for item in origin_evidence
-        if item not in annex_warnings and item not in certificate_warnings
+        if item not in annex_warnings
+        and item not in certificate_warnings
+        and not _is_backend_reference(item)
     ]
     origin_proof_status = _render_origin_proof_status(item_data)
     origin_source_materials = _render_origin_source_materials(item_data)
@@ -2093,6 +2138,8 @@ def _origin_legacy_evidence_material(item_data: dict[str, object]) -> bool:
             attachment_filenames.add(Path(filename).name)
 
     for line in _string_list(item_data.get("origin_evidence")):
+        if _is_backend_reference(line):
+            continue
         key = line.lower()
         if key.startswith("digital origin evidence attached:") and any(
             marker in key
@@ -2103,6 +2150,8 @@ def _origin_legacy_evidence_material(item_data: dict[str, object]) -> bool:
             continue
         return True
     for citation in _string_list(item_data.get("origin_citations")):
+        if _is_backend_reference(citation):
+            continue
         if Path(citation).name not in attachment_filenames:
             return True
     return False
@@ -2251,12 +2300,42 @@ def _origin_reasoning_display(item_data: dict[str, object]) -> str:
         and "agreement" in key
     ):
         return t("batch.origin_partner_country_required_reason")
-    return reasoning
+    return _origin_localized_display_text(reasoning)
+
+
+def _origin_localized_display_text(value: object) -> str:
+    """Return localized origin copy for common backend English summaries."""
+
+    text = _humanize_snake_case_display(value)
+    if not text or get_lang() != "bg":
+        return text
+    key = _review_label_lookup_key(text)
+    if key.startswith("missing evidence for"):
+        suffix = text.split(":", 1)[1].strip() if ":" in text else ""
+        suffix = _origin_localized_display_text(suffix)
+        return f"Липсващо доказателство за: {suffix}" if suffix else "Липсващо доказателство"
+    if "select a preferential agreement" in key and "a.tr customs union treatment" in key:
+        return (
+            "Изберете преференциално споразумение, изберете митнически режим A.TR "
+            "за митнически съюз или отбележете, че няма преференциална претенция. "
+            "Общ сертификат за произход подкрепя само държавата на произход; сам по себе си "
+            "не доказва преференциален произход."
+        )
+    if "a.tr movement/free circulation evidence" in key and "not product origin proof" in key:
+        return (
+            "A.TR е доказателство за движение/свободно обращение; "
+            "не доказва произхода на продукта."
+        )
+    if "choose a preferential agreement" in key:
+        return "Изберете преференциално споразумение."
+    return text
 
 
 def _origin_diagnostic_display(value: object) -> str:
     """Return localized display copy for origin diagnostic evidence."""
 
+    if _is_backend_reference(value):
+        return ""
     raw_text = _review_value_text(value)
     text = (
         raw_text
@@ -2277,7 +2356,7 @@ def _origin_diagnostic_display(value: object) -> str:
         if key.startswith(prefix):
             suffix = text[len(prefix) :].strip()
             return f"{label}: {suffix}" if suffix else label
-    return text
+    return _origin_localized_display_text(text)
 
 
 def _origin_flow_status_label(value: object) -> str:
@@ -2300,9 +2379,14 @@ def _origin_citation_has_specific_excerpt(citation: object) -> bool:
     mapping = _item_to_dict(citation)
     if not mapping:
         text = _review_value_text(citation)
-        return bool(text and not _is_filename_reference(text) and len(text) > 24)
+        return bool(
+            text
+            and not _is_filename_reference(text)
+            and not _is_backend_reference(text)
+            and len(text) > 24
+        )
     excerpt = _mapping_text(mapping, "excerpt", "text", "rule_text", "summary", "detail")
-    if not excerpt or _is_filename_reference(excerpt):
+    if not excerpt or _is_filename_reference(excerpt) or _is_backend_reference(excerpt):
         return False
     anchors = {
         _mapping_text(mapping, "citation_anchor", "citation", "reference", "document_ref"),
@@ -2345,8 +2429,12 @@ def _origin_document_references(item_data: dict[str, object]) -> list[str]:
             else (_review_value_text(value),)
         )
         for candidate in candidates:
+            if _is_backend_reference(candidate):
+                continue
             if _is_filename_reference(candidate):
                 refs.append(Path(candidate).name)
+                continue
+            refs.extend(_filename_reference_tokens(candidate))
     return list(dict.fromkeys(refs))
 
 
@@ -2389,9 +2477,7 @@ def _render_origin_proof_status(item_data: dict[str, object]) -> object | None:
             if status == "extracted"
             else t("batch.origin_digital_proof_needs_review")
         )
-        meta_lines = [
-            f"{t('batch.origin_attachment_hash')}: {_review_value_text(attachment.get('sha256'))}",
-        ]
+        meta_lines: list[str] = []
         extracted_origin = _review_value_text(attachment.get("extracted_origin_country"))
         proof_type = _review_value_text(attachment.get("proof_type"))
         if extracted_origin:
@@ -2752,22 +2838,37 @@ def _detail_summary_reason_pills(
             Span(label, cls="vibe-detail-summary-label"),
             _detail_summary_value("—"),
         )
+    max_visible = 3
+    rows: list[object] = [
+        Span(reason, cls="vibe-detail-review-reason-pill")
+        for reason in clean_reasons
+    ]
+    rows.extend(
+        Div(detail, cls="vibe-detail-review-reason-detail")
+        for detail in clean_details
+    )
+    visible_rows = rows[:max_visible]
+    hidden_rows = rows[max_visible:]
     return (
         Span(label, cls="vibe-detail-summary-label"),
         Div(
             Div(
-                *[
-                    Span(reason, cls="vibe-detail-review-reason-pill")
-                    for reason in clean_reasons
-                ],
+                *visible_rows,
                 cls="vibe-detail-review-reason-list",
+            ),
+            Details(
+                Summary(
+                    f"{t('batch.show_more')} {len(hidden_rows)}",
+                    cls="vibe-detail-review-reason-more-summary",
+                ),
+                Div(
+                    *hidden_rows,
+                    cls="vibe-detail-review-reason-more-body",
+                ),
+                cls="vibe-detail-review-reason-more",
             )
-            if clean_reasons
+            if hidden_rows
             else None,
-            *[
-                Div(detail, cls="vibe-detail-review-reason-detail")
-                for detail in clean_details
-            ],
             cls="vibe-detail-review-reason-stack",
         ),
     )
@@ -4189,11 +4290,19 @@ def _classification_workbench_panel(
 
     ready = bool(workbench.get("can_advance_to_taric_enrichment"))
     confidence_explanation = _item_to_dict(workbench.get("confidence_explanation"))
+    confidence_help = _confidence_tooltip_text(confidence_explanation)
     return Div(
         Span(t("batch.classification_workbench"), cls="visually-hidden"),
         Div(
             Span(
-                _classification_confidence_label(workbench.get("confidence")),
+                Span(_classification_confidence_label(workbench.get("confidence"))),
+                I(
+                    cls="bi bi-info-circle vibe-confidence-help",
+                    title=confidence_help,
+                    aria_label=confidence_help,
+                )
+                if confidence_help
+                else None,
                 cls=f"vibe-conf-pill vibe-conf-{workbench.get('confidence') or 'medium'}",
             ),
             Span(
@@ -4208,7 +4317,7 @@ def _classification_workbench_panel(
             ),
             style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;",
         ),
-        _confidence_explanation_panel(confidence_explanation),
+        _confidence_missing_attributes_panel(confidence_explanation),
         Div(*candidate_cards)
         if candidate_cards
         else Div(
@@ -4218,61 +4327,50 @@ def _classification_workbench_panel(
     )
 
 
-def _confidence_explanation_panel(explanation: dict[str, object]) -> object | None:
-    """Render standardized confidence meaning."""
+def _confidence_tooltip_text(explanation: dict[str, object]) -> str:
+    """Return compact confidence explanation text for badge tooltip."""
+
+    if not explanation:
+        return ""
+
+    def clean_tooltip_part(value: object) -> str:
+        text = _localized_confidence_text(value)
+        return re.sub(r"\*\*(.*?)\*\*", r"\1", text).strip()
+
+    parts: list[str] = []
+    meaning = clean_tooltip_part(explanation.get("calibrated_meaning"))
+    why = clean_tooltip_part(explanation.get("explanation"))
+    if meaning:
+        parts.append(f"{t('batch.meaning_label')}: {meaning}")
+    if why:
+        parts.append(f"{t('batch.why_label')}: {why}")
+    for reason in _string_list(explanation.get("downgrade_reasons"))[:3]:
+        localized_reason = clean_tooltip_part(reason)
+        if localized_reason:
+            parts.append(localized_reason)
+    return " ".join(parts)
+
+
+def _confidence_missing_attributes_panel(
+    explanation: dict[str, object],
+) -> object | None:
+    """Render only actionable missing attributes from confidence metadata."""
 
     if not explanation:
         return None
-    downgrade_reasons = _string_list(explanation.get("downgrade_reasons"))
     missing_attributes = _string_list(explanation.get("missing_classification_attributes"))
-    display_title = _text_value(explanation, "display_title") or t(
-        "batch.confidence_meaning"
-    )
+    if not missing_attributes:
+        return None
     return Div(
-        Div(
-            Span(display_title, style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
-            Span(_confidence_source_label(explanation.get("source")), style="font-size:12px; color:#334155;"),
-            cls="vibe-confidence-source-row",
-        ),
-        P(
-            Strong(f"{t('batch.meaning_label')}: "),
-            *_markdown_bold_inline_nodes(
-                _localized_confidence_text(explanation.get("calibrated_meaning"))
-            ),
-            cls="vibe-confidence-markdown-text",
-        ),
-        P(
-            Strong(f"{t('batch.why_label')}: "),
-            *_markdown_bold_inline_nodes(
-                _localized_confidence_text(explanation.get("explanation"))
-            ),
-            cls="vibe-confidence-markdown-text vibe-confidence-markdown-muted",
-        )
-        if explanation.get("explanation")
-        else None,
-        Div(
-            Div(t("batch.missing_classification_attributes"), cls="vibe-confidence-missing-title"),
-            Ul(
-                *[
-                    Li(attribute)
-                    for attribute in missing_attributes
-                ],
-                cls="vibe-confidence-missing-list",
-            ),
-            cls="vibe-confidence-missing-block",
-        )
-        if missing_attributes
-        else None,
+        Div(t("batch.missing_classification_attributes"), cls="vibe-confidence-missing-title"),
         Ul(
             *[
-                Li(_localized_confidence_text(reason), style="font-size:12px; color:#334155;")
-                for reason in downgrade_reasons
+                Li(attribute)
+                for attribute in missing_attributes
             ],
-            style="margin:4px 0 0; padding-left:18px;",
-        )
-        if downgrade_reasons
-        else None,
-        style="border:1px solid #E2E8F0; border-radius:8px; padding:12px; margin-bottom:12px;",
+            cls="vibe-confidence-missing-list",
+        ),
+        cls="vibe-confidence-missing-block",
     )
 
 
@@ -5366,7 +5464,7 @@ def ItemDetailPanel(
             "Classification evidence",
             classification_evidence_content,
             f"classification-evidence-{job_id}-{idx}",
-            initially_open=True,
+            initially_open=False,
         )
         if classification_evidence_content
         else None,
@@ -5374,7 +5472,7 @@ def ItemDetailPanel(
             t("panel.classification_hierarchy"),
             hierarchy_content,
             f"hierarchy-{job_id}-{idx}",
-            initially_open=not classification_workbench_content,
+            initially_open=False,
         )
         if hierarchy_content
         else None,
@@ -5382,7 +5480,7 @@ def ItemDetailPanel(
             t("batch.classification_workbench"),
             classification_workbench_content,
             f"classification-workbench-{job_id}-{idx}",
-            initially_open=True,
+            initially_open=False,
         )
         if classification_workbench_content
         else None,

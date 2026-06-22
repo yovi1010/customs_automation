@@ -2268,6 +2268,15 @@ a.navbar-brand-custom {
     margin-top: 0 !important;
 }
 
+.vibe-confidence-help {
+    color: currentColor !important;
+    cursor: help !important;
+    flex: 0 0 auto !important;
+    font-size: 12px !important;
+    line-height: 1 !important;
+    opacity: 0.75 !important;
+}
+
 .vibe-conf-high {
     background: var(--vibe-success-surface) !important;
     color: var(--vibe-success-text) !important;
@@ -9422,6 +9431,33 @@ button.vibe-approve-selected-btn {
     flex-direction: column !important;
     gap: 4px !important;
     min-width: 0 !important;
+    width: 100% !important;
+}
+
+.vibe-detail-review-reason-more {
+    margin-top: 0 !important;
+    width: 100% !important;
+}
+
+.vibe-detail-review-reason-more-summary {
+    color: #2563EB !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
+    list-style: none !important;
+}
+
+.vibe-detail-review-reason-more-summary::-webkit-details-marker {
+    display: none !important;
+}
+
+.vibe-detail-review-reason-more-body {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    margin-top: 8px !important;
     width: 100% !important;
 }
 

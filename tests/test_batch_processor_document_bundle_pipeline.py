@@ -1174,7 +1174,7 @@ def test_extract_country_line_value_rejects_bilingual_label_only(
     """Label-only bilingual origin lines are not origin-country values."""
 
     caplog.set_level(
-        logging.INFO,
+        logging.DEBUG,
         logger="customs_assistant.batch.document_intelligence.reconciler.extractors.origin",
     )
     reconciler = DocumentReconciler()
@@ -1239,7 +1239,7 @@ def test_normalize_origin_country_rejects_labels_and_eu_without_member_state(
 ) -> None:
     """Origin normalization returns ISO country codes only when a country is present."""
 
-    caplog.set_level(logging.INFO, logger="customs_assistant.batch.declaration_lines")
+    caplog.set_level(logging.DEBUG, logger="customs_assistant.batch.declaration_lines")
     assert _normalize_origin_country_text("Pays d") is None
     assert _normalize_origin_country_text("Country of Origin") is None
     assert _normalize_origin_country_text("Origin") is None

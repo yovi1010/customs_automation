@@ -1299,8 +1299,10 @@ def test_item_detail_panel_final_polish_contract() -> None:
     assert "vibe-detail-subtitle mt-2" not in classification_tab
     assert 'name="taric_code"' in classification_tab
     assert "vibe-classification-candidate-code taric-code" in classification_tab
-    assert "<strong>Medium confidence</strong>" in panel_html
-    assert "<strong>passenger vehicle design</strong>" in panel_html
+    assert "vibe-confidence-help" in panel_html
+    assert "Medium confidence" in panel_html
+    assert "passenger vehicle design" in panel_html
+    assert "<strong>Medium confidence</strong>" not in panel_html
     assert "Pending - duty rate unavailable" in panel_html
 
     taric_rule = _css_rule(css, ".vibe-batch-detail-panel .taric-code,")
@@ -1913,7 +1915,7 @@ def test_classification_detail_card_localizes_and_tracks_manual_override() -> No
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
     assert "Mixed" not in panel_html
-    assert "Комбинирани доказателства" in panel_html
+    assert "vibe-confidence-help" in panel_html
     assert "Evidence supports a likely answer" not in panel_html
     assert "Доказателствата подкрепят вероятен отговор" in panel_html
     assert "Приложена логика" in panel_html
@@ -1925,13 +1927,15 @@ def test_classification_detail_card_localizes_and_tracks_manual_override() -> No
     )
 
     assert "Ръчно въведен" in manual_panel_html
-    assert "Аудит на действието" in manual_panel_html
+    assert "Аудит на действието" not in manual_panel_html
+    assert "vibe-confidence-help" in manual_panel_html
     assert "Значение на увереността" not in manual_panel_html
     assert "Запазването ще преизчисли митото и регулациите." in manual_panel_html
     assert "8704311000" not in manual_panel_html
     assert "Отхвърлени AI предложения" not in manual_panel_html
-    assert "vibe-confidence-source-row" in manual_panel_html
-    assert "vibe-confidence-code-token" in manual_panel_html
+    assert "vibe-confidence-help" in manual_panel_html
+    assert "vibe-confidence-source-row" not in manual_panel_html
+    assert "vibe-confidence-code-token" not in manual_panel_html
     assert ".vibe-confidence-code-token" in css
     assert manual_row["classification_confidence"] == "manual"
     assert "getRowId: function(params) { return params.data.idx.toString(); }" in grid_script
