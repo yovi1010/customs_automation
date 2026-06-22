@@ -24,6 +24,11 @@ from customs_assistant.batch.document_intelligence.models import (
     PartyDeclarationFacts,
     TransportDeclarationFacts,
 )
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.declaration_valuation import (
+    DeclarationValuationShipmentInput,
+    value_declaration_lines,
+)
 from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem, SupportingDocContext
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.duty_service import DutyResult
@@ -141,6 +146,38 @@ async def test_batch_valuation_related_party_still_blocks_when_price_support_is_
     assert result.status is ItemStatus.REQUIRES_INPUT
     assert result.customs_value is None
     assert any("related_party_justification" in value for value in result.missing_information)
+
+
+@pytest.mark.asyncio
+async def test_declaration_valuation_uses_atr_treatment_country_for_duty_lookup() -> None:
+    """A.TR movement evidence should make duty lookup use dispatch country TR."""
+
+    duty_service = FixedDutyService()
+    worksheet = await value_declaration_lines(
+        [
+            NormalizedDeclarationLine(
+                line_id="decl-line-001",
+                source_line_id="invoice-line-001",
+                description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                value="25712.50",
+                currency="EUR",
+                origin_country="DE",
+                hs_code="3901209000",
+            )
+        ],
+        DeclarationValuationShipmentInput(
+            shipment_id="set-1-hostalen",
+            invoice_date=date(2026, 6, 22),
+            currency="EUR",
+            incoterm="DAP",
+        ),
+        orchestrator=_orchestrator(duty_service=duty_service),
+        duty_treatment_country="TÜRKİYE",
+    )
+
+    assert duty_service.calls == [("3901209000", "TR")]
+    assert worksheet.lines[0].valuation_result.duty_rate == Decimal("0.0")
+    assert worksheet.lines[0].duty.status == "calculated"
 
 
 def _orchestrator(duty_service: FixedDutyService | None = None) -> ValuationOrchestrator:

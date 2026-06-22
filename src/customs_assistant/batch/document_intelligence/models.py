@@ -1577,6 +1577,25 @@ class DocumentBundle(BaseModel):
             context["origin_corroboration"] = corroboration_notes
         return context
 
+    def origin_supporting_context_for_documents(
+        self,
+        source_documents: set[str],
+    ) -> dict[str, object]:
+        """Return origin context limited to explicit source documents.
+
+        Args:
+            source_documents: Source document names allowed to contribute
+                origin evidence.
+
+        Returns:
+            Origin context filtered to the supplied document names.
+
+        Raises:
+            None.
+        """
+
+        return self._origin_supporting_context_for_sources(source_documents)
+
     def linked_supporting_documents(
         self,
         usable_for: DocumentEvidenceUse | None = None,

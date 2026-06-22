@@ -8,18 +8,26 @@ from html.parser import HTMLParser
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
-from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
+from app.pages.batch.fasthtml_routes import (
+    DocumentEvidencePanel,
+    _segment_eligibility_labels,
+)
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
     DeclarationFactCategory,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentPageSegment,
     DocumentRecord,
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
 )
-from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
+from customs_assistant.core.models import (
+    ConfirmationRequest,
+    EvidenceFact,
+    EvidenceProvenance,
+)
 
 
 def _provenance(
@@ -686,6 +694,106 @@ def test_atr_panel_does_not_render_invoice_goods_line_controls() -> None:
     assert "Line items" not in html
 
 
+def test_atr_panel_filters_invoice_and_transport_confirmation_warnings() -> None:
+    """A.TR review should not show invoice-value or transport-goods blockers."""
+
+    bundle = _origin_bundle(
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        proof_type="A.TR",
+        filename="A_TR.pdf",
+    )
+    bundle.missing_information.append("commercial_invoice_value")
+    bundle.confirmation_requests.append(
+        ConfirmationRequest(
+            confirmation_id="confirm_goods_from_supporting_document",
+            field_key="goods.description",
+            proposed_value="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+            question=(
+                "Confirm that the product description found in the "
+                "supporting transport document is classifiable goods."
+            ),
+        )
+    )
+
+    html = _render_panel(
+        bundle,
+        "A.TR MOVEMENT CERTIFICATE\nPE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+        "A_TR.pdf",
+    )
+    visible = _visible_review_text(html)
+
+    assert "commercial invoice value" not in visible.casefold()
+    assert "supporting transport document" not in visible
+
+
+def test_ignored_service_invoice_panel_filters_goods_invoice_warnings() -> None:
+    """Ignored service invoices should not show goods invoice blockers."""
+
+    filename = "custom_import_inv.pdf"
+    bundle = _document_bundle(
+        DocumentType.SERVICE_INVOICE,
+        DocumentRole.IGNORE,
+        filename,
+    )
+    bundle.missing_information.append("commercial_invoice_value")
+    bundle.confirmation_requests.append(
+        ConfirmationRequest(
+            confirmation_id="confirm_goods_from_supporting_document",
+            field_key="goods.description",
+            proposed_value="Customs representation",
+            question=(
+                "Confirm that the product description found in the "
+                "supporting transport document is classifiable goods."
+            ),
+        )
+    )
+
+    html = _render_panel(
+        bundle,
+        "ФАКТУРА\nМитническо представителство",
+        filename,
+    )
+    visible = _visible_review_text(html)
+
+    assert "commercial invoice value" not in visible.casefold()
+    assert "supporting transport document" not in visible
+
+
+def test_invoice_panel_does_not_inherit_origin_proof_from_other_document() -> None:
+    """Document preview should not show proof labels from another source document."""
+
+    invoice_filename = "commercial_invoice.pdf"
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename=invoice_filename,
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            DocumentRecord(
+                filename="origin_certificate.pdf",
+                document_type=DocumentType.PROOF_OF_ORIGIN,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+            ),
+        ],
+        primary_goods_document=invoice_filename,
+    )
+    bundle.origin_evidence.proof_type = _evidence_fact(
+        "origin.proof_type",
+        "EUR.1",
+        source_document="origin_certificate.pdf",
+        excerpt="Movement certificate EUR.1",
+    )
+
+    html = _render_panel(
+        bundle,
+        "COMMERCIAL INVOICE\nGoods value EUR 1000",
+        invoice_filename,
+    )
+
+    assert "EUR.1" not in html
+
+
 def test_live_ocr_atr_panel_uses_form_values_instead_of_label_text() -> None:
     """A.TR form OCR should surface certificate, party, and country values."""
 
@@ -759,6 +867,54 @@ def test_transport_panel_shows_route_reference_carrier_equipment_and_weights() -
     assert "Route from" in html
     assert "Transport reference" in html
     assert "Vessel / vehicle" in html
+
+
+def test_transit_panel_shows_supporting_goods_and_customs_prior_code() -> None:
+    """Transit documents should expose support facts without becoming invoices."""
+
+    filename = "transit_item_list.pdf"
+    bundle = _document_bundle(
+        DocumentType.TRANSIT_ITEM_LIST,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        filename,
+    )
+    html = _render_panel(
+        bundle,
+        """
+        TRANSIT KALEM LISTESI
+        MRN 24TR34310000063606
+        PE - HDPE PIPE - HOSTALEN CRP100 BLACK
+        Esya Kodu 39012090
+        Gross weight 23923 KGS
+        """,
+        filename,
+    )
+
+    assert "PE - HDPE PIPE - HOSTALEN CRP100 BLACK" in html
+    assert "39012090" in html
+    assert "Customs-prior HS/CN code" in html
+    assert "23" in html or "23923" in html
+
+
+def test_transit_segment_label_explains_supporting_use() -> None:
+    """Transit segment badge should explain downstream supporting use."""
+
+    labels = _segment_eligibility_labels(
+        DocumentPageSegment(
+            segment_id="bundle-p2",
+            source_file_id=12,
+            parent_filename="bundle.pdf",
+            filename="bundle.pdf#pages=2",
+            text="TRANSIT KALEM LISTESI\nEsya Kodu 39012090",
+            document_type=DocumentType.TRANSIT_ITEM_LIST,
+            role=DocumentRole.SUPPORTING_TRANSPORT,
+            confidence=0.8,
+            page_range=[2],
+        )
+    )
+
+    assert "Not eligible as primary goods invoice" in labels
+    assert "Supports transport and customs-prior classification evidence" in labels
 
 
 def test_live_ocr_cmr_panel_extracts_route_carrier_vehicle_and_weight() -> None:

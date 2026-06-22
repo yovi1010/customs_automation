@@ -3295,6 +3295,11 @@ class ValuationResult(BaseModel):
     duty_rate: Decimal | None = None
     duty_amount: Decimal | None = None
     total_landed_cost: Decimal | None = None
+    duty_measure_type_id: int | None = None
+    duty_measure_description: str | None = None
+    duty_measure_regulation_id: str | None = None
+    duty_measure_valid_from: str | None = None
+    duty_measure_valid_to: str | None = None
 
     # Detailed calculation info
     exchange_rate_used: Decimal | None = None

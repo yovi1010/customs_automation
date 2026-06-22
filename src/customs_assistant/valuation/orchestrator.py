@@ -173,6 +173,7 @@ async def _call_duty_rate_with_warnings(
     taric_code: str,
     origin_country: str,
     language: str | None,
+    reference_date: date | None = None,
 ) -> DutyResult:
     """Call a duty service while tolerating older test fakes without language.
 
@@ -181,6 +182,7 @@ async def _call_duty_rate_with_warnings(
         taric_code: TARIC code for the lookup.
         origin_country: Origin country for the lookup.
         language: Optional UI language for user-facing source links.
+        reference_date: Optional TARIC reference date.
 
     Returns:
         Duty result from the service.
@@ -192,18 +194,26 @@ async def _call_duty_rate_with_warnings(
 
     lookup = getattr(duty_service, "get_duty_rate_with_warnings")
     accepts_language = False
-    if language:
+    accepts_reference_date = False
+    if language or reference_date is not None:
         try:
             parameters = inspect.signature(lookup).parameters
             accepts_language = "language" in parameters or any(
                 parameter.kind is inspect.Parameter.VAR_KEYWORD
                 for parameter in parameters.values()
             )
+            accepts_reference_date = "reference_date" in parameters
         except (TypeError, ValueError):
             accepts_language = True
+            accepts_reference_date = True
 
-    if accepts_language:
-        return await lookup(taric_code, origin_country, language=language)
+    kwargs: dict[str, object] = {}
+    if accepts_language and language is not None:
+        kwargs["language"] = language
+    if accepts_reference_date:
+        kwargs["reference_date"] = reference_date
+    if kwargs:
+        return await lookup(taric_code, origin_country, **kwargs)
     return await lookup(taric_code, origin_country)
 
 
@@ -1739,15 +1749,21 @@ class ValuationOrchestrator:
             return result
 
         taric_code = _item_text(item_info, "taric_code") or "0000000000"
-        origin_country = _normalize_country_of_origin(_item_text(item_info, "country_of_origin"))
+        product_origin_country = _normalize_country_of_origin(
+            _item_text(item_info, "country_of_origin")
+        )
+        duty_lookup_country = (
+            _normalize_country_of_origin(_item_text(item_info, "duty_treatment_country"))
+            or product_origin_country
+        )
         language = _item_text(item_info, "language")
 
-        if not origin_country:
+        if not duty_lookup_country:
             result.duty_rate = None
             result.duty_amount = None
             result.total_landed_cost = None
             result.notes.append(
-                "BLOCKED: Country of origin is required for duty calculation. "
+                "BLOCKED: Country of origin or duty treatment country is required for duty calculation. "
                 "Cannot produce a compliant calculation without it."
             )
             self._attach_landed_cost_confidence(
@@ -1764,12 +1780,19 @@ class ValuationOrchestrator:
             duty_result = await _call_duty_rate_with_warnings(
                 self.duty_service,
                 taric_code,
-                origin_country,
+                duty_lookup_country,
                 language,
+                reference_date=val_input.invoice_date if val_input is not None else None,
             )
             if not isinstance(duty_result, DutyResult):
                 raise TypeError("Duty service returned an invalid duty result.")
             duty_rate_float = duty_result.rate
+            if duty_result.selected_measure is not None:
+                result.duty_measure_type_id = duty_result.selected_measure.measure_type_id
+                result.duty_measure_description = duty_result.selected_measure.description
+                result.duty_measure_regulation_id = duty_result.selected_measure.regulation_id
+                result.duty_measure_valid_from = duty_result.selected_measure.valid_from
+                result.duty_measure_valid_to = duty_result.selected_measure.valid_to
 
             # Surface regulatory warnings (ADD/CVD, quotas, prohibitions)
             if duty_result.warnings:
@@ -1780,7 +1803,7 @@ class ValuationOrchestrator:
                 for w in duty_result.warnings:
                     msg = (
                         f"WARNING: {w.label} (measure type {w.measure_type_id}) applies to "
-                        f"TARIC {taric_code} / Origin {origin_country}"
+                        f"TARIC {taric_code} / Duty area {duty_lookup_country}"
                     )
                     if w.regulation_oj_ref:
                         msg += f" — OJ Ref: {w.regulation_oj_ref}"
@@ -1807,7 +1830,7 @@ class ValuationOrchestrator:
                     result.total_landed_cost = None
                     result.duty_expression = duty_result.duty_expression
                     result.notes.append(
-                        f"Specific duty detected for TARIC {taric_code}, Origin {origin_country}: "
+                        f"Specific duty detected for TARIC {taric_code}, Duty area {duty_lookup_country}: "
                         f"{display}. {guidance_suffix}"
                     )
                 else:
@@ -1817,13 +1840,19 @@ class ValuationOrchestrator:
                     result.total_landed_cost = None
                     result.notes.append(
                         f"WARNING: Non-percentage (specific) duty detected for TARIC {taric_code}, "
-                        f"Origin {origin_country}. Manual duty calculation required."
+                        f"Duty area {duty_lookup_country}. Manual duty calculation required."
                     )
             elif duty_rate_float is not None:
                 result.duty_rate = Decimal(str(duty_rate_float))
                 result.duty_amount = result.customs_value * (result.duty_rate / Decimal("100"))
                 result.total_landed_cost = result.customs_value + result.duty_amount
-                result.notes.append(f"Duty Rate: {result.duty_rate}% (TARIC {taric_code}, Origin {origin_country})")
+                measure_note = ""
+                if result.duty_measure_description:
+                    measure_note = f", Measure {result.duty_measure_description}"
+                result.notes.append(
+                    f"Duty Rate: {result.duty_rate}% "
+                    f"(TARIC {taric_code}, Duty area {duty_lookup_country}{measure_note})"
+                )
             else:
                 result.duty_rate = None
                 result.duty_amount = None

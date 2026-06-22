@@ -76,6 +76,7 @@ def _assert_invoice_fields_are_not_column_or_unit_price_artifacts() -> None:
     assert bundle.goods_candidates[0].description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
     assert bundle.goods_candidates[0].value == 25712.5
     assert bundle.goods_candidates[0].quantity == 23.375
+    assert bundle.origin_evidence.proof_type is None
 
 
 def _assert_atr_is_not_reported_as_eur1() -> None:
@@ -92,6 +93,26 @@ def _assert_atr_is_not_reported_as_eur1() -> None:
     assert bundle.origin_evidence.proof_type.value == "A.TR"
     context = bundle.origin_supporting_context()
     assert context["origin_certificates"][0]["cert_type"] == "A.TR"
+
+
+def _assert_atr_noisy_country_and_alias_are_normalized() -> None:
+    """Noisy A.TR country boxes and German A.TR aliases should normalize."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        WARENVERKEHRSBESCHEINIGUNG
+        Country of exportation TÜRKİYE 6. Varış Ülkesi
+        Country of destination BULGARIA
+        """,
+        filename="A_TR_DE.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    )
+
+    assert bundle.origin_evidence.proof_type is not None
+    assert bundle.origin_evidence.proof_type.value == "A.TR"
+    assert bundle.declaration_facts.countries.dispatch_country is not None
+    assert bundle.declaration_facts.countries.dispatch_country.value == "TÜRKİYE"
 
 
 def _assert_supporting_role_override_prevents_primary_selection() -> None:
@@ -166,6 +187,7 @@ def main() -> None:
 
     _assert_invoice_fields_are_not_column_or_unit_price_artifacts()
     _assert_atr_is_not_reported_as_eur1()
+    _assert_atr_noisy_country_and_alias_are_normalized()
     _assert_supporting_role_override_prevents_primary_selection()
     _assert_segment_role_override_is_used_by_processing()
 

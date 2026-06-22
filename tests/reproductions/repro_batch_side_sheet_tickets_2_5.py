@@ -165,6 +165,7 @@ def test_ticket_5_flush_accordions_and_primary_action_follow_design_tokens() -> 
     """Side-sheet accordions and the approval action should follow DESIGN.md."""
 
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    html = to_xml(ItemDetailPanel("side-sheet", 0, _detail_item(), active_tab="valuation"))
 
     assert ".vibe-batch-detail-panel .ca-accordion-header" in css
     assert "background: #FFFFFF !important;" in css
@@ -172,6 +173,13 @@ def test_ticket_5_flush_accordions_and_primary_action_follow_design_tokens() -> 
     assert ".vibe-batch-action-approve:disabled" in css
     assert "background: #2563EB !important;" in css
     assert "color: #FFFFFF !important;" in css
+    button_start = html.rfind("<button", 0, html.index('id="approve-item-side-sheet-0"'))
+    approve_button = html[button_start : html.index("</button>", button_start)]
+    assert 'type="button"' in approve_button
+    assert 'hx-post="/batch/item/side-sheet/0/approve"' in approve_button
+    assert 'hx-target="#detail-panel-container"' in approve_button
+    assert 'hx-swap="outerHTML"' in approve_button
+    assert 'hx-include="#active-tab-side-sheet-0"' in approve_button
 
 
 def test_batch_review_header_removes_summary_status_chips() -> None:

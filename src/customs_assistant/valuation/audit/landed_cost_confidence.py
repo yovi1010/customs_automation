@@ -220,6 +220,20 @@ class LandedCostConfidenceBuilder:
             else:
                 duty_rate = result.duty_rate
                 duty_rate_unit = "percent"
+            notes = ["Duty rate was returned by the configured TARIC duty service."]
+            if duty_result.selected_measure is not None:
+                measure = duty_result.selected_measure
+                parts = [
+                    value
+                    for value in (
+                        measure.description,
+                        f"measure type {measure.measure_type_id}" if measure.measure_type_id is not None else None,
+                        measure.regulation_id,
+                    )
+                    if value
+                ]
+                if parts:
+                    notes.append(f"Selected TARIC measure: {', '.join(parts)}.")
 
             return DutyRateSourceReport(
                 source_type="taric_service",
@@ -230,7 +244,7 @@ class LandedCostConfidenceBuilder:
                 duty_rate_unit=duty_rate_unit,
                 source_reference=source_reference,
                 evidence_status="present",
-                notes=["Duty rate was returned by the configured TARIC duty service."],
+                notes=notes,
             )
 
         return DutyRateSourceReport(

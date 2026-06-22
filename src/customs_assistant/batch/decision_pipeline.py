@@ -361,6 +361,7 @@ class BatchDecisionPipeline:
             lines,
             shipment,
             orchestrator=provider,
+            duty_treatment_country=_duty_treatment_country_from_bundle(bundle),
         )
 
     def _processed_items_from_declaration(
@@ -490,11 +491,19 @@ def _apply_duty_treatment_resolution(
             import_member_state=job.target_market or "EU",
             dispatch_country=_dispatch_country_from_bundle(bundle),
             non_preferential_origin=item.origin_country,
-            proof_types=_proof_types_for_duty_treatment(item),
+            proof_types=_dedupe_strings(
+                [
+                    *_proof_types_for_duty_treatment(item),
+                    *_proof_types_from_bundle_for_duty_treatment(bundle),
+                ]
+            ),
             selected_agreement=item.preference_agreement,
             preference_eligible=item.preference_eligible is True,
             customs_value=result.customs_value,
             default_duty_rate=None if item.preference_eligible else result.duty_rate,
+            taric_measure_type_id=result.duty_measure_type_id,
+            taric_measure_description=result.duty_measure_description,
+            taric_measure_regulation_id=result.duty_measure_regulation_id,
             measure_source=_duty_measure_source(result),
         )
     )
@@ -522,11 +531,24 @@ def _apply_duty_treatment_resolution(
         _append_missing(item, "duty_treatment_review")
         if treatment.why_not_preferential:
             item.error_message = treatment.why_not_preferential
+    else:
+        _clear_resolved_duty_treatment_missing(item, treatment.route)
 
 
 def _dispatch_country_from_bundle(bundle: DocumentBundle) -> str | None:
     countries = bundle.declaration_facts.countries
     return _fact_text(countries.dispatch_country) or _fact_text(bundle.origin_evidence.dispatch_country)
+
+
+def _duty_treatment_country_from_bundle(bundle: DocumentBundle) -> str | None:
+    """Return the dispatch country for A.TR customs-union duty lookup."""
+
+    dispatch_country = _dispatch_country_from_bundle(bundle)
+    if normalize_country_code(dispatch_country) != "TR":
+        return None
+    if "A.TR" not in _proof_types_from_bundle_for_duty_treatment(bundle):
+        return None
+    return dispatch_country
 
 
 def _proof_types_for_duty_treatment(item: ProcessedLineItem) -> list[str]:
@@ -563,6 +585,50 @@ def _proof_types_for_duty_treatment(item: ProcessedLineItem) -> list[str]:
     return values
 
 
+def _proof_types_from_bundle_for_duty_treatment(bundle: DocumentBundle) -> list[str]:
+    """Return duty-treatment proof types from shipment-level document evidence."""
+
+    values: list[str] = []
+    for evidence in _origin_movement_evidence_from_bundle(bundle):
+        if evidence.value:
+            values.append(evidence.value)
+        if evidence.notes:
+            values.append(evidence.notes)
+        if evidence.document_reference:
+            values.append(evidence.document_reference)
+    proof_fact = bundle.origin_evidence.proof_type
+    if proof_fact is not None and proof_fact.value:
+        values.append(str(proof_fact.value))
+    return _dedupe_strings(values)
+
+
+def _clear_resolved_duty_treatment_missing(
+    item: ProcessedLineItem,
+    route: str,
+) -> None:
+    """Remove stale duty-treatment blockers after deterministic resolution."""
+
+    resolved_keys = {
+        "duty_treatment_review",
+        "duty_rate_override",
+        "atr_free_circulation_evidence",
+        "manual_treatment_review",
+    }
+    if route == "customs_union":
+        resolved_keys.add("agreement_selection")
+    item.missing_information = [
+        value
+        for value in item.missing_information
+        if _review_missing_key(value) not in resolved_keys
+    ]
+
+
+def _review_missing_key(value: object) -> str:
+    """Normalize a missing-information value for stale-blocker filtering."""
+
+    return re.sub(r"\s+", " ", str(value or "").replace("_", " ").replace("-", " ")).strip().casefold().replace(" ", "_")
+
+
 def _is_atr_evidence_text(value: str) -> bool:
     """Return whether reviewer evidence text identifies an A.TR document."""
 
@@ -592,6 +658,16 @@ def _duty_review_action_resolved_by_treatment(
 
 
 def _duty_measure_source(result: ValuationResult) -> str:
+    if result.duty_measure_regulation_id:
+        parts = [
+            value
+            for value in (
+                result.duty_measure_description,
+                result.duty_measure_regulation_id,
+            )
+            if value
+        ]
+        return "TARIC " + " / ".join(parts)
     for value in (
         result.taric_version,
         result.model_provider,

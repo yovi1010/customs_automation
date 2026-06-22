@@ -33,6 +33,8 @@ from customs_assistant.batch.models import BatchJob, OriginEvidenceAttachment, P
 from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.core.models import EvidenceProvenance, ValuationResult
 
+_DEFAULT_DUTY_RATE = object()
+
 
 def _resolver_input(
     *,
@@ -42,10 +44,15 @@ def _resolver_input(
     proof_types: list[str] | None = None,
     selected_agreement: str | None = None,
     preference_eligible: bool = False,
-    default_duty_rate: Decimal | None = Decimal("6.5"),
+    default_duty_rate: Decimal | None | object = _DEFAULT_DUTY_RATE,
+    official_customs_union_measure: bool = False,
 ) -> DutyTreatmentResolverInput:
     """Return baseline resolver input for industrial polyethylene imports."""
 
+    if default_duty_rate is _DEFAULT_DUTY_RATE:
+        resolved_default_duty = Decimal("0") if official_customs_union_measure else Decimal("6.5")
+    else:
+        resolved_default_duty = default_duty_rate
     return DutyTreatmentResolverInput(
         line_id="spr-070-line",
         taric_code=taric_code,
@@ -57,7 +64,10 @@ def _resolver_input(
         selected_agreement=selected_agreement,
         preference_eligible=preference_eligible,
         customs_value=Decimal("1000"),
-        default_duty_rate=default_duty_rate,
+        default_duty_rate=resolved_default_duty if isinstance(resolved_default_duty, Decimal) else None,
+        taric_measure_type_id=106 if official_customs_union_measure else None,
+        taric_measure_description="Customs Union Duty" if official_customs_union_measure else None,
+        taric_measure_regulation_id="D0142/96" if official_customs_union_measure else None,
         measure_source="fixture-2026-06-20",
     )
 
@@ -66,7 +76,7 @@ def test_turkiye_dispatch_with_atr_resolves_zero_customs_union_duty() -> None:
     """Industrial CN 3901209000 with valid A.TR resolves to 0% customs-union duty."""
 
     result = resolve_duty_treatment(
-        _resolver_input(proof_types=["A.TR"])
+        _resolver_input(proof_types=["A.TR"], official_customs_union_measure=True)
     )
 
     assert result.duty_rate == Decimal("0")
@@ -75,10 +85,12 @@ def test_turkiye_dispatch_with_atr_resolves_zero_customs_union_duty() -> None:
     assert result.route == "customs_union"
     assert result.review_required is False
     assert "A.TR/free-circulation evidence" in result.evidence_used
+    assert "taric_measure_type=106" in result.evidence_used
+    assert "taric_measure_regulation=D0142/96" in result.evidence_used
 
 
-def test_turkiye_atr_for_unsupported_cn_code_requires_manual_review() -> None:
-    """A.TR does not silently grant 0% duty outside deterministic CN scope."""
+def test_turkiye_atr_without_official_customs_union_measure_requires_manual_review() -> None:
+    """A.TR does not silently grant 0% duty without an official TARIC measure."""
 
     result = resolve_duty_treatment(
         _resolver_input(taric_code="0101210000", proof_types=["A.TR"])
@@ -90,7 +102,7 @@ def test_turkiye_atr_for_unsupported_cn_code_requires_manual_review() -> None:
     assert result.route == "manual_review"
     assert result.review_required is True
     assert result.why_not_preferential is not None
-    assert "manual duty review" in result.why_not_preferential
+    assert "no official zero-rate TARIC customs-union duty measure" in result.why_not_preferential
     assert "A.TR/free-circulation evidence" in result.evidence_used
 
 
@@ -111,7 +123,11 @@ def test_albania_origin_does_not_drive_preference_when_atr_movement_applies() ->
     """Product origin AL does not become a preference proof; A.TR movement is separate."""
 
     result = resolve_duty_treatment(
-        _resolver_input(origin_country="AL", proof_types=["A.TR"])
+        _resolver_input(
+            origin_country="AL",
+            proof_types=["A.TR"],
+            official_customs_union_measure=True,
+        )
     )
 
     assert result.treatment_basis == EU_TR_CUSTOMS_UNION_ATR
@@ -124,7 +140,11 @@ def test_ambiguous_origin_with_valid_atr_can_resolve_duty_while_origin_reviews()
     """A.TR can resolve duty treatment even when product origin remains ambiguous."""
 
     result = resolve_duty_treatment(
-        _resolver_input(origin_country=None, proof_types=["A.TR"])
+        _resolver_input(
+            origin_country=None,
+            proof_types=["A.TR"],
+            official_customs_union_measure=True,
+        )
     )
 
     assert result.treatment_basis == EU_TR_CUSTOMS_UNION_ATR
@@ -278,8 +298,11 @@ def test_pipeline_mapping_resolves_atr_attachment_to_zero_duty() -> None:
         currency="EUR",
         customs_value=Decimal("1000"),
         valuation_method="Method A - Transaction Value",
-        duty_rate=None,
-        duty_amount=None,
+        duty_rate=Decimal("0"),
+        duty_amount=Decimal("0"),
+        duty_measure_type_id=106,
+        duty_measure_description="Customs Union Duty",
+        duty_measure_regulation_id="D0142/96",
     )
 
     _apply_duty_treatment_resolution(
@@ -338,6 +361,68 @@ def test_atr_movement_evidence_can_be_read_from_document_metadata() -> None:
     assert evidence[0].document_reference == (
         "some_helper_custom_doc.pdf field=origin.movement_certificate_type"
     )
+
+
+def test_pipeline_mapping_resolves_atr_document_record_to_zero_duty() -> None:
+    """A.TR document records drive customs-union treatment without line attachments."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="spr-070-atr-record",
+        description="HDPE resin",
+        taric_code="3901209000",
+        origin_country="DE",
+        customs_value=1000,
+        missing_information=[
+            "agreement_selection",
+            "duty_treatment_review",
+            "duty_rate_override",
+        ],
+        duty_treatment_review_required=True,
+    )
+    result = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method A - Transaction Value",
+        duty_rate=Decimal("0"),
+        duty_amount=Decimal("0"),
+        duty_measure_type_id=106,
+        duty_measure_description="Customs Union Duty",
+        duty_measure_regulation_id="D0142/96",
+    )
+
+    _apply_duty_treatment_resolution(
+        item,
+        result,
+        job=BatchJob(job_id="spr-070", invoice_date=date(2026, 6, 22)),
+        bundle=DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    filename="A_TR.pdf",
+                    document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                    role=DocumentRole.SUPPORTING_ORIGIN,
+                )
+            ],
+            declaration_facts=DeclarationFactBundle(
+                countries=CountryDeclarationFacts(
+                    dispatch_country=DeclarationFact(
+                        key="country.dispatch_country",
+                        category=DeclarationFactCategory.COUNTRY,
+                        value="Türkiye",
+                    )
+                )
+            ),
+        ),
+    )
+
+    assert item.duty_treatment_basis == EU_TR_CUSTOMS_UNION_ATR
+    assert item.duty_rate == 0.0
+    assert item.duty_amount == 0.0
+    assert item.duty_treatment_review_required is False
+    assert "agreement_selection" not in item.missing_information
+    assert "duty_treatment_review" not in item.missing_information
+    assert "duty_rate_override" not in item.missing_information
 
 
 def test_pipeline_mapping_keeps_preferential_agreement_without_atr() -> None:

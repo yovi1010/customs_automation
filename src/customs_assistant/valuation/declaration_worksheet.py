@@ -153,6 +153,7 @@ _STRING_LINE_FIELDS = {
     "unit",
     "taric_code",
     "origin_country",
+    "duty_treatment_country",
     "manual_method_details",
 }
 _STRING_SHIPMENT_FIELDS = {
@@ -227,6 +228,8 @@ class DeclarationValuationLineInput(BaseModel):
         unit: Quantity unit.
         taric_code: Approved TARIC code for duty lookup.
         origin_country: Origin country for duty lookup.
+        duty_treatment_country: Country/area for duty treatment lookup when
+            different from product origin, e.g. A.TR dispatch country.
         incoterm: Optional line Incoterm override.
         incoterm_named_place: Optional line Incoterm named-place override.
         freight_to_eu_border: Line-specific freight to EU border.
@@ -254,6 +257,7 @@ class DeclarationValuationLineInput(BaseModel):
     unit: str | None = None
     taric_code: str | None = None
     origin_country: str | None = None
+    duty_treatment_country: str | None = None
     incoterm: str | None = None
     incoterm_named_place: str | None = None
     freight_to_eu_border: Decimal | None = Field(default=None, ge=0)
@@ -316,11 +320,13 @@ class DeclarationValuationItemInfo(BaseModel):
     Args:
         taric_code: Approved TARIC code.
         country_of_origin: Origin country for duty lookup.
+        duty_treatment_country: Optional country/area for duty treatment lookup.
         description: Goods description.
     """
 
     taric_code: str | None = None
     country_of_origin: str | None = None
+    duty_treatment_country: str | None = None
     description: str = ""
 
 
@@ -561,6 +567,7 @@ def build_declaration_valuation_line_worksheet(
     item_info = DeclarationValuationItemInfo(
         taric_code=line.taric_code,
         country_of_origin=line.origin_country,
+        duty_treatment_country=line.duty_treatment_country,
         description=line.description,
     )
     cascade_review = result.cascade_review or build_valuation_cascade_review(
@@ -607,6 +614,7 @@ async def _calculate_line_worksheet(
         DeclarationValuationItemInfo(
             taric_code=line.taric_code,
             country_of_origin=line.origin_country,
+            duty_treatment_country=line.duty_treatment_country,
             description=line.description,
         ),
     )

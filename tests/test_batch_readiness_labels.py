@@ -285,9 +285,15 @@ def test_origin_tab_surfaces_certificate_and_atr_movement_only_evidence() -> Non
         **_origin_blocked_value_ready_item(),
         "origin_country": "DE",
         "proof_of_origin": "Certificate of origin",
+        "origin_flow_status": "missing_evidence",
+        "missing_information": ["agreement_selection"],
         "origin_evidence": [
             "Certificate of origin: European Union (Germany) from certificat_origin.pdf",
             "A.TR evidence is movement/free-circulation evidence, not product-origin proof.",
+            (
+                "Missing evidence for: Select a preferential agreement, choose A.TR "
+                "customs union treatment, or mark no preferential claim."
+            ),
         ],
     }
 
@@ -297,3 +303,28 @@ def test_origin_tab_surfaces_certificate_and_atr_movement_only_evidence() -> Non
     assert "Certificate of origin" in html
     assert "certificat_origin.pdf" in html
     assert "movement/free-circulation evidence, not product-origin proof" in html
+    assert "Treatment choice pending" in html
+    assert "Missing Evidence" not in html
+    assert "Select A.TR customs-union treatment" in html
+
+
+def test_origin_tab_deduplicates_warning_and_reasoning_copy() -> None:
+    """Origin warning text should not repeat as reasoning below the warning."""
+
+    set_lang("bg")
+    repeated = (
+        "Select a preferential agreement, choose A.TR customs union treatment, "
+        "or mark no preferential claim. A generic certificate of origin supports "
+        "only country of origin; it does not prove preferential origin by itself."
+    )
+    item = {
+        **_origin_blocked_value_ready_item(),
+        "origin_country": "DE",
+        "proof_of_origin": "certificate_of_origin",
+        "origin_reasoning": repeated,
+        "origin_evidence": [repeated],
+    }
+
+    html = to_xml(ItemDetailPanel("origin-dedup", 0, item, active_tab="origin"))
+
+    assert html.count("Изберете митнически режим A.TR за митнически съюз") == 1

@@ -495,7 +495,14 @@ class DocumentReconciler(
                 re.IGNORECASE,
             ),
         ),
-        ("EUR.1", re.compile(r"\bEUR\.?\s*1\b", re.IGNORECASE)),
+        (
+            "EUR.1",
+            re.compile(
+                r"\bEUR(?:\.|-)\s*1\b|"
+                r"\b(?:movement\s+certificate|certificate)\s+EUR\s*1\b",
+                re.IGNORECASE,
+            ),
+        ),
         ("EUR-MED", re.compile(r"\bEUR[-\s]?MED\b", re.IGNORECASE)),
         ("REX", re.compile(r"\bREX\b|registered exporter", re.IGNORECASE)),
         ("Statement on origin", re.compile(r"statement on origin|origin declaration", re.IGNORECASE)),
@@ -620,7 +627,10 @@ class DocumentReconciler(
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
 
-        if document_record.role != DocumentRole.PRIMARY_GOODS_INVOICE and goods_candidates:
+        if (
+            self._should_prompt_for_supporting_goods_confirmation(document_record)
+            and goods_candidates
+        ):
             missing_information.append("commercial_invoice_value")
             valuation_evidence.missing_fields.append("commercial_invoice_value")
             goods_fact = EvidenceFact(
@@ -662,6 +672,27 @@ class DocumentReconciler(
             missing_information=missing_information,
             confirmation_requests=confirmations,
         )
+
+    @staticmethod
+    def _should_prompt_for_supporting_goods_confirmation(
+        document_record: DocumentRecord,
+    ) -> bool:
+        """Return whether a support document needs goods-use confirmation."""
+
+        if document_record.role in {
+            DocumentRole.PRIMARY_GOODS_INVOICE,
+            DocumentRole.IGNORE,
+        }:
+            return False
+        return document_record.document_type in {
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.FREIGHT_INVOICE,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+        }
 
     def reconcile_layout_artifact(
         self,

@@ -70,6 +70,7 @@ def declaration_valuation_input_from_lines(
     shipment: DeclarationValuationShipmentInput,
     *,
     reviewer_overrides: list[DeclarationValuationReviewerOverride] | None = None,
+    duty_treatment_country: str | None = None,
 ) -> DeclarationValuationWorksheetInput:
     """Build a valuation worksheet input from normalized declaration lines.
 
@@ -77,6 +78,8 @@ def declaration_valuation_input_from_lines(
         lines: Normalized declaration lines from declaration fact extraction.
         shipment: Shipment-level valuation facts.
         reviewer_overrides: Optional reviewer overrides to apply during valuation.
+        duty_treatment_country: Optional duty treatment country/area applied
+            to each line when supported by shipment-level evidence.
 
     Returns:
         Declaration valuation worksheet input.
@@ -84,7 +87,13 @@ def declaration_valuation_input_from_lines(
 
     return DeclarationValuationWorksheetInput(
         shipment=shipment,
-        lines=[_line_input_from_normalized(line) for line in lines],
+        lines=[
+            _line_input_from_normalized(
+                line,
+                duty_treatment_country=duty_treatment_country,
+            )
+            for line in lines
+        ],
         reviewer_overrides=reviewer_overrides or [],
     )
 
@@ -95,6 +104,7 @@ async def value_declaration_lines(
     *,
     reviewer_overrides: list[DeclarationValuationReviewerOverride] | None = None,
     orchestrator: DeclarationValuationProvider | None = None,
+    duty_treatment_country: str | None = None,
 ) -> DeclarationValuationWorksheet:
     """Value normalized declaration lines and return a shipment worksheet.
 
@@ -103,6 +113,8 @@ async def value_declaration_lines(
         shipment: Shipment-level valuation facts.
         reviewer_overrides: Optional reviewer overrides.
         orchestrator: Optional valuation provider for tests or custom wiring.
+        duty_treatment_country: Optional duty treatment country/area applied
+            to each line when supported by shipment-level evidence.
 
     Returns:
         Shipment valuation worksheet with line-level cascade and duty details.
@@ -112,6 +124,7 @@ async def value_declaration_lines(
         lines,
         shipment,
         reviewer_overrides=reviewer_overrides,
+        duty_treatment_country=duty_treatment_country,
     )
     return await build_declaration_valuation_worksheet(
         worksheet_input,
@@ -190,7 +203,11 @@ def _valuation_notes_from_bundle(bundle: DocumentBundle) -> list[str]:
     return list(dict.fromkeys(notes))
 
 
-def _line_input_from_normalized(line: NormalizedDeclarationLine) -> DeclarationValuationLineInput:
+def _line_input_from_normalized(
+    line: NormalizedDeclarationLine,
+    *,
+    duty_treatment_country: str | None = None,
+) -> DeclarationValuationLineInput:
     references = [
         f"{reference.source_document}:{reference.field_path}"
         for reference in line.document_references
@@ -205,6 +222,7 @@ def _line_input_from_normalized(line: NormalizedDeclarationLine) -> DeclarationV
         unit=line.unit,
         taric_code=line.hs_code,
         origin_country=line.origin_country,
+        duty_treatment_country=duty_treatment_country,
         source_references=references,
     )
 

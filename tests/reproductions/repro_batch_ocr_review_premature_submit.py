@@ -26,6 +26,10 @@ def test_submit_gate_runs_after_marking_current_document() -> None:
 
     assert mark_idx < gate_idx
     assert "!nextOption" in body
+    assert "__batchOcrFinalSubmitInFlight" in body
+    assert body.index("__batchOcrFinalSubmitInFlight = true") < body.index(
+        "__batchOcrAllowFinalSubmit = true"
+    )
 
 
 if __name__ == "__main__":

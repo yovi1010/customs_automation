@@ -16,8 +16,8 @@ MFN_DUTY = "MFN_DUTY"
 DUTY_TREATMENT_REVIEW = "DUTY_TREATMENT_REVIEW"
 UNRESOLVED_DUTY_RATE = "UNRESOLVED_DUTY_RATE"
 
-_TURKIYE_ALIASES = {"TR", "TURKEY", "TURKIYE", "TÜRKIYE", "TURKIYE"}
-_SUPPORTED_ATR_ZERO_DUTY_CN_CODES = {"3901209000"}
+_TURKIYE_ALIASES = {"TR", "TURKEY", "TURKIYE", "TÜRKIYE"}
+_CUSTOMS_UNION_DUTY_MEASURE_TYPES = {106}
 
 
 class DutyTreatmentResolverInput(BaseModel):
@@ -35,6 +35,9 @@ class DutyTreatmentResolverInput(BaseModel):
         preference_eligible: Whether preferential-origin evidence is filing-ready.
         customs_value: Customs value used to calculate duty amount.
         default_duty_rate: Tariff/default duty rate from existing valuation.
+        taric_measure_type_id: Official TARIC measure type selected for the duty rate.
+        taric_measure_description: Official TARIC measure description selected for the rate.
+        taric_measure_regulation_id: Regulation identifier for the selected rate measure.
         measure_source: Source/version/date for the default measure.
     """
 
@@ -49,6 +52,9 @@ class DutyTreatmentResolverInput(BaseModel):
     preference_eligible: bool = False
     customs_value: Decimal | None = None
     default_duty_rate: Decimal | None = None
+    taric_measure_type_id: int | None = None
+    taric_measure_description: str | None = None
+    taric_measure_regulation_id: str | None = None
     measure_source: str = ""
 
 
@@ -67,9 +73,12 @@ def resolve_duty_treatment(
     if (
         _has_atr(request.proof_types)
         and _is_turkiye(request.dispatch_country)
-        and _is_supported_atr_zero_duty_code(request.taric_code)
+        and _has_zero_customs_union_duty_measure(request)
     ):
-        evidence = _evidence_used(request, extra=["A.TR/free-circulation evidence"])
+        evidence = _evidence_used(
+            request,
+            extra=["A.TR/free-circulation evidence", "official TARIC customs-union duty measure"],
+        )
         return DutyTreatmentResult(
             line_id=request.line_id,
             route="customs_union",
@@ -90,8 +99,8 @@ def resolve_duty_treatment(
 
     if _has_atr(request.proof_types) and _is_turkiye(request.dispatch_country):
         reason = (
-            "A.TR/free-circulation evidence requires manual duty review for this "
-            "TARIC/CN code."
+            "A.TR/free-circulation evidence requires manual duty review because "
+            "no official zero-rate TARIC customs-union duty measure was selected."
         )
         if request.default_duty_rate is None:
             return _manual_review_result(
@@ -221,9 +230,14 @@ def _proof_key(value: str) -> str:
     return "".join(character for character in value.casefold() if character.isalnum())
 
 
-def _is_supported_atr_zero_duty_code(taric_code: str) -> bool:
-    normalized = "".join(character for character in taric_code if character.isdigit())
-    return normalized in _SUPPORTED_ATR_ZERO_DUTY_CN_CODES
+def _has_zero_customs_union_duty_measure(request: DutyTreatmentResolverInput) -> bool:
+    if request.default_duty_rate != Decimal("0"):
+        return False
+    description = (request.taric_measure_description or "").casefold()
+    return (
+        request.taric_measure_type_id in _CUSTOMS_UNION_DUTY_MEASURE_TYPES
+        or "customs union duty" in description
+    )
 
 
 def _is_turkiye(country: str | None) -> bool:
@@ -258,6 +272,12 @@ def _evidence_used(
         values.append(f"import_member_state={request.import_member_state}")
     if request.dispatch_country:
         values.append(f"dispatch_country={request.dispatch_country}")
+    if request.taric_measure_type_id is not None:
+        values.append(f"taric_measure_type={request.taric_measure_type_id}")
+    if request.taric_measure_description:
+        values.append(f"taric_measure={request.taric_measure_description}")
+    if request.taric_measure_regulation_id:
+        values.append(f"taric_measure_regulation={request.taric_measure_regulation_id}")
     if request.non_preferential_origin:
         values.append(f"non_preferential_origin={request.non_preferential_origin}")
     values.extend(f"proof={proof}" for proof in request.proof_types if proof)

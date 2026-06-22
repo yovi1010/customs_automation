@@ -369,6 +369,13 @@ def test_ocr_review_submit_gate_runs_after_current_document_confirmation() -> No
     )
     assert "!nextOption" in body
     assert "__batchOcrAllowFinalSubmit" in body
+    assert "__batchOcrFinalSubmitInFlight" in body
+    assert body.index("__batchOcrFinalSubmitInFlight = true") < body.index(
+        "__batchOcrAllowFinalSubmit = true"
+    )
+    assert body.index("window.setBatchOcrConfirmBusy(true)") < body.index(
+        "form.requestSubmit()"
+    )
     assert "form.requestSubmit()" in body
 
 

@@ -1119,6 +1119,7 @@ window.setBatchOcrConfirmBusy = function(isBusy) {
         button.setAttribute('aria-busy', 'true');
     } else {
         button.disabled = false;
+        window.__batchOcrFinalSubmitInFlight = false;
         button.removeAttribute('aria-busy');
     }
 };
@@ -1233,6 +1234,10 @@ window.handleBatchOcrReviewSubmit = function(event) {
         window.__batchOcrAllowFinalSubmit = false;
         return true;
     }
+    if (window.__batchOcrFinalSubmitInFlight) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        return false;
+    }
     var button = document.getElementById('batch-ocr-confirm-btn');
     if (button && button.disabled) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
@@ -1247,6 +1252,8 @@ window.handleBatchOcrReviewSubmit = function(event) {
         var form = button ? button.closest('form') : null;
         if (!form && event && event.target && event.target.tagName === 'FORM') form = event.target;
         if (form) {
+            window.__batchOcrFinalSubmitInFlight = true;
+            window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(true);
             window.__batchOcrAllowFinalSubmit = true;
             if (typeof form.requestSubmit === 'function') form.requestSubmit();
             else form.submit();

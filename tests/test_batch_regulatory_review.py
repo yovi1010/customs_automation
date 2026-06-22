@@ -327,6 +327,48 @@ def test_approval_endpoint_blocks_until_regulatory_review_complete():
             sys.modules.pop("app.state", None)
 
 
+def test_approval_endpoint_approves_ready_item_from_valuation_tab() -> None:
+    """Detail-panel approval should approve ready items when opened on valuation."""
+
+    set_lang("bg")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        item = ProcessedLineItem(
+            line_number=1,
+            description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+            taric_code="3901209000",
+            origin_country="DE",
+            invoice_value=25712.50,
+            customs_value=25712.50,
+            currency="EUR",
+            duty_rate=0.0,
+            duty_amount=0.0,
+            status=ItemStatus.SUCCESS,
+            classification_confidence="high",
+            classification_candidate_confirmed=True,
+        )
+        job = BatchJob(
+            job_id="ready-valuation-approve",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).post(
+            f"/batch/item/{job.job_id}/0/approve",
+            data={"active_tab": "valuation"},
+        )
+
+        assert response.status_code == 200
+        assert job.items[0].approved is True
+        assert job.items[0].status is ItemStatus.SUCCESS
+        assert "detail-panel-container" in response.text
+        assert "batch-review-row-payloads" in response.text
+        assert '"approved": true' in response.text
+        assert "review-table-body" in response.text
+
+
 def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
     """Manual side-sheet overrides should update the item and patch AG Grid."""
 

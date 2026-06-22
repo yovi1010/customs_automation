@@ -837,6 +837,8 @@
         "origin_status_conditions_need_proof": "Conditions met; proof pending",
         "origin_status_proof_required": "Proof required",
         "origin_status_review_required": "Review required",
+        "origin_status_treatment_choice_pending": "Treatment choice pending",
+        "origin_treatment_choice_needed": "Select A.TR customs-union treatment, a preferential agreement, or no preference claim. The certificate of origin supports country origin; A.TR supports movement/free-circulation.",
         "supplemental_origin_evidence_attached": "Document \"{filename}\" was attached and added to the origin evidence. If it does not contain origin country information, the warning will remain active.",
         "rule_applied": "Rule Applied:",
         "required_evidence": "Required Evidence:",

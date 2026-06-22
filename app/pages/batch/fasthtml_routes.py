@@ -59,7 +59,12 @@ from customs_assistant.batch.review_queue import (
 from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
 from customs_assistant.core.display import format_taric_display, normalize_taric_digits
-from customs_assistant.core.models import EvidenceProvenance, TaricAdditionalCode, TaricMeasureRisk
+from customs_assistant.core.models import (
+    ConfirmationRequest,
+    EvidenceProvenance,
+    TaricAdditionalCode,
+    TaricMeasureRisk,
+)
 
 _TARIC_NOMENCLATURE_DESCRIPTIONS: dict[str, str] | None = None
 _ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT = 150
@@ -1642,10 +1647,8 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
     dispatching_country = (
         item_data.get("dispatching_country") or item_data.get("origin_country") or "—"
     )
-    proof_of_origin = (
-        item_data.get("proof_of_origin")
-        or item_data.get("origin_certificate_type")
-        or "—"
+    proof_of_origin = _origin_proof_display_label(
+        item_data.get("proof_of_origin") or item_data.get("origin_certificate_type")
     )
     agreement_conditions_met = item_data.get("agreement_conditions_met")
     preference_eligible = item_data.get("preference_eligible")
@@ -1660,6 +1663,11 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
         for item in origin_evidence
         if "annex 22-02" in item.lower() or "certificate of origin" in item.lower()
     ]
+    if _origin_reasoning_duplicates_warning(
+        origin_reasoning,
+        [*annex_warnings, *certificate_warnings],
+    ):
+        origin_reasoning = ""
     origin_diagnostics = [
         item
         for item in origin_evidence
@@ -1753,7 +1761,10 @@ def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -
         ),
         Div(
             Div(t("batch.origin_flow_status"), cls="vibe-origin-field-label"),
-            Div(_origin_flow_status_label(origin_flow_status), cls="vibe-origin-field-value"),
+            Div(
+                _origin_flow_status_label(origin_flow_status, item_data),
+                cls="vibe-origin-field-value",
+            ),
             cls="vibe-origin-field",
         ) if origin_flow_status else None,
         Div(
@@ -2254,6 +2265,49 @@ def _origin_missing_information(item_data: dict[str, object]) -> list[str]:
     return list(dict.fromkeys(label for label in labels if label))
 
 
+def _origin_proof_display_label(value: object) -> str:
+    """Return reviewer-facing proof/treatment evidence label."""
+
+    text = _review_value_text(value)
+    if not text:
+        return "—"
+    key = _review_label_lookup_key(text)
+    if key in {
+        "certificate_of_origin",
+        "certificate of origin",
+        "certificat origin",
+    }:
+        return t("batch.origin_certificate_country_only")
+    if key in {"atr", "a tr"}:
+        return _origin_localized_display_text(
+            "A.TR movement/free-circulation evidence; not product-origin proof."
+        )
+    return _humanize_snake_case_display(text)
+
+
+def _origin_treatment_choice_pending(item_data: dict[str, object]) -> bool:
+    """Return whether unresolved origin state is a treatment-choice issue."""
+
+    values = [
+        *_string_list(item_data.get("origin_missing_information")),
+        *_string_list(item_data.get("missing_information")),
+        *_string_list(item_data.get("origin_evidence")),
+    ]
+    if not values:
+        return False
+    joined = " ".join(_review_label_lookup_key(value) for value in values)
+    has_choice_prompt = (
+        "agreement_selection" in joined
+        or (
+            "preferential agreement" in joined
+            and ("a.tr" in joined or "a tr" in joined or "customs union" in joined)
+        )
+    )
+    if not has_choice_prompt:
+        return False
+    return _has_origin_country_value(item_data) or _origin_has_proof_material(item_data)
+
+
 def _origin_proof_missing_for_data(item_data: dict[str, object]) -> bool:
     """Return whether the line still lacks digital proof of origin."""
 
@@ -2303,6 +2357,21 @@ def _origin_reasoning_display(item_data: dict[str, object]) -> str:
     return _origin_localized_display_text(reasoning)
 
 
+def _origin_reasoning_duplicates_warning(
+    reasoning: str,
+    warnings: list[str],
+) -> bool:
+    """Return whether origin reasoning repeats an already rendered warning."""
+
+    if not reasoning:
+        return False
+    reasoning_key = _review_label_lookup_key(reasoning)
+    return any(
+        reasoning_key == _review_label_lookup_key(_origin_localized_display_text(warning))
+        for warning in warnings
+    )
+
+
 def _origin_localized_display_text(value: object) -> str:
     """Return localized origin copy for common backend English summaries."""
 
@@ -2311,9 +2380,19 @@ def _origin_localized_display_text(value: object) -> str:
         return text
     key = _review_label_lookup_key(text)
     if key.startswith("missing evidence for"):
+        if (
+            "preferential agreement" in key
+            and ("a.tr" in key or "a tr" in key or "customs union" in key)
+        ):
+            return t("batch.origin_treatment_choice_needed")
         suffix = text.split(":", 1)[1].strip() if ":" in text else ""
         suffix = _origin_localized_display_text(suffix)
         return f"Липсващо доказателство за: {suffix}" if suffix else "Липсващо доказателство"
+    if (
+        "select a preferential agreement" in key
+        and ("a.tr" in key or "a tr" in key or "customs union" in key)
+    ):
+        return t("batch.origin_treatment_choice_needed")
     if "select a preferential agreement" in key and "a.tr customs union treatment" in key:
         return (
             "Изберете преференциално споразумение, изберете митнически режим A.TR "
@@ -2345,6 +2424,16 @@ def _origin_diagnostic_display(value: object) -> str:
     if not text:
         return ""
     key = text.strip().lower()
+    lookup_key = _review_label_lookup_key(text)
+    if (
+        (
+            lookup_key.startswith("missing evidence for")
+            or "select a preferential agreement" in lookup_key
+            or "choose a preferential agreement" in lookup_key
+        )
+        and ("a.tr" in lookup_key or "a tr" in lookup_key or "customs union" in lookup_key)
+    ):
+        return t("batch.origin_treatment_choice_needed")
     prefix_map = {
         "claimed origin country:": t("batch.country_of_origin"),
         "country of dispatch:": t("batch.dispatching_country"),
@@ -2359,10 +2448,19 @@ def _origin_diagnostic_display(value: object) -> str:
     return _origin_localized_display_text(text)
 
 
-def _origin_flow_status_label(value: object) -> str:
+def _origin_flow_status_label(
+    value: object,
+    item_data: dict[str, object] | None = None,
+) -> str:
     """Return localized display label for origin flow status."""
 
     status = _review_label_lookup_key(_review_value_text(value))
+    if (
+        item_data is not None
+        and status in {"missing evidence", "requires more info", "requires input"}
+        and _origin_treatment_choice_pending(item_data)
+    ):
+        return t("batch.origin_status_treatment_choice_pending")
     labels = {
         "conditions met need proof": t("batch.origin_status_conditions_need_proof"),
         "proof required": t("batch.origin_status_proof_required"),
@@ -3398,12 +3496,15 @@ def _detail_approve_action(
         I(cls="bi bi-check-all me-1"),
         visible_label,
         id=f"approve-item-{job_id}-{idx}",
+        type="button",
         cls=(
             "vibe-batch-action-btn "
             f"{'vibe-batch-action-approve' if active_tab == 'valuation' else 'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'}"
         ),
         hx_post=f"/batch/item/{job_id}/{idx}/approve",
         hx_target="#detail-panel-container",
+        hx_swap="outerHTML",
+        hx_include=f"#active-tab-{job_id}-{idx}",
         disabled=is_approved or approval_blocked,
         data_batch_loading_button="true",
         data_loading_label=t("batch.approving_item"),
@@ -7927,6 +8028,11 @@ def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
     if segment.document_type in primary_ineligible_types:
         labels.append("Not eligible as primary goods invoice")
     if segment.document_type in {
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    }:
+        labels.append("Supports transport and customs-prior classification evidence")
+    if segment.document_type in {
         DocumentType.SERVICE_INVOICE,
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
@@ -9802,6 +9908,13 @@ def _certificate_origin_specific_panel(bundle: DocumentBundle, normalized_text: 
 def _transport_specific_panel(bundle: DocumentBundle, normalized_text: str = "") -> object:
     """Render transport-document-specific route and equipment context."""
 
+    transport_reference = _form_value_or_fallback(
+        _specific_value(bundle, "reference.transport_reference"),
+        _reference_from_text(
+            normalized_text,
+            r"\b(?:MRN|transit\s+reference|movement\s+reference)\s*(?:no\.?|number|#|:)?\s*[A-Z0-9]{8,24}\b",
+        ),
+    )
     route_from = _form_value_or_fallback(
         _specific_value(bundle, "transport.route_from"),
         _value_after_label(
@@ -9872,19 +9985,47 @@ def _transport_specific_panel(bundle: DocumentBundle, normalized_text: str = "")
         )
         if part
     )
+    goods_summary = _transport_goods_summary(bundle, normalized_text)
+    customs_code = _customs_prior_code_from_text(normalized_text)
     return Div(
         Div("Transport route and equipment", cls="vibe-doc-specific-title"),
         Div(
-            _specific_field("Transport reference", _specific_value(bundle, "reference.transport_reference")),
+            _specific_field("Transport reference", transport_reference),
             _specific_field("Route", route),
             _specific_field("Carrier", carrier),
             _specific_field("Vehicle / vessel / container", equipment),
             _specific_field("Packages / weights", packages),
+            _specific_field("Supporting goods description", goods_summary),
+            _specific_field("Customs-prior HS/CN code", customs_code),
             cls="vibe-doc-specific-grid",
         ),
         cls="vibe-doc-specific-panel transport",
         data_document_panel="transport",
     )
+
+
+def _transport_goods_summary(bundle: DocumentBundle, normalized_text: str) -> str:
+    """Return a compact goods description for transport support documents."""
+
+    for candidate in _display_goods_candidates(bundle):
+        if not _candidate_description_needs_review(candidate.description):
+            return candidate.description
+    rows = _product_rows_from_text(normalized_text)
+    return rows[0] if rows else ""
+
+
+def _customs_prior_code_from_text(normalized_text: str) -> str:
+    """Return a labelled customs-prior HS/CN/TARIC code from OCR text."""
+
+    match = re.search(
+        r"\b(?:HS|CN|TARIC|commodity\s+code|esya\s+kodu|eşya\s+kodu)\s*"
+        r"(?:no\.?|code|#|:)?\s*(?P<code>\d(?:[\s.]?\d){5,9})\b",
+        normalized_text,
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    return re.sub(r"\D", "", match.group("code"))
 
 
 def _packing_specific_panel(bundle: DocumentBundle, normalized_text: str = "") -> object:
@@ -10047,7 +10188,7 @@ def _document_detail_sections(
             )
         )
 
-    origin_context = bundle.origin_supporting_context()
+    origin_context = _origin_context_for_review_document(bundle, document)
     origin_rows = []
     if origin_context.get("claimed_origin_country"):
         origin_rows.append(
@@ -10112,31 +10253,7 @@ def _document_detail_sections(
             )
         )
 
-    issue_rows = []
-    for missing in bundle.missing_information:
-        issue_rows.append(
-            Div(
-                I(cls="bi bi-dot me-1"),
-                _line_missing_information_label(missing),
-                cls="vibe-doc-evidence-issue",
-            )
-        )
-    for confirmation in bundle.confirmation_requests:
-        issue_rows.append(
-            Div(
-                I(cls="bi bi-patch-question-fill me-1"),
-                confirmation.question,
-                cls="vibe-doc-evidence-issue",
-            )
-        )
-    for note in bundle.excluded_supporting_document_notes():
-        issue_rows.append(
-            Div(
-                I(cls="bi bi-shield-exclamation me-1"),
-                note,
-                cls="vibe-doc-evidence-issue",
-            )
-        )
+    issue_rows = _document_review_issue_rows(bundle, document, schema)
 
     return [
         _document_specific_hidden_panel(bundle, document, schema, normalized_text),
@@ -10194,6 +10311,149 @@ def _segment_bundle(segment: DocumentPageSegment) -> DocumentBundle:
     if segment.is_primary:
         bundle.primary_goods_document = segment.filename
     return bundle
+
+
+def _origin_context_for_review_document(
+    bundle: DocumentBundle,
+    document: DocumentRecord | None,
+) -> dict[str, object]:
+    """Return origin context scoped to the active review document."""
+
+    source_documents = _review_document_source_names(document)
+    if not source_documents:
+        return bundle.origin_supporting_context()
+    return bundle.origin_supporting_context_for_documents(source_documents)
+
+
+def _document_review_issue_rows(
+    bundle: DocumentBundle,
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+) -> list[object]:
+    """Return issue rows relevant to the active OCR review document."""
+
+    rows: list[object] = []
+    for missing in bundle.missing_information:
+        if not _document_missing_information_relevant(missing, document, schema):
+            continue
+        rows.append(
+            Div(
+                I(cls="bi bi-dot me-1"),
+                _line_missing_information_label(missing),
+                cls="vibe-doc-evidence-issue",
+            )
+        )
+    for confirmation in bundle.confirmation_requests:
+        if not _document_confirmation_relevant(confirmation, document, schema):
+            continue
+        rows.append(
+            Div(
+                I(cls="bi bi-patch-question-fill me-1"),
+                confirmation.question,
+                cls="vibe-doc-evidence-issue",
+            )
+        )
+    if not _document_suppresses_support_exclusion_notes(document, schema):
+        for note in bundle.excluded_supporting_document_notes():
+            rows.append(
+                Div(
+                    I(cls="bi bi-shield-exclamation me-1"),
+                    note,
+                    cls="vibe-doc-evidence-issue",
+                )
+            )
+    return rows
+
+
+def _document_missing_information_relevant(
+    missing: object,
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+) -> bool:
+    """Return whether a missing-information marker applies to the document."""
+
+    key = str(missing or "").strip().casefold().replace("-", "_").replace(" ", "_")
+    if key in {"commercial_invoice_value", "goods_value", "invoice_value"}:
+        return _document_can_carry_invoice_value(document, schema)
+    return not _document_suppresses_support_exclusion_notes(document, schema)
+
+
+def _document_confirmation_relevant(
+    confirmation: ConfirmationRequest,
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+) -> bool:
+    """Return whether a confirmation request belongs in this document panel."""
+
+    confirmation_id = str(getattr(confirmation, "confirmation_id", "") or "")
+    if confirmation_id == "confirm_goods_from_supporting_document":
+        return _document_is_transport_support(document, schema)
+    return not _document_suppresses_support_exclusion_notes(document, schema)
+
+
+def _document_can_carry_invoice_value(
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+) -> bool:
+    """Return whether invoice-value warnings are relevant for this panel."""
+
+    if document is not None and document.role == DocumentRole.PRIMARY_GOODS_INVOICE:
+        return True
+    return schema.document_type in {
+        DocumentType.COMMERCIAL_INVOICE,
+        DocumentType.FREIGHT_INVOICE,
+    }
+
+
+def _document_is_transport_support(
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+) -> bool:
+    """Return whether goods-confirmation warnings fit this document type."""
+
+    if document is not None and document.role == DocumentRole.IGNORE:
+        return False
+    return schema.document_type in {
+        DocumentType.TRANSPORT_DOCUMENT,
+        DocumentType.BILL_OF_LADING,
+        DocumentType.CMR,
+        DocumentType.AIR_WAYBILL,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    }
+
+
+def _document_suppresses_support_exclusion_notes(
+    document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
+) -> bool:
+    """Return whether generic bundle exceptions are noise for this panel."""
+
+    if document is not None and document.role == DocumentRole.IGNORE:
+        return True
+    return schema.document_type in {
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        DocumentType.PROOF_OF_ORIGIN,
+        DocumentType.SERVICE_INVOICE,
+        DocumentType.PAYMENT_ORDER,
+    }
+
+
+def _review_document_source_names(document: DocumentRecord | None) -> set[str]:
+    """Return source-document names that identify the active review document."""
+
+    if document is None:
+        return set()
+    names = {
+        value
+        for value in (
+            document.filename,
+            document.parent_filename,
+        )
+        if value
+    }
+    return names
 
 
 def SegmentDetailPanels(
@@ -10609,7 +10869,7 @@ def DocumentEvidencePanel(
         status_label = t("batch.extraction_needs_review")
         status_class = "warning"
     display_candidates = _display_goods_candidates(bundle)
-    origin_context = bundle.origin_supporting_context()
+    origin_context = _origin_context_for_review_document(bundle, document)
     segment_detail_panels = SegmentDetailPanels(
         ocr_text=ocr_text,
         filename=filename,

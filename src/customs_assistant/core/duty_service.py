@@ -21,6 +21,7 @@ from customs_assistant.core.content.repository import (
     ContentBundleNotFoundError,
     ContentRepository,
 )
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
 from customs_assistant.core.localization import taric_web_language
 from customs_assistant.core.models import RegulatoryWarning, TaricMeasureRisk
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 ADD_MEASURE_TYPES = ADD_CVD_MEASURE_TYPES
 PROHIBITION_MEASURE_TYPES = RESTRICTION_MEASURE_TYPES
 REGULATORY_MEASURE_TYPES = ADD_MEASURE_TYPES | QUOTA_MEASURE_TYPES | PROHIBITION_MEASURE_TYPES
+CUSTOMS_UNION_DUTY_MEASURE_TYPES = {106}
 
 MEASURE_TYPE_LABELS: dict[int, str] = {
     552: "Anti-dumping duty",
@@ -196,7 +198,34 @@ class DutyResult:
     warnings: list[RegulatoryWarning] = field(default_factory=list)
     measure_risks: list[TaricMeasureRisk] = field(default_factory=list)
     duty_expression: DutyExpression | None = None
+    selected_measure: "TaricDutyMeasure | None" = None
     fallbacks: list[TaricLookupFallback] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class TaricDutyMeasure:
+    """Parsed TARIC duty measure returned by the official measure service."""
+
+    measure_type_id: int | None = None
+    description: str | None = None
+    duty_expression: str | None = None
+    duty_rate: float | None = None
+    requires_manual_calculation: bool = False
+    regulation_id: str | None = None
+    regulation_role_type: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+    trade_movement_code: str | None = None
+
+    @property
+    def is_customs_union_duty(self) -> bool:
+        """Return whether this measure is an official customs-union duty."""
+
+        description = (self.description or "").casefold()
+        return (
+            self.measure_type_id in CUSTOMS_UNION_DUTY_MEASURE_TYPES
+            or "customs union duty" in description
+        )
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
@@ -238,11 +267,44 @@ class TaricDutyService:
         self._content_repository_checked = False
 
     async def get_duty_rate(
-        self, taric_code: str, origin_country: str
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
     ) -> float | None:
         """
         Fetch the applicable duty rate for a TARIC code and origin country.
         """
+        selected_measure = await self.get_selected_duty_measure(
+            taric_code,
+            origin_country,
+            reference_date=reference_date,
+        )
+        if selected_measure is None:
+            return None
+        if selected_measure.duty_rate is not None:
+            return selected_measure.duty_rate
+        if selected_measure.requires_manual_calculation:
+            return -1.0
+        return None
+
+    async def get_selected_duty_measure(
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
+    ) -> TaricDutyMeasure | None:
+        """Fetch and select the applicable official TARIC duty measure.
+
+        Args:
+            taric_code: 10-digit TARIC code.
+            origin_country: ISO 3166-1 alpha-2 country or accepted alias.
+            reference_date: Optional TARIC reference date. Defaults to today.
+
+        Returns:
+            The selected duty measure, or ``None`` if no rate can be confirmed.
+        """
+
         if not taric_code or len(taric_code) < 10:
             logger.warning(
                 f"Invalid or empty TARIC code: '{taric_code}' — skipping duty lookup"
@@ -250,7 +312,10 @@ class TaricDutyService:
             return None
 
         # 1. Validate if code is declarable (leaf node)
-        declarability = await self.check_declarable_status(taric_code)
+        declarability = await self.check_declarable_status(
+            taric_code,
+            reference_date=reference_date,
+        )
         if declarability.is_declarable is not True:
             if declarability.degraded:
                 logger.warning(
@@ -267,7 +332,12 @@ class TaricDutyService:
                 )
             return None
 
-        soap_body = self._build_soap_request_measures(taric_code, origin_country)
+        normalized_country = normalize_country_code(origin_country) or origin_country
+        soap_body = self._build_soap_request_measures(
+            taric_code,
+            normalized_country,
+            reference_date=reference_date,
+        )
 
         # Retry logic for 502/server issues
         max_retries = 3
@@ -291,11 +361,14 @@ class TaricDutyService:
                         continue
 
                     response.raise_for_status()
-                    return self._parse_duty_rate(response.text)
+                    return self._parse_selected_duty_measure(
+                        response.text,
+                        origin_country=normalized_country,
+                    )
 
                 except Exception as e:
                     if attempt == max_retries - 1:
-                        logger.error(f"Failed to fetch duty rate: {e}")
+                        logger.error(f"Failed to fetch duty measure: {e}")
                         return None
                     await asyncio.sleep(1)
 
@@ -306,6 +379,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         language: str | None = None,
+        reference_date: date | str | None = None,
     ) -> DutyResult:
         """
         Fetch the applicable duty rate, duty expression, and regulatory warnings.
@@ -314,11 +388,28 @@ class TaricDutyService:
             taric_code: 10-digit TARIC code.
             origin_country: ISO 3166-1 alpha-2 country code.
             language: Optional UI language for user-facing TARIC source links.
+            reference_date: Optional TARIC reference date. Defaults to today.
 
         Returns:
             DutyResult with rate, duty_expression, and warnings fields.
         """
-        rate = await self.get_duty_rate(taric_code, origin_country)
+        selected_measure: TaricDutyMeasure | None = None
+        if self._uses_default_lookup_method("get_duty_rate"):
+            selected_measure = await self.get_selected_duty_measure(
+                taric_code,
+                origin_country,
+                reference_date=reference_date,
+            )
+            if selected_measure is None:
+                rate: float | None = None
+            elif selected_measure.duty_rate is not None:
+                rate = selected_measure.duty_rate
+            elif selected_measure.requires_manual_calculation:
+                rate = -1.0
+            else:
+                rate = None
+        else:
+            rate = await self.get_duty_rate(taric_code, origin_country)
 
         warnings: list[RegulatoryWarning] = []
         duty_expression: DutyExpression | None = None
@@ -331,6 +422,7 @@ class TaricDutyService:
                         taric_code,
                         origin_country,
                         language,
+                        reference_date=reference_date,
                     )
                     warnings = warnings_result.warnings
                     fallbacks.extend(warnings_result.fallbacks)
@@ -356,6 +448,7 @@ class TaricDutyService:
                     expression_result = await self._fetch_duty_expression_with_fallbacks(
                         taric_code,
                         origin_country,
+                        reference_date=reference_date,
                     )
                     duty_expression = expression_result.duty_expression
                     fallbacks.extend(expression_result.fallbacks)
@@ -377,6 +470,7 @@ class TaricDutyService:
             warnings=warnings,
             measure_risks=_warnings_to_measure_risks(warnings, code=taric_code),
             duty_expression=duty_expression,
+            selected_measure=selected_measure,
             fallbacks=fallbacks,
         )
 
@@ -385,6 +479,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str = "",
         language: str | None = None,
+        reference_date: date | str | None = None,
     ) -> list[RegulatoryWarning]:
         """Fetch structured regulatory warnings for a TARIC code.
 
@@ -399,13 +494,19 @@ class TaricDutyService:
 
         if not taric_code or len(taric_code) < 8:
             return []
-        return await self._fetch_regulatory_warnings(taric_code, origin_country, language)
+        return await self._fetch_regulatory_warnings(
+            taric_code,
+            origin_country,
+            language,
+            reference_date=reference_date,
+        )
 
     async def get_taric_measure_risks(
         self,
         taric_code: str,
         origin_country: str = "",
         language: str | None = None,
+        reference_date: date | str | None = None,
     ) -> list[TaricMeasureRisk]:
         """Fetch declaration-facing TARIC measure risks for a code.
 
@@ -418,7 +519,12 @@ class TaricDutyService:
             Structured TARIC risk contracts derived from official/content measures.
         """
 
-        warnings = await self.get_regulatory_warnings(taric_code, origin_country, language)
+        warnings = await self.get_regulatory_warnings(
+            taric_code,
+            origin_country,
+            language,
+            reference_date=reference_date,
+        )
         return _warnings_to_measure_risks(warnings, code=taric_code)
 
     async def _fetch_regulatory_warnings(
@@ -426,6 +532,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         language: str | None = None,
+        reference_date: date | str | None = None,
     ) -> list[RegulatoryWarning]:
         """Fetch regulatory warnings without exposing fallback metadata.
 
@@ -443,6 +550,7 @@ class TaricDutyService:
             taric_code,
             origin_country,
             language,
+            reference_date=reference_date,
         )
         return result.warnings
 
@@ -451,6 +559,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         language: str | None = None,
+        reference_date: date | str | None = None,
     ) -> _TaricWarningsLookupResult:
         """
         Scan TARIC measures for anti-dumping, quota, and prohibition types.
@@ -465,11 +574,20 @@ class TaricDutyService:
             content results fall through to live TARIC because the MVP bundle
             may contain only a partial official-measure slice.
         """
-        content_warnings = self._fetch_content_regulatory_warnings(taric_code, origin_country, language)
+        content_warnings = self._fetch_content_regulatory_warnings(
+            taric_code,
+            origin_country,
+            language,
+            reference_date=reference_date,
+        )
         if content_warnings:
             return _TaricWarningsLookupResult(warnings=content_warnings)
 
-        soap_body = self._build_soap_request_measures(taric_code, origin_country)
+        soap_body = self._build_soap_request_measures(
+            taric_code,
+            origin_country,
+            reference_date=reference_date,
+        )
         headers = {
             "Content-Type": "text/xml;charset=UTF-8",
             "User-Agent": "CustomsAssistant/1.0",
@@ -492,6 +610,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         language: str | None = None,
+        reference_date: date | str | None = None,
     ) -> list[RegulatoryWarning] | None:
         """Resolve regulatory warnings from the packaged content bundle.
 
@@ -514,7 +633,7 @@ class TaricDutyService:
         measures = repo.get_taric_measures(
             taric_code,
             origin_country=origin_country,
-            reference_date=date.today(),
+            reference_date=_coerce_reference_date(reference_date),
         )
         warnings: list[RegulatoryWarning] = []
         seen: set[tuple[int | None, str, str | None, str | None, str | None, str | None]] = set()
@@ -577,7 +696,10 @@ class TaricDutyService:
         return self._content_repository
 
     async def _fetch_duty_expression(
-        self, taric_code: str, origin_country: str
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
     ) -> DutyExpression | None:
         """Fetch a duty expression without exposing fallback metadata.
 
@@ -589,7 +711,11 @@ class TaricDutyService:
             Specific or compound duty expression when present.
         """
 
-        result = await self._fetch_duty_expression_with_fallbacks(taric_code, origin_country)
+        result = await self._fetch_duty_expression_with_fallbacks(
+            taric_code,
+            origin_country,
+            reference_date=reference_date,
+        )
         return result.duty_expression
 
     def _uses_default_lookup_method(self, method_name: str) -> bool:
@@ -608,7 +734,10 @@ class TaricDutyService:
         return getattr(type(self), method_name, None) is getattr(TaricDutyService, method_name)
 
     async def _fetch_duty_expression_with_fallbacks(
-        self, taric_code: str, origin_country: str
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
     ) -> _TaricDutyExpressionLookupResult:
         """Fetch and parse specific/compound duty expressions from TARIC.
 
@@ -616,7 +745,11 @@ class TaricDutyService:
         to extract structured DutyExpression data.  Returns None if only
         ad valorem duties are found or if the request fails.
         """
-        soap_body = self._build_soap_request_measures(taric_code, origin_country)
+        soap_body = self._build_soap_request_measures(
+            taric_code,
+            origin_country,
+            reference_date=reference_date,
+        )
         headers = {
             "Content-Type": "text/xml;charset=UTF-8",
             "User-Agent": "CustomsAssistant/1.0",
@@ -845,7 +978,11 @@ class TaricDutyService:
 
         return warnings
 
-    async def check_declarable_status(self, taric_code: str) -> DeclarabilityCheckResult:
+    async def check_declarable_status(
+        self,
+        taric_code: str,
+        reference_date: date | str | None = None,
+    ) -> DeclarabilityCheckResult:
         """Check TARIC declarability with degraded-mode diagnostics.
 
         Args:
@@ -875,7 +1012,7 @@ class TaricDutyService:
                 warning_code="invalid_taric_code",
             )
 
-        today = datetime.now().strftime("%Y-%m-%d")
+        lookup_date = _coerce_reference_date(reference_date).isoformat()
         xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:goo="http://goodsNomenclatureForWS.ws.taric.dds.s/">
    <soapenv:Header/>
@@ -883,7 +1020,7 @@ class TaricDutyService:
       <goo:goodsDescrForWs>
          <goo:goodsCode>{check_code}</goo:goodsCode>
          <goo:languageCode>en</goo:languageCode>
-         <goo:referenceDate>{today}</goo:referenceDate>
+         <goo:referenceDate>{lookup_date}</goo:referenceDate>
       </goo:goodsDescrForWs>
    </soapenv:Body>
 </soapenv:Envelope>
@@ -1090,9 +1227,14 @@ class TaricDutyService:
             logger.error(f"Error checking existence: {e}")
             return False
 
-    def _build_soap_request_measures(self, taric_code: str, origin_country: str) -> str:
+    def _build_soap_request_measures(
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
+    ) -> str:
         """Construct the SOAP XML request body for Measures."""
-        today = datetime.now().strftime("%Y-%m-%d")
+        lookup_date = _coerce_reference_date(reference_date).isoformat()
 
         # Elements based on WSDL ref="ns0:goodsCode" etc.
         # Using standard SOAP 1.1 envelope.
@@ -1103,7 +1245,7 @@ class TaricDutyService:
       <goo:goodsMeasForWs>
          <goo:goodsCode>{taric_code}</goo:goodsCode>
          <goo:countryCode>{origin_country}</goo:countryCode>
-         <goo:referenceDate>{today}</goo:referenceDate>
+         <goo:referenceDate>{lookup_date}</goo:referenceDate>
          <goo:tradeMovement>I</goo:tradeMovement>
       </goo:goodsMeasForWs>
    </soapenv:Body>
@@ -1111,7 +1253,11 @@ class TaricDutyService:
 """
         return xml.strip()
 
-    def _parse_duty_rate(self, xml_content: str) -> float | None:
+    def _parse_duty_rate(
+        self,
+        xml_content: str,
+        origin_country: str | None = None,
+    ) -> float | None:
         """
         Parse the SOAP response to find the applicable duty rate.
 
@@ -1121,41 +1267,122 @@ class TaricDutyService:
                    The caller should flag this for manual review rather than defaulting to 0%.
             None:  No duty rate could be found or parsed.
         """
+        selected = self._parse_selected_duty_measure(
+            xml_content,
+            origin_country=origin_country,
+        )
+        if selected is None:
+            return None
+        if selected.duty_rate is not None:
+            return selected.duty_rate
+        if selected.requires_manual_calculation:
+            logger.info(
+                "Specific (non-%%) duty detected: '%s' — returning sentinel -1.0 "
+                "for manual review flag.",
+                selected.duty_expression,
+            )
+            return -1.0
+        return None
+
+    def _parse_selected_duty_measure(
+        self,
+        xml_content: str,
+        origin_country: str | None = None,
+    ) -> TaricDutyMeasure | None:
+        """Parse SOAP XML and select the applicable duty measure.
+
+        Args:
+            xml_content: Raw TARIC SOAP XML response.
+            origin_country: Country submitted to TARIC, used for
+                country-specific measure prioritisation.
+
+        Returns:
+            Selected duty measure, or ``None`` when no duty measure is present.
+        """
+
         try:
-            root = ET.fromstring(xml_content)
-
-            def find_text(node, tag_name):
-                # Search for tag name suffix to ignore namespaces
-                for elem in node.iter():
-                    if elem.tag.endswith(tag_name):
-                        return elem.text
-                return None
-
-            import re
-
-            # Extract all measure blocks
-            for measure in root.iter():
-                if measure.tag.endswith("measure"):
-                    duty_rate_str = find_text(measure, "duty_rate")
-                    if duty_rate_str:
-                        # Ad valorem rate: "12.00 %" or "12.0%"
-                        match = re.search(r"(\d+(?:\.\d+)?)\s*%", duty_rate_str)
-                        if match:
-                            return float(match.group(1))
-
-                        # Specific duty present (e.g. "203.3 EUR / 100 kg") but no % found
-                        if re.search(r"\d", duty_rate_str):
-                            logger.info(
-                                f"Specific (non-%) duty detected: '{duty_rate_str.strip()}' "
-                                "— returning sentinel -1.0 for manual review flag."
-                            )
-                            return -1.0
-
-            return None  # No duty rate element found at all
-
+            measures = self._parse_duty_measures(xml_content)
         except Exception as e:
             logger.error(f"Error parsing TARIC XML: {e}")
             return None
+
+        return self._select_duty_measure(measures, origin_country=origin_country)
+
+    def _parse_duty_measures(self, xml_content: str) -> list[TaricDutyMeasure]:
+        """Parse all duty-bearing measures from a TARIC SOAP response."""
+
+        root = ET.fromstring(xml_content)
+        measures: list[TaricDutyMeasure] = []
+        for measure in root.iter():
+            if not measure.tag.endswith("measure"):
+                continue
+            duty_expression = _find_text(measure, "duty_rate") or _find_text(measure, "dutyRate")
+            if not duty_expression:
+                continue
+            duty_rate = _parse_ad_valorem_rate(duty_expression)
+            requires_manual_calculation = duty_rate is None and bool(re.search(r"\d", duty_expression))
+            if duty_rate is None and not requires_manual_calculation:
+                continue
+            measures.append(
+                TaricDutyMeasure(
+                    measure_type_id=(
+                        _find_int(measure, "measure_type")
+                        or _find_int(measure, "measureType")
+                        or _find_int(measure, "measureTypeId")
+                    ),
+                    description=(
+                        _find_text(measure, "description")
+                        or _find_text(measure, "measureDescription")
+                    ),
+                    duty_expression=duty_expression.strip(),
+                    duty_rate=duty_rate,
+                    requires_manual_calculation=requires_manual_calculation,
+                    regulation_id=(
+                        _find_text(measure, "regulation_id")
+                        or _find_text(measure, "regulationId")
+                        or _find_text(measure, "regulationOjRef")
+                        or _find_text(measure, "measureOjRef")
+                    ),
+                    regulation_role_type=(
+                        _find_text(measure, "regulation_role_type")
+                        or _find_text(measure, "regulationRoleType")
+                    ),
+                    valid_from=(
+                        _find_text(measure, "validity_start_date")
+                        or _find_text(measure, "validityStartDate")
+                        or _find_text(measure, "valid_from")
+                    ),
+                    valid_to=(
+                        _find_text(measure, "validity_end_date")
+                        or _find_text(measure, "validityEndDate")
+                        or _find_text(measure, "valid_to")
+                    ),
+                    trade_movement_code=(
+                        _find_text(measure, "trade_movement_code")
+                        or _find_text(measure, "tradeMovementCode")
+                    ),
+                )
+            )
+        return measures
+
+    def _select_duty_measure(
+        self,
+        measures: list[TaricDutyMeasure],
+        *,
+        origin_country: str | None = None,
+    ) -> TaricDutyMeasure | None:
+        """Select the applicable measure from parsed TARIC duty measures."""
+
+        if not measures:
+            return None
+
+        normalized_country = normalize_country_code(origin_country or "")
+        if normalized_country:
+            for measure in measures:
+                if measure.is_customs_union_duty:
+                    return measure
+
+        return measures[0]
 
     async def get_valid_children(
         self,
@@ -1323,6 +1550,32 @@ def _resolve_measure_type_id(value: int | None, label: str | None) -> int | None
         if known_label.lower() == label_lower or known_label.lower() in label_lower:
             return measure_type_id
     return None
+
+
+def _coerce_reference_date(value: date | str | None) -> date:
+    """Return a TARIC reference date from a date/string value."""
+
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and value.strip():
+        text = value.strip()
+        for pattern in ("%Y-%m-%d", "%Y%m%d", "%d-%m-%Y", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(text, pattern).date()
+            except ValueError:
+                continue
+    return date.today()
+
+
+def _parse_ad_valorem_rate(value: str | None) -> float | None:
+    """Parse an ad-valorem percentage from a TARIC duty expression."""
+
+    if not value:
+        return None
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*%", value)
+    if not match:
+        return None
+    return float(match.group(1).replace(",", "."))
 
 
 def _warnings_to_measure_risks(

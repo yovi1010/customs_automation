@@ -121,6 +121,11 @@ class _FixedValuationProvider:
             notes=list(valuation_input.warnings or []),
             duty_rate=Decimal("0"),
             duty_amount=Decimal("0"),
+            duty_measure_type_id=106,
+            duty_measure_description="Customs Union Duty",
+            duty_measure_regulation_id="D0142/96",
+            duty_measure_valid_from="2006-01-01",
+            duty_measure_valid_to="3000-01-01",
             total_landed_cost=customs_value,
         )
 

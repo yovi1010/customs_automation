@@ -37,6 +37,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     combined_aliases,
     group_aliases,
     line_item_aliases,
+    is_atr_signal_alias,
     match_any_signal,
     match_trade_token,
     normalize_language_codes,
@@ -167,9 +168,14 @@ class OriginExtractorMixin:
                         )
                         break
                 if evidence.proof_type is None and origin_match is not None:
+                    proof_alias = (
+                        "A.TR"
+                        if is_atr_signal_alias(origin_match.alias)
+                        else origin_match.alias
+                    )
                     evidence.proof_type = self._make_fact(
                         key="origin.proof_type",
-                        value=origin_match.alias,
+                        value=proof_alias,
                         label="Proof of origin",
                         filename=filename,
                         source_type=source_type,
@@ -220,16 +226,29 @@ class OriginExtractorMixin:
                 )
 
             if evidence.dispatch_country is None:
+                dispatch_country_labels = (
+                    "country of dispatch",
+                    "dispatch country",
+                    "dispatch from",
+                    "shipped from",
+                    "exported from",
+                    "country of exportation",
+                    "export country",
+                    "country of export",
+                    "ihrac ülkesi",
+                    "ihraç ülkesi",
+                    "ihrac ulkesi",
+                    "държава на изпращане",
+                    "страна на изпращане",
+                )
                 dispatch_value = self._extract_country_line_value(
                     stripped,
-                    (
-                        "country of dispatch",
-                        "dispatch country",
-                        "dispatch from",
-                        "shipped from",
-                        "exported from",
-                        "държава на изпращане",
-                        "страна на изпращане",
+                    dispatch_country_labels,
+                    context_values=self._nearby_country_context_values(
+                        stripped,
+                        lines=lines,
+                        line_index=line_index,
+                        labels=dispatch_country_labels,
                     ),
                 )
                 if dispatch_value:
@@ -601,6 +620,8 @@ class OriginExtractorMixin:
         """Return a country candidate from text after rejecting label fragments."""
 
         cleaned = self._strip_repeated_country_labels(value, labels)
+        if self._is_country_footnote_fragment(cleaned):
+            return None
         if cleaned and self._is_country_label_fragment(cleaned):
             _log_origin_label_fragment_rejected(cleaned)
             return None
@@ -615,6 +636,8 @@ class OriginExtractorMixin:
             flags=re.IGNORECASE,
         )[0]
         cleaned = cleaned.strip(" |,.;:-")
+        if self._is_country_footnote_fragment(cleaned):
+            return None
         if cleaned and self._is_country_label_fragment(cleaned):
             _log_origin_label_fragment_rejected(cleaned)
             return None
@@ -628,6 +651,11 @@ class OriginExtractorMixin:
             return None
         return country_value
 
+    def _is_country_footnote_fragment(self, value: str | None) -> bool:
+        """Return whether a country candidate is only a form footnote marker."""
+
+        return bool(re.fullmatch(r"\(?\d{1,2}\)?", (value or "").strip()))
+
     def _country_candidate_from_cleaned_value(self, cleaned: str) -> str | None:
         """Return a Unicode-aware whole-field country candidate."""
 
@@ -636,12 +664,52 @@ class OriginExtractorMixin:
             return None
         if self._normalize_claimed_origin_country(text) or self._is_eu_only_origin_value(text):
             return text
+        prefix = self._country_prefix_from_noisy_value(text)
+        if prefix:
+            return prefix
         if not re.search(r"[,;|]", text):
             return text
         value_match = self._COUNTRY_VALUE_RE.search(text)
         if not value_match:
             return None
         return value_match.group(1).strip(" |,.;:-")
+
+    def _country_prefix_from_noisy_value(self, value: str) -> str | None:
+        """Return a leading country token before adjacent OCR box labels."""
+
+        text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
+        if not text:
+            return None
+        boundary_prefix = re.split(
+            r"\s+(?:\(?\d{1,2}\)?\.?\s+)?(?:"
+            r"country\s+of\s+(?:destination|exportation|dispatch|origin)|"
+            r"destination\s+country|dispatch\s+country|origin\s+country|"
+            r"var[ıi]ş\s+[üu]lkesi|varis\s+ulkesi|"
+            r"ihrac\s+[üu]lkesi|ihra[çc]\s+[üu]lkesi|"
+            r"страна\s+на|държава\s+на"
+            r")\b",
+            text,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip(" |,.;:-")
+        if not boundary_prefix or boundary_prefix == text:
+            return None
+        candidates = [boundary_prefix]
+        words = re.findall(r"[^\s]+", boundary_prefix)
+        candidates.extend(" ".join(words[:index]) for index in range(len(words) - 1, 0, -1))
+        for candidate in candidates:
+            cleaned_candidate = candidate.strip(" |,.;:-")
+            if not cleaned_candidate:
+                continue
+            if (
+                self._normalize_field_aware_country_value(
+                    cleaned_candidate,
+                    allow_bare_iso_code=True,
+                )
+                or self._is_eu_only_origin_value(cleaned_candidate)
+            ):
+                return cleaned_candidate
+        return None
 
     def _strip_repeated_country_labels(
         self,
@@ -674,6 +742,12 @@ class OriginExtractorMixin:
             "origin",
             "country of origin",
             "origin country",
+            "country of dispatch",
+            "dispatch country",
+            "country of exportation",
+            "export country",
+            "country of destination",
+            "destination country",
             "declared origin",
             "claimed origin",
             "preferential origin",

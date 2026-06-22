@@ -70,6 +70,7 @@ def test_plasmar_invoice_uses_shipper_exporter_and_final_amount() -> None:
     assert bundle.goods_candidates[0].description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
     assert bundle.goods_candidates[0].value == 25712.5
     assert bundle.goods_candidates[0].quantity == 23.375
+    assert bundle.origin_evidence.proof_type is None
 
 
 def test_atr_movement_certificate_reports_atr_proof() -> None:
@@ -84,8 +85,76 @@ def test_atr_movement_certificate_reports_atr_proof() -> None:
 
     assert bundle.origin_evidence.proof_type is not None
     assert bundle.origin_evidence.proof_type.value == "A.TR"
+    assert bundle.declaration_facts.countries.dispatch_country is not None
+    assert bundle.declaration_facts.countries.dispatch_country.value == "TURKIYE"
+    assert bundle.declaration_facts.countries.destination_country is not None
+    assert bundle.declaration_facts.countries.destination_country.value == "BULGARIA"
     context = bundle.origin_supporting_context()
     assert context["origin_certificates"][0]["cert_type"] == "A.TR"
+
+
+def test_atr_country_fields_reject_form_footnotes_and_use_next_line_value() -> None:
+    """A.TR country labels should consume adjacent values, not footnote markers."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        A.TR MOVEMENT CERTIFICATE
+        Country of exportation
+        TÜRKİYE
+        Country of destination (1)
+        BULGARIA
+        """,
+        filename="movement_certificate.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    )
+
+    assert bundle.declaration_facts.countries.dispatch_country is not None
+    assert bundle.declaration_facts.countries.dispatch_country.value == "TÜRKİYE"
+    assert bundle.declaration_facts.countries.destination_country is not None
+    assert bundle.declaration_facts.countries.destination_country.value == "BULGARIA"
+    assert all(
+        str(fact.value) != "(1)"
+        for fact in bundle.origin_evidence.invalid_country_codes
+    )
+
+
+def test_atr_country_fields_trim_adjacent_box_labels() -> None:
+    """A.TR side-by-side OCR labels should not pollute country values."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        A.TR MOVEMENT CERTIFICATE
+        Country of exportation TÜRKİYE 6. Varış Ülkesi
+        Country of destination BULGARIA
+        """,
+        filename="A_TR.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    )
+
+    assert bundle.declaration_facts.countries.dispatch_country is not None
+    assert bundle.declaration_facts.countries.dispatch_country.value == "TÜRKİYE"
+    assert bundle.origin_evidence.dispatch_country is not None
+    assert bundle.origin_evidence.dispatch_country.value == "TÜRKİYE"
+
+
+def test_atr_german_alias_canonicalizes_to_atr() -> None:
+    """A.TR-specific multilingual aliases should render as A.TR proof type."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        WARENVERKEHRSBESCHEINIGUNG
+        Country of exportation TURKIYE
+        Country of destination BULGARIA
+        """,
+        filename="A_TR_DE.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    )
+
+    assert bundle.origin_evidence.proof_type is not None
+    assert bundle.origin_evidence.proof_type.value == "A.TR"
 
 
 def test_supporting_role_override_prevents_primary_selection() -> None:

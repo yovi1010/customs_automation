@@ -39,7 +39,10 @@ def main() -> None:
             non_preferential_origin="DE",
             proof_types=["A.TR"],
             customs_value=Decimal("1000"),
-            default_duty_rate=Decimal("6.5"),
+            default_duty_rate=Decimal("0"),
+            taric_measure_type_id=106,
+            taric_measure_description="Customs Union Duty",
+            taric_measure_regulation_id="D0142/96",
             measure_source="fixture-2026-06-20",
         )
     )

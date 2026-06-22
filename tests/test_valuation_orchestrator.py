@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from customs_assistant.core.duty_service import DutyResult
+from customs_assistant.core.duty_service import DutyResult, TaricDutyMeasure
 from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis, ValuationBreakdown, ValuationResult
 from customs_assistant.valuation.historical_goods_models import HistoricalGoodRecord, MethodBResult
 from customs_assistant.valuation.models import (
@@ -272,6 +272,58 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
     assert result.total_landed_cost == Decimal("105.0")
 
     mock_duty_service.get_duty_rate_with_warnings.assert_called_with("1234567890", "CN")
+
+
+@pytest.mark.asyncio
+async def test_calculate_carries_selected_taric_measure_metadata(
+    orchestrator,
+    mock_calculator,
+    mock_duty_service,
+):
+    """Selected official TARIC measure metadata should reach ValuationResult."""
+
+    input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date(2026, 6, 22))
+    item_info = MagicMock()
+    item_info.taric_code = "3901209000"
+    item_info.country_of_origin = "TR"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("100.0"),
+        currency="EUR",
+        customs_value=Decimal("100.0"),
+        valuation_method="Transaction Value",
+        exchange_rate_used=Decimal("1.0"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("100.0"),
+            additions_eur=Decimal("0.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("100.0"),
+        ),
+    )
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(
+        rate=0.0,
+        selected_measure=TaricDutyMeasure(
+            measure_type_id=106,
+            description="Customs Union Duty",
+            duty_expression="0.000 %",
+            duty_rate=0.0,
+            regulation_id="D0142/96",
+            valid_from="2006-01-01",
+            valid_to="3000-01-01",
+        ),
+    )
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.duty_rate == Decimal("0.0")
+    assert result.duty_measure_type_id == 106
+    assert result.duty_measure_description == "Customs Union Duty"
+    assert result.duty_measure_regulation_id == "D0142/96"
+    assert result.landed_cost_confidence is not None
+    assert any(
+        "Customs Union Duty" in note
+        for note in result.landed_cost_confidence.duty_rate_source.notes
+    )
 
 
 @pytest.mark.asyncio
