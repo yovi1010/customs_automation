@@ -16,6 +16,7 @@ for p in paths_to_add:
 _CUSTOMS_ENV = os.getenv("CUSTOMS_ENV", "dev").lower()
 _SESSION_SECRET = os.getenv("SESSION_SECRET")
 _CHAT_TABS = {"classification", "origin", "valuation"}
+_NO_NORMALIZED_LINES_ERROR_FRAGMENT = "no normalized declaration lines"
 
 if _CUSTOMS_ENV in ("prod", "demo") and not _SESSION_SECRET:
     sys.stderr.write(
@@ -40,6 +41,45 @@ import io
 import json
 import uuid
 from decimal import Decimal, InvalidOperation
+
+
+def _configure_windows_event_loop_policy() -> None:
+    """Use selector sockets on Windows to avoid proactor abort crashes.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+
+    if sys.platform != "win32":
+        return
+    selector_policy = getattr(asyncio, "WindowsSelectorEventLoopPolicy", None)
+    if selector_policy is None:
+        return
+    current_policy = asyncio.get_event_loop_policy()
+    if isinstance(current_policy, selector_policy):
+        return
+    asyncio.set_event_loop_policy(selector_policy())
+
+
+_configure_windows_event_loop_policy()
+
+
+def _uvicorn_loop_name() -> str:
+    """Return the supported uvicorn loop setting for this platform.
+
+    Returns:
+        Uvicorn loop setting. On Windows, the selector policy above makes
+        ``asyncio`` create selector-based loops.
+
+    Raises:
+        None.
+    """
+
+    return "asyncio" if sys.platform == "win32" else "auto"
+
 
 from fasthtml.common import *
 from starlette.datastructures import UploadFile
@@ -3790,6 +3830,27 @@ def _session_id_from_mapping(session: object | None) -> str | None:
     return None
 
 
+def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
+    """Return whether a failed batch is the known no-declarable-lines state.
+
+    Args:
+        job: Batch job returned by the processor.
+
+    Returns:
+        True when the hardened document-bundle path completed without any
+        normalizable declaration rows, requiring OCR/document review.
+    """
+
+    error_text = (job.error or "").casefold()
+    return (
+        job.status == JobStatus.ERROR
+        and job.document_bundle is not None
+        and not job.items
+        and job.total_items == 0
+        and _NO_NORMALIZED_LINES_ERROR_FRAGMENT in error_text
+    )
+
+
 async def _triage_ocr_text_for_file(
     row: object,
     text_data: str,
@@ -4494,6 +4555,8 @@ def get(job_id: str, session=None):
         _emit_first_draft_analytics(job, _session_id_from_mapping(session))
         return ProgressiveReviewTable(job_id, job)
     elif job.status == JobStatus.ERROR:
+        if _is_no_normalized_lines_batch_error(job):
+            return ProgressiveReviewTable(job_id, job)
         return UploadProgressContainer(
             job_id,
             status_text=job.error or "The batch job failed before producing results.",
@@ -6159,4 +6222,5 @@ if __name__ == "__main__":
 
     port = int(os.environ.get("PORT", 5001))
     print(f"Starting FastHTML server on port {port}...")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    loop = _uvicorn_loop_name()
+    uvicorn.run(app, host="0.0.0.0", port=port, loop=loop)

@@ -6890,7 +6890,10 @@ def NoExtractedGoodsState(job_id: str) -> object:
                         I(cls="bi bi-arrow-counterclockwise me-1"),
                         t("batch.empty_goods_back"),
                         cls="vibe-batch-export-btn",
-                        onclick="history.back()",
+                        hx_get="/batch/ocr/run",
+                        hx_target="#batch-view",
+                        hx_swap="innerHTML",
+                        type="button",
                     ),
                     cls="d-flex justify-content-center gap-2 flex-wrap",
                 ),
@@ -10286,6 +10289,7 @@ def _segment_bundle(segment: DocumentPageSegment) -> DocumentBundle:
         segment.text,
         filename=segment.filename,
         source_type="ocr_segment",
+        document_type_override=segment.document_type,
     )
     if not bundle.documents:
         bundle.documents.append(

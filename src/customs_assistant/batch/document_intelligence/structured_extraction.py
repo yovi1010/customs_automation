@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
@@ -1333,8 +1334,8 @@ OCR text:
         if not isinstance(payload, dict):
             return None
         try:
-            if "fields" in payload or "totals" in payload:
-                return SchemaExtractionResult.model_validate(payload)
+            if "fields" in payload or "totals" in payload or "line_items" in payload:
+                return self._schema_extraction_from_payload(payload)
             legacy = StructuredDocumentExtraction.model_validate(payload)
             return self._legacy_to_schema_extraction(legacy, schema)
         except ValueError:
@@ -1356,6 +1357,246 @@ OCR text:
                 extra={"event": "document_object_agent.schema_validation_failed"},
             )
             return None
+
+    def _schema_extraction_from_payload(
+        self,
+        payload: dict[str, object],
+    ) -> SchemaExtractionResult:
+        """Return schema extraction after a bounded payload-shape repair."""
+
+        try:
+            return SchemaExtractionResult.model_validate(payload)
+        except ValueError as direct_error:
+            coerced_payload = self._coerced_schema_payload(payload)
+            try:
+                return SchemaExtractionResult.model_validate(coerced_payload)
+            except ValueError as coerced_error:
+                raise coerced_error from direct_error
+
+    def _coerced_schema_payload(
+        self,
+        payload: dict[str, object],
+    ) -> dict[str, object]:
+        """Coerce common LLM schema-shape drift without inventing values."""
+
+        coerced = dict(payload)
+        for collection_key in ("fields", "totals", "alternatives"):
+            if collection_key in coerced:
+                coerced[collection_key] = self._coerced_field_collection(
+                    coerced[collection_key]
+                )
+        if "line_items" in coerced:
+            coerced["line_items"] = self._coerced_line_item_collection(
+                coerced["line_items"]
+            )
+        if "confidence" in coerced:
+            coerced["confidence"] = self._coerced_confidence(coerced["confidence"])
+        return coerced
+
+    def _coerced_field_collection(
+        self,
+        value: object,
+    ) -> list[dict[str, object]]:
+        """Return selected fields from list, single-object, or key-map payloads."""
+
+        if isinstance(value, list):
+            return [
+                field
+                for item in value
+                if isinstance(item, dict)
+                for field in [self._coerced_field_value(item)]
+                if field is not None
+            ]
+        if not isinstance(value, dict):
+            return []
+        if any(key in value for key in ("key", "value", "source_excerpt")):
+            field = self._coerced_field_value(value)
+            return [field] if field is not None else []
+
+        fields: list[dict[str, object]] = []
+        for raw_key, raw_value in value.items():
+            if isinstance(raw_value, dict):
+                mapped = {"key": str(raw_key), **raw_value}
+            else:
+                mapped = {
+                    "key": str(raw_key),
+                    "value": raw_value,
+                    "source_excerpt": "",
+                }
+            field = self._coerced_field_value(mapped)
+            if field is not None:
+                fields.append(field)
+        return fields
+
+    def _coerced_field_value(
+        self,
+        item: Mapping[object, object],
+    ) -> dict[str, object] | None:
+        """Return one schema field with normalized key/excerpt/confidence."""
+
+        if not item.get("key"):
+            return None
+        field = {str(key): value for key, value in item.items()}
+        field["key"] = str(field["key"])
+        if "source_excerpt" in field:
+            field["source_excerpt"] = str(field["source_excerpt"] or "")
+        if "confidence" in field:
+            field["confidence"] = self._coerced_confidence(field["confidence"])
+        return field
+
+    def _coerced_line_item_collection(
+        self,
+        value: object,
+    ) -> list[dict[str, object]]:
+        """Return line items from list, single-object, or key-map payloads."""
+
+        if isinstance(value, list):
+            return [
+                line_item
+                for item in value
+                if isinstance(item, dict)
+                for line_item in [self._coerced_line_item(item)]
+                if line_item is not None
+            ]
+        if not isinstance(value, dict):
+            return []
+        if any(
+            key in value
+            for key in ("description", "line_value", "quantity", "source_excerpt")
+        ):
+            line_item = self._coerced_line_item(value)
+            return [line_item] if line_item is not None else []
+
+        line_items: list[dict[str, object]] = []
+        for raw_value in value.values():
+            if not isinstance(raw_value, dict):
+                continue
+            line_item = self._coerced_line_item(raw_value)
+            if line_item is not None:
+                line_items.append(line_item)
+        return line_items
+
+    def _coerced_line_item(
+        self,
+        item: Mapping[object, object],
+    ) -> dict[str, object] | None:
+        """Return one schema line item with normalized scalar fields."""
+
+        line_item = {str(key): value for key, value in item.items()}
+        if "description" in line_item:
+            line_item["description"] = str(line_item["description"] or "")
+        if "source_excerpt" in line_item:
+            line_item["source_excerpt"] = str(line_item["source_excerpt"] or "")
+        unit = str(line_item.get("unit") or "").strip() or None
+        if unit:
+            line_item["unit"] = unit
+        for key in ("quantity", "unit_price", "line_value"):
+            if key not in line_item:
+                continue
+            parsed = self._coerced_float_value(
+                line_item[key],
+                unit=unit,
+                quantity=key == "quantity",
+            )
+            line_item[key] = parsed
+        if "currency" in line_item:
+            line_item["currency"] = self._coerced_currency(line_item["currency"])
+        if "article_dimensions_present" in line_item:
+            line_item["article_dimensions_present"] = self._coerced_bool(
+                line_item["article_dimensions_present"]
+            )
+        for key in ("finished_article_indicators", "primary_form_indicators"):
+            if key in line_item:
+                line_item[key] = self._coerced_string_list(line_item[key])
+        if "confidence" in line_item:
+            line_item["confidence"] = self._coerced_confidence(line_item["confidence"])
+        return line_item
+
+    @staticmethod
+    def _coerced_confidence(value: object) -> float:
+        """Return a confidence float for common model labels and number strings."""
+
+        if isinstance(value, bool):
+            return 0.65
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            text = value.strip().casefold()
+            label_map = {
+                "certain": 0.95,
+                "very high": 0.92,
+                "high": 0.9,
+                "medium": 0.75,
+                "moderate": 0.7,
+                "low": 0.55,
+                "weak": 0.45,
+            }
+            if text in label_map:
+                return label_map[text]
+            try:
+                number = float(text.rstrip("%"))
+            except ValueError:
+                return 0.65
+            if text.endswith("%") or number > 1.0:
+                number /= 100.0
+        else:
+            return 0.65
+        return max(0.0, min(number, 1.0))
+
+    def _coerced_float_value(
+        self,
+        value: object,
+        *,
+        unit: str | None,
+        quantity: bool,
+    ) -> float | None:
+        """Return a float from number or localized OCR amount text."""
+
+        if value in (None, "") or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if not isinstance(value, str):
+            return None
+        if quantity:
+            return self._parse_layout_quantity(value, unit)
+        return self._parse_layout_decimal(value)
+
+    def _coerced_currency(
+        self,
+        value: object,
+    ) -> str | None:
+        """Return an ISO currency token when one is visible."""
+
+        if value in (None, ""):
+            return None
+        text = str(value).strip()
+        if _ISO_CURRENCY_RE.match(text):
+            return text.upper()
+        return self._currency_from_layout_text(text)
+
+    @staticmethod
+    def _coerced_bool(value: object) -> bool | None:
+        """Return a boolean for common model truth strings."""
+
+        if value is None or isinstance(value, bool):
+            return value
+        text = str(value).strip().casefold()
+        if text in {"true", "yes", "present", "visible", "1"}:
+            return True
+        if text in {"false", "no", "none", "absent", "not present", "0"}:
+            return False
+        return None
+
+    @staticmethod
+    def _coerced_string_list(value: object) -> list[str]:
+        """Return a list of non-empty strings from a model list or scalar."""
+
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if value in (None, ""):
+            return []
+        return [str(value).strip()]
 
     def _legacy_to_schema_extraction(
         self,

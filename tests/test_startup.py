@@ -61,3 +61,33 @@ def test_dev_env_allows_fallback():
     if result.returncode != 0:
         output = result.stdout + result.stderr
         assert "SESSION_SECRET is not set" not in output
+
+
+def test_windows_import_uses_selector_event_loop_policy():
+    """Windows server startup should avoid proactor socket-abort crashes."""
+    if sys.platform != "win32":
+        return
+
+    env = os.environ.copy()
+    env.pop("SESSION_SECRET", None)
+    env["CUSTOMS_ENV"] = "dev"
+    env["PYTHONIOENCODING"] = "utf-8"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import asyncio, app.main; "
+                "print(type(asyncio.get_event_loop_policy()).__name__); "
+                "print(app.main._uvicorn_loop_name())"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=os.path.dirname(os.path.dirname(__file__)),
+        timeout=15,
+    )
+    assert result.returncode == 0
+    assert "WindowsSelectorEventLoopPolicy" in result.stdout
+    assert "asyncio" in result.stdout

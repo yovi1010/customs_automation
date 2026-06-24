@@ -928,7 +928,7 @@
         "empty_goods_commercial_invoice": "Upload the commercial invoice or packing list that contains the actual goods.",
         "main_commercial_invoice_required": "A main commercial invoice is required before batch classification. Supporting documents can enrich origin and valuation, but they cannot create declaration rows on their own.",
         "empty_goods_review_ocr": "Go back and correct the OCR text if product lines were missed.",
-        "empty_goods_transport_note": "Keep freight invoices as supporting documents for valuation, not as the primary invoice.",
+        "empty_goods_transport_note": "Transport, freight, service, and customs-helper rows are ignored during goods-line extraction.",
         "empty_goods_start_over": "Upload documents",
         "empty_goods_back": "Back to OCR"
     }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -119,6 +120,98 @@ def test_flattened_live_ocr_invoice_row_extracts_goods_not_header() -> None:
 
     assert bundle.declaration_facts.invoice.invoice_date is not None
     assert bundle.declaration_facts.invoice.invoice_date.value["raw_date"] == "09.02.2024"
+
+
+def test_split_form_line_invoice_row_extracts_goods_values() -> None:
+    """Mistral OCR can split invoice form headers and row cells onto separate lines."""
+
+    ocr_text = """
+    COMMERCIAL INVOICE
+    8) No & Date
+    PAT2024000000118 09.02.2024
+    13) Description of Goods
+    14) Quantity/unit
+    15) Unit-price
+    16) Amount
+    DELIVERY TERMS: DAP SOFIA,BULGARIA,INCOTERMS 2020
+    PE - HDPE PIPE - HOSTALEN CRP100 BLACK
+    23,375 MT
+    EUR 1.100,00 /MT
+    EUR 25.712,50
+    TOTAL
+    23,375 MT
+    EUR 1.100,00 /MT
+    EUR 25.712,50
+    """
+
+    bundle = DocumentReconciler().reconcile_text(
+        ocr_text,
+        filename=INVOICE_FILENAME,
+        source_type="synthetic_split_form_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    candidate = next(
+        candidate
+        for candidate in bundle.goods_candidates
+        if "HOSTALEN CRP100 BLACK" in candidate.description
+    )
+    assert candidate.description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
+    assert candidate.quantity == pytest.approx(23.375)
+    assert candidate.unit == "MT"
+    assert candidate.value == pytest.approx(25712.50)
+    assert candidate.currency == "EUR"
+    assert candidate.requires_confirmation is False
+
+
+def test_schema_parser_salvages_line_items_from_drifted_payload_shape() -> None:
+    """Malformed collection shapes should not drop otherwise valid invoice rows."""
+
+    agent = DocumentObjectExtractionAgent(enabled=False, repair_enabled=False)
+    payload: dict[str, object] = {
+        "document_type": "commercial_invoice",
+        "role": "primary_goods_invoice",
+        "fields": {
+            "key": "invoice.invoice_number",
+            "value": EXPECTED_INVOICE["invoice_number"],
+            "source_excerpt": "Invoice No: PAT20240000000118",
+            "confidence": "high",
+        },
+        "line_items": {
+            "description": EXPECTED_GOODS_LINE["description"],
+            "quantity": EXPECTED_GOODS_LINE["quantity"],
+            "unit": EXPECTED_GOODS_LINE["unit"],
+            "unit_price": EXPECTED_GOODS_LINE["unit_price"],
+            "line_value": EXPECTED_GOODS_LINE["line_value"],
+            "currency": EXPECTED_GOODS_LINE["currency"],
+            "source_excerpt": EXPECTED_GOODS_LINE["source_excerpt"],
+            "confidence": "high",
+        },
+        "totals": {
+            "invoice.total_amount": {
+                "value": EXPECTED_INVOICE["invoice_total"],
+                "source_excerpt": "Invoice total EUR 25,712.50",
+                "confidence": "medium",
+            }
+        },
+        "confidence": "high",
+    }
+
+    extraction = agent._parse_response(
+        json.dumps(payload),
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+    )
+
+    assert extraction is not None
+    assert _schema_value(extraction, "invoice.invoice_number") == EXPECTED_INVOICE[
+        "invoice_number"
+    ]
+    assert _schema_value(extraction, "invoice.total_amount") == EXPECTED_INVOICE["invoice_total"]
+    assert len(extraction.line_items) == 1
+    item = extraction.line_items[0]
+    assert item.description == EXPECTED_GOODS_LINE["description"]
+    assert item.quantity == pytest.approx(float(EXPECTED_GOODS_LINE["quantity"]))
+    assert item.line_value == pytest.approx(float(EXPECTED_GOODS_LINE["line_value"]))
 
 
 def test_extracts_invoice_header_parties_incoterm_and_total_from_layout() -> None:

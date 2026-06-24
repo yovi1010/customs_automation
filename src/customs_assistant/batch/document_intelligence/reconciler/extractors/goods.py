@@ -209,6 +209,19 @@ class GoodsExtractorMixin:
         candidates: list[GoodsLineCandidate] = list(structured.candidates)
         seen: set[str] = {self._goods_candidate_key(candidate) for candidate in candidates}
 
+        for split_form_candidate in self._extract_split_form_invoice_line_candidates(
+            normalized_text,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            currency=currency,
+        ):
+            key = self._goods_candidate_key(split_form_candidate)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append(split_form_candidate)
+
         def append_candidate(
             *,
             description: str,
@@ -365,6 +378,185 @@ class GoodsExtractorMixin:
                 seen.add(key)
                 candidates.append(candidate)
         return InvoiceLineExtractionResult(candidates=candidates, tables=tables, warnings=warnings)
+
+    def _extract_split_form_invoice_line_candidates(
+        self,
+        normalized_text: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+    ) -> list[GoodsLineCandidate]:
+        """Extract invoice rows when OCR splits form columns onto separate lines."""
+
+        if document_type != DocumentType.COMMERCIAL_INVOICE:
+            return []
+        lines = [
+            (line_number, re.sub(r"\s+", " ", line).strip())
+            for line_number, line in enumerate(normalized_text.splitlines(), 1)
+            if line.strip()
+        ]
+        if not lines:
+            return []
+
+        candidates: list[GoodsLineCandidate] = []
+        header_end_index: int | None = None
+        for index in range(len(lines)):
+            header_end = self._split_form_invoice_header_end(lines, index)
+            if header_end is not None:
+                header_end_index = header_end
+                break
+        if header_end_index is None:
+            return []
+
+        index = header_end_index
+        while index < len(lines):
+            line_number, line = lines[index]
+            description = self._split_form_description(line)
+            if description is None:
+                index += 1
+                continue
+            parsed = self._split_form_values_after(lines, index + 1)
+            if parsed is None:
+                index += 1
+                continue
+            quantity, unit, value, row_currency, value_end_index, value_lines = parsed
+            excerpt = " | ".join([description, *value_lines])
+            candidates.append(
+                self._build_goods_candidate(
+                    description=description,
+                    value=value,
+                    quantity=quantity,
+                    unit=unit,
+                    currency=row_currency or currency,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    excerpt=excerpt,
+                    line_number=line_number,
+                    confidence=0.8,
+                    table_id="split-form-invoice-lines",
+                )
+            )
+            index = max(value_end_index + 1, index + 1)
+        return candidates
+
+    def _split_form_invoice_header_end(
+        self,
+        lines: Sequence[tuple[int, str]],
+        start_index: int,
+    ) -> int | None:
+        """Return the exclusive end index for split invoice row headers."""
+
+        window_lines = list(lines[start_index : start_index + 8])
+        window = " ".join(line for _line_number, line in window_lines)
+        lowered = window.casefold()
+        has_description = bool(
+            re.search(r"\bdescription\s+of\s+goods\b|\bgoods\s+description\b", lowered)
+        )
+        has_quantity = bool(re.search(r"\bquantity\b|\bqty\b", lowered))
+        has_unit_price = bool(re.search(r"\bunit[-\s]*price\b|\bunit\s+price\b", lowered))
+        has_amount = bool(re.search(r"\bamount\b|\bline\s+value\b|\btotal\b", lowered))
+        if not (has_description and has_quantity and has_unit_price and has_amount):
+            return None
+
+        last_header_index = start_index
+        header_pattern = re.compile(
+            r"\b(?:description\s+of\s+goods|goods\s+description|quantity\s*/?\s*unit|"
+            r"quantity|qty|unit[-\s]*price|amount|line\s+value)\b",
+            re.IGNORECASE,
+        )
+        for offset, (_line_number, line) in enumerate(window_lines):
+            if header_pattern.search(line):
+                last_header_index = start_index + offset
+        return last_header_index + 1
+
+    def _split_form_description(self, line: str) -> str | None:
+        """Return a candidate product description from one split OCR line."""
+
+        if self._split_form_noise_line(line):
+            return None
+        if self._rightmost_amount_match(line) is not None:
+            return None
+        if self._rightmost_quantity_unit_match(line) is not None:
+            return None
+        description = self._clean_product_description(line)
+        if description is None or self._non_goods_description(description):
+            return None
+        return description
+
+    def _split_form_noise_line(self, line: str) -> bool:
+        """Return whether a split-form line is a label or non-row context."""
+
+        lowered = line.casefold().strip(" :")
+        if not lowered:
+            return True
+        if re.search(
+            r"\b(?:description\s+of\s+goods|quantity\s*/?\s*unit|unit[-\s]*price|amount)\b",
+            lowered,
+        ):
+            return True
+        return any(
+            token in lowered
+            for token in (
+                "delivery terms",
+                "incoterms",
+                "payment term",
+                "shipper",
+                "exporter",
+                "buyer",
+                "seller",
+                "invoice no",
+                "no & date",
+            )
+        )
+
+    def _split_form_values_after(
+        self,
+        lines: Sequence[tuple[int, str]],
+        start_index: int,
+    ) -> tuple[float, str | None, float, str, int, list[str]] | None:
+        """Return quantity, value, and consumed lines after a split description."""
+
+        quantity: float | None = None
+        unit: str | None = None
+        money_rows: list[tuple[int, str, float, str]] = []
+        consumed: list[str] = []
+        end_index = start_index
+
+        for index in range(start_index, min(start_index + 8, len(lines))):
+            _line_number, line = lines[index]
+            if not line.strip():
+                continue
+            lowered = line.casefold()
+            if re.match(r"^(?:total|subtotal|vat|payment|bank)\b", lowered):
+                break
+            if self._split_form_description(line) is not None and (quantity is not None or money_rows):
+                break
+
+            row_quantity, row_unit = self._quantity_unit_from_text(line)
+            if row_quantity is not None and quantity is None:
+                quantity = row_quantity
+                unit = row_unit
+                consumed.append(line)
+                end_index = index
+                continue
+
+            row_value = self._numeric_amount_from_text(line)
+            row_currency = self._currency_from_text(line)
+            if row_value is not None and row_currency:
+                money_rows.append((index, line, row_value, row_currency))
+                consumed.append(line)
+                end_index = index
+                continue
+
+        if quantity is None or not money_rows:
+            return None
+
+        line_value_index, line_value_text, line_value, row_currency = money_rows[-1]
+        end_index = max(end_index, line_value_index)
+        return quantity, unit, line_value, row_currency, end_index, consumed
 
     def _ocr_tables_from_text(
         self,

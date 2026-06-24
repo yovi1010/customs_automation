@@ -20,6 +20,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentPageSegment,
     DocumentRecord,
     DocumentRole,
+    DocumentTriageGroup,
+    DocumentTriageResult,
     DocumentType,
     GoodsLineCandidate,
 )
@@ -999,3 +1001,51 @@ def test_live_ocr_packing_panel_extracts_weights_reference_and_product_row() -> 
     assert "23.923,00 KGS" in html
     assert "PE - HDPE PIPE - HOSTALEN CRP100 BLACK" in html
     assert "of Goods" not in html
+
+
+def test_segment_invoice_panel_extracts_split_form_line_goods_row() -> None:
+    """Triaged invoice segment panels should recover split-line invoice rows."""
+
+    ocr_text = """
+    13) Description of Goods
+    14) Quantity/unit
+    15) Unit-price
+    16) Amount
+    DELIVERY TERMS: DAP SOFIA,BULGARIA,INCOTERMS 2020
+    PE - HDPE PIPE - HOSTALEN CRP100 BLACK
+    23,375 MT
+    EUR 1.100,00 /MT
+    EUR 25.712,50
+    """
+    triage_result = DocumentTriageResult(
+        filename="commercial_invoice.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="commercial_invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+                evidence_snippets=["Description of Goods"],
+            )
+        ],
+    )
+
+    set_lang("bg")
+    html = to_xml(
+        DocumentEvidencePanel(
+            ocr_text,
+            filename="commercial_invoice.pdf",
+            file_id=222,
+            evidence_bundle=_document_bundle(
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+                "commercial_invoice.pdf",
+            ),
+            triage_result=triage_result,
+        )
+    )
+
+    assert "PE - HDPE PIPE - HOSTALEN CRP100 BLACK" in html
+    assert "25,712.50 EUR" in html
+    assert "В суровия текст има данни" not in html
