@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+import unicodedata
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
@@ -20,6 +20,8 @@ from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, Item
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 
 
@@ -639,6 +641,7 @@ def _candidates_for_result(
     )
     promoted = _promote_specific_document_expansion(candidates)
     promoted = _promote_primary_form_over_pipe(promoted, line)
+    promoted = _promote_pvc_3904_document_guardrail(promoted, line)
     selected_after = _selected_candidate(promoted)
     logger.info(
         "classification.selected_candidate_after_promotion line_id=%s code=%s",
@@ -921,6 +924,154 @@ def _promote_primary_form_over_pipe(
     return promoted
 
 
+def _promote_pvc_3904_document_guardrail(
+    candidates: list[DeclarationClassificationCandidate],
+    line: NormalizedDeclarationLine,
+) -> list[DeclarationClassificationCandidate]:
+    """Select a 3904-family candidate for PVC lines with linked 3904 evidence."""
+
+    selected_index = next(
+        (index for index, candidate in enumerate(candidates) if candidate.selected),
+        None,
+    )
+    if selected_index is None:
+        return candidates
+    selected = candidates[selected_index]
+    selected_digits = _digits(selected.taric_code)
+    if selected_digits.startswith("3904"):
+        return candidates
+    if not _has_pvc_3904_document_evidence(line):
+        return candidates
+
+    replacement_index = _strongest_pvc_3904_candidate_index(candidates)
+    if replacement_index is None:
+        return candidates
+
+    logger.info(
+        "classification.pvc_3904_guardrail candidate_blocked=%s candidate_promoted=%s line_id=%s",
+        selected_digits,
+        _digits(candidates[replacement_index].taric_code),
+        line.line_id,
+    )
+    promoted: list[DeclarationClassificationCandidate] = []
+    for index, candidate in enumerate(candidates):
+        if index == replacement_index:
+            suffix = (
+                " Selected by PVC/3904 guardrail because linked PVC/polyvinyl chloride "
+                "product evidence agrees with document-supplied 3904 code evidence."
+            )
+            promoted.append(
+                candidate.model_copy(
+                    update={
+                        "selected": True,
+                        "reasoning": (
+                            candidate.reasoning
+                            if suffix in candidate.reasoning
+                            else f"{candidate.reasoning}{suffix}"
+                        ),
+                    },
+                    deep=True,
+                )
+            )
+        elif index == selected_index:
+            suffix = (
+                " Blocked by PVC/3904 guardrail because linked PVC/polyvinyl chloride "
+                "product evidence and document-supplied 3904 code evidence make this "
+                "chapter implausible without reviewer override."
+            )
+            promoted.append(
+                candidate.model_copy(
+                    update={
+                        "selected": False,
+                        "reasoning": (
+                            candidate.reasoning
+                            if suffix in candidate.reasoning
+                            else f"{candidate.reasoning}{suffix}"
+                        ),
+                    },
+                    deep=True,
+                )
+            )
+        else:
+            promoted.append(candidate.model_copy(update={"selected": False}, deep=True))
+    return promoted
+
+
+def _has_pvc_3904_document_evidence(line: NormalizedDeclarationLine) -> bool:
+    """Return whether linked evidence supports PVC under heading 3904."""
+
+    evidence = line.classification_evidence
+    if evidence is None or not _line_has_pvc_evidence(line):
+        return False
+    return any(
+        any(prefix.startswith("3904") for prefix in _document_code_candidate_inputs(document_code))
+        for document_code in evidence.document_hs_codes
+        if _document_code_can_feed_classification(document_code, include_review=False)
+    )
+
+
+def _line_has_pvc_evidence(line: NormalizedDeclarationLine) -> bool:
+    """Return whether line text and evidence identify PVC goods."""
+
+    evidence = line.classification_evidence
+    values = [
+        line.description,
+        getattr(evidence, "trade_name", None),
+        getattr(evidence, "material_family", None),
+        getattr(evidence, "polymer_type", None),
+        getattr(evidence, "grade_or_application", None),
+        getattr(evidence, "summary", None),
+    ]
+    text = _fold_text(value for value in values if value)
+    return any(
+        token in text
+        for token in (
+            "pvc",
+            "polyvinyl chloride",
+            "poly vinyl chloride",
+            "inovyn",
+            "inovy",
+        )
+    )
+
+
+def _strongest_pvc_3904_candidate_index(
+    candidates: list[DeclarationClassificationCandidate],
+) -> int | None:
+    """Return the strongest candidate in the PVC 3904 family."""
+
+    source_rank = {
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED: 0,
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED: 1,
+        DeclarationClassificationCandidateSource.DETERMINISTIC_RULE: 2,
+        DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE: 3,
+        DeclarationClassificationCandidateSource.MODEL_PRIMARY: 4,
+    }
+    ranked: list[tuple[int, int, int, int]] = []
+    for index, candidate in enumerate(candidates):
+        digits = _digits(candidate.taric_code)
+        if not digits.startswith("3904"):
+            continue
+        specificity_rank = 3
+        if len(digits) == 10 and not _generic_hs_placeholder(digits):
+            specificity_rank = 0
+        elif len(digits) == 10:
+            specificity_rank = 1
+        elif len(digits) >= 8:
+            specificity_rank = 2
+        ranked.append(
+            (
+                specificity_rank,
+                source_rank.get(candidate.source, 9),
+                -len(digits),
+                index,
+            )
+        )
+    if not ranked:
+        return None
+    return min(ranked)[3]
+
+
 def _has_strong_primary_form_without_finished_article(
     line: NormalizedDeclarationLine,
 ) -> bool:
@@ -1048,11 +1199,25 @@ def _generic_placeholder_has_more_specific_source_code(
     selected_digits = _digits(selected_code)
     if not _generic_hs_placeholder(selected_digits):
         return False
+    if _generic_placeholder_from_national_source_code(line, selected_digits):
+        return True
     return any(
         len(source_digits) >= 8
         and source_digits[:6] == selected_digits[:6]
         and source_digits[:8] != selected_digits[:8]
         for source_digits in (_digits(code) for code in _source_codes_for_line(line, include_review=True))
+    )
+
+
+def _generic_placeholder_from_national_source_code(
+    line: NormalizedDeclarationLine,
+    selected_digits: str,
+) -> bool:
+    """Return whether selected placeholder was derived from a national code."""
+
+    return any(
+        len(raw_digits) > 10 and raw_digits[:10] == selected_digits
+        for raw_digits in _raw_document_codes_for_line(line)
     )
 
 
@@ -1366,16 +1531,45 @@ def _source_codes_for_line(
     if line.hs_code:
         codes.append(line.hs_code)
     if line.classification_evidence is not None:
-        codes.extend(
-            document_code.normalized_code
-            for document_code in line.classification_evidence.document_hs_codes
-            if document_code.normalized_code
-            and _document_code_can_feed_classification(
+        for document_code in line.classification_evidence.document_hs_codes:
+            if not _document_code_can_feed_classification(
                 document_code,
                 include_review=include_review,
-            )
-        )
+            ):
+                continue
+            codes.extend(_document_code_candidate_inputs(document_code))
     return list(dict.fromkeys(codes))
+
+
+def _raw_document_codes_for_line(line: NormalizedDeclarationLine) -> list[str]:
+    """Return raw normalized document codes, including national suffixes."""
+
+    if line.classification_evidence is None:
+        return []
+    return list(
+        dict.fromkeys(
+            _digits(str(getattr(document_code, "normalized_code", "") or getattr(document_code, "code", "")))
+            for document_code in line.classification_evidence.document_hs_codes
+            if _digits(str(getattr(document_code, "normalized_code", "") or getattr(document_code, "code", "")))
+            and _document_code_can_feed_classification(document_code, include_review=True)
+        )
+    )
+
+
+def _document_code_candidate_inputs(document_code: object) -> list[str]:
+    """Return safe candidate inputs for a document-supplied code."""
+
+    prefixes = [
+        _digits(str(prefix))
+        for prefix in getattr(document_code, "candidate_prefixes", []) or []
+        if _digits(str(prefix))
+    ]
+    if prefixes:
+        return list(dict.fromkeys(prefixes))
+    normalized_code = _digits(str(getattr(document_code, "normalized_code", "") or getattr(document_code, "code", "")))
+    if len(normalized_code) > 10:
+        return list(dict.fromkeys([normalized_code[:10], normalized_code[:8], normalized_code[:6], normalized_code[:4]]))
+    return [normalized_code] if normalized_code else []
 
 
 def _competing_tariff_code_conflict_reason(
@@ -1420,9 +1614,7 @@ def _document_code_can_feed_classification(
         return False
     if "classification" not in usable_for:
         return False
-    if status == "needs_review" and not include_review:
-        return False
-    return True
+    return status != "needs_review" or include_review
 
 
 def _physical_form_review_reason(
@@ -1465,6 +1657,18 @@ def _physical_form_review_reason(
 def _join_codes(values: Iterable[object]) -> str:
     codes = [_digits(str(value)) for value in values if _digits(str(value))]
     return ",".join(dict.fromkeys(codes)) if codes else "(none)"
+
+
+def _fold_text(values: Iterable[object]) -> str:
+    """Return ASCII-folded case-insensitive text for evidence matching."""
+
+    text = " ".join(str(value) for value in values if value)
+    return (
+        unicodedata.normalize("NFKD", text)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .casefold()
+    )
 
 
 def _format_decimal(value: object) -> str:
