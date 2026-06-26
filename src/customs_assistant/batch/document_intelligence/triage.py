@@ -23,6 +23,7 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
+    REQUIRED_LANGUAGE_CODES,
     group_aliases,
     is_atr_reference_noise_line,
     is_atr_signal_alias,
@@ -335,6 +336,38 @@ _CUSTOMS_HELPER_CONTEXT_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_CUSTOMS_DECLARATION_STRUCTURE_RE = re.compile(
+    r"\b("
+    r"mrn|"
+    r"sad|"
+    r"single\s+administrative\s+document|"
+    r"administrative\s+single\s+document|"
+    r"ais|"
+    r"ead|"
+    r"customs\s+declaration|"
+    r"import\s+declaration|"
+    r"export\s+declaration|"
+    r"declaration\s+(?:no|number|reference)|"
+    r"procedure\s+40\s+00|"
+    r"release\s+for\s+free\s+circulation"
+    r")\b|"
+    r"митническа\s+декларация|"
+    r"единен\s+административен\s+документ|"
+    r"митническо\s+учреждение|"
+    r"митнически\s+(?:агент|представител)",
+    re.IGNORECASE,
+)
+_CMR_BOX_LABEL_RE = re.compile(
+    r"\b("
+    r"sender|consignor|shipper|consignee|carrier|place\s+of\s+delivery|"
+    r"absender|empf[aä]nger|frachtf[üu]hrer|auslieferungsort|"
+    r"expediteur|destinataire|transporteur|lieu\s+de\s+livraison|"
+    r"remitente|destinatario|transportista|lugar\s+de\s+entrega"
+    r")\b|"
+    r"отправитель|получатель|перевозчик|место\s+разгрузки|"
+    r"изпращач|получател|превозвач|място\s+на\s+разтоварване",
+    re.IGNORECASE,
+)
 _ORIGIN_CERTIFICATE_STRUCTURE_RE = re.compile(
     r"\b("
     r"certificate\s+of\s+origin|"
@@ -469,11 +502,17 @@ class DocumentTriageClassifier:
             deterministic.document_type != llm_decision.document_type
             or deterministic.role != llm_decision.role
         )
+        disagreement_scope = (
+            self._triage_disagreement_scope(deterministic, llm_decision)
+            if disagreement
+            else []
+        )
         material_review_decision = (
             self._resolve_material_disagreement(
                 text,
                 deterministic=deterministic,
                 llm_decision=llm_decision,
+                disagreement_scope=disagreement_scope,
             )
             if disagreement
             else None
@@ -500,6 +539,10 @@ class DocumentTriageClassifier:
         else:
             final_decision = llm_decision
             final_decision_reason = "deterministic_unknown_llm_available"
+        if disagreement and disagreement_scope and not final_decision.triage_disagreement_scope:
+            final_decision = final_decision.model_copy(
+                update={"triage_disagreement_scope": disagreement_scope}
+            )
         if disagreement:
             self._emit_triage_disagreement_event(
                 deterministic=deterministic,
@@ -518,74 +561,101 @@ class DocumentTriageClassifier:
         *,
         deterministic: DocumentTriageDecision,
         llm_decision: DocumentTriageDecision,
+        disagreement_scope: list[str] | None = None,
     ) -> DocumentTriageDecision | None:
         """Return a conservative decision for legally material disagreements."""
 
         if not self._is_legally_material_disagreement(deterministic, llm_decision):
             return None
+        scope = disagreement_scope or self._triage_disagreement_scope(deterministic, llm_decision)
+        language_codes = self._combined_family_signal_language_codes(deterministic, llm_decision)
         if self._has_strong_atr_structure(text, deterministic):
-            return deterministic.model_copy(
-                update={
-                    "legal_function": "movement_free_circulation",
-                    "usable_for": self._triage_uses_for_document(
-                        deterministic.document_type,
-                        deterministic.role,
-                    ),
-                }
+            return self._material_review_decision(
+                deterministic,
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+                disagreement_scope=scope,
+                legal_function="movement_free_circulation",
             )
-        if (
-            self._has_strong_document_family_signal(text, deterministic)
-            and not self._helper_customs_context_conflicts_with_origin(text, deterministic)
-        ):
-            return None
 
-        selected = (
-            llm_decision
-            if self._has_strong_document_family_signal(text, llm_decision)
-            else DocumentTriageDecision(
-                filename=deterministic.filename or llm_decision.filename,
-                document_type=DocumentType.UNKNOWN,
-                role=DocumentRole.UNKNOWN,
-                confidence=min(
-                    deterministic.confidence,
-                    llm_decision.confidence,
-                    max(0.0, self.confidence_threshold - 0.01),
-                ),
-                page_range=deterministic.page_range or llm_decision.page_range,
-                evidence_snippets=self._dedupe_strings(
-                    [
-                        *deterministic.evidence_snippets,
-                        *llm_decision.evidence_snippets,
-                    ],
-                    limit=5,
-                ),
-                recommended_extraction_profile=ExtractionProfile.GENERIC,
-                rationale=(
-                    "Deterministic and LLM triage disagreed on legally material "
-                    "document family; reviewer confirmation is required."
-                ),
-                source="deterministic+llm+material_review",
-                source_provenance=[
-                    *deterministic.source_provenance,
-                    *llm_decision.source_provenance,
-                ],
-                text_truncated=llm_decision.text_truncated,
-                input_chars_original=deterministic.input_chars_original,
-                input_chars_sent_to_llm=llm_decision.input_chars_sent_to_llm,
-                detected_languages=list(deterministic.detected_languages),
-                language_confidence=deterministic.language_confidence,
-                applied_language_packs=list(deterministic.applied_language_packs),
-                signal_explanation=deterministic.signal_explanation,
-            )
+        same_family = (
+            deterministic.document_type == llm_decision.document_type
+            and deterministic.document_type not in {DocumentType.UNKNOWN, DocumentType.OTHER}
         )
-        missing = self._dedupe_strings(
-            [
-                *selected.missing_signals,
-                *deterministic.missing_signals,
-                *llm_decision.missing_signals,
-                "legal_material_triage_disagreement",
-            ],
-            limit=8,
+        if same_family:
+            selected = llm_decision if llm_decision.confidence >= deterministic.confidence else deterministic
+            return self._material_review_decision(
+                selected,
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+                disagreement_scope=scope,
+            )
+
+        deterministic_strong = (
+            self._has_strong_document_family_signal(
+                text,
+                deterministic,
+                fallback_language_codes=language_codes,
+            )
+            and not self._helper_customs_context_conflicts_with_origin(text, deterministic)
+        )
+        llm_strong = self._has_strong_document_family_signal(
+            text,
+            llm_decision,
+            fallback_language_codes=language_codes,
+        )
+        if deterministic.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
+            return (
+                self._material_review_decision(
+                    llm_decision,
+                    deterministic=deterministic,
+                    llm_decision=llm_decision,
+                    disagreement_scope=scope,
+                )
+                if llm_strong
+                else None
+            )
+        if deterministic_strong and not llm_strong:
+            return self._material_review_decision(
+                deterministic,
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+                disagreement_scope=scope,
+            )
+        if llm_strong and not deterministic_strong:
+            return self._material_review_decision(
+                llm_decision,
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+                disagreement_scope=scope,
+            )
+        if deterministic_strong and llm_strong:
+            return self._unknown_material_review_decision(
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+                disagreement_scope=scope,
+            )
+        return self._unknown_material_review_decision(
+            deterministic=deterministic,
+            llm_decision=llm_decision,
+            disagreement_scope=scope,
+        )
+
+    def _material_review_decision(
+        self,
+        selected: DocumentTriageDecision,
+        *,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+        disagreement_scope: list[str],
+        legal_function: str | None = None,
+    ) -> DocumentTriageDecision:
+        """Return a selected family with review-required disagreement metadata."""
+
+        missing = self._material_review_missing_signals(
+            selected,
+            deterministic=deterministic,
+            llm_decision=llm_decision,
         )
         return selected.model_copy(
             update={
@@ -594,10 +664,134 @@ class DocumentTriageClassifier:
                 "text_truncated": selected.text_truncated or llm_decision.text_truncated,
                 "input_chars_sent_to_llm": llm_decision.input_chars_sent_to_llm,
                 "source": self._append_source(selected.source, "material_review"),
-                "legal_function": self._legal_function_for_document_type(selected.document_type),
+                "legal_function": legal_function
+                or self._legal_function_for_document_type(selected.document_type),
                 "usable_for": self._triage_uses_for_document(selected.document_type, selected.role),
+                "triage_disagreement_scope": disagreement_scope,
             }
         )
+
+    def _unknown_material_review_decision(
+        self,
+        *,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+        disagreement_scope: list[str],
+    ) -> DocumentTriageDecision:
+        """Return a review-only unknown decision for truly unresolved families."""
+
+        selected = DocumentTriageDecision(
+            filename=deterministic.filename or llm_decision.filename,
+            document_type=DocumentType.UNKNOWN,
+            role=DocumentRole.UNKNOWN,
+            confidence=min(
+                deterministic.confidence,
+                llm_decision.confidence,
+                max(0.0, self.confidence_threshold - 0.01),
+            ),
+            page_range=deterministic.page_range or llm_decision.page_range,
+            evidence_snippets=self._dedupe_strings(
+                [
+                    *deterministic.evidence_snippets,
+                    *llm_decision.evidence_snippets,
+                ],
+                limit=5,
+            ),
+            recommended_extraction_profile=ExtractionProfile.GENERIC,
+            rationale=(
+                "Deterministic and LLM triage disagreed on legally material "
+                "document family; reviewer confirmation is required."
+            ),
+            source="deterministic+llm+material_review",
+            source_provenance=[
+                *deterministic.source_provenance,
+                *llm_decision.source_provenance,
+            ],
+            text_truncated=llm_decision.text_truncated,
+            input_chars_original=deterministic.input_chars_original,
+            input_chars_sent_to_llm=llm_decision.input_chars_sent_to_llm,
+            detected_languages=list(deterministic.detected_languages),
+            language_confidence=deterministic.language_confidence,
+            applied_language_packs=list(deterministic.applied_language_packs),
+            signal_explanation=deterministic.signal_explanation,
+            triage_disagreement_scope=disagreement_scope,
+        )
+        return self._material_review_decision(
+            selected,
+            deterministic=deterministic,
+            llm_decision=llm_decision,
+            disagreement_scope=disagreement_scope,
+        )
+
+    def _material_review_missing_signals(
+        self,
+        selected: DocumentTriageDecision,
+        *,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+    ) -> list[str]:
+        """Return merged missing-signal metadata for material review."""
+
+        return self._dedupe_strings(
+            [
+                *selected.missing_signals,
+                *deterministic.missing_signals,
+                *llm_decision.missing_signals,
+                "legal_material_triage_disagreement",
+            ],
+            limit=8,
+        )
+
+    def _triage_disagreement_scope(
+        self,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+    ) -> list[str]:
+        """Return structured dimensions where deterministic and LLM disagree."""
+
+        scope: list[str] = []
+        if deterministic.document_type != llm_decision.document_type:
+            scope.append("family")
+        if deterministic.role != llm_decision.role:
+            scope.append("role")
+        deterministic_legal_function = (
+            deterministic.legal_function
+            or self._legal_function_for_document_type(deterministic.document_type)
+        )
+        llm_legal_function = llm_decision.legal_function or self._legal_function_for_document_type(
+            llm_decision.document_type
+        )
+        deterministic_uses = deterministic.usable_for or self._triage_uses_for_document(
+            deterministic.document_type,
+            deterministic.role,
+        )
+        llm_uses = llm_decision.usable_for or self._triage_uses_for_document(
+            llm_decision.document_type,
+            llm_decision.role,
+        )
+        if (
+            deterministic_legal_function != llm_legal_function
+            or set(deterministic_uses) != set(llm_uses)
+        ):
+            scope.append("legal_use")
+        if deterministic.recommended_extraction_profile != llm_decision.recommended_extraction_profile:
+            scope.append("extraction_profile")
+        return scope
+
+    @staticmethod
+    def _combined_family_signal_language_codes(
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision,
+    ) -> list[str]:
+        """Return language packs to use while validating family evidence."""
+
+        codes = normalize_language_codes(
+            [
+                *deterministic.applied_language_packs,
+                *llm_decision.applied_language_packs,
+            ]
+        )
+        return codes
 
     def _is_legally_material_disagreement(
         self,
@@ -606,8 +800,6 @@ class DocumentTriageClassifier:
     ) -> bool:
         """Return whether a triage disagreement can affect legal use."""
 
-        if deterministic.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
-            return False
         return (
             deterministic.document_type in _LEGAL_MATERIAL_TYPES
             or llm_decision.document_type in _LEGAL_MATERIAL_TYPES
@@ -631,10 +823,18 @@ class DocumentTriageClassifier:
         self,
         text: str,
         decision: DocumentTriageDecision,
+        *,
+        fallback_language_codes: list[str] | None = None,
     ) -> bool:
         """Return whether OCR text strongly supports the decision family."""
 
         document_type = decision.document_type
+        language_codes = normalize_language_codes(
+            [
+                *(fallback_language_codes or []),
+                *decision.applied_language_packs,
+            ]
+        )
         if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
             return match_atr_form_identity(text) is not None
         if document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
@@ -649,11 +849,11 @@ class DocumentTriageClassifier:
         if document_type == DocumentType.TRANSIT_DECLARATION:
             return "transit declaration" in text.casefold() or "ncts" in text.casefold()
         if document_type == DocumentType.BILL_OF_LADING:
-            return match_trade_token(text, group_aliases(["en"], "bill_of_lading_signals")) is not None
+            return match_trade_token(text, group_aliases(language_codes, "bill_of_lading_signals")) is not None
         if document_type == DocumentType.CMR:
-            return match_trade_token(text, group_aliases(["en"], "cmr_signals")) is not None
+            return self._has_cmr_structure(text, language_codes)
         if document_type == DocumentType.TRANSPORT_DOCUMENT:
-            return match_any_signal(text, group_aliases(["en"], "route_signals")) is not None
+            return match_any_signal(text, group_aliases(language_codes, "route_signals")) is not None
         return False
 
     def _helper_customs_context_conflicts_with_origin(
@@ -673,7 +873,27 @@ class DocumentTriageClassifier:
     def _has_customs_helper_context(self, text: str) -> bool:
         """Return whether OCR text contains customs-helper/declaration language."""
 
-        return _CUSTOMS_HELPER_CONTEXT_RE.search(text) is not None
+        return (
+            _CUSTOMS_HELPER_CONTEXT_RE.search(text) is not None
+            or _CUSTOMS_DECLARATION_STRUCTURE_RE.search(text) is not None
+        )
+
+    def _has_cmr_structure(
+        self,
+        text: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether OCR text has CMR family/template evidence."""
+
+        cmr_language_codes = normalize_language_codes([*language_codes, *REQUIRED_LANGUAGE_CODES])
+        if match_trade_token(text, group_aliases(cmr_language_codes, "cmr_signals")) is not None:
+            return True
+        box_labels = {
+            match.group(0).casefold()
+            for match in _CMR_BOX_LABEL_RE.finditer(text)
+            if match.group(0).strip()
+        }
+        return len(box_labels) >= 3
 
     def _has_origin_certificate_structure(self, text: str) -> bool:
         """Return whether OCR text has actual certificate-of-origin structure."""
@@ -1323,6 +1543,11 @@ class DocumentTriageClassifier:
         """Emit structured deterministic-vs-LLM triage disagreement diagnostics."""
 
         event_name = "document_triage_deterministic_llm_disagreement"
+        disagreement_scope = final_decision.triage_disagreement_scope or self._triage_disagreement_scope(
+            deterministic,
+            llm_decision,
+        )
+        disagreement_scope_tag = ",".join(disagreement_scope)
         payload = {
             "event": event_name,
             "filename": filename,
@@ -1343,6 +1568,7 @@ class DocumentTriageClassifier:
                 max_len=160,
             ),
             "final_decision_reason": final_decision_reason,
+            "triage_disagreement_scope": disagreement_scope,
         }
         logger.info(
             json.dumps(payload, ensure_ascii=True, sort_keys=True),
@@ -1362,6 +1588,7 @@ class DocumentTriageClassifier:
                     "final_document_type": final_decision.document_type.value,
                     "final_document_role": final_decision.role.value,
                     "final_decision_reason": final_decision_reason,
+                    "triage_disagreement_scope": disagreement_scope_tag,
                 },
             ),
             status=TelemetryStatus.HUMAN_REVIEW if final_decision.needs_human_review else TelemetryStatus.SUCCESS,
@@ -1685,6 +1912,7 @@ class DocumentTriageClassifier:
                         detected_languages=list(decision.detected_languages),
                         language_confidence=decision.language_confidence,
                         applied_language_packs=list(decision.applied_language_packs),
+                        triage_disagreement_scope=list(decision.triage_disagreement_scope),
                         signal_explanation=decision.signal_explanation,
                     )
                 )
@@ -1725,6 +1953,10 @@ class DocumentTriageClassifier:
             )
             current.applied_language_packs = self._dedupe_strings(
                 [*current.applied_language_packs, *decision.applied_language_packs],
+                limit=5,
+            )
+            current.triage_disagreement_scope = self._dedupe_strings(
+                [*current.triage_disagreement_scope, *decision.triage_disagreement_scope],
                 limit=5,
             )
             current.language_confidence = max(

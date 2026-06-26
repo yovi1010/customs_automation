@@ -167,6 +167,8 @@ class DocumentTriageDecision(BaseModel):
         input_chars_original: Original OCR character count for this decision.
         input_chars_sent_to_llm: Character count sent to the LLM, or 0 when no
             LLM call was made.
+        triage_disagreement_scope: Structured deterministic-vs-LLM disagreement
+            dimensions that affected review routing.
     """
 
     filename: str = ""
@@ -195,6 +197,7 @@ class DocumentTriageDecision(BaseModel):
     detected_languages: list[str] = Field(default_factory=list)
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[str] = Field(default_factory=list)
+    triage_disagreement_scope: list[str] = Field(default_factory=list)
     signal_explanation: "TriageSignalExplanation" = Field(
         default_factory=lambda: TriageSignalExplanation()
     )
@@ -234,6 +237,8 @@ class DocumentTriageGroup(BaseModel):
         text_truncated: Whether any grouped page was truncated for an LLM prompt.
         input_chars_original: Aggregate original OCR character count.
         input_chars_sent_to_llm: Aggregate LLM prompt character count.
+        triage_disagreement_scope: Structured disagreement dimensions carried
+            from grouped page-level decisions.
     """
 
     filename: str = ""
@@ -263,6 +268,7 @@ class DocumentTriageGroup(BaseModel):
     detected_languages: list[str] = Field(default_factory=list)
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[str] = Field(default_factory=list)
+    triage_disagreement_scope: list[str] = Field(default_factory=list)
     signal_explanation: TriageSignalExplanation = Field(default_factory=TriageSignalExplanation)
 
 
