@@ -384,8 +384,9 @@ class ReconcilerClassificationMixin:
             normalized_text,
             group_aliases(language_codes, "invoice_heading"),
         )
+        heading_lines = [line for line in normalized_text.splitlines() if line.strip()][:20]
         packing_match = match_any_signal(
-            "\n".join(normalized_text.splitlines()[:6]),
+            "\n".join(heading_lines),
             group_aliases(language_codes, "packing_list_signals"),
         )
         has_product = self._line_has_any_label(
@@ -494,13 +495,6 @@ class ReconcilerClassificationMixin:
                 if cmr_heading_match
                 else None
             )
-        elif has_origin_proof:
-            document_type = DocumentType.PROOF_OF_ORIGIN
-            role = DocumentRole.SUPPORTING_ORIGIN
-            confidence = fixed_document_confidence(document_type)
-            title = "Proof of origin"
-            matched_alias = origin_match.alias if origin_match else None
-            matched_span = (origin_match.start, origin_match.end) if origin_match else None
         elif has_freight and (
             has_route or has_vehicle or "transport invoice" in lower_text or "freight invoice" in lower_text
         ):
@@ -524,6 +518,13 @@ class ReconcilerClassificationMixin:
             title = "Packing list"
             matched_alias = packing_match.alias
             matched_span = (packing_match.start, packing_match.end)
+        elif has_origin_proof:
+            document_type = DocumentType.PROOF_OF_ORIGIN
+            role = DocumentRole.SUPPORTING_ORIGIN
+            confidence = fixed_document_confidence(document_type)
+            title = "Proof of origin"
+            matched_alias = origin_match.alias if origin_match else None
+            matched_span = (origin_match.start, origin_match.end) if origin_match else None
         elif has_bom:
             document_type = DocumentType.BILL_OF_MATERIALS
             role = DocumentRole.SUPPORTING_GOODS_DETAIL

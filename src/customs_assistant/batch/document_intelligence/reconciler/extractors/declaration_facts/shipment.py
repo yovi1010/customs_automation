@@ -689,6 +689,8 @@ class ShipmentFactExtractorMixin:
 
         weight_value = self._weight_value_from_line(line, language_codes)
         if weight_value is None:
+            weight_value = self._gross_weight_value_from_logistics_line(line)
+        if weight_value is None:
             return
         key, amount, unit = weight_value
         if getattr(bundle.packages, key) is not None:
@@ -1294,6 +1296,21 @@ class ShipmentFactExtractorMixin:
         else:
             key = "gross_weight"
         return key, amount_match.group("amount"), amount_match.group("unit")
+
+    def _gross_weight_value_from_logistics_line(
+        self,
+        line: str,
+    ) -> tuple[str, str, str] | None:
+        """Extract unlabeled CMR gross weight rows ending with GROSS."""
+
+        match = re.search(
+            rf"(?P<amount>{self._AMOUNT_PATTERN})\s*(?P<unit>kg|kgs)?\s+gross\b",
+            line,
+            re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        return "gross_weight", match.group("amount"), match.group("unit") or "KG"
 
     def _first_matching_line(self, normalized_text: str, needles: Sequence[str]) -> str:
         """Return the first line containing any needle."""
