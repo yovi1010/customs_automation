@@ -65,17 +65,23 @@ class DeclarationParty(BaseModel):
         role: Declaration party role.
         name: Party name when confirmed.
         eori: EORI identifier when available.
+        tin: TIN/VAT-like identifier when extracted.
+        raw_identifier: Raw identifier text when normalization is uncertain.
         country: ISO country or reviewer-facing country text.
         address: Address text, retained only in draft payloads and never emitted
             to analytics.
+        source_refs: Source evidence references supporting this candidate.
         confirmed: Whether the reviewer has confirmed the party data.
     """
 
     role: DeclarationPartyRole
     name: str | None = None
     eori: str | None = None
+    tin: str | None = None
+    raw_identifier: str | None = None
     country: str | None = None
     address: str | None = None
+    source_refs: tuple[str, ...] = Field(default_factory=tuple)
     confirmed: bool = False
 
 
