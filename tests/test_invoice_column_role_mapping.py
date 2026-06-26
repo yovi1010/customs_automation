@@ -1,8 +1,9 @@
+# ruff: noqa: RUF001
 """AUDIT-V3-004 regression specs for invoice table column-role mapping."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -10,7 +11,6 @@ from customs_assistant.batch.document_intelligence import DocumentType
 from customs_assistant.batch.document_intelligence.reconciler.extractors.goods import (
     GoodsExtractorMixin,
 )
-from customs_assistant.batch.document_intelligence.models import SchemaExtractionResult
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
@@ -22,6 +22,11 @@ from customs_assistant.batch.ocr_quality import (
     OcrPageLayout,
     OcrTableCell,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from customs_assistant.batch.document_intelligence.models import SchemaExtractionResult
 
 
 class _GoodsRoleProbe(GoodsExtractorMixin):
@@ -155,12 +160,12 @@ def test_german_layout_table_headers_are_detected_for_invoice_extraction() -> No
     header_index, roles = agent._layout_table_roles(table, rows)
 
     assert header_index == 0
-    assert roles["description"] == 1
-    assert roles["quantity"] == 2
-    assert roles["unit"] == 3
-    assert roles["unit_price"] == 4
-    assert roles["line_value"] == 5
-    assert roles["origin"] == 6
+    assert roles["description"] == [1]
+    assert roles["quantity"] == [2]
+    assert roles["unit"] == [3]
+    assert roles["unit_price"] == [4]
+    assert roles["line_value"] == [5]
+    assert roles["origin"] == [6]
 
     extraction = _extract_from_layout(artifact)
     assert len(extraction.line_items) == 1

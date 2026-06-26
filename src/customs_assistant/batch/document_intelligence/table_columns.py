@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     REQUIRED_LANGUAGE_CODES,
@@ -80,6 +82,10 @@ _DESCRIPTION_ALIASES = frozenset(
         "warenbezeichnung",
         "aciklama",
         "açıklama",
+        "mal hizmet aciklamasi",
+        "mal hizmet açıklaması",
+        "malzeme hizmet aciklamasi",
+        "malzeme hizmet açıklaması",
     }
 )
 _DESCRIPTION_COMPONENT_ALIASES = frozenset(
@@ -109,6 +115,8 @@ _HS_CODE_ALIASES = frozenset(
         "taric code",
         "commodity code",
         "customs code",
+        "gtip",
+        "gtip ihracat",
     }
 )
 _ORIGIN_ALIASES = frozenset(
@@ -120,6 +128,8 @@ _ORIGIN_ALIASES = frozenset(
         "страна на произход",
         "ursprung",
         "ursprungsland",
+        "mense",
+        "menşe",
     }
 )
 _QUANTITY_ALIASES = frozenset(
@@ -174,6 +184,10 @@ _LINE_VALUE_ALIASES = frozenset(
         "betrag",
         "wert",
         "tutar",
+        "mal hizmet tutari",
+        "mal hizmet tutarı",
+        "malzeme hizmet tutari",
+        "malzeme hizmet tutarı",
     }
 )
 _TAX_VALUE_ALIASES = frozenset(
@@ -183,7 +197,17 @@ _GROSS_LINE_VALUE_ALIASES = frozenset(
     {"обща стойност", "gross amount", "gross value"}
 )
 _IDENTIFIER_ALIASES = frozenset(
-    {"vin", "imei", "serial", "serial no", "serial number"}
+    {
+        "vin",
+        "imei",
+        "serial",
+        "serial no",
+        "serial number",
+        "hizmet kodu",
+        "mal hizmet kodu",
+        "malzeme hizmet kodu",
+        "malzeme kodu",
+    }
 )
 
 

@@ -393,9 +393,15 @@ class DocumentReconciler(
         r"(?P<value>[A-Z0-9][A-Z0-9./-]{2,})",
         re.IGNORECASE,
     )
+    _INCOTERM_PLACE_ALPHA_CLASS = (
+        "A-Za-z"
+        "\u00c7\u011e\u0130\u00d6\u015e\u00dc"
+        "\u00e7\u011f\u0131\u00f6\u015f\u00fc"
+    )
     _INCOTERM_RE = re.compile(
         r"\b(?P<term>EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"
-        r"(?:\s+(?P<place>[A-Za-z][A-Za-z0-9 .,'/-]{1,80}))?",
+        rf"(?:[\s,;:-]+(?P<place>[{_INCOTERM_PLACE_ALPHA_CLASS}]"
+        rf"[{_INCOTERM_PLACE_ALPHA_CLASS}0-9 .,'/-]{{1,80}}))?",
         re.IGNORECASE,
     )
     _CONTAINER_RE = re.compile(

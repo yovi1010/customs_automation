@@ -36,7 +36,7 @@ _COUNTRIES: Final[tuple[CountryReference, ...]] = (
     CountryReference(code="AU", name="Australia", aliases=("Австралия",)),
     CountryReference(code="BA", name="Bosnia and Herzegovina", aliases=("Босна и Херцеговина",)),
     CountryReference(code="BD", name="Bangladesh", aliases=("Бангладеш",)),
-    CountryReference(code="BE", name="Belgium", aliases=("Белгия",)),
+    CountryReference(code="BE", name="Belgium", aliases=("Belcika", "Belçika", "Белгия")),
     CountryReference(code="BG", name="Bulgaria", aliases=("България",)),
     CountryReference(code="BR", name="Brazil", aliases=("Бразилия",)),
     CountryReference(code="CA", name="Canada", aliases=("Canadian", "Канада")),
