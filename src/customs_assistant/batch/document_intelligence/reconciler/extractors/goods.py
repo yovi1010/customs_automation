@@ -847,6 +847,13 @@ class GoodsExtractorMixin:
         quantity, unit = self._quantity_unit_from_structured_cells(row, roles)
         if value is None and quantity is None:
             return None
+        supporting_facts = self._supporting_facts_from_structured_row(
+            row,
+            roles,
+            filename=filename,
+            source_type=source_type,
+            table_id=table_id,
+        )
         confidence = 0.86 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.74
         return self._build_goods_candidate(
             description=description,
@@ -862,6 +869,7 @@ class GoodsExtractorMixin:
             page_number=row.page_number,
             confidence=confidence,
             table_id=table_id,
+            supporting_facts=supporting_facts,
         )
 
     def _description_from_cells(
@@ -917,10 +925,97 @@ class GoodsExtractorMixin:
                 quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
                 if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
                     quantity = self._parse_quantity_amount(row.cells[index], unit or "")
-                unit = unit or parsed_unit
+                if parsed_unit and (not unit or self._is_packaging_unit_marker(unit)):
+                    unit = parsed_unit
                 if quantity is not None:
                     break
         return quantity, unit
+
+    def _supporting_facts_from_structured_row(
+        self,
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+        *,
+        filename: str,
+        source_type: str,
+        table_id: str,
+    ) -> list[DeclarationFact]:
+        """Return row-scoped facts that should not overwrite line basics."""
+
+        facts: list[DeclarationFact] = []
+        excerpt = row.excerpt or " | ".join(row.cells)
+
+        def append_cell_fact(
+            *,
+            role: str,
+            key: str,
+            label: str,
+            confidence: float,
+            material: bool,
+            requires_confirmation: bool,
+        ) -> None:
+            for index in roles.get(role, []):
+                if index >= len(row.cells):
+                    continue
+                value = re.sub(r"\s+", " ", row.cells[index]).strip(" |,.;:-")
+                if not value:
+                    continue
+                if key == "goods.document_hs_code":
+                    code = re.sub(r"\D", "", value)
+                    if not code:
+                        continue
+                    value = code
+                facts.append(
+                    DeclarationFact(
+                        key=key,
+                        category=DeclarationFactCategory.GOODS,
+                        value=value,
+                        label=label,
+                        confidence=confidence,
+                        anchors=[
+                            DeclarationSourceAnchor(
+                                source_document=filename,
+                                source_type=source_type,
+                                field_path=key,
+                                excerpt=excerpt[:240],
+                                page_number=row.page_number,
+                                row_number=row.row_number,
+                                line_number=row.line_number,
+                                table_id=table_id,
+                                confidence=confidence,
+                            )
+                        ],
+                        material=material,
+                        requires_confirmation=requires_confirmation,
+                    )
+                )
+                return
+
+        append_cell_fact(
+            role="identifier",
+            key="goods.supplier_material_code",
+            label="Supplier material code",
+            confidence=0.82,
+            material=False,
+            requires_confirmation=False,
+        )
+        append_cell_fact(
+            role="hs_code",
+            key="goods.document_hs_code",
+            label="Document-supplied tariff code",
+            confidence=0.84,
+            material=True,
+            requires_confirmation=True,
+        )
+        append_cell_fact(
+            role="unit_price",
+            key="goods.unit_price",
+            label="Goods unit price",
+            confidence=0.82,
+            material=True,
+            requires_confirmation=True,
+        )
+        return facts
 
     def _goods_candidates_from_plain_table(
         self,
@@ -1116,6 +1211,8 @@ class GoodsExtractorMixin:
         if document_type != DocumentType.COMMERCIAL_INVOICE:
             return None
         text = re.sub(r"\s+", " ", line).strip()
+        if text.startswith("|") and text.endswith("|") and text.count("|") >= 3:
+            return None
         if not text or self._non_goods_description(text):
             return None
         if self._rightmost_amount_match(text) is None:
@@ -1296,6 +1393,7 @@ class GoodsExtractorMixin:
         page_number: int | None = None,
         confidence: float | None = None,
         table_id: str | None = None,
+        supporting_facts: list[DeclarationFact] | None = None,
     ) -> GoodsLineCandidate:
         """Build a typed goods candidate with provenance and review flags."""
 
@@ -1335,6 +1433,10 @@ class GoodsExtractorMixin:
                     table_id=table_id,
                     confidence=calibrated_confidence,
                 )
+            ],
+            supporting_facts=[
+                fact.model_copy(deep=True)
+                for fact in (supporting_facts or [])
             ],
             missing_information=missing,
             requires_confirmation=requires_confirmation,
@@ -1694,6 +1796,7 @@ class GoodsExtractorMixin:
             description,
             flags=re.IGNORECASE,
         ).strip(" :-")
+        description = self._normalize_turkish_product_tokens(description)
 
         if len(description) < 3 or not any(char.isalpha() for char in description):
             return None
@@ -1750,4 +1853,41 @@ class GoodsExtractorMixin:
 
         excerpt = candidate.provenance[0].excerpt if candidate.provenance else ""
         match = self._HS_CODE_RE.search(excerpt)
-        return re.sub(r"\D", "", match.group(1)) if match else None
+        if not match:
+            return None
+        code = re.sub(r"\D", "", match.group(1))
+        return code if len(code) <= 10 else None
+
+    @staticmethod
+    def _normalize_turkish_product_tokens(description: str) -> str:
+        """Fold Turkish OCR characters and known product-token slips."""
+
+        folded = description.translate(
+            str.maketrans(
+                {
+                    "\u0131": "i",
+                    "\u0130": "I",
+                }
+            )
+        )
+        folded = re.sub(r"\bINOVYI\b", "INOVYN", folded, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", folded).strip()
+
+    @staticmethod
+    def _is_packaging_unit_marker(unit: str | None) -> bool:
+        """Return whether a unit cell contains a packaging marker, not a UOM."""
+
+        normalized = re.sub(r"[^A-Za-z]", "", unit or "").upper()
+        return normalized in {
+            "PX",
+            "PK",
+            "PKG",
+            "PAL",
+            "PCS",
+            "PC",
+            "PCE",
+            "BOX",
+            "CT",
+            "COLLI",
+            "KOLLI",
+        }

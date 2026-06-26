@@ -7,7 +7,6 @@ import json
 import logging
 import re
 import unicodedata
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
@@ -46,6 +45,8 @@ from customs_assistant.core.models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from customs_assistant.batch.ocr_quality import (
         OcrLayoutArtifact,
         OcrLayoutTable,
@@ -68,6 +69,11 @@ _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _INCOTERM_RE = re.compile(
     r"^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DAT|DDP)$",
     flags=re.IGNORECASE,
+)
+_INCOTERM_PLACE_ALPHA_CLASS = (
+    "A-Za-z"
+    "\u00c7\u011e\u0130\u00d6\u015e\u00dc"
+    "\u00e7\u011f\u0131\u00f6\u015f\u00fc"
 )
 _COUNTRY_HINT_RE = re.compile(r"^[\w\s.,'()/&-]{2,80}$", flags=re.UNICODE)
 _AMOUNT_TOKEN_RE = re.compile(r"-?\d[\d\s.,]*")
@@ -357,23 +363,23 @@ class DocumentObjectExtractionAgent:
         self,
         table: OcrLayoutTable,
         rows: dict[int, list[object]],
-    ) -> tuple[int | None, dict[str, int]]:
+    ) -> tuple[int | None, dict[str, list[int]]]:
         """Return semantic table roles by column index."""
 
-        roles: dict[str, int] = {}
+        roles: dict[str, list[int]] = {}
         for index, column in enumerate(table.columns):
             role = self._layout_column_role(column)
             if role is not None:
-                roles[role] = index
+                roles.setdefault(role, []).append(index)
         if "description" in roles and ("line_value" in roles or "unit_price" in roles):
             return min(rows), roles
 
         for row_index, cells in list(rows.items())[:5]:
-            detected: dict[str, int] = {}
+            detected: dict[str, list[int]] = {}
             for cell in cells:
                 role = self._layout_column_role(str(getattr(cell, "text", "") or ""))
                 if role is not None:
-                    detected[role] = int(getattr(cell, "column_index", 0))
+                    detected.setdefault(role, []).append(int(getattr(cell, "column_index", 0)))
             if "description" in detected and ("line_value" in detected or "unit_price" in detected):
                 return row_index, detected
         return None, {}
@@ -388,7 +394,7 @@ class DocumentObjectExtractionAgent:
         self,
         cells: list[object],
         *,
-        roles: dict[str, int],
+        roles: dict[str, list[int]],
         page_number: int,
         table_id: str,
         filename: str,
@@ -400,14 +406,17 @@ class DocumentObjectExtractionAgent:
             int(getattr(cell, "column_index", 0)): str(getattr(cell, "text", "") or "").strip()
             for cell in cells
         }
-        description = by_column.get(roles.get("description", -1), "").strip()
+        description = self._layout_description_from_cells(by_column, roles)
         if self._layout_description_is_non_goods(description):
             return None
-        quantity_text = by_column.get(roles.get("quantity", -1), "")
-        unit = by_column.get(roles.get("unit", -1), "").strip() or self._unit_from_quantity_text(quantity_text)
+        quantity_text = self._layout_first_cell_text(by_column, roles, "quantity")
+        parsed_unit = self._unit_from_quantity_text(quantity_text)
+        unit = self._layout_first_cell_text(by_column, roles, "unit")
+        if parsed_unit and (not unit or self._layout_unit_is_packaging_marker(unit)):
+            unit = parsed_unit
         quantity = self._parse_layout_quantity(quantity_text, unit)
-        unit_price_text = by_column.get(roles.get("unit_price", -1), "")
-        line_value_text = by_column.get(roles.get("line_value", -1), "")
+        unit_price_text = self._layout_first_cell_text(by_column, roles, "unit_price")
+        line_value_text = self._layout_first_cell_text(by_column, roles, "line_value")
         unit_price = self._parse_layout_decimal(unit_price_text)
         line_value = self._parse_layout_decimal(line_value_text)
         if line_value is None and unit_price is not None and quantity is not None:
@@ -415,6 +424,7 @@ class DocumentObjectExtractionAgent:
         if not description or line_value is None:
             return None
         currency = self._currency_from_layout_text(f"{unit_price_text} {line_value_text}")
+        document_hs_code = self._layout_document_hs_code(by_column, roles)
         excerpt = self._layout_row_excerpt(
             description=description,
             quantity_text=quantity_text,
@@ -433,6 +443,7 @@ class DocumentObjectExtractionAgent:
             unit_price=unit_price,
             line_value=line_value,
             currency=currency,
+            document_hs_code=document_hs_code,
             source_excerpt=excerpt,
             confidence=confidence,
             source_provenance=[
@@ -447,6 +458,54 @@ class DocumentObjectExtractionAgent:
                 )
             ],
         )
+
+    def _layout_description_from_cells(
+        self,
+        by_column: Mapping[int, str],
+        roles: dict[str, list[int]],
+    ) -> str:
+        """Return joined description cells for tables with split product text."""
+
+        parts: list[str] = []
+        for role in ("description", "description_component"):
+            parts.extend(self._layout_cell_texts(by_column, roles, role))
+        description = re.sub(r"\s+", " ", " ".join(parts)).strip()
+        return self._normalize_layout_product_tokens(description)
+
+    @staticmethod
+    def _layout_cell_texts(
+        by_column: Mapping[int, str],
+        roles: dict[str, list[int]],
+        role: str,
+    ) -> list[str]:
+        """Return non-empty cell texts for one semantic role."""
+
+        return [
+            by_column[index].strip()
+            for index in roles.get(role, [])
+            if by_column.get(index, "").strip()
+        ]
+
+    def _layout_first_cell_text(
+        self,
+        by_column: Mapping[int, str],
+        roles: dict[str, list[int]],
+        role: str,
+    ) -> str:
+        """Return the first non-empty cell text for one semantic role."""
+
+        return next(iter(self._layout_cell_texts(by_column, roles, role)), "")
+
+    def _layout_document_hs_code(
+        self,
+        by_column: Mapping[int, str],
+        roles: dict[str, list[int]],
+    ) -> str | None:
+        """Return the raw document-supplied code from a mapped tariff column."""
+
+        value = self._layout_first_cell_text(by_column, roles, "hs_code")
+        code = re.sub(r"\D", "", value)
+        return code or None
 
     def _token_band_line_items(
         self,
@@ -516,9 +575,12 @@ class DocumentObjectExtractionAgent:
                 if left <= column_position < right:
                     columns.setdefault(role, []).append(token.text)
                     break
-        description = " ".join(columns.get("description", [])).strip()
+        description = self._normalize_layout_product_tokens(" ".join(columns.get("description", [])).strip())
         quantity_text = " ".join(columns.get("quantity", [])).strip()
-        unit = " ".join(columns.get("unit", [])).strip() or self._unit_from_quantity_text(quantity_text)
+        parsed_unit = self._unit_from_quantity_text(quantity_text)
+        unit = " ".join(columns.get("unit", [])).strip()
+        if parsed_unit and (not unit or self._layout_unit_is_packaging_marker(unit)):
+            unit = parsed_unit
         unit_price_text = " ".join(columns.get("unit_price", [])).strip()
         line_value_text = " ".join(columns.get("line_value", [])).strip()
         if self._layout_description_is_non_goods(description):
@@ -707,15 +769,35 @@ class DocumentObjectExtractionAgent:
 
         match = re.search(
             r"\b(?P<term>EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DAT|DDP)\b"
-            r"(?:\s+(?P<place>[A-Za-z][A-Za-z0-9 .,'/-]{1,80}))?",
+            rf"(?:[\s,;:-]+(?P<place>[{_INCOTERM_PLACE_ALPHA_CLASS}]"
+            rf"[{_INCOTERM_PLACE_ALPHA_CLASS}0-9 .,'/-]{{1,80}}))?",
             line,
             flags=re.IGNORECASE,
         )
         if match is None:
             return None
-        place = re.sub(r"\bIncoterms?\s*20\d{2}\b", "", match.group("place") or "", flags=re.IGNORECASE)
-        place = re.sub(r"\bIncoterms?\b", "", place, flags=re.IGNORECASE)
+        place = DocumentObjectExtractionAgent._clean_layout_incoterm_place(match.group("place") or "")
         return match.group("term").upper(), place.strip(" ,.;:-")
+
+    @staticmethod
+    def _clean_layout_incoterm_place(place: str) -> str:
+        """Return an ASCII-folded Incoterm named place."""
+
+        folded = place.translate(
+            str.maketrans(
+                {
+                    "\u0131": "i",
+                    "\u0130": "I",
+                }
+            )
+        )
+        folded = re.split(
+            r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|teslim|delivery)\b",
+            folded,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        return re.sub(r"\s+", " ", folded).strip(" ,.;:-")
 
     @staticmethod
     def _money_text_from_layout(text: str) -> str | None:
@@ -790,6 +872,40 @@ class DocumentObjectExtractionAgent:
             flags=re.IGNORECASE,
         )
         return match.group(1).upper() if match else None
+
+    @staticmethod
+    def _normalize_layout_product_tokens(description: str) -> str:
+        """Fold Turkish OCR characters and known product-token slips."""
+
+        folded = description.translate(
+            str.maketrans(
+                {
+                    "\u0131": "i",
+                    "\u0130": "I",
+                }
+            )
+        )
+        folded = re.sub(r"\bINOVYI\b", "INOVYN", folded, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", folded).strip()
+
+    @staticmethod
+    def _layout_unit_is_packaging_marker(unit: str | None) -> bool:
+        """Return whether a unit cell is a package marker rather than a UOM."""
+
+        normalized = re.sub(r"[^A-Za-z]", "", unit or "").upper()
+        return normalized in {
+            "PX",
+            "PK",
+            "PKG",
+            "PAL",
+            "PCS",
+            "PC",
+            "PCE",
+            "BOX",
+            "CT",
+            "COLLI",
+            "KOLLI",
+        }
 
     @staticmethod
     def _layout_description_is_non_goods(description: str) -> bool:
@@ -3179,7 +3295,7 @@ OCR text:
 
         decomposed = unicodedata.normalize("NFKD", value)
         without_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-        return without_marks.replace("ı", "i").replace("İ", "I").casefold()
+        return without_marks.replace("\u0131", "i").replace("\u0130", "I").casefold()
 
     def _value_matches_type(
         self,

@@ -232,30 +232,24 @@ class InvoiceFactExtractorMixin:
         """Extract incoterm and named place facts."""
 
         match = self._INCOTERM_RE.search(line)
-        if not match or bundle.incoterms.incoterm is not None:
+        if not match:
             return
-        bundle.incoterms.incoterm = self._make_declaration_fact(
-            key="incoterm.code",
-            category=DeclarationFactCategory.INCOTERM,
-            value=match.group("term").upper(),
-            label="Incoterm",
-            filename=filename,
-            source_type=source_type,
-            line=line,
-            line_number=line_number,
-            confidence=reconciler_confidence("invoice_incoterm"),
-            material=True,
-            requires_confirmation=True,
-        )
-        place = re.sub(
-            r"\bIncoterms?\s*20\d{2}\b",
-            "",
-            match.group("place") or "",
-            flags=re.IGNORECASE,
-        )
-        place = re.sub(r"\bIncoterms?\b", "", place, flags=re.IGNORECASE)
-        place = place.strip(" ,.;:-")
-        if place:
+        if bundle.incoterms.incoterm is None:
+            bundle.incoterms.incoterm = self._make_declaration_fact(
+                key="incoterm.code",
+                category=DeclarationFactCategory.INCOTERM,
+                value=match.group("term").upper(),
+                label="Incoterm",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("invoice_incoterm"),
+                material=True,
+                requires_confirmation=True,
+            )
+        place = self._clean_incoterm_place(match.group("place") or "")
+        if place and bundle.incoterms.named_place is None:
             bundle.incoterms.named_place = self._make_declaration_fact(
                 key="incoterm.named_place",
                 category=DeclarationFactCategory.INCOTERM,
@@ -269,6 +263,26 @@ class InvoiceFactExtractorMixin:
                 material=True,
                 requires_confirmation=True,
             )
+
+    @staticmethod
+    def _clean_incoterm_place(place: str) -> str:
+        """Return an ASCII-folded Incoterm named place."""
+
+        folded = place.translate(
+            str.maketrans(
+                {
+                    "\u0131": "i",
+                    "\u0130": "I",
+                }
+            )
+        )
+        folded = re.split(
+            r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|teslim|delivery)\b",
+            folded,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        return re.sub(r"\s+", " ", folded).strip(" ,.;:-")
 
     def _extract_reference_number_facts(
         self,

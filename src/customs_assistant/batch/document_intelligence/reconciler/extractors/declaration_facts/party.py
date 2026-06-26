@@ -409,6 +409,8 @@ class PartyFactExtractorMixin:
                     "origin",
                     "ursprung",
                     "ursprungsland",
+                    "mense",
+                    "menşe",
                     "pays d'origine",
                     "pays d origine",
                     "pays origine",
