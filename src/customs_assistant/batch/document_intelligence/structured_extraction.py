@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
@@ -79,6 +80,10 @@ _COUNTRY_HINT_RE = re.compile(r"^[\w\s.,'()/&-]{2,80}$", flags=re.UNICODE)
 _AMOUNT_TOKEN_RE = re.compile(r"-?\d[\d\s.,]*")
 _MONEY_EVIDENCE_RE = re.compile(
     r"(?:[$€£]|\b[A-Z]{3}\b|\d+[,.]\d{2}\s*(?:[A-Z]{3})?)",
+    flags=re.IGNORECASE,
+)
+_INCOTERM_CONTEXT_RE = re.compile(
+    r"\b(?:incoterms?|delivery|terms?|teslim|teslim\s+sarti|teslim\s+sart\u0131)\b",
     flags=re.IGNORECASE,
 )
 _ADDRESS_CONTEXT_RE = re.compile(
@@ -197,6 +202,263 @@ def _normalize_amount_token(token: str) -> str:
             if len(after) == 3 and 1 <= len(before.lstrip("+-")) <= 3:
                 return before + after
     return compact
+
+
+@dataclass(frozen=True)
+class SourceAnchorMatch:
+    """Deterministic result for OCR/source-anchor validation."""
+
+    matched: bool
+    rule: str
+    excerpt: str = ""
+
+
+class SourceAnchorMatcher:
+    """Match schema extraction values against canonical OCR text and rows."""
+
+    def __init__(self, ocr_text: str) -> None:
+        """Build an OCR source matcher.
+
+        Args:
+            ocr_text: OCR markdown, HTML table text, or normalized document text.
+
+        Returns:
+            Initialized matcher.
+
+        Raises:
+            None.
+        """
+
+        self.ocr_text = ocr_text or ""
+        self.normalized_text = self._normalize_for_match(self.ocr_text)
+        self.canonical_text = self._canonical_for_match(self.ocr_text)
+        self.rows = self._source_rows(self.ocr_text)
+
+    def match_field(
+        self,
+        value: SchemaFieldValue,
+        *,
+        spec: ReviewFieldSpec,
+        schema: DocumentReviewSchema,
+    ) -> SourceAnchorMatch:
+        """Return how a schema field is anchored to OCR text."""
+
+        if spec.field_type == ReviewFieldType.INCOTERM:
+            return self._match_incoterm_field(value)
+        direct = self._match_excerpt(value.source_excerpt)
+        if direct.matched:
+            return direct
+        match spec.field_type:
+            case ReviewFieldType.MONEY:
+                return self._match_money_field(value, spec=spec, schema=schema)
+            case _:
+                return SourceAnchorMatch(False, "source_anchor_missing")
+
+    def match_line_item(self, item: SchemaLineItem) -> SourceAnchorMatch:
+        """Return how a schema line item is anchored to OCR text."""
+
+        direct = self._match_excerpt(item.source_excerpt)
+        if direct.matched:
+            return direct
+        description_tokens = [
+            token
+            for token in re.findall(
+                r"[a-z0-9]+",
+                self._canonical_for_match(item.description),
+            )
+            if len(token) >= 2
+        ]
+        if not description_tokens:
+            return SourceAnchorMatch(False, "source_anchor_missing")
+        line_value = self._parse_decimal(str(item.line_value)) if item.line_value is not None else None
+        quantity = self._parse_decimal(str(item.quantity)) if item.quantity is not None else None
+        unit = (item.unit or "").strip().casefold()
+        for row in self.rows:
+            row_key = self._canonical_for_match(row)
+            if not all(token in row_key for token in description_tokens):
+                continue
+            if line_value is not None and not self._row_has_amount(row, line_value):
+                continue
+            if quantity is not None and not self._row_has_amount(row, quantity):
+                continue
+            if unit and unit not in row_key:
+                continue
+            return SourceAnchorMatch(True, "source_anchor_token_match", row)
+        return SourceAnchorMatch(False, "source_anchor_missing")
+
+    def _match_excerpt(self, excerpt: str) -> SourceAnchorMatch:
+        """Return an exact, normalized, or table-row match for an excerpt."""
+
+        if not excerpt.strip():
+            return SourceAnchorMatch(False, "source_anchor_missing")
+        if excerpt in self.ocr_text:
+            return SourceAnchorMatch(True, "source_anchor_match", excerpt)
+        normalized = self._normalize_for_match(excerpt)
+        if normalized and normalized in self.normalized_text:
+            return SourceAnchorMatch(True, "source_anchor_normalized_match", excerpt)
+        canonical = self._canonical_for_match(excerpt)
+        if canonical and canonical in self.canonical_text:
+            return SourceAnchorMatch(True, "source_anchor_normalized_match", excerpt)
+        for row in self.rows:
+            row_key = self._canonical_for_match(row)
+            if canonical and (canonical in row_key or row_key in canonical):
+                return SourceAnchorMatch(True, "source_anchor_table_row_match", row)
+        return SourceAnchorMatch(False, "source_anchor_missing")
+
+    def _match_incoterm_field(self, value: SchemaFieldValue) -> SourceAnchorMatch:
+        """Return whether an Incoterm code is visible in a delivery context."""
+
+        term = " ".join(str(value.value).split()).strip().upper()
+        if not _INCOTERM_RE.match(term):
+            return SourceAnchorMatch(False, "source_anchor_missing")
+        source_has_context = bool(_INCOTERM_CONTEXT_RE.search(value.source_excerpt))
+        for row in self.rows:
+            if not re.search(rf"\b{re.escape(term)}\b", row, flags=re.IGNORECASE):
+                continue
+            if source_has_context or _INCOTERM_CONTEXT_RE.search(row):
+                return SourceAnchorMatch(True, "source_anchor_token_match", row)
+        return SourceAnchorMatch(False, "source_anchor_missing")
+
+    def _match_money_field(
+        self,
+        value: SchemaFieldValue,
+        *,
+        spec: ReviewFieldSpec,
+        schema: DocumentReviewSchema,
+    ) -> SourceAnchorMatch:
+        """Return whether a money value is visible in a valid OCR context."""
+
+        amount = self._parse_decimal(str(value.value))
+        if amount is None:
+            return SourceAnchorMatch(False, "source_anchor_missing")
+        currency = self._currency_from_text(str(value.value)) or self._currency_from_text(value.source_excerpt)
+        for row in self.rows:
+            if not self._row_has_amount(row, amount):
+                continue
+            if currency and currency not in row.upper():
+                continue
+            if spec.key == "valuation.freight_amount" and not self._row_has_freight_context(row, schema):
+                continue
+            return SourceAnchorMatch(True, "source_anchor_token_match", row)
+        return SourceAnchorMatch(False, "source_anchor_missing")
+
+    @staticmethod
+    def _row_has_freight_context(row: str, schema: DocumentReviewSchema) -> bool:
+        """Return whether a row is safe freight source context."""
+
+        if _FREIGHT_AMOUNT_LABEL_RE.search(row):
+            return True
+        return schema.document_type == DocumentType.FREIGHT_INVOICE and bool(
+            _TOTAL_AMOUNT_LABEL_RE.search(row)
+        )
+
+    @classmethod
+    def _row_has_amount(cls, row: str, amount: Decimal) -> bool:
+        """Return whether a row contains an amount equal to the expected value."""
+
+        for match in _AMOUNT_TOKEN_RE.finditer(row or ""):
+            parsed = cls._parse_decimal(match.group(0))
+            if parsed is not None and abs(parsed - amount) <= Decimal("0.005"):
+                return True
+        return False
+
+    @staticmethod
+    def _currency_from_text(text: str) -> str | None:
+        """Return a visible currency code from source text."""
+
+        match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b|[€£$]", text or "", flags=re.IGNORECASE)
+        if match is None:
+            return None
+        symbol_map = {"€": "EUR", "£": "GBP", "$": "USD"}
+        token = match.group(0).strip().upper()
+        return symbol_map.get(token, token)
+
+    @classmethod
+    def _source_rows(cls, text: str) -> list[str]:
+        """Return canonical source rows from OCR lines and table cells."""
+
+        rows: list[str] = []
+        markdown_header: list[str] | None = None
+        html_header: list[str] | None = None
+        for line in (text or "").splitlines():
+            stripped = re.sub(r"\s+", " ", line).strip()
+            if not stripped:
+                continue
+            rows.append(stripped)
+            if "|" in stripped:
+                cells = [
+                    cell.strip()
+                    for cell in stripped.strip("|").split("|")
+                    if cell.strip() and not re.fullmatch(r":?-{3,}:?", cell.strip())
+                ]
+                if cells:
+                    rows.append(" | ".join(cells))
+                    if all(not _AMOUNT_TOKEN_RE.search(cell) for cell in cells):
+                        markdown_header = cells
+                    elif markdown_header and len(markdown_header) == len(cells):
+                        rows.append(cls._paired_row(markdown_header, cells))
+        for html_row in re.findall(r"(?is)<tr\b[^>]*>(.*?)</tr>", text or ""):
+            cells = [
+                re.sub(r"\s+", " ", re.sub(r"(?is)<[^>]+>", " ", cell)).strip()
+                for cell in re.findall(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>", html_row)
+            ]
+            cells = [cell for cell in cells if cell]
+            if cells:
+                rows.append(" | ".join(cells))
+                if re.search(r"(?is)<th\b", html_row):
+                    html_header = cells
+                elif html_header and len(html_header) == len(cells):
+                    rows.append(cls._paired_row(html_header, cells))
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            key = cls._canonical_for_match(row)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            deduped.append(row)
+        return deduped
+
+    @staticmethod
+    def _paired_row(headers: list[str], cells: list[str]) -> str:
+        """Return a stable header/value row reconstructed from table cells."""
+
+        return " | ".join(
+            f"{header}: {cell}"
+            for header, cell in zip(headers, cells, strict=True)
+            if header and cell
+        )
+
+    @staticmethod
+    def _normalize_for_match(text: str) -> str:
+        """Normalize OCR/source text for broad excerpt matching."""
+
+        stripped = re.sub(r"<[^>]+>", " ", text or "")
+        return re.sub(r"\s+", " ", stripped).strip().casefold()
+
+    @staticmethod
+    def _canonical_for_match(text: str) -> str:
+        """Return a Unicode/case/punctuation-insensitive source key."""
+
+        decomposed = unicodedata.normalize("NFKD", text or "")
+        without_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+        folded = without_marks.replace("\u0131", "i").replace("\u0130", "I").casefold()
+        folded = re.sub(r"\binovyi\b", "inovyn", folded)
+        folded = re.sub(r"[_\W]+", " ", folded, flags=re.UNICODE)
+        return re.sub(r"\s+", " ", folded).strip()
+
+    @staticmethod
+    def _parse_decimal(value: str) -> Decimal | None:
+        """Parse a localized decimal token."""
+
+        match = _AMOUNT_TOKEN_RE.search(value or "")
+        if not match:
+            return None
+        normalized = _normalize_amount_token(match.group(0))
+        try:
+            return Decimal(normalized)
+        except InvalidOperation:
+            return None
 
 
 class DocumentObjectExtractionAgent:
@@ -1802,23 +2064,27 @@ OCR text:
         valid = extraction.model_copy(deep=True)
         allowed_fields = {field.key: field for field in schema.fields}
         issues: list[SchemaValidationIssue] = []
+        source_matcher = SourceAnchorMatcher(ocr_text)
         valid.fields, field_issues, field_alternatives = self._validated_field_values(
             valid.fields,
             allowed_fields=allowed_fields,
-            ocr_text=ocr_text,
             schema=schema,
+            source_matcher=source_matcher,
+            filename=filename,
         )
         valid.totals, total_issues, total_alternatives = self._validated_field_values(
             valid.totals,
             allowed_fields=allowed_fields,
-            ocr_text=ocr_text,
             schema=schema,
+            source_matcher=source_matcher,
+            filename=filename,
         )
         valid.alternatives, alternative_issues, _ = self._validated_field_values(
             [*valid.alternatives, *field_alternatives, *total_alternatives],
             allowed_fields=allowed_fields,
-            ocr_text=ocr_text,
             schema=schema,
+            source_matcher=source_matcher,
+            filename=filename,
             selected=False,
         )
         issues.extend(field_issues)
@@ -1828,7 +2094,8 @@ OCR text:
         valid.line_items, line_issues = self._validated_line_items(
             valid.line_items,
             schema=schema,
-            ocr_text=ocr_text,
+            source_matcher=source_matcher,
+            filename=filename,
         )
         issues.extend(line_issues)
         if schema.totals_policy.mode == ReviewTotalsMode.COMMERCIAL_INVOICE:
@@ -2024,7 +2291,7 @@ OCR text:
         if "not part of the selected document schema" in message:
             return "schema_field_allowed"
         if "source excerpt" in message or "source row" in message:
-            return "source_excerpt_match"
+            return "source_anchor_missing"
         if "currency" in issue.field_key or (spec and spec.field_type == ReviewFieldType.CURRENCY):
             return "currency_iso_code"
         if spec is not None and "valid" in message:
@@ -2105,8 +2372,9 @@ OCR text:
         values: list[SchemaFieldValue],
         *,
         allowed_fields: dict[str, ReviewFieldSpec],
-        ocr_text: str,
         schema: DocumentReviewSchema,
+        source_matcher: SourceAnchorMatcher,
+        filename: str,
         selected: bool = True,
     ) -> tuple[list[SchemaFieldValue], list[SchemaValidationIssue], list[SchemaFieldValue]]:
         """Validate schema field values."""
@@ -2127,20 +2395,24 @@ OCR text:
                 continue
             if value.value in (None, ""):
                 continue
-            if selected and spec.material and not self._excerpt_matches(
-                ocr_text,
-                value.source_excerpt,
-            ):
-                alternatives.append(value)
-                issues.append(
-                    SchemaValidationIssue(
-                        field_key=value.key,
-                        message="Source excerpt was not found in the OCR text.",
-                        severity="review_required",
-                        source_excerpt=value.source_excerpt,
+            if selected and spec.material:
+                source_match = source_matcher.match_field(value, spec=spec, schema=schema)
+                if not source_match.matched:
+                    alternatives.append(value)
+                    issues.append(
+                        SchemaValidationIssue(
+                            field_key=value.key,
+                            message="Source excerpt was not found in the OCR text.",
+                            severity="review_required",
+                            source_excerpt=value.source_excerpt,
+                        )
                     )
+                    continue
+                self._apply_field_source_anchor(
+                    value,
+                    source_match,
+                    filename=filename,
                 )
-                continue
             if not self._value_matches_type(value.value, spec.field_type):
                 issues.append(
                     SchemaValidationIssue(
@@ -2157,6 +2429,53 @@ OCR text:
                 continue
             valid.append(value)
         return valid, issues, alternatives
+
+    @staticmethod
+    def _apply_field_source_anchor(
+        value: SchemaFieldValue,
+        match: SourceAnchorMatch,
+        *,
+        filename: str,
+    ) -> None:
+        """Attach the matched OCR source excerpt to a schema field."""
+
+        if match.excerpt:
+            value.source_excerpt = match.excerpt[:500]
+        if value.source_provenance:
+            return
+        value.source_provenance = [
+            EvidenceProvenance(
+                source_document=filename,
+                source_type=match.rule,
+                field_path=value.key,
+                excerpt=(match.excerpt or value.source_excerpt)[:500],
+                confidence=value.confidence,
+            )
+        ]
+
+    @staticmethod
+    def _apply_line_item_source_anchor(
+        item: SchemaLineItem,
+        match: SourceAnchorMatch,
+        *,
+        filename: str,
+        line_index: int,
+    ) -> None:
+        """Attach the matched OCR source excerpt to a schema line item."""
+
+        if match.excerpt:
+            item.source_excerpt = match.excerpt[:500]
+        if item.source_provenance:
+            return
+        item.source_provenance = [
+            EvidenceProvenance(
+                source_document=filename,
+                source_type=match.rule,
+                field_path=f"line_items[{line_index}]",
+                excerpt=(match.excerpt or item.source_excerpt or item.description)[:500],
+                confidence=item.confidence,
+            )
+        ]
 
     def _money_context_issue(
         self,
@@ -2249,7 +2568,8 @@ OCR text:
         line_items: list[SchemaLineItem],
         *,
         schema: DocumentReviewSchema,
-        ocr_text: str,
+        source_matcher: SourceAnchorMatcher,
+        filename: str,
     ) -> tuple[list[SchemaLineItem], list[SchemaValidationIssue]]:
         """Validate agent line items against the selected schema."""
 
@@ -2276,7 +2596,8 @@ OCR text:
                     )
                 )
                 continue
-            if not self._excerpt_matches(ocr_text, item.source_excerpt):
+            source_match = source_matcher.match_line_item(item)
+            if not source_match.matched:
                 issues.append(
                     SchemaValidationIssue(
                         field_key="goods.line_items",
@@ -2287,6 +2608,12 @@ OCR text:
                     )
                 )
                 continue
+            self._apply_line_item_source_anchor(
+                item,
+                source_match,
+                filename=filename,
+                line_index=index,
+            )
             context_issue = self._line_item_context_issue(item, line_index=index)
             if context_issue is not None:
                 issues.append(context_issue)
