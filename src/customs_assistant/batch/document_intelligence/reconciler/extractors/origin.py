@@ -22,6 +22,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationMissingSourceWarning,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentEvidenceUse,
     DocumentInput,
     DocumentLink,
     DocumentOriginEvidence,
@@ -31,6 +32,7 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     TransportEvidence,
     ValuationEvidence,
+    document_field_evidence_uses,
 )
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
@@ -116,6 +118,7 @@ class OriginExtractorMixin:
         *,
         filename: str,
         source_type: str,
+        document_type: DocumentType = DocumentType.UNKNOWN,
         language_codes: list[str] | None = None,
     ) -> DocumentOriginEvidence:
         """Extract origin proof, country, supplier, and BOM evidence."""
@@ -295,7 +298,52 @@ class OriginExtractorMixin:
                         )
                     )
 
+        self._sanitize_origin_evidence_for_document_type(
+            evidence,
+            document_type=document_type,
+        )
         return evidence
+
+    def _sanitize_origin_evidence_for_document_type(
+        self,
+        evidence: DocumentOriginEvidence,
+        *,
+        document_type: DocumentType,
+    ) -> None:
+        """Downgrade origin facts whose source family cannot legally support them."""
+
+        for attr_name in ("claimed_origin", "proof_type", "supplier_declaration"):
+            fact = getattr(evidence, attr_name)
+            if fact is None:
+                continue
+            uses = document_field_evidence_uses(
+                document_type,
+                fact.key,
+                value=fact.value,
+            )
+            if DocumentEvidenceUse.ORIGIN in uses:
+                continue
+            if (
+                attr_name == "proof_type"
+                and document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+                and DocumentEvidenceUse.MOVEMENT in uses
+            ):
+                continue
+            evidence.origin_needs_review.append(
+                fact.model_copy(
+                    update={
+                        "key": "origin.origin_needs_review",
+                        "label": "Origin evidence needs review",
+                        "material": False,
+                        "requires_confirmation": True,
+                        "notes": (
+                            f"{document_type.value} evidence is not valid product-origin proof; "
+                            "retained for review only."
+                        ),
+                    }
+                )
+            )
+            setattr(evidence, attr_name, None)
 
     def _record_claimed_origin_candidate(
         self,

@@ -20,6 +20,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
     ExtractionProfile,
     TriageSignalExplanation,
+    document_evidence_uses,
+    document_legal_function,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
@@ -914,29 +916,7 @@ class DocumentTriageClassifier:
     def _legal_function_for_document_type(document_type: DocumentType) -> str:
         """Return legal-function metadata for a triage document type."""
 
-        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-            return "movement_free_circulation"
-        if document_type in {
-            DocumentType.PROOF_OF_ORIGIN,
-            DocumentType.CERTIFICATE_OF_ORIGIN,
-            DocumentType.SUPPLIER_DECLARATION,
-        }:
-            return "product_origin_proof"
-        if document_type in {
-            DocumentType.CUSTOMS_DECLARATION,
-            DocumentType.TEMPORARY_STORAGE_DECLARATION,
-            DocumentType.TRANSIT_DECLARATION,
-            DocumentType.TRANSIT_ITEM_LIST,
-        }:
-            return "customs_or_movement_context"
-        if document_type in {
-            DocumentType.TRANSPORT_DOCUMENT,
-            DocumentType.BILL_OF_LADING,
-            DocumentType.CMR,
-            DocumentType.AIR_WAYBILL,
-        }:
-            return "transport_route_evidence"
-        return ""
+        return document_legal_function(document_type)
 
     @staticmethod
     def _triage_uses_for_document(
@@ -945,33 +925,7 @@ class DocumentTriageClassifier:
     ) -> list[DocumentEvidenceUse]:
         """Return allowed workflow uses for a triage decision."""
 
-        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-            return [
-                DocumentEvidenceUse.MOVEMENT,
-                DocumentEvidenceUse.TRANSPORT,
-                DocumentEvidenceUse.REVIEW_ONLY,
-            ]
-        if document_type in {
-            DocumentType.CUSTOMS_DECLARATION,
-            DocumentType.TEMPORARY_STORAGE_DECLARATION,
-        }:
-            return [DocumentEvidenceUse.REVIEW_ONLY]
-        uses: list[DocumentEvidenceUse] = []
-        if role in {
-            DocumentRole.SUPPORTING_GOODS_DETAIL,
-            DocumentRole.SUPPORTING_PACKING,
-        }:
-            uses.append(DocumentEvidenceUse.CLASSIFICATION)
-        if role == DocumentRole.SUPPORTING_ORIGIN:
-            uses.append(DocumentEvidenceUse.ORIGIN)
-        if role in {
-            DocumentRole.SUPPORTING_VALUATION,
-            DocumentRole.SUPPORTING_TRANSPORT,
-        }:
-            uses.append(DocumentEvidenceUse.VALUATION)
-        if role == DocumentRole.SUPPORTING_TRANSPORT:
-            uses.append(DocumentEvidenceUse.TRANSPORT)
-        return uses or [DocumentEvidenceUse.REVIEW_ONLY]
+        return document_evidence_uses(document_type, role)
 
     async def classify_pages(
         self,

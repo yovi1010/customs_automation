@@ -34,6 +34,7 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     TransportEvidence,
     ValuationEvidence,
+    document_evidence_uses,
 )
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
@@ -653,66 +654,14 @@ class ReconcilerMergingMixin:
     ) -> list[DocumentEvidenceUse]:
         """Return workflow evidence uses for a linked document role."""
 
-        if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+        if record.usable_for:
+            policy_uses = document_evidence_uses(record.document_type, record.role)
             return [
-                DocumentEvidenceUse.MOVEMENT,
-                DocumentEvidenceUse.TRANSPORT,
-                DocumentEvidenceUse.REVIEW_ONLY,
-            ]
-
-        uses: list[DocumentEvidenceUse] = list(record.usable_for)
-        if record.role in {
-            DocumentRole.SUPPORTING_GOODS_DETAIL,
-            DocumentRole.SUPPORTING_PACKING,
-        }:
-            uses.append(DocumentEvidenceUse.CLASSIFICATION)
-        if record.role in {
-            DocumentRole.SUPPORTING_ORIGIN,
-            DocumentRole.SUPPORTING_GOODS_DETAIL,
-        }:
-            uses.append(DocumentEvidenceUse.ORIGIN)
-        if record.role in {
-            DocumentRole.SUPPORTING_VALUATION,
-            DocumentRole.SUPPORTING_TRANSPORT,
-        }:
-            uses.append(DocumentEvidenceUse.VALUATION)
-        if record.role in {
-            DocumentRole.SUPPORTING_TRANSPORT,
-            DocumentRole.SUPPORTING_ORIGIN,
-        }:
-            uses.append(DocumentEvidenceUse.TRANSPORT)
-        if record.document_type in {
-            DocumentType.PROOF_OF_ORIGIN,
-            DocumentType.CERTIFICATE_OF_ORIGIN,
-            DocumentType.NON_MANIPULATION_STATEMENT,
-            DocumentType.SUPPLIER_DECLARATION,
-            DocumentType.CERTIFICATE,
-        } and DocumentEvidenceUse.ORIGIN not in uses:
-            uses.append(DocumentEvidenceUse.ORIGIN)
-        if record.document_type in {
-            DocumentType.FREIGHT_INVOICE,
-            DocumentType.TRANSPORT_DOCUMENT,
-            DocumentType.BILL_OF_LADING,
-            DocumentType.CMR,
-            DocumentType.AIR_WAYBILL,
-            DocumentType.TRANSIT_DECLARATION,
-            DocumentType.TRANSIT_ITEM_LIST,
-            DocumentType.TEMPORARY_STORAGE_DECLARATION,
-        } and DocumentEvidenceUse.TRANSPORT not in uses:
-            uses.append(DocumentEvidenceUse.TRANSPORT)
-        if record.document_type in {
-            DocumentType.TRANSPORT_DOCUMENT,
-            DocumentType.BILL_OF_LADING,
-            DocumentType.CMR,
-            DocumentType.AIR_WAYBILL,
-            DocumentType.TRANSIT_DECLARATION,
-            DocumentType.TRANSIT_ITEM_LIST,
-            DocumentType.TEMPORARY_STORAGE_DECLARATION,
-        } and DocumentEvidenceUse.CLASSIFICATION not in uses:
-            uses.append(DocumentEvidenceUse.CLASSIFICATION)
-        if record.document_type == DocumentType.FREIGHT_INVOICE and DocumentEvidenceUse.VALUATION not in uses:
-            uses.append(DocumentEvidenceUse.VALUATION)
-        return list(dict.fromkeys(uses)) or [DocumentEvidenceUse.REVIEW_ONLY]
+                use
+                for use in policy_uses
+                if use in record.usable_for or use == DocumentEvidenceUse.REVIEW_ONLY
+            ] or policy_uses
+        return document_evidence_uses(record.document_type, record.role)
 
     def _link_evidence(
         self,
