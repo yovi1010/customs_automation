@@ -37,6 +37,7 @@ from customs_assistant.core.audit_evidence import (
     AuditEvidencePack,
     AuditReviewerDecision,
 )
+from customs_assistant.core.money import normalize_monetary_currency
 
 DECLARATION_EXPORT_SCHEMA_VERSION = "SPR-060.declaration_export.v1"
 
@@ -628,7 +629,7 @@ def _line_field_map_entries(
             "Box 22",
             "DE 4/10",
             "line.currency",
-            line.currency,
+            _export_currency(line.currency),
             evidence_refs,
         ),
         _entry(
@@ -1439,6 +1440,12 @@ def _valuation_attr(valuation: object | None, parent_name: str, child_name: str)
     if parent is None:
         return None
     return getattr(parent, child_name, None)
+
+
+def _export_currency(value: str | None) -> str | None:
+    """Return a broker-exportable monetary currency code."""
+
+    return normalize_monetary_currency(value)
 
 
 def _object_attr(value: object | None, attr_name: str) -> object | None:
