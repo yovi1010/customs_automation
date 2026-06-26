@@ -106,6 +106,30 @@ class EmptyDocumentCodeExpansionProvider:
         return []
 
 
+def _pvc_line_with_gtip_document_code() -> NormalizedDeclarationLine:
+    """Return a PVC line with Turkish GTIP evidence."""
+
+    return NormalizedDeclarationLine(
+        line_id="decl-line-336",
+        source_line_id="goods-336",
+        description="PVC INOVYN 267RD",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-336",
+            trade_name="INOVYN 267RD",
+            material_family="polyvinyl chloride",
+            polymer_type="PVC",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="390410000019",
+                    source_document="e_faktura.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role="source_declared",
+                )
+            ],
+        ),
+    )
+
+
 def _hostalen_line_with_document_cn_and_primary_form_evidence(
     *,
     finished_indicators: list[ClassificationEvidenceIndicator] | None = None,
@@ -148,6 +172,104 @@ def _hostalen_line_with_document_cn_and_primary_form_evidence(
             finished_article_indicators=finished_indicators or [],
         ),
     )
+
+
+async def test_pvc_3904_guardrail_promotes_gtip_over_chapter_61_model() -> None:
+    """PVC with linked 3904 GTIP evidence cannot keep an apparel candidate selected."""
+
+    line = _pvc_line_with_gtip_document_code()
+    document_code = line.classification_evidence.document_hs_codes[0]
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="6109100010",
+            taric_code_formatted="6109.10.00.10",
+            description="T-shirts, singlets and other vests, of cotton",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Synthetic bad model choice.",
+            reasoning="Incorrectly treated supplier material code as apparel.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(line, classifier=classifier)
+    selected = next(candidate for candidate in workbench.candidates if candidate.selected)
+    rejected = next(candidate for candidate in workbench.candidates if candidate.taric_code == "6109100010")
+
+    assert document_code.raw_code == "390410000019"
+    assert document_code.normalized_code == "390410000019"
+    assert document_code.jurisdiction_hint == "TR_GTIP"
+    assert document_code.candidate_prefixes[:3] == ["3904100000", "39041000", "390410"]
+    assert selected.taric_code.startswith("3904")
+    assert rejected.selected is False
+    assert "PVC/3904" in selected.reasoning
+    assert "PVC/3904" in rejected.reasoning
+    assert any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
+
+
+async def test_pvc_3904_guardrail_blocks_chapter_38_model() -> None:
+    """PVC with linked 3904 document evidence cannot keep a chapter 38 candidate selected."""
+
+    line = _pvc_line_with_gtip_document_code()
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="3824999699",
+            taric_code_formatted="3824.99.96.99",
+            description="Other chemical products and preparations",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Synthetic bad model choice.",
+            reasoning="Incorrectly treated corrupted row text as chemical preparations.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(line, classifier=classifier)
+    selected = next(candidate for candidate in workbench.candidates if candidate.selected)
+
+    assert selected.taric_code.startswith("3904")
+    assert selected.taric_code != "3824999699"
+    assert any(candidate.taric_code == "3824999699" and not candidate.selected for candidate in workbench.candidates)
+
+
+async def test_no_reliable_pvc_source_code_preserves_normal_model_selection() -> None:
+    """Without reliable source-code evidence, the normal classifier selection remains visible."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-337",
+        source_line_id="goods-337",
+        description="PVC INOVYN 267RD",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-337",
+            trade_name="INOVYN 267RD",
+            material_family="polyvinyl chloride",
+            polymer_type="PVC",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="390410000019",
+                    source_document="unlinked.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role="source_declared",
+                    shipment_match_status="unlinked",
+                )
+            ],
+        ),
+    )
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="6109100010",
+            taric_code_formatted="6109.10.00.10",
+            description="T-shirts, singlets and other vests, of cotton",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Synthetic bad model choice.",
+            reasoning="Normal model behavior is preserved without linked source evidence.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(line, classifier=classifier)
+    selected = next(candidate for candidate in workbench.candidates if candidate.selected)
+
+    assert selected.taric_code == "6109100010"
+    assert not any("PVC/3904" in candidate.reasoning for candidate in workbench.candidates)
 
 
 async def test_classify_declaration_line_builds_reviewable_candidate_workbench() -> None:

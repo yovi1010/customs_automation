@@ -313,10 +313,14 @@ class DocumentSuppliedClassificationCode(BaseModel):
         evidence_strength: Whether the evidence decides, corroborates,
             conflicts, or is audit-only.
         normalization_status: Whether the extracted code normalized cleanly.
+        raw_code: Raw source code exactly as extracted.
+        jurisdiction_hint: Inferred source jurisdiction or code family.
+        candidate_prefixes: Safe candidate inputs derived from the raw code.
     """
 
     code: str
     normalized_code: str = ""
+    raw_code: str = ""
     source_document: str = ""
     document_type: DocumentType = DocumentType.UNKNOWN
     page_number: int | None = None
@@ -339,17 +343,28 @@ class DocumentSuppliedClassificationCode(BaseModel):
     source_reliability_for_field: Literal["high", "medium", "low", "review_only"] = "medium"
     evidence_strength: Literal["decisive", "corroborating", "conflicting", "audit_only"] = "corroborating"
     normalization_status: Literal["normalized", "invalid", "ambiguous", "missing"] = "normalized"
+    jurisdiction_hint: Literal["UNKNOWN", "HS", "EU_CN", "EU_TARIC", "TR_GTIP"] = "UNKNOWN"
+    candidate_prefixes: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def normalize_code(self) -> DocumentSuppliedClassificationCode:
-        """Populate the digit-only code when the caller omitted it.
+        """Populate normalized source-code metadata when the caller omitted it.
 
         Returns:
             The validated document-supplied code.
         """
 
+        if not self.raw_code:
+            self.raw_code = self.code
         if not self.normalized_code:
             self.normalized_code = _digits(self.code)
+        if self.jurisdiction_hint == "UNKNOWN":
+            self.jurisdiction_hint = _classification_code_jurisdiction_hint(self.normalized_code)
+        if not self.candidate_prefixes:
+            self.candidate_prefixes = _classification_code_candidate_prefixes(
+                self.normalized_code,
+                self.jurisdiction_hint,
+            )
         return self
 
 
@@ -1999,6 +2014,57 @@ def _classification_code_role(
     }:
         return "source_declared"
     return "supporting"
+
+
+def _classification_code_jurisdiction_hint(
+    normalized_code: str,
+) -> Literal["UNKNOWN", "HS", "EU_CN", "EU_TARIC", "TR_GTIP"]:
+    """Infer the classification code family from normalized digits.
+
+    Args:
+        normalized_code: Digit-only extracted classification code.
+
+    Returns:
+        Stable jurisdiction or code-family hint.
+    """
+
+    if len(normalized_code) == 12:
+        return "TR_GTIP"
+    if len(normalized_code) == 10:
+        return "EU_TARIC"
+    if len(normalized_code) == 8:
+        return "EU_CN"
+    if len(normalized_code) in {4, 6}:
+        return "HS"
+    return "UNKNOWN"
+
+
+def _classification_code_candidate_prefixes(
+    normalized_code: str,
+    jurisdiction_hint: str,
+) -> list[str]:
+    """Return safe EU classification candidate inputs for a raw code.
+
+    Args:
+        normalized_code: Digit-only extracted classification code.
+        jurisdiction_hint: Inferred source jurisdiction or code family.
+
+    Returns:
+        Ordered candidate code prefixes to feed classification review.
+    """
+
+    if not normalized_code:
+        return []
+    if jurisdiction_hint == "TR_GTIP" and len(normalized_code) >= 12:
+        return [
+            normalized_code[:10],
+            normalized_code[:8],
+            normalized_code[:6],
+            normalized_code[:4],
+        ]
+    if len(normalized_code) in {4, 6, 8, 10}:
+        return [normalized_code]
+    return []
 
 
 def _links_by_source(document_links: list[DocumentLink]) -> dict[str, DocumentLink]:
