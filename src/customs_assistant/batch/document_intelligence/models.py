@@ -969,12 +969,14 @@ class ShipmentDeclarationFacts(BaseModel):
 
 
 class PartyDeclarationFacts(BaseModel):
-    """Seller, buyer, exporter, importer, and transport party facts."""
+    """Seller, buyer, declaration-party, and transport party facts."""
 
     seller: DeclarationFact | None = None
     buyer: DeclarationFact | None = None
     exporter: DeclarationFact | None = None
     importer: DeclarationFact | None = None
+    declarant: DeclarationFact | None = None
+    representative: DeclarationFact | None = None
     consignee: DeclarationFact | None = None
     shipper: DeclarationFact | None = None
     carrier: DeclarationFact | None = None
@@ -991,6 +993,8 @@ class PartyDeclarationFacts(BaseModel):
             self.buyer,
             self.exporter,
             self.importer,
+            self.declarant,
+            self.representative,
             self.consignee,
             self.shipper,
             self.carrier,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import re
 from collections.abc import Sequence
@@ -80,6 +81,227 @@ class PartyFactExtractorMixin:
         r"<!--\s*table\b|<table\b)",
         re.IGNORECASE,
     )
+
+    def _extract_bulgarian_customs_party_table_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+    ) -> None:
+        """Extract SAD/AIS trader rows from Bulgarian customs declarations."""
+
+        for row in self._bulgarian_customs_party_rows(normalized_text):
+            role = self._bulgarian_customs_party_role(row["role"])
+            existing = getattr(bundle.parties, role) if role is not None else None
+            if role is None or self._has_structured_customs_party(existing):
+                continue
+            name = row["name"].strip()
+            if not name:
+                continue
+            value = self._bulgarian_customs_party_value(
+                role=role,
+                name=name,
+                address=row["address"],
+                identifier=row["identifier"],
+                contact=row["contact"],
+            )
+            setattr(
+                bundle.parties,
+                role,
+                self._make_declaration_fact(
+                    key=f"party.{role}",
+                    category=DeclarationFactCategory.PARTY,
+                    value=value,
+                    label=self._party_role_label(role),
+                    filename=filename,
+                    source_type=source_type,
+                    line=row["excerpt"],
+                    line_number=row["line_number"],
+                    confidence=reconciler_confidence("party_fact"),
+                    material=role in {"exporter", "importer", "declarant", "representative"},
+                    requires_confirmation=True,
+                    notes="Extracted from Bulgarian customs declaration trader table; OCR candidate only.",
+                ),
+            )
+
+    @staticmethod
+    def _has_structured_customs_party(fact: DeclarationFact | None) -> bool:
+        """Return whether an existing fact is already a structured party row."""
+
+        return isinstance(getattr(fact, "value", None), dict)
+
+    def _bulgarian_customs_party_rows(self, normalized_text: str) -> list[dict[str, object]]:
+        """Return normalized party rows from HTML or Markdown tables."""
+
+        rows: list[dict[str, object]] = []
+        for match in re.finditer(r"<tr\b[^>]*>(?P<row>.*?)</tr>", normalized_text, re.IGNORECASE | re.DOTALL):
+            cells = [
+                self._clean_table_cell(cell)
+                for cell in re.findall(
+                    r"<t[dh]\b[^>]*>(.*?)</t[dh]>",
+                    match.group("row"),
+                    re.IGNORECASE | re.DOTALL,
+                )
+            ]
+            maybe_row = self._bulgarian_customs_party_row_from_cells(
+                cells,
+                line_number=normalized_text[: match.start()].count("\n") + 1,
+                excerpt=" ".join(cells),
+            )
+            if maybe_row is not None:
+                rows.append(maybe_row)
+
+        markdown_lines = normalized_text.splitlines()
+        for line_index, line in enumerate(markdown_lines, 1):
+            plain_row = self._bulgarian_customs_party_row_from_plain_line(line, line_index)
+            if plain_row is not None:
+                rows.append(plain_row)
+                continue
+            if "|" not in line:
+                continue
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            maybe_row = self._bulgarian_customs_party_row_from_cells(
+                cells,
+                line_number=line_index,
+                excerpt=line.strip(),
+            )
+            if maybe_row is not None:
+                rows.append(maybe_row)
+        return rows
+
+    def _bulgarian_customs_party_row_from_cells(
+        self,
+        cells: list[str],
+        *,
+        line_number: int,
+        excerpt: str,
+    ) -> dict[str, object] | None:
+        """Return a normalized Bulgarian trader row from table cells."""
+
+        if len(cells) < 4:
+            return None
+        if self._bulgarian_customs_party_role(cells[0]) is None:
+            return None
+        return {
+            "role": cells[0],
+            "name": cells[1],
+            "address": cells[2],
+            "identifier": cells[3],
+            "contact": cells[4] if len(cells) > 4 else "",
+            "line_number": line_number,
+            "excerpt": excerpt,
+        }
+
+    def _bulgarian_customs_party_row_from_plain_line(
+        self,
+        line: str,
+        line_number: int,
+    ) -> dict[str, object] | None:
+        """Return a party row from normalized text after HTML stripping."""
+
+        stripped = re.sub(r"\s+", " ", line or "").strip()
+        if not stripped:
+            return None
+        role_match = re.match(
+            r"^(?P<role>13\s+06\s+Представител|13\s+01\s+Износител|"
+            r"13\s+05\s+Декларатор|Вносител)\b\s*(?P<rest>.+)$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if not role_match:
+            return None
+        rest = role_match.group("rest").strip()
+        address_match = re.search(r"\b[A-Z]{2}\s*,", rest)
+        if address_match is None:
+            return None
+        name = rest[: address_match.start()].strip(" ,;:-")
+        address_and_identifier = rest[address_match.start() :].strip()
+        identifier_match = re.search(r"\b(?P<identifier>[A-Z]{2,3}[A-Z0-9]{6,})\b", address_and_identifier)
+        identifier = ""
+        contact = ""
+        address = address_and_identifier
+        if identifier_match is not None:
+            identifier = identifier_match.group("identifier")
+            address = address_and_identifier[: identifier_match.start()].strip(" ,;:-")
+            contact = address_and_identifier[identifier_match.end() :].strip(" ,;:-")
+        return {
+            "role": role_match.group("role"),
+            "name": name,
+            "address": address,
+            "identifier": identifier,
+            "contact": contact,
+            "line_number": line_number,
+            "excerpt": stripped,
+        }
+
+    @staticmethod
+    def _clean_table_cell(value: str) -> str:
+        """Return table-cell text without HTML tags."""
+
+        text = re.sub(r"<[^>]+>", " ", value)
+        text = html.unescape(text)
+        return re.sub(r"\s+", " ", text).strip(" |")
+
+    @staticmethod
+    def _bulgarian_customs_party_role(value: str) -> str | None:
+        """Map Bulgarian customs party role labels to declaration roles."""
+
+        normalized = re.sub(r"\s+", " ", value or "").strip().casefold()
+        if "13 06" in normalized or "представител" in normalized:
+            return "representative"
+        if "13 01" in normalized or "износител" in normalized:
+            return "exporter"
+        if "13 05" in normalized or "декларатор" in normalized:
+            return "declarant"
+        if "вносител" in normalized:
+            return "importer"
+        return None
+
+    def _bulgarian_customs_party_value(
+        self,
+        *,
+        role: str,
+        name: str,
+        address: str,
+        identifier: str,
+        contact: str,
+    ) -> dict[str, object]:
+        """Return structured party candidate values."""
+
+        raw_identifier = re.sub(r"\s+", "", identifier or "").strip()
+        country = self._party_country_from_address(address)
+        return {
+            "role": role,
+            "name": name,
+            "address": address.strip() or None,
+            "country": country,
+            "identifier": raw_identifier or None,
+            "raw_identifier": identifier.strip() or None,
+            "contact": contact.strip() or None,
+            "confirmed": False,
+        }
+
+    @staticmethod
+    def _party_country_from_address(address: str) -> str | None:
+        """Return a leading ISO country code from an address, if present."""
+
+        if not address:
+            return None
+        lowered = address.casefold()
+        if "държава" in lowered or "country" in lowered:
+            return None
+        match = re.match(r"\s*([A-Z]{2})\b", address.strip(), re.IGNORECASE)
+        if not match:
+            return None
+        return normalize_country_code(match.group(1))
+
+    @staticmethod
+    def _party_role_label(role: str) -> str:
+        """Return reviewer-facing party role label."""
+
+        return role.replace("_", " ").title()
 
     def _extract_multiline_party_declaration_facts(
         self,

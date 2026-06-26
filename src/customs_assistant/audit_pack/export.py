@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -14,6 +15,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis  # noqa: TC001
 from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem  # noqa: TC001
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.display import format_taric_display
 from customs_assistant.core.money import normalize_monetary_currency
 from customs_assistant.declaration.compliance import DeclarationComplianceProfile  # noqa: TC001
@@ -160,6 +162,7 @@ def build_batch_audit_pack_export(
         generated_at=timestamp,
         filing_readiness=readiness,
         export_target=export_target,
+        declaration_draft=draft,
         line_summaries=line_summaries,
         unresolved_warnings=unresolved,
         corpus_versions=corpus_versions,
@@ -254,14 +257,125 @@ def build_declaration_draft_from_batch(
         )
     return DeclarationDraft(
         declaration_id=batch.job_id,
-        parties=(
-            DeclarationParty(role="importer"),
-            DeclarationParty(role="exporter"),
-            DeclarationParty(role="declarant"),
-        ),
+        parties=_declaration_parties_from_batch(batch),
         lines=tuple(lines),
         notes=("Generated from batch results; missing fields remain broker-review blockers.",),
     )
+
+
+def _declaration_parties_from_batch(batch: BatchJob) -> tuple[DeclarationParty, ...]:
+    """Return declaration party candidates extracted from document facts."""
+
+    parties_by_role = {
+        party.role.value: party
+        for party in _document_bundle_declaration_parties(batch.document_bundle)
+    }
+    for role in ("importer", "exporter", "declarant"):
+        parties_by_role.setdefault(role, DeclarationParty(role=role))
+    ordered_roles = ("importer", "exporter", "declarant", "representative")
+    return tuple(
+        parties_by_role[role]
+        for role in ordered_roles
+        if role in parties_by_role
+    )
+
+
+def _document_bundle_declaration_parties(document_bundle: object | None) -> list[DeclarationParty]:
+    """Return party candidates from a document intelligence bundle."""
+
+    if document_bundle is None:
+        return []
+    facts = getattr(getattr(document_bundle, "declaration_facts", None), "parties", None)
+    if facts is None:
+        return []
+    candidates: list[DeclarationParty] = []
+    for role in ("importer", "exporter", "declarant", "representative"):
+        fact = getattr(facts, role, None)
+        if fact is None:
+            continue
+        candidates.append(_declaration_party_from_fact(role, fact))
+    return candidates
+
+
+def _declaration_party_from_fact(role: str, fact: object) -> DeclarationParty:
+    """Build an unconfirmed declaration party candidate from a fact."""
+
+    value = getattr(fact, "value", None)
+    if isinstance(value, dict):
+        name = _text_or_none(value.get("name"))
+        address = _text_or_none(value.get("address"))
+        country = _party_country(value.get("country"), address)
+        identifier = _text_or_none(value.get("identifier"))
+        raw_identifier = _text_or_none(value.get("raw_identifier")) or identifier
+    else:
+        name = _text_or_none(value)
+        address = None
+        country = None
+        identifier = None
+        raw_identifier = None
+    return DeclarationParty(
+        role=role,
+        name=name,
+        eori=_eori_or_none(identifier),
+        tin=identifier,
+        raw_identifier=raw_identifier,
+        country=country,
+        address=address,
+        source_refs=_fact_source_refs(fact),
+        confirmed=False,
+    )
+
+
+def _party_country(value: object | None, address: str | None) -> str | None:
+    """Return a normalized country code from party data."""
+
+    text = _text_or_none(value)
+    if text:
+        normalized = normalize_country_code(text)
+        if normalized:
+            return normalized
+    if not address:
+        return None
+    if "държава" in address.casefold() or "country" in address.casefold():
+        return None
+    match = re.match(r"\s*([A-Z]{2})\b", address, re.IGNORECASE)
+    return normalize_country_code(match.group(1)) if match else None
+
+
+def _eori_or_none(value: str | None) -> str | None:
+    """Return an EORI-like identifier without strict validation."""
+
+    if value is None:
+        return None
+    normalized = re.sub(r"\s+", "", value).upper()
+    if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3,}", normalized):
+        return normalized
+    return None
+
+
+def _fact_source_refs(fact: object) -> tuple[str, ...]:
+    """Return compact source references for a declaration fact."""
+
+    refs: list[str] = []
+    for anchor in getattr(fact, "anchors", []) or []:
+        parts = [
+            getattr(anchor, "source_document", ""),
+            getattr(anchor, "field_path", ""),
+        ]
+        line_number = getattr(anchor, "line_number", None)
+        if line_number is not None:
+            parts.append(f"line {line_number}")
+        refs.append(" ".join(part for part in parts if part))
+    return tuple(_dedupe(refs))
+
+
+def _text_or_none(value: object | None) -> str | None:
+    """Return stripped text or None."""
+
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def _monetary_currency_or_none(value: str | None) -> str | None:
@@ -554,6 +668,7 @@ def _markdown(
     generated_at: datetime,
     filing_readiness: DeclarationReadinessStatus,
     export_target: str,
+    declaration_draft: DeclarationDraft,
     line_summaries: tuple[AuditPackLineSummary, ...],
     unresolved_warnings: tuple[str, ...],
     corpus_versions: tuple[str, ...],
@@ -575,6 +690,9 @@ def _markdown(
         "",
         "## Declaration Draft Completeness",
         "- Filing-ready status is blocked until mandatory parties, procedure codes, document codes, and reviewer confirmations are complete.",
+        "",
+        "## Declaration Parties",
+        *(_party_markdown_lines(declaration_draft.parties) or ["- Not surfaced"]),
     ]
     for summary in line_summaries:
         lines.extend(
@@ -621,6 +739,23 @@ def _markdown(
     if decision_synthesis is not None:
         lines.extend(_decision_synthesis_markdown(decision_synthesis))
     return "\n".join(lines) + "\n"
+
+
+def _party_markdown_lines(parties: tuple[DeclarationParty, ...]) -> list[str]:
+    """Return markdown lines for declaration party candidates."""
+
+    lines: list[str] = []
+    for party in parties:
+        values = [
+            party.name or "not surfaced",
+            f"country={party.country}" if party.country else "",
+            f"id={party.tin or party.eori}" if party.tin or party.eori else "",
+            f"address={party.address}" if party.address else "",
+            "confirmed" if party.confirmed else "unconfirmed",
+        ]
+        label = party.role.value.replace("_", " ").title()
+        lines.append(f"- {label}: {'; '.join(value for value in values if value)}")
+    return lines
 
 
 def _decision_synthesis_markdown(synthesis: BatchDecisionSynthesis) -> list[str]:

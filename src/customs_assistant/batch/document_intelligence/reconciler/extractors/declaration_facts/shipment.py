@@ -165,6 +165,12 @@ class ShipmentFactExtractorMixin:
             source_type=source_type,
             language_codes=applied_language_codes,
         )
+        self._extract_bulgarian_customs_party_table_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+        )
         self._extract_multiline_party_declaration_facts(
             bundle,
             normalized_text,
