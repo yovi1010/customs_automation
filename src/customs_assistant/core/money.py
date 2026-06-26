@@ -69,6 +69,21 @@ _UNIT_LIKE_CURRENCY_TOKENS: Final[frozenset[str]] = frozenset(
         "PIECES",
         "UNIT",
         "UNITS",
+        "PX",
+        "PKG",
+        "PKGS",
+        "PACKAGE",
+        "PACKAGES",
+        "BAG",
+        "BAGS",
+        "BIGBAG",
+        "BIGBAGS",
+        "PALLET",
+        "PALLETS",
+        "CARTON",
+        "CARTONS",
+        "CTN",
+        "CTNS",
     }
 )
 _CURRENCY_SYMBOLS: Final[dict[str, str | None]] = {

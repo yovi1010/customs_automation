@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
     DeclarationFactBundle,
+    DeclarationFactCategory,
     DeclarationGoodsLine,
     DeclarationMissingSourceWarning,
     DeclarationSourceAnchor,
@@ -36,13 +38,138 @@ _FOOTER_GOODS_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_WEIGHT_ONLY_DESCRIPTION_TOKENS = {
+_PAYMENT_BANK_TAX_OR_INCOTERM_RE = re.compile(
+    r"\b(bank|iban|swift|payment|tax|vat|kdv|incoterms?|fca|dap|cif|fob|exw)\b",
+    re.IGNORECASE,
+)
+_INLINE_NET_MASS_RE = re.compile(
+    r"\bnet(?:\s+(?:weight|wt))?\s*[:\-]?\s*([0-9][0-9.,\s']*)\s*"
+    r"(kg|kgs|kgm|mt|t|ton|tons|tonne|tonnes)\b",
+    re.IGNORECASE,
+)
+_INLINE_GROSS_MASS_RE = re.compile(
+    r"\bgross(?:\s+(?:weight|wt))?\s*[:\-]?\s*([0-9][0-9.,\s']*)\s*"
+    r"(kg|kgs|kgm|mt|t|ton|tons|tonne|tonnes)\b",
+    re.IGNORECASE,
+)
+
+_NET_WEIGHT_DESCRIPTION_TOKENS = {
     "net",
     "nett",
+    "net weight",
+    "net wt",
+    "nett weight",
+}
+
+_GROSS_WEIGHT_DESCRIPTION_TOKENS = {
     "gross",
+    "gross weight",
+    "gross wt",
     "brut",
     "brüt",
+}
+
+_WEIGHT_ONLY_DESCRIPTION_TOKENS = {
+    *_NET_WEIGHT_DESCRIPTION_TOKENS,
+    *_GROSS_WEIGHT_DESCRIPTION_TOKENS,
     "tare",
+    "tare weight",
+}
+
+_TOTAL_ONLY_DESCRIPTION_TOKENS = {
+    "total",
+    "subtotal",
+    "sub total",
+    "grand total",
+}
+
+_PACKAGE_ONLY_DESCRIPTION_TOKENS = {
+    "bag",
+    "bags",
+    "bigbag",
+    "bigbags",
+    "package",
+    "packages",
+    "pkg",
+    "pkgs",
+    "pallet",
+    "pallets",
+    "carton",
+    "cartons",
+    "ctn",
+    "ctns",
+}
+
+_MASS_UNIT_TOKENS = {
+    "KG",
+    "KGS",
+    "KGM",
+    "MT",
+    "T",
+    "TON",
+    "TONS",
+    "TONNE",
+    "TONNES",
+}
+
+_PACKAGE_UNIT_TOKENS = {
+    "PC",
+    "PCS",
+    "PX",
+    "PIECE",
+    "PIECES",
+    "UNIT",
+    "UNITS",
+    "BAG",
+    "BAGS",
+    "BIGBAG",
+    "BIGBAGS",
+    "PACKAGE",
+    "PACKAGES",
+    "PKG",
+    "PKGS",
+    "PALLET",
+    "PALLETS",
+    "CARTON",
+    "CARTONS",
+    "CTN",
+    "CTNS",
+}
+
+_NON_PRODUCT_DESCRIPTION_TOKENS = {
+    "and",
+    "bank",
+    "brut",
+    "brüt",
+    "certify",
+    "cif",
+    "correct",
+    "dap",
+    "exw",
+    "fca",
+    "fob",
+    "gross",
+    "hereby",
+    "iban",
+    "incoterm",
+    "incoterms",
+    "kdv",
+    "net",
+    "nett",
+    "package",
+    "payment",
+    "signature",
+    "subtotal",
+    "swift",
+    "tare",
+    "tax",
+    "total",
+    "true",
+    "vat",
+    "weight",
+    *_PACKAGE_ONLY_DESCRIPTION_TOKENS,
+    *(token.casefold() for token in _MASS_UNIT_TOKENS),
+    *(token.casefold() for token in _PACKAGE_UNIT_TOKENS),
 }
 
 
@@ -449,6 +576,7 @@ def normalize_declaration_lines(
     """
 
     records = product_master or []
+    fact_bundle = _fact_bundle_with_suppressed_package_facts(fact_bundle)
     selected_goods_lines = _select_declaration_goods_lines(
         fact_bundle.goods.lines,
         source_document_types=source_document_types or {},
@@ -476,6 +604,127 @@ def normalize_declaration_lines(
             warning.model_copy(deep=True)
             for warning in fact_bundle.missing_source_warnings
         ],
+    )
+
+
+def _fact_bundle_with_suppressed_package_facts(
+    fact_bundle: DeclarationFactBundle,
+) -> DeclarationFactBundle:
+    """Attach mass/package facts recovered from suppressed goods-row candidates."""
+
+    package_updates: dict[str, DeclarationFact] = {}
+    if fact_bundle.packages.net_weight is None:
+        net_weight = _suppressed_weight_fact(
+            fact_bundle.goods.lines,
+            reason="net_weight_row",
+            key="package.net_weight",
+            label="Net weight",
+        )
+        if net_weight is not None:
+            package_updates["net_weight"] = net_weight
+    if fact_bundle.packages.gross_weight is None:
+        gross_weight = _suppressed_weight_fact(
+            fact_bundle.goods.lines,
+            reason="gross_weight_row",
+            key="package.gross_weight",
+            label="Gross weight",
+        )
+        if gross_weight is not None:
+            package_updates["gross_weight"] = gross_weight
+    package_count, package_type = _suppressed_package_facts(fact_bundle.goods.lines)
+    if fact_bundle.packages.package_count is None and package_count is not None:
+        package_updates["package_count"] = package_count
+    if fact_bundle.packages.package_type is None and package_type is not None:
+        package_updates["package_type"] = package_type
+    if not package_updates:
+        return fact_bundle
+    return fact_bundle.model_copy(
+        update={
+            "packages": fact_bundle.packages.model_copy(update=package_updates),
+        }
+    )
+
+
+def _suppressed_weight_fact(
+    goods_lines: list[DeclarationGoodsLine],
+    *,
+    reason: str,
+    key: str,
+    label: str,
+) -> DeclarationFact | None:
+    for goods_line in goods_lines:
+        if _goods_line_candidate_issue(goods_line) != reason:
+            continue
+        value = _goods_line_measure_text(goods_line)
+        if value is not None:
+            return _package_fact_from_goods_line(goods_line, key=key, label=label, value=value)
+    return None
+
+
+def _suppressed_package_facts(
+    goods_lines: list[DeclarationGoodsLine],
+) -> tuple[DeclarationFact | None, DeclarationFact | None]:
+    for goods_line in goods_lines:
+        if _goods_line_candidate_issue(goods_line) != "package_only_row":
+            continue
+        package_count_value = (
+            _fact_text(goods_line.quantity)
+            or _fact_text(goods_line.package_count)
+            or _fact_text(goods_line.value)
+        )
+        package_type_value = _fact_text(goods_line.description) or _fact_text(goods_line.unit)
+        package_count = (
+            _package_fact_from_goods_line(
+                goods_line,
+                key="package.package_count",
+                label="Package count",
+                value=package_count_value,
+            )
+            if package_count_value is not None
+            else None
+        )
+        package_type = (
+            _package_fact_from_goods_line(
+                goods_line,
+                key="package.package_type",
+                label="Package type",
+                value=package_type_value,
+            )
+            if package_type_value is not None
+            else None
+        )
+        return package_count, package_type
+    return None, None
+
+
+def _goods_line_measure_text(goods_line: DeclarationGoodsLine) -> str | None:
+    amount = _fact_text(goods_line.quantity) or _fact_text(goods_line.value)
+    unit = _fact_text(goods_line.unit) or _fact_text(goods_line.currency)
+    if amount and unit:
+        return f"{amount} {unit}"
+    return amount
+
+
+def _package_fact_from_goods_line(
+    goods_line: DeclarationGoodsLine,
+    *,
+    key: str,
+    label: str,
+    value: str,
+) -> DeclarationFact:
+    anchors = [
+        anchor.model_copy(update={"field_path": key})
+        for fact in goods_line.facts()
+        for anchor in fact.anchors
+    ]
+    return DeclarationFact(
+        key=key,
+        category=DeclarationFactCategory.PACKAGE,
+        value=value,
+        label=label,
+        confidence=goods_line.confidence,
+        anchors=anchors,
+        material=True,
     )
 
 
@@ -527,14 +776,33 @@ def _filter_declaration_goods_lines(
 ) -> list[DeclarationGoodsLine]:
     """Drop OCR artifacts that are not declaration goods lines."""
 
-    return [line for line in goods_lines if not _is_non_declaration_goods_line(line)]
+    filtered: list[DeclarationGoodsLine] = []
+    for index, line in enumerate(goods_lines, start=1):
+        issue = _goods_line_candidate_issue(line)
+        if issue is not None:
+            _log_goods_line_suppressed(line, line_index=index, reason=issue)
+            continue
+        filtered.append(line)
+    return filtered
 
 
 def _is_non_declaration_goods_line(goods_line: DeclarationGoodsLine) -> bool:
+    return _goods_line_candidate_issue(goods_line) is not None
+
+
+def _goods_line_candidate_issue(goods_line: DeclarationGoodsLine) -> str | None:
+    """Return the suppression reason when a candidate row is not goods."""
+
     description = _fact_text(goods_line.description) or ""
-    normalized_description = " ".join(description.casefold().split()).strip(" ,.;:-\"'")
+    normalized_description = _normalized_goods_label(description)
+    if normalized_description in _NET_WEIGHT_DESCRIPTION_TOKENS:
+        return "net_weight_row"
+    if normalized_description in _GROSS_WEIGHT_DESCRIPTION_TOKENS:
+        return "gross_weight_row"
     if normalized_description in _WEIGHT_ONLY_DESCRIPTION_TOKENS:
-        return True
+        return "weight_only_row"
+    if normalized_description in _TOTAL_ONLY_DESCRIPTION_TOKENS:
+        return "total_only_row"
     text = " ".join(
         value
         for value in (
@@ -547,8 +815,103 @@ def _is_non_declaration_goods_line(goods_line: DeclarationGoodsLine) -> bool:
         if value
     )
     if _FOOTER_GOODS_LINE_RE.search(text):
+        return "footer_or_certification_text"
+    if _is_fragmentary_goods_description(description):
+        return "fragmentary_description"
+    if _is_package_only_goods_line(goods_line, normalized_description):
+        return "package_only_row"
+    if _is_pure_weight_goods_line(goods_line, normalized_description):
+        return "weight_only_row"
+    if _is_financial_or_incoterm_only_goods_line(text, description):
+        return "financial_or_incoterm_row"
+    if not _has_credible_product_description(description):
+        return "non_goods_description"
+    return None
+
+
+def _normalized_goods_label(value: str) -> str:
+    return " ".join(value.casefold().split()).strip(" ,.;:-\"'")
+
+
+def _is_package_only_goods_line(
+    goods_line: DeclarationGoodsLine,
+    normalized_description: str,
+) -> bool:
+    tokens = set(_description_tokens(normalized_description))
+    if tokens and tokens <= _PACKAGE_ONLY_DESCRIPTION_TOKENS:
         return True
-    return _is_fragmentary_goods_description(description)
+    unit = _unit_token(_fact_text(goods_line.unit)) or _unit_token(_fact_text(goods_line.currency))
+    return (
+        unit in _PACKAGE_UNIT_TOKENS
+        and _fact_text(goods_line.quantity) is not None
+        and not _has_credible_product_description(normalized_description)
+    )
+
+
+def _is_pure_weight_goods_line(
+    goods_line: DeclarationGoodsLine,
+    normalized_description: str,
+) -> bool:
+    tokens = set(_description_tokens(normalized_description))
+    if tokens and tokens <= _WEIGHT_ONLY_DESCRIPTION_TOKENS | {"weight"}:
+        return True
+    unit = _unit_token(_fact_text(goods_line.unit)) or _unit_token(_fact_text(goods_line.currency))
+    has_weight_label = any(token in tokens for token in {"net", "nett", "gross", "brut", "brüt", "weight"})
+    has_weight_value = _fact_text(goods_line.quantity) is not None or _fact_text(goods_line.value) is not None
+    return (
+        unit in _MASS_UNIT_TOKENS
+        and has_weight_value
+        and (has_weight_label or not _has_credible_product_description(normalized_description))
+        and not _has_credible_product_description(normalized_description)
+    )
+
+
+def _is_financial_or_incoterm_only_goods_line(text: str, description: str) -> bool:
+    if not _PAYMENT_BANK_TAX_OR_INCOTERM_RE.search(text):
+        return False
+    return not _has_credible_product_description(description)
+
+
+def _has_credible_product_description(description: str) -> bool:
+    return any(token not in _NON_PRODUCT_DESCRIPTION_TOKENS for token in _description_tokens(description))
+
+
+def _description_tokens(value: str) -> list[str]:
+    return [token.casefold() for token in re.findall(r"[0-9A-Za-z\u0400-\u04FF]{3,}", value)]
+
+
+def _unit_token(value: str | None) -> str | None:
+    token = re.sub(r"[^0-9A-Za-z]", "", value or "").upper()
+    return token or None
+
+
+def _log_goods_line_suppressed(
+    goods_line: DeclarationGoodsLine,
+    *,
+    line_index: int,
+    reason: str,
+) -> None:
+    logger.warning(
+        "declaration_goods_line.suppressed",
+        extra={
+            "event": "declaration_goods_line.suppressed",
+            "source_document": _primary_goods_line_source_document(goods_line),
+            "line_index": line_index,
+            "source_line_id": goods_line.line_id,
+            "reason": reason,
+            "source_excerpt_hash": _goods_line_excerpt_hash(goods_line),
+        },
+    )
+
+
+def _primary_goods_line_source_document(goods_line: DeclarationGoodsLine) -> str:
+    source_documents = sorted(_goods_line_source_documents(goods_line))
+    return source_documents[0] if source_documents else ""
+
+
+def _goods_line_excerpt_hash(goods_line: DeclarationGoodsLine) -> str:
+    text = _short_text(_goods_line_excerpt(goods_line) or _fact_text(goods_line.description) or "", max_length=512)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _goods_line_excerpt(goods_line: DeclarationGoodsLine) -> str:
@@ -1025,7 +1388,8 @@ def _normalize_goods_line(
     source_document_types: dict[str, DocumentType],
     document_links: list[DocumentLink],
 ) -> NormalizedDeclarationLine:
-    description = _fact_text(goods_line.description) or ""
+    raw_description = _fact_text(goods_line.description) or ""
+    description = _clean_goods_description(raw_description)
     supplier = _fact_text(fact_bundle.parties.seller) or _fact_text(fact_bundle.parties.exporter)
     match = _match_product_master(description, supplier, product_master)
     sku = _extract_sku(description) or (match.sku if match else None)
@@ -1037,8 +1401,8 @@ def _normalize_goods_line(
         description=description,
         quantity=_fact_float(goods_line.quantity),
         unit=_fact_text(goods_line.unit) or (match.unit if match else None),
-        net_mass=_fact_text(fact_bundle.packages.net_weight),
-        gross_mass=_fact_text(fact_bundle.packages.gross_weight),
+        net_mass=_fact_text(fact_bundle.packages.net_weight) or _inline_mass_text(raw_description, "net"),
+        gross_mass=_fact_text(fact_bundle.packages.gross_weight) or _inline_mass_text(raw_description, "gross"),
         package_count=_fact_text(goods_line.package_count) or _fact_text(fact_bundle.packages.package_count),
         package_type=_fact_text(fact_bundle.packages.package_type),
         value=_fact_text(goods_line.value),
@@ -1073,6 +1437,27 @@ def _normalize_goods_line(
             )
         )
     return line
+
+
+def _clean_goods_description(description: str) -> str:
+    """Remove inline weight clauses while preserving the product label."""
+
+    cleaned = _INLINE_NET_MASS_RE.sub("", description)
+    cleaned = _INLINE_GROSS_MASS_RE.sub("", cleaned)
+    return " ".join(cleaned.strip(" ,;:-").split()) or description
+
+
+def _inline_mass_text(
+    description: str,
+    kind: Literal["net", "gross"],
+) -> str | None:
+    pattern = _INLINE_NET_MASS_RE if kind == "net" else _INLINE_GROSS_MASS_RE
+    match = pattern.search(description)
+    if match is None:
+        return None
+    amount = " ".join(match.group(1).split())
+    unit = match.group(2).upper()
+    return f"{amount} {unit}"
 
 
 _PRIMARY_FORM_PATTERN = re.compile(
