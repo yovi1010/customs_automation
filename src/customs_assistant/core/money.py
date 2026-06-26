@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from pydantic import BaseModel, Field
@@ -52,12 +52,53 @@ _ISO_CURRENCY_CODES: Final[frozenset[str]] = frozenset(
         "USD",
     }
 )
+_UNIT_LIKE_CURRENCY_TOKENS: Final[frozenset[str]] = frozenset(
+    {
+        "KG",
+        "KGS",
+        "KGM",
+        "MT",
+        "T",
+        "TON",
+        "TONS",
+        "TONNE",
+        "TONNES",
+        "PC",
+        "PCS",
+        "PIECE",
+        "PIECES",
+        "UNIT",
+        "UNITS",
+    }
+)
 _CURRENCY_SYMBOLS: Final[dict[str, str | None]] = {
     "\u20ac": "EUR",
     "\u00a3": "GBP",
     "\u00a5": "JPY",
     "$": None,
 }
+
+
+def normalize_monetary_currency(value: str | None) -> str | None:
+    """Normalize a monetary currency token without accepting quantity units.
+
+    Args:
+        value: Raw OCR/extraction currency text or amount text.
+
+    Returns:
+        ISO currency code, or ``None`` when the value is blank, ambiguous, or a
+        mass/quantity unit such as KG, KGS, or KGM.
+
+    Raises:
+        None.
+    """
+
+    text = (value or "").strip().upper()
+    if not text or text in _UNIT_LIKE_CURRENCY_TOKENS:
+        return None
+    if text in _CURRENCY_SYMBOLS:
+        return _CURRENCY_SYMBOLS[text]
+    return _extract_currency(text)
 
 
 def parse_money_amount(value: str | None, default_currency: str | None = None) -> MoneyAmount | None:

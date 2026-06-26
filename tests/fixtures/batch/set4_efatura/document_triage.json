@@ -1,0 +1,23 @@
+{
+  "case_id": "set4_document_triage",
+  "schema_version": 1,
+  "snippets": [
+    {
+      "id": "atr_reverse_page",
+      "filename": "A_TR.pdf",
+      "page_number": 2,
+      "expected_document_type": "atr_movement_certificate",
+      "expected_role": "supporting_origin",
+      "text": "NOTES\nA description of the products must be given in the box reserved for this purpose without leaving any blank lines.\nWhere the box is not completely filled, a horizontal line must be drawn below the last line of the description, the empty space being crossed through.\n9. Enter the number of the item in question in relation to the total number of articles on the certificate.\n10. Enter the marks, numbers, quantity, kind of packages and the normal trade description of the goods.\nDolasim Belgesi A.TR explanatory notes"
+    },
+    {
+      "id": "bulgarian_customs_declaration",
+      "filename": "01.custom_declaraiton.pdf",
+      "page_number": 1,
+      "expected_document_type": "customs_declaration",
+      "expected_role": "ignore",
+      "expected_party_field": "party.buyer",
+      "text": "МИТНИЧЕСКА ДЕКЛАРАЦИЯ MRN 24BG003012022759R9\nПредставител КОНТАКТ ЕООД BG, СТ. КАРАДЖА № 25, ХАСКОВО\nДекларатор БУЛТЕМ ООД BG, БУЛ. БЪЛГАРИЯ 150 ЕТ5 ОФИС 507, ХАСКОВО\nИзпращач HUZUR PLASTIK KIMYEVI MADDELER ITH IHR SAN VE TIC LTD STI\nПолучател BULTEM LTD BG126705405\nСтока 1: PVC INOVYN 267RD; код по ТАРИК 3904100000\nПридружаващи документи N380 Commercial invoice MUH2024-406; N730 Road consignment note"
+    }
+  ]
+}

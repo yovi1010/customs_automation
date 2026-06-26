@@ -26,8 +26,24 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
+from customs_assistant.core.money import normalize_monetary_currency
 
 logger = logging.getLogger(__name__)
+
+_FOOTER_GOODS_LINE_RE = re.compile(
+    r"\b(we\s+hereby\s+certify|true\s+and\s+correct|signature|cachet|signed\s+by)\b"
+    r"|\btotal\s+(?:fca|dap|cif|fob|exw)\b",
+    re.IGNORECASE,
+)
+
+_WEIGHT_ONLY_DESCRIPTION_TOKENS = {
+    "net",
+    "nett",
+    "gross",
+    "brut",
+    "brüt",
+    "tare",
+}
 
 
 @dataclass(frozen=True)
@@ -488,7 +504,7 @@ def _select_declaration_goods_lines(
         source_document_types
     )
     if not primary_document:
-        return list(goods_lines)
+        return _filter_declaration_goods_lines(goods_lines)
 
     primary_lines = [
         line
@@ -496,14 +512,64 @@ def _select_declaration_goods_lines(
         if _goods_line_has_source_document(line, primary_document)
     ]
     if primary_lines:
-        return primary_lines
+        return _filter_declaration_goods_lines(primary_lines)
 
-    return [
+    return _filter_declaration_goods_lines([
         line
         for line in goods_lines
         if line.source_document_type == DocumentType.COMMERCIAL_INVOICE
         and not _goods_line_source_documents(line)
+    ])
+
+
+def _filter_declaration_goods_lines(
+    goods_lines: list[DeclarationGoodsLine],
+) -> list[DeclarationGoodsLine]:
+    """Drop OCR artifacts that are not declaration goods lines."""
+
+    return [line for line in goods_lines if not _is_non_declaration_goods_line(line)]
+
+
+def _is_non_declaration_goods_line(goods_line: DeclarationGoodsLine) -> bool:
+    description = _fact_text(goods_line.description) or ""
+    normalized_description = " ".join(description.casefold().split()).strip(" ,.;:-\"'")
+    if normalized_description in _WEIGHT_ONLY_DESCRIPTION_TOKENS:
+        return True
+    text = " ".join(
+        value
+        for value in (
+            description,
+            _fact_text(goods_line.value) or "",
+            _fact_text(goods_line.unit) or "",
+            _fact_text(goods_line.currency) or "",
+            _goods_line_excerpt(goods_line),
+        )
+        if value
+    )
+    if _FOOTER_GOODS_LINE_RE.search(text):
+        return True
+    return _is_fragmentary_goods_description(description)
+
+
+def _goods_line_excerpt(goods_line: DeclarationGoodsLine) -> str:
+    excerpts: list[str] = []
+    for fact in goods_line.facts():
+        for anchor in fact.anchors:
+            if anchor.excerpt:
+                excerpts.append(anchor.excerpt)
+    return " ".join(excerpts)
+
+
+def _is_fragmentary_goods_description(description: str) -> bool:
+    stripped = description.strip()
+    if not stripped:
+        return True
+    meaningful_tokens = [
+        token
+        for token in re.findall(r"[0-9A-Za-z\u0400-\u04FF]{3,}", stripped)
+        if token.casefold() not in _WEIGHT_ONLY_DESCRIPTION_TOKENS
     ]
+    return not meaningful_tokens and any(character in stripped for character in ",;%")
 
 
 def _single_commercial_invoice_document(
@@ -976,7 +1042,7 @@ def _normalize_goods_line(
         package_count=_fact_text(goods_line.package_count) or _fact_text(fact_bundle.packages.package_count),
         package_type=_fact_text(fact_bundle.packages.package_type),
         value=_fact_text(goods_line.value),
-        currency=_fact_text(goods_line.currency) or _fact_text(fact_bundle.currencies.transaction_currency) or "EUR",
+        currency=_goods_line_currency(goods_line, fact_bundle),
         origin_country=_origin_country_for_line(
             goods_line,
             fact_bundle,
@@ -1991,6 +2057,26 @@ def _fact_value_text(fact: DeclarationFact) -> str:
     if isinstance(fact.value, dict):
         return ", ".join(str(value) for value in fact.value.values() if str(value).strip())
     return str(fact.value).strip()
+
+
+def _goods_line_currency(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+) -> str:
+    for candidate in (
+        _fact_text(goods_line.currency),
+        _fact_text(goods_line.value),
+        _fact_text(fact_bundle.currencies.transaction_currency),
+        "EUR",
+    ):
+        normalized = _monetary_currency_token(candidate)
+        if normalized is not None:
+            return normalized
+    return "EUR"
+
+
+def _monetary_currency_token(value: str | None) -> str | None:
+    return normalize_monetary_currency(value)
 
 
 def _is_negative_indicator_text(text: str) -> bool:

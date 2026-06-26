@@ -1,0 +1,97 @@
+{
+  "case_id": "set5_real",
+  "schema_version": 1,
+  "source_audit_pack": "tmp/set5_real_audit_pack_171df9c3.json",
+  "primary_goods_document": "commercial_invoice.pdf",
+  "source_document_types": {
+    "commercial_invoice.pdf": "commercial_invoice"
+  },
+  "expected": {
+    "primary_description": "PVC INOVYN 267RC",
+    "primary_invoice_value": "20250.0 EUR",
+    "currency": "EUR",
+    "forbidden_descriptions": [
+      "\"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT.\" TOTAL FCA",
+      "NET",
+      "GROSS"
+    ],
+    "forbidden_currency_tokens": [
+      "KG",
+      "KGS",
+      "KGM"
+    ]
+  },
+  "known_bad_export_lines": [
+    {
+      "description": "PVC INOVYN 267RC",
+      "commodity_code": "3904100015",
+      "invoice_value": "20250.0",
+      "currency": "EUR",
+      "customs_value_eur": "0.0"
+    },
+    {
+      "description": "\"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT.\" TOTAL FCA",
+      "commodity_code": "4820103000",
+      "invoice_value": "20250.0",
+      "currency": "EUR",
+      "customs_value_eur": "0.0"
+    },
+    {
+      "description": "NET",
+      "commodity_code": "5608199000",
+      "quantity": "500.0",
+      "unit": "KGS",
+      "invoice_value": "22500.0",
+      "currency": "KGS",
+      "customs_value_eur": "0.0"
+    },
+    {
+      "description": "GROSS",
+      "commodity_code": "3904100015",
+      "quantity": "840.0",
+      "unit": "KGS",
+      "invoice_value": "22840.0",
+      "currency": "KGS",
+      "customs_value_eur": "0.0"
+    }
+  ],
+  "normalized_fact_lines": [
+    {
+      "line_id": "goods-001",
+      "description": "PVC INOVYN 267RC",
+      "value": "20250.0 EUR",
+      "currency": "EUR",
+      "hs_code": "3904100015",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "22,50 PVC INOVYN 267RC EUR 900,00 EUR 20.250,00"
+    },
+    {
+      "line_id": "goods-002",
+      "description": "\"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT.\" TOTAL FCA",
+      "value": "20250.0 EUR",
+      "currency": "EUR",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "\"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT.\" TOTAL FCA EUR 20.250,00"
+    },
+    {
+      "line_id": "goods-003",
+      "description": "NET",
+      "quantity": "500",
+      "unit": "KGS",
+      "value": "22500.0 KGS",
+      "currency": "KGS",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "NET WEIGHT : 22.500,00 KGS"
+    },
+    {
+      "line_id": "goods-004",
+      "description": "GROSS",
+      "quantity": "840",
+      "unit": "KGS",
+      "value": "22840.0 KGS",
+      "currency": "KGS",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "GROSS WEIGHT: 22.840,00 KGS"
+    }
+  ]
+}

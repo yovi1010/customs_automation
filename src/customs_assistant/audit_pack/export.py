@@ -15,6 +15,7 @@ from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis  #
 from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem  # noqa: TC001
 from customs_assistant.core.display import format_taric_display
+from customs_assistant.core.money import normalize_monetary_currency
 from customs_assistant.declaration.compliance import DeclarationComplianceProfile  # noqa: TC001
 from customs_assistant.declaration.models import (
     DeclarationDraft,
@@ -30,6 +31,13 @@ AUDIT_PACK_EXPORT_SCHEMA_VERSION = "CA-P2-036.audit_pack_export.v1"
 AUDIT_PACK_RESPONSIBILITY_NOTICE = (
     "Audit export is a reviewer workpaper, not a customs filing. "
     "Human declarant or customs broker review remains required before submission."
+)
+
+_INCOMPLETE_VALUATION_METHOD_MARKERS = (
+    "requires more information",
+    "requires input",
+    "requires review",
+    "failed",
 )
 
 
@@ -200,12 +208,8 @@ def build_declaration_draft_from_batch(
                     origin_country=item.origin_country,
                     value=DeclarationValue(
                         amount=Decimal(str(item.invoice_value)) if item.invoice_value is not None else None,
-                        currency=item.currency,
-                        customs_value_eur=(
-                            Decimal(str(item.customs_value))
-                            if item.customs_value is not None
-                            else None
-                        ),
+                        currency=_monetary_currency_or_none(item.currency),
+                        customs_value_eur=_customs_value_eur_or_none(item),
                         source_refs=tuple(item.declaration_evidence_ids),
                     ),
                     source_refs=tuple(item.declaration_evidence_ids),
@@ -241,6 +245,28 @@ def build_declaration_draft_from_batch(
         lines=tuple(lines),
         notes=("Generated from batch results; missing fields remain broker-review blockers.",),
     )
+
+
+def _monetary_currency_or_none(value: str | None) -> str | None:
+    """Return an ISO-like currency code unless the token is a mass/unit code."""
+
+    return normalize_monetary_currency(value)
+
+
+def _customs_value_eur_or_none(item: ProcessedLineItem) -> Decimal | None:
+    """Return customs value only when it is not an incomplete zero default."""
+
+    if item.customs_value is None:
+        return None
+    value = Decimal(str(item.customs_value))
+    method = (item.valuation_method_used or "").casefold()
+    if value == 0 and (
+        not method
+        or any(marker in method for marker in _INCOMPLETE_VALUATION_METHOD_MARKERS)
+        or str(item.status) == "requires_input"
+    ):
+        return None
+    return value
 
 
 def _line_summary(

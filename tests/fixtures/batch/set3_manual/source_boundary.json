@@ -1,0 +1,81 @@
+{
+  "case_id": "set3_manual",
+  "schema_version": 1,
+  "source_audit_pack": "tmp/set3_manual_audit_pack.json",
+  "primary_goods_document": "commercial_invoice.pdf",
+  "source_document_types": {
+    "commercial_invoice.pdf": "commercial_invoice"
+  },
+  "expected": {
+    "primary_description": "PVC INOVYN 267RD",
+    "primary_invoice_value": "20700.0 EUR",
+    "currency": "EUR",
+    "forbidden_descriptions": [
+      "NET",
+      "GROSS"
+    ],
+    "forbidden_currency_tokens": [
+      "KG",
+      "KGS",
+      "KGM"
+    ]
+  },
+  "known_bad_export_lines": [
+    {
+      "description": "PVC INOVYN 267RD",
+      "commodity_code": "6109100010",
+      "invoice_value": "20700.0",
+      "currency": "EUR",
+      "customs_value_eur": "0.0"
+    },
+    {
+      "description": "NET",
+      "commodity_code": "2204217890",
+      "quantity": "500.0",
+      "unit": "KGS",
+      "invoice_value": "22500.0",
+      "currency": "KGS",
+      "customs_value_eur": "0.0"
+    },
+    {
+      "description": "GROSS",
+      "commodity_code": "6109100010",
+      "quantity": "840.0",
+      "unit": "KGS",
+      "invoice_value": "22840.0",
+      "currency": "KGS",
+      "customs_value_eur": "0.0"
+    }
+  ],
+  "normalized_fact_lines": [
+    {
+      "line_id": "goods-001",
+      "description": "PVC INOVYN 267RD",
+      "value": "20700.0 EUR",
+      "currency": "EUR",
+      "hs_code": "3904100015",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "22,50 PVC INOVYN 267RD EUR 920,00 EUR 20.700,00"
+    },
+    {
+      "line_id": "goods-002",
+      "description": "NET",
+      "quantity": "500",
+      "unit": "KGS",
+      "value": "22500.0 KGS",
+      "currency": "KGS",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "NET WEIGHT : 22.500,00 KGS"
+    },
+    {
+      "line_id": "goods-003",
+      "description": "GROSS",
+      "quantity": "840",
+      "unit": "KGS",
+      "value": "22840.0 KGS",
+      "currency": "KGS",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "GROSS WEIGHT: 22.840,00 KGS"
+    }
+  ]
+}
