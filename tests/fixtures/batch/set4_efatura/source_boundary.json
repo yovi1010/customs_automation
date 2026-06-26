@@ -1,0 +1,58 @@
+{
+  "case_id": "set4_efatura",
+  "schema_version": 1,
+  "source_audit_pack": "tmp/set4_real_final_http/audit_pack_final.json",
+  "primary_goods_document": "commercial_invoice.pdf",
+  "source_document_types": {
+    "commercial_invoice.pdf": "commercial_invoice"
+  },
+  "expected": {
+    "primary_description": "PVC INOVYN 267RD",
+    "primary_invoice_value": "20700.0 EUR",
+    "currency": "EUR",
+    "forbidden_descriptions": [
+      "RD , %",
+      "NET",
+      "GROSS",
+      "\"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT.\" TOTAL FCA"
+    ],
+    "forbidden_currency_tokens": [
+      "KG",
+      "KGS",
+      "KGM"
+    ]
+  },
+  "known_bad_export_lines": [
+    {
+      "description": "RD , %",
+      "commodity_code": "3824999699",
+      "quantity": "22500.0",
+      "unit": "KG",
+      "invoice_value": "9200.0",
+      "currency": "EUR",
+      "customs_value_eur": "0.0"
+    }
+  ],
+  "normalized_fact_lines": [
+    {
+      "line_id": "goods-001",
+      "description": "RD , %",
+      "quantity": "22500",
+      "unit": "KG",
+      "value": "9200.0 EUR",
+      "currency": "EUR",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "267RD 22.500 KG 0,9200 EUR %"
+    },
+    {
+      "line_id": "goods-002",
+      "description": "PVC INOVYN 267RD",
+      "value": "20700.0 EUR",
+      "currency": "EUR",
+      "hs_code": "3904100015",
+      "source_document": "commercial_invoice.pdf",
+      "source_excerpt": "22,50 PVC INOVYN 267RD EUR 920,00 EUR 20.700,00"
+    }
+  ],
+  "commercial_invoice_ocr": "COMMERCIAL INVOICE\nSHIPPER/EXPORTER\nHUZUR PLASTIK KIMYEVI MAD ITH IHR SAN VE TIC LTD STI\nMAHMUTBEY MH. TASOCAGI YOLU CD. No: 19/2 IC KAPI\nNO:11 34217 BAGCILAR / ISTANBUL DATE\n09 FEB 2024 COMMERCIAL INVOICE NO\nCI-TR-24-064-2\nCONSIGNEE / IMPORTER\nBULTEM LTD\nBG:126705405\nCity Haskovo, bul.\nBulgaria 150, fl.5\nTERMS OF SALE\nFCA ISTANBUL WITH ATR TERMS OF PAYMENT\n%100 CASH IN ADVANCE\n\nNOTIFY MARKS:\nPACKING: 1250 KGS MANUFACTURER'S BIG BAGS ON PALLETS\nTOTAL OF 18 BIGBAGS\nNET WEIGHT : 22.500,00 KGS\nGROSS WEIGHT: 22.840,00 KGS\nCOUNTRY OF GOODS ORIGIN:BELGIUM\nHS CODE : 390410\n\nQUANTITY (MT) DESCRIPTION UNIT PRICE EUR/MT TOTAL PRICE EUR\n22,50 PVC INOVYN 267RD EUR 920,00 EUR 20.700,00\n\"WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT.\" TOTAL FCA EUR 20.700,00"
+}
