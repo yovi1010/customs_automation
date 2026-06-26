@@ -86,12 +86,21 @@ class DeclarationValue(BaseModel):
         amount: Monetary amount.
         currency: ISO currency code.
         customs_value_eur: Customs value in EUR when calculated.
+        valuation_status: Structured valuation status when known.
+        valuation_blocking_reasons: Reasons valuation is not filing-ready.
         source_refs: Evidence references supporting the value.
     """
 
     amount: Decimal | None = Field(default=None, ge=0)
     currency: str | None = None
     customs_value_eur: Decimal | None = Field(default=None, ge=0)
+    valuation_status: Literal[
+        "not_assessed",
+        "calculated",
+        "requires_more_information",
+        "provisional",
+    ] = "not_assessed"
+    valuation_blocking_reasons: tuple[str, ...] = Field(default_factory=tuple)
     source_refs: tuple[str, ...] = Field(default_factory=tuple)
 
     @field_validator("currency")
@@ -330,6 +339,26 @@ def _line_findings(line: DeclarationLineDraft) -> list[DeclarationReadinessFindi
         for field_path, label, value in checks
         if value is None or (isinstance(value, str) and not value.strip())
     ]
+    if (
+        goods.value.amount is not None
+        and goods.value.customs_value_eur is None
+        and goods.value.valuation_status in {"requires_more_information", "provisional"}
+    ):
+        reason = "; ".join(goods.value.valuation_blocking_reasons) or (
+            "freight-to-EU-border, freight allocation, exchange rate, or valuation method requires review"
+        )
+        findings.append(
+            DeclarationReadinessFinding(
+                finding_id=f"{line_id}.goods.value.customs_value_eur.missing",
+                field_path=f"lines.{line_id}.goods.value.customs_value_eur",
+                label="Customs value",
+                line_id=line_id,
+                reason=(
+                    "Customs value is not calculated; "
+                    f"{reason}."
+                ),
+            )
+        )
     if line.procedure is None or not line.procedure.confirmed:
         findings.append(
             DeclarationReadinessFinding(

@@ -7,9 +7,9 @@ import hashlib
 import io
 import json
 import zipfile
-from collections.abc import Iterable  # noqa: TC003
+from collections.abc import Iterable
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Literal
 
@@ -42,6 +42,24 @@ from customs_assistant.core.money import normalize_monetary_currency
 DECLARATION_EXPORT_SCHEMA_VERSION = "SPR-060.declaration_export.v1"
 
 ShapeName = Literal["sad", "cds"]
+
+_INCOMPLETE_VALUATION_FINALITY = {
+    "requires_input",
+    "requires_review",
+    "blocked",
+    "provisional",
+}
+
+_INCOMPLETE_VALUATION_MARKERS = (
+    "requires more information",
+    "requires input",
+    "requires review",
+    "review required",
+    "blocked",
+    "failed",
+    "incomplete",
+    "missing",
+)
 
 
 class DeclarationFieldStatus(StrEnum):
@@ -530,7 +548,8 @@ def _line_field_map_entries(
     commodity_code = _commodity_code(line, classification, taric)
     evidence_refs = _line_evidence_refs(line)
     documents = _line_documents(line, origin, taric)
-    customs_value = _valuation_attr(valuation, "valuation_result", "customs_value")
+    customs_value = _valuation_customs_value_for_export(line, valuation)
+    customs_value_blocked = _valuation_customs_value_blocked(line, valuation)
     duty_rate = _valuation_attr(valuation, "duty", "duty_rate")
     duty_amount = _valuation_attr(valuation, "duty", "duty_amount")
     return [
@@ -641,8 +660,14 @@ def _line_field_map_entries(
             "Box 46",
             "DE 4/16",
             "valuation.approval",
-            _stringify(customs_value),
+            customs_value,
             _valuation_refs(valuation),
+            status_override=DeclarationFieldStatus.BLOCKED if customs_value_blocked else None,
+            notes=(
+                "Customs value not exported because valuation requires reviewer action."
+                if customs_value_blocked
+                else ""
+            ),
         ),
         _entry(
             context,
@@ -698,8 +723,10 @@ def _entry(
     evidence_refs: tuple[str, ...],
     *,
     required: bool = True,
+    status_override: DeclarationFieldStatus | None = None,
+    notes: str = "",
 ) -> DeclarationFieldMapEntry:
-    status = _field_status(context, line.line_id, source_path, value, required=required)
+    status = status_override or _field_status(context, line.line_id, source_path, value, required=required)
     return DeclarationFieldMapEntry(
         field_id=f"{line.line_id}.{suffix}",
         label=label,
@@ -711,6 +738,7 @@ def _entry(
         status=status,
         line_id=line.line_id,
         evidence_refs=evidence_refs,
+        notes=notes,
     )
 
 
@@ -1079,6 +1107,26 @@ def _unresolved_assumptions(context: _ExportContext) -> list[DeclarationUnresolv
                     evidence_refs=_origin_refs(origin),
                 )
             )
+    valuation_offset = len(assumptions)
+    for valuation_index, valuation in enumerate(context.valuation_by_line.values(), start=1):
+        if not _valuation_customs_value_blocked(None, valuation):
+            continue
+        line_id = str(_object_attr(valuation, "line_id") or "")
+        reasons = _valuation_blocking_reasons(valuation)
+        reason = "; ".join(reasons) or "Valuation requires reviewer action before filing."
+        assumptions.append(
+            DeclarationUnresolvedAssumption(
+                assumption_id=f"assumption:{valuation_offset + valuation_index}:valuation",
+                field_key="valuation.customs_value",
+                label="Valuation customs value",
+                line_id=line_id or None,
+                status=_valuation_status(valuation),
+                responsible_role=ReviewerRole.VALUATION_REVIEWER,
+                reason=reason,
+                follow_up_question="Resolve valuation inputs before filing the customs value.",
+                evidence_refs=_valuation_refs(valuation),
+            )
+        )
     return assumptions
 
 
@@ -1433,6 +1481,108 @@ def _valuation_refs(valuation: object | None) -> tuple[str, ...]:
     return tuple(_dedupe(str(ref) for ref in refs if ref))
 
 
+def _valuation_customs_value_for_export(
+    line: NormalizedDeclarationLine | None,
+    valuation: object | None,
+) -> str | None:
+    """Return the customs value only when valuation is final for export."""
+
+    customs_value = _valuation_attr(valuation, "valuation_result", "customs_value")
+    if customs_value is None:
+        return None
+    if _valuation_customs_value_blocked(line, valuation):
+        return None
+    return _stringify(customs_value)
+
+
+def _valuation_customs_value_blocked(
+    line: NormalizedDeclarationLine | None,
+    valuation: object | None,
+) -> bool:
+    """Return whether the valuation customs value must be withheld."""
+
+    if valuation is None:
+        return False
+    if _valuation_has_incomplete_state(valuation):
+        return True
+    customs_value = _decimal_or_none(_valuation_attr(valuation, "valuation_result", "customs_value"))
+    if customs_value != Decimal("0"):
+        return False
+    invoice_value = _decimal_or_none(line.value) if line is not None else None
+    return invoice_value is not None and invoice_value > 0 and not bool(_valuation_refs(valuation))
+
+
+def _valuation_has_incomplete_state(valuation: object) -> bool:
+    """Return whether valuation approval is incomplete or review-blocked."""
+
+    result = _object_attr(valuation, "valuation_result")
+    finality = str(_object_attr(result, "finality") or "").strip().lower()
+    if finality in _INCOMPLETE_VALUATION_FINALITY:
+        return True
+    method = str(_object_attr(result, "valuation_method") or "").strip().lower()
+    fallback_reason = str(_object_attr(result, "fallback_reason") or "").strip().lower()
+    if any(marker in method for marker in _INCOMPLETE_VALUATION_MARKERS):
+        return True
+    if any(marker in fallback_reason for marker in _INCOMPLETE_VALUATION_MARKERS):
+        return True
+    if bool(_object_attr(result, "review_required")):
+        return True
+    if _sequence_values(_object_attr(result, "missing_information")):
+        return True
+    if _sequence_values(_object_attr(result, "calculation_blockers")):
+        return True
+    cascade_review = _object_attr(valuation, "cascade_review")
+    if cascade_review is not None:
+        if _sequence_values(_object_attr(cascade_review, "blocking_reasons")):
+            return True
+        if bool(_object_attr(cascade_review, "review_required")):
+            return True
+    for action in getattr(valuation, "review_actions", []) or []:
+        severity = str(_object_attr(action, "severity") or "").strip().lower()
+        if bool(_object_attr(action, "blocking")) or severity == "blocked":
+            return True
+    can_approve = _object_attr(valuation, "can_approve")
+    return can_approve is False
+
+
+def _valuation_blocking_reasons(valuation: object) -> list[str]:
+    """Return reviewer-facing valuation blockers."""
+
+    result = _object_attr(valuation, "valuation_result")
+    reasons: list[str] = []
+    reasons.extend(_sequence_values(_object_attr(result, "missing_information")))
+    reasons.extend(_sequence_values(_object_attr(result, "calculation_blockers")))
+    fallback_reason = _object_attr(result, "fallback_reason")
+    if fallback_reason:
+        reasons.append(str(fallback_reason))
+    cascade_review = _object_attr(valuation, "cascade_review")
+    if cascade_review is not None:
+        reasons.extend(_sequence_values(_object_attr(cascade_review, "blocking_reasons")))
+    for action in getattr(valuation, "review_actions", []) or []:
+        if bool(_object_attr(action, "blocking")):
+            field_path = _object_attr(action, "field_path")
+            reason = _object_attr(action, "reason")
+            if field_path:
+                reasons.append(str(field_path))
+            if reason:
+                reasons.append(str(reason))
+    if not reasons:
+        reasons.append("Valuation requires reviewer action before filing.")
+    return _dedupe(reasons)
+
+
+def _valuation_status(valuation: object) -> str:
+    """Return normalized valuation status for unresolved assumptions."""
+
+    result = _object_attr(valuation, "valuation_result")
+    finality = str(_object_attr(result, "finality") or "").strip()
+    if finality == "requires_input":
+        return "requires_more_information"
+    if finality:
+        return finality
+    return "requires_more_information"
+
+
 def _valuation_attr(valuation: object | None, parent_name: str, child_name: str) -> object | None:
     if valuation is None:
         return None
@@ -1452,6 +1602,34 @@ def _object_attr(value: object | None, attr_name: str) -> object | None:
     if value is None:
         return None
     return getattr(value, attr_name, None)
+
+
+def _sequence_values(value: object | None) -> list[str]:
+    """Return non-empty string values from a sequence-like attribute."""
+
+    if value is None or isinstance(value, str):
+        return [value] if isinstance(value, str) and value.strip() else []
+    if isinstance(value, Iterable):
+        return _dedupe(str(item) for item in value)
+    text = str(value).strip()
+    return [text] if text else []
+
+
+def _decimal_or_none(value: object | None) -> Decimal | None:
+    """Parse a Decimal from export values that may include a currency suffix."""
+
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    number = text.split()[0].replace(" ", "").replace(",", ".")
+    try:
+        return Decimal(number)
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _audit_pack_ids(audit_packs: list[AuditEvidencePack]) -> tuple[str, ...]:

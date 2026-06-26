@@ -33,7 +33,6 @@ from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPreferenceStatus,
 )
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
-from customs_assistant.valuation.declaration_worksheet import DeclarationValuationReviewerOverride
 from customs_assistant.core.approval import (
     ApprovalActor,
     ApprovalDecision,
@@ -52,6 +51,7 @@ from customs_assistant.core.audit_evidence import (
     build_audit_evidence_pack,
 )
 from customs_assistant.core.models import Citation, OriginClaimEvidencePack, ReviewerOverride
+from customs_assistant.valuation.declaration_worksheet import DeclarationValuationReviewerOverride
 
 DECIDED_AT = datetime(2026, 5, 22, 9, 30, tzinfo=UTC)
 
@@ -144,6 +144,56 @@ def _valuation() -> object:
             duty_amount=Decimal("28.08"),
         ),
         source_references=["invoice.pdf p.1"],
+        can_approve=True,
+        review_actions=[],
+    )
+    return SimpleNamespace(lines=[line], can_approve=True)
+
+
+def _incomplete_zero_valuation() -> object:
+    line = SimpleNamespace(
+        line_id="decl-line-001",
+        valuation_result=SimpleNamespace(
+            decision_id="val-requires-input",
+            customs_value=Decimal("0.0"),
+            finality="requires_input",
+            missing_information=["freight_to_eu_border"],
+            calculation_blockers=["freight_to_eu_border"],
+            fallback_reason="Freight to the EU border must be confirmed.",
+            review_required=True,
+        ),
+        duty=SimpleNamespace(
+            duty_rate=None,
+            duty_amount=None,
+        ),
+        source_references=["invoice.pdf p.1"],
+        can_approve=False,
+        review_actions=[
+            SimpleNamespace(
+                action_id="decl-line-001:cascade_blocker:1",
+                label="Resolve valuation cascade blocker",
+                reason="Freight to the EU border must be confirmed.",
+                field_path="freight_to_eu_border",
+                blocking=True,
+            )
+        ],
+    )
+    return SimpleNamespace(lines=[line], can_approve=False)
+
+
+def _final_zero_valuation() -> object:
+    line = SimpleNamespace(
+        line_id="decl-line-001",
+        valuation_result=SimpleNamespace(
+            decision_id="val-final-zero",
+            customs_value=Decimal("0.0"),
+            finality="final",
+            missing_information=[],
+            calculation_blockers=[],
+            review_required=False,
+        ),
+        duty=SimpleNamespace(duty_rate=Decimal("0"), duty_amount=Decimal("0")),
+        source_references=["invoice.pdf p.1", "reviewer-confirmed-zero"],
         can_approve=True,
         review_actions=[],
     )
@@ -296,6 +346,44 @@ def test_declaration_export_package_contains_csv_xlsx_json_and_zip() -> None:
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["declaration_id"] == "decl-001"
         assert manifest["can_file"] is True
+
+
+def test_declaration_export_suppresses_incomplete_zero_customs_value() -> None:
+    """Incomplete valuation placeholders are blocked instead of exported as zero."""
+
+    package = build_declaration_export_package(
+        declaration_id="decl-001",
+        lines=[_line()],
+        valuation_worksheet=_incomplete_zero_valuation(),
+    )
+
+    customs_value_entry = next(entry for entry in package.field_map if entry.source_path == "valuation.approval")
+
+    assert customs_value_entry.value is None
+    assert customs_value_entry.status is DeclarationFieldStatus.BLOCKED
+    assert package.manifest.can_file is False
+    assert any(
+        assumption.field_key == "valuation.customs_value"
+        and assumption.line_id == "decl-line-001"
+        and "Freight to the EU border" in assumption.reason
+        for assumption in package.evidence_dossier.unresolved_assumptions
+    )
+
+
+def test_declaration_export_allows_final_zero_customs_value() -> None:
+    """A reviewed final zero remains exportable when no valuation blocker exists."""
+
+    package = build_declaration_export_package(
+        declaration_id="decl-001",
+        lines=[_line(value="0.00")],
+        valuation_worksheet=_final_zero_valuation(),
+    )
+
+    customs_value_entry = next(entry for entry in package.field_map if entry.source_path == "valuation.approval")
+
+    assert customs_value_entry.value == "0.0"
+    assert customs_value_entry.status is DeclarationFieldStatus.READY
+    assert not package.evidence_dossier.unresolved_assumptions
 
 
 def test_declaration_export_dossier_carries_unresolved_assumptions() -> None:

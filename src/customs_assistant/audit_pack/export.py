@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, Field
 from reportlab.lib.pagesizes import A4
@@ -38,6 +38,14 @@ _INCOMPLETE_VALUATION_METHOD_MARKERS = (
     "requires input",
     "requires review",
     "failed",
+    "blocked",
+    "incomplete",
+)
+
+_INCOMPLETE_VALUATION_FINALITY = (
+    "requires_input",
+    "requires_review",
+    "blocked",
 )
 
 
@@ -51,6 +59,8 @@ class AuditPackLineSummary(BaseModel):
         alternative_rejections: Candidate alternatives and rejection reasons.
         origin_summary: Origin result and evidence checklist.
         valuation_summary: Valuation cascade and calculation summary.
+        valuation_status: Structured valuation export status.
+        valuation_blocking_reasons: Reasons the customs value cannot be filed.
         provisional_valuation: Provisional valuation status, when applicable.
         citations: Legal and evidence citations.
         extracted_facts: Extracted document facts and provenance strings.
@@ -64,6 +74,8 @@ class AuditPackLineSummary(BaseModel):
     alternative_rejections: tuple[str, ...] = Field(default_factory=tuple)
     origin_summary: tuple[str, ...] = Field(default_factory=tuple)
     valuation_summary: tuple[str, ...] = Field(default_factory=tuple)
+    valuation_status: str = "not_assessed"
+    valuation_blocking_reasons: tuple[str, ...] = Field(default_factory=tuple)
     provisional_valuation: ProvisionalValuation | None = None
     citations: tuple[str, ...] = Field(default_factory=tuple)
     extracted_facts: tuple[str, ...] = Field(default_factory=tuple)
@@ -197,6 +209,9 @@ def build_declaration_draft_from_batch(
     for item in batch.items:
         line_id = f"decl-line-{item.line_number:03d}"
         profile = profile_by_line.get(line_id)
+        customs_value_eur = _customs_value_eur_or_none(item)
+        valuation_status = _valuation_status(item, customs_value_eur)
+        valuation_blocking_reasons = tuple(_valuation_blocking_reasons(item))
         lines.append(
             DeclarationLineDraft(
                 goods=GoodsLineDraft(
@@ -209,7 +224,9 @@ def build_declaration_draft_from_batch(
                     value=DeclarationValue(
                         amount=Decimal(str(item.invoice_value)) if item.invoice_value is not None else None,
                         currency=_monetary_currency_or_none(item.currency),
-                        customs_value_eur=_customs_value_eur_or_none(item),
+                        customs_value_eur=customs_value_eur,
+                        valuation_status=valuation_status,
+                        valuation_blocking_reasons=valuation_blocking_reasons,
                         source_refs=tuple(item.declaration_evidence_ids),
                     ),
                     source_refs=tuple(item.declaration_evidence_ids),
@@ -254,17 +271,14 @@ def _monetary_currency_or_none(value: str | None) -> str | None:
 
 
 def _customs_value_eur_or_none(item: ProcessedLineItem) -> Decimal | None:
-    """Return customs value only when it is not an incomplete zero default."""
+    """Return customs value only when it is final enough for filing export."""
 
     if item.customs_value is None:
         return None
-    value = Decimal(str(item.customs_value))
-    method = (item.valuation_method_used or "").casefold()
-    if value == 0 and (
-        not method
-        or any(marker in method for marker in _INCOMPLETE_VALUATION_METHOD_MARKERS)
-        or str(item.status) == "requires_input"
-    ):
+    value = _decimal_or_none(item.customs_value)
+    if value is None:
+        return None
+    if _valuation_requires_more_information(item):
         return None
     return value
 
@@ -291,11 +305,14 @@ def _line_summary(
             ]
         )
     )
+    customs_value_eur = _customs_value_eur_or_none(item)
+    valuation_status = _valuation_status(item, customs_value_eur)
+    valuation_blocking_reasons = tuple(_valuation_blocking_reasons(item))
     valuation_summary = tuple(
         _dedupe(
             [
                 f"Invoice value: {_money(item.invoice_value)} {item.currency}" if item.invoice_value is not None else "",
-                f"Customs value: {_money(item.customs_value)} EUR" if item.customs_value is not None else "",
+                _customs_value_summary_line(customs_value_eur, valuation_status),
                 f"Duty rate: {_money(item.duty_rate)}%" if item.duty_rate is not None else "",
                 f"Duty amount: {_money(item.duty_amount)} EUR" if item.duty_amount is not None else "",
                 f"Duty treatment: {_duty_treatment_label(item)}" if _duty_treatment_label(item) else "",
@@ -312,6 +329,7 @@ def _line_summary(
     warnings = list(item.regulatory_warnings)
     if item.clarification_needed:
         warnings.append(item.clarification_needed)
+    warnings.extend(f"Valuation blocker: {reason}" for reason in valuation_blocking_reasons)
     if compliance_profile is not None:
         warnings.extend(compliance_profile.blocking_reasons())
     citations = _dedupe(
@@ -348,12 +366,114 @@ def _line_summary(
         alternative_rejections=alternatives,
         origin_summary=origin_summary,
         valuation_summary=valuation_summary,
+        valuation_status=valuation_status,
+        valuation_blocking_reasons=valuation_blocking_reasons,
         provisional_valuation=item.provisional_valuation,
         citations=tuple(citations),
         extracted_facts=tuple(extracted_facts),
         warnings=tuple(_dedupe(warnings)),
         manual_confirmations=tuple(confirmations),
     )
+
+
+def _customs_value_summary_line(customs_value_eur: Decimal | None, valuation_status: str) -> str:
+    """Return the audit-facing customs-value line."""
+
+    if customs_value_eur is not None:
+        return f"Customs value: {_money(customs_value_eur)} EUR"
+    if valuation_status == "provisional":
+        return "Customs value: provisional - reviewer confirmation required"
+    if valuation_status == "requires_more_information":
+        return "Customs value: not calculated - requires more information"
+    return ""
+
+
+def _valuation_status(item: ProcessedLineItem, customs_value_eur: Decimal | None) -> str:
+    """Return structured valuation status for audit JSON."""
+
+    if item.provisional_valuation is not None:
+        return "provisional"
+    if _valuation_requires_more_information(item):
+        return "requires_more_information"
+    if customs_value_eur is not None:
+        return "calculated"
+    return "not_assessed"
+
+
+def _valuation_requires_more_information(item: ProcessedLineItem) -> bool:
+    """Return whether valuation data is incomplete for filing export."""
+
+    method = (item.valuation_method_used or "").casefold()
+    if any(marker in method for marker in _INCOMPLETE_VALUATION_METHOD_MARKERS):
+        return True
+    if str(item.status) == "requires_input":
+        return True
+    if item.valuation_review_required_assumptions:
+        return True
+    cascade_review = item.valuation_cascade_review
+    if cascade_review is not None and (
+        cascade_review.blocking_reasons or cascade_review.review_required
+    ):
+        return True
+    worksheet = item.declaration_valuation_worksheet
+    if worksheet is not None:
+        if not bool(getattr(worksheet, "can_approve", False)):
+            return True
+        result = getattr(worksheet, "valuation_result", None)
+        finality = str(getattr(result, "finality", "") or "")
+        if finality in _INCOMPLETE_VALUATION_FINALITY:
+            return True
+        if bool(getattr(result, "review_required", False)):
+            return True
+        if getattr(result, "missing_information", []) or getattr(result, "calculation_blockers", []):
+            return True
+    value = _decimal_or_none(item.customs_value)
+    invoice_value = _decimal_or_none(item.invoice_value)
+    return value == 0 and invoice_value is not None and invoice_value > 0 and not method
+
+
+def _valuation_blocking_reasons(item: ProcessedLineItem) -> list[str]:
+    """Return filing blockers for incomplete valuation state."""
+
+    if not _valuation_requires_more_information(item):
+        return []
+    reasons: list[str] = []
+    reasons.extend(item.valuation_review_required_assumptions)
+    cascade_review = item.valuation_cascade_review
+    if cascade_review is not None:
+        reasons.extend(cascade_review.blocking_reasons)
+    worksheet = item.declaration_valuation_worksheet
+    if worksheet is not None:
+        result = getattr(worksheet, "valuation_result", None)
+        reasons.extend(str(value) for value in getattr(result, "missing_information", []) or [])
+        reasons.extend(str(value) for value in getattr(result, "calculation_blockers", []) or [])
+        fallback_reason = getattr(result, "fallback_reason", None)
+        if fallback_reason:
+            reasons.append(str(fallback_reason))
+        for action in getattr(worksheet, "review_actions", []) or []:
+            if bool(getattr(action, "blocking", False)):
+                reason = str(getattr(action, "reason", "") or "")
+                if reason:
+                    reasons.append(reason)
+                field_path = str(getattr(action, "field_path", "") or "")
+                if field_path:
+                    reasons.append(field_path)
+    if not reasons:
+        reasons.append("freight_to_eu_border")
+        if normalize_monetary_currency(item.currency) != "EUR":
+            reasons.append("exchange_rate_or_allocation_unconfirmed")
+    return _dedupe(reasons)
+
+
+def _decimal_or_none(value: float | Decimal | None) -> Decimal | None:
+    """Return a Decimal value or None when the source is not numeric."""
+
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _duty_treatment_label(item: ProcessedLineItem) -> str:

@@ -9,7 +9,10 @@ from typing import TypeVar
 import pytest
 from pydantic import BaseModel, Field
 
-from customs_assistant.audit_pack.export import build_declaration_draft_from_batch
+from customs_assistant.audit_pack.export import (
+    build_batch_audit_pack_export,
+    build_declaration_draft_from_batch,
+)
 from customs_assistant.batch.declaration_lines import normalize_declaration_lines
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
@@ -393,9 +396,17 @@ def test_incomplete_valuation_does_not_export_zero_customs_value_eur() -> None:
     )
 
     draft = build_declaration_draft_from_batch(batch=batch)
+    export = build_batch_audit_pack_export(batch=batch)
 
     assert draft.lines[0].goods.value.currency == "EUR"
     assert draft.lines[0].goods.value.customs_value_eur is None
+    assert "Customs value: 0.0 EUR" not in export.markdown
+    assert export.line_summaries[0].valuation_status == "requires_more_information"
+    assert "freight_to_eu_border" in export.line_summaries[0].valuation_blocking_reasons
+    assert any(
+        "Customs value: not calculated" in line
+        for line in export.line_summaries[0].valuation_summary
+    )
 
 
 @pytest.mark.asyncio
