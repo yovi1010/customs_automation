@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -94,6 +95,28 @@ class DocumentEvidenceUse(StrEnum):
     REVIEW_ONLY = "review_only"
 
 
+EvidenceSourceReliability = Literal["high", "medium", "low", "review_only"]
+EvidenceStrength = Literal["decisive", "corroborating", "conflicting", "audit_only"]
+
+
+class DocumentEvidencePolicy(BaseModel):
+    """Legal-use policy for one customs document family.
+
+    Args:
+        legal_function: Reviewer-facing legal purpose of the document.
+        usable_for: Document-level workflows allowed to consume the document.
+        field_usable_for: Field-specific overrides keyed by fact path.
+        source_reliability_for_field: Field-specific reliability overrides.
+        evidence_strength_for_field: Field-specific strength overrides.
+    """
+
+    legal_function: str = ""
+    usable_for: tuple[DocumentEvidenceUse, ...] = (DocumentEvidenceUse.REVIEW_ONLY,)
+    field_usable_for: dict[str, tuple[DocumentEvidenceUse, ...]] = Field(default_factory=dict)
+    source_reliability_for_field: dict[str, EvidenceSourceReliability] = Field(default_factory=dict)
+    evidence_strength_for_field: dict[str, EvidenceStrength] = Field(default_factory=dict)
+
+
 class ExtractionProfile(StrEnum):
     """Recommended document-specific extraction workflow."""
 
@@ -105,6 +128,332 @@ class ExtractionProfile(StrEnum):
     TECHNICAL = "technical"
     GENERIC = "generic"
     IGNORE = "ignore"
+
+
+_ORIGIN_REVIEW_USES = (DocumentEvidenceUse.ORIGIN, DocumentEvidenceUse.REVIEW_ONLY)
+_MOVEMENT_REVIEW_USES = (
+    DocumentEvidenceUse.MOVEMENT,
+    DocumentEvidenceUse.TRANSPORT,
+    DocumentEvidenceUse.REVIEW_ONLY,
+)
+_REVIEW_ONLY_USES = (DocumentEvidenceUse.REVIEW_ONLY,)
+
+_DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
+    DocumentType.ATR_MOVEMENT_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="movement_free_circulation",
+        usable_for=_MOVEMENT_REVIEW_USES,
+        field_usable_for={
+            "origin.proof_type": _MOVEMENT_REVIEW_USES,
+            "origin.claimed_origin": _MOVEMENT_REVIEW_USES,
+            "origin.dispatch_country": _MOVEMENT_REVIEW_USES,
+        },
+        source_reliability_for_field={
+            "origin.proof_type": "review_only",
+            "origin.claimed_origin": "review_only",
+        },
+        evidence_strength_for_field={
+            "origin.proof_type": "audit_only",
+            "origin.claimed_origin": "audit_only",
+        },
+    ),
+    DocumentType.CMR: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+        field_usable_for={
+            "origin.proof_type": _REVIEW_ONLY_USES,
+            "origin.claimed_origin": _REVIEW_ONLY_USES,
+            "origin.dispatch_country": (DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+            "transport.route_from": (DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+            "transport.route_to": (DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+        },
+        source_reliability_for_field={"origin.proof_type": "review_only"},
+        evidence_strength_for_field={"origin.proof_type": "audit_only"},
+    ),
+    DocumentType.PACKING_LIST: DocumentEvidencePolicy(
+        legal_function="packing_weight_presentation_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+        field_usable_for={
+            "origin.proof_type": _REVIEW_ONLY_USES,
+            "origin.claimed_origin": _REVIEW_ONLY_USES,
+            "package.package_count": (DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+            "package.net_weight": (DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+            "package.gross_weight": (DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+        },
+        source_reliability_for_field={"origin.proof_type": "review_only"},
+        evidence_strength_for_field={"origin.proof_type": "audit_only"},
+    ),
+    DocumentType.CERTIFICATE_OF_ORIGIN: DocumentEvidencePolicy(
+        legal_function="origin-country evidence",
+        usable_for=_ORIGIN_REVIEW_USES,
+        field_usable_for={
+            "origin.proof_type": _ORIGIN_REVIEW_USES,
+            "origin.claimed_origin": _ORIGIN_REVIEW_USES,
+        },
+        source_reliability_for_field={
+            "origin.proof_type": "medium",
+            "origin.claimed_origin": "high",
+        },
+        evidence_strength_for_field={
+            "origin.proof_type": "corroborating",
+            "origin.claimed_origin": "corroborating",
+        },
+    ),
+    DocumentType.PROOF_OF_ORIGIN: DocumentEvidencePolicy(
+        legal_function="product_origin_proof",
+        usable_for=_ORIGIN_REVIEW_USES,
+        field_usable_for={
+            "origin.proof_type": _ORIGIN_REVIEW_USES,
+            "origin.claimed_origin": _ORIGIN_REVIEW_USES,
+            "origin.supplier_declaration": _ORIGIN_REVIEW_USES,
+        },
+    ),
+    DocumentType.SUPPLIER_DECLARATION: DocumentEvidencePolicy(
+        legal_function="product_origin_proof",
+        usable_for=_ORIGIN_REVIEW_USES,
+        field_usable_for={
+            "origin.proof_type": _ORIGIN_REVIEW_USES,
+            "origin.claimed_origin": _ORIGIN_REVIEW_USES,
+            "origin.supplier_declaration": _ORIGIN_REVIEW_USES,
+        },
+    ),
+    DocumentType.NON_MANIPULATION_STATEMENT: DocumentEvidencePolicy(
+        legal_function="direct_transport_non_alteration_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.COMMERCIAL_INVOICE: DocumentEvidencePolicy(
+        legal_function="commercial_invoice_field_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.VALUATION),
+        field_usable_for={
+            "origin.claimed_origin": _ORIGIN_REVIEW_USES,
+            "origin.proof_type": _ORIGIN_REVIEW_USES,
+            "goods.description": (DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.VALUATION),
+            "valuation.goods_value": (DocumentEvidenceUse.VALUATION,),
+        },
+        source_reliability_for_field={
+            "origin.claimed_origin": "medium",
+            "origin.proof_type": "medium",
+        },
+        evidence_strength_for_field={
+            "origin.claimed_origin": "corroborating",
+            "origin.proof_type": "corroborating",
+        },
+    ),
+    DocumentType.CUSTOMS_DECLARATION: DocumentEvidencePolicy(
+        legal_function="customs_or_movement_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.TEMPORARY_STORAGE_DECLARATION: DocumentEvidencePolicy(
+        legal_function="customs_or_movement_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.TRANSIT_DECLARATION: DocumentEvidencePolicy(
+        legal_function="customs_or_movement_context",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.TRANSIT_ITEM_LIST: DocumentEvidencePolicy(
+        legal_function="customs_or_movement_context",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.TRANSPORT_DOCUMENT: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.BILL_OF_LADING: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.CLASSIFICATION),
+    ),
+    DocumentType.AIR_WAYBILL: DocumentEvidencePolicy(
+        legal_function="transport_route_evidence",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.INSPECTION_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="technical_quality_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.TECHNICAL_SHEET: DocumentEvidencePolicy(
+        legal_function="technical_specification_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.BILL_OF_MATERIALS: DocumentEvidencePolicy(
+        legal_function="bill_of_materials_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.ORIGIN),
+    ),
+}
+
+
+def document_legal_function(document_type: DocumentType) -> str:
+    """Return the legal function attached to a document family.
+
+    Args:
+        document_type: Detected or confirmed document type.
+
+    Returns:
+        Stable legal-function label, or an empty string when unspecified.
+    """
+
+    return _DOCUMENT_EVIDENCE_POLICIES.get(document_type, DocumentEvidencePolicy()).legal_function
+
+
+def document_evidence_uses(
+    document_type: DocumentType,
+    role: DocumentRole = DocumentRole.UNKNOWN,
+) -> list[DocumentEvidenceUse]:
+    """Return legal document-level evidence uses.
+
+    Args:
+        document_type: Detected or confirmed document type.
+        role: Reviewer/downstream role used as fallback for unlisted types.
+
+    Returns:
+        Ordered list of permitted downstream uses.
+    """
+
+    policy = _DOCUMENT_EVIDENCE_POLICIES.get(document_type)
+    if policy is not None:
+        return list(policy.usable_for)
+    uses: list[DocumentEvidenceUse] = []
+    if role in {
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        DocumentRole.SUPPORTING_PACKING,
+    }:
+        uses.append(DocumentEvidenceUse.CLASSIFICATION)
+    if role == DocumentRole.SUPPORTING_ORIGIN:
+        uses.append(DocumentEvidenceUse.ORIGIN)
+    if role in {
+        DocumentRole.SUPPORTING_VALUATION,
+        DocumentRole.SUPPORTING_TRANSPORT,
+    }:
+        uses.append(DocumentEvidenceUse.VALUATION)
+    if role == DocumentRole.SUPPORTING_TRANSPORT:
+        uses.append(DocumentEvidenceUse.TRANSPORT)
+    return _dedupe_document_uses(uses) or [DocumentEvidenceUse.REVIEW_ONLY]
+
+
+def document_field_evidence_uses(
+    document_type: DocumentType,
+    field_path: str,
+    *,
+    value: object | None = None,
+    role: DocumentRole = DocumentRole.UNKNOWN,
+) -> list[DocumentEvidenceUse]:
+    """Return legal field-level evidence uses.
+
+    Args:
+        document_type: Detected or confirmed document type.
+        field_path: Stable fact path, such as ``origin.proof_type``.
+        value: Optional extracted value used for A.TR reference gating.
+        role: Reviewer/downstream role used as fallback for unlisted types.
+
+    Returns:
+        Ordered list of permitted downstream uses for this field.
+    """
+
+    normalized_field = _normalized_field_path(field_path)
+    if normalized_field.startswith("origin.") and _is_atr_reference_value(value):
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return list(_MOVEMENT_REVIEW_USES)
+        return [DocumentEvidenceUse.REVIEW_ONLY]
+
+    policy = _DOCUMENT_EVIDENCE_POLICIES.get(document_type)
+    if policy is not None:
+        field_uses = policy.field_usable_for.get(normalized_field)
+        if field_uses is not None:
+            return list(field_uses)
+        if normalized_field.startswith("origin.") and DocumentEvidenceUse.ORIGIN not in policy.usable_for:
+            return [DocumentEvidenceUse.REVIEW_ONLY]
+        return list(policy.usable_for)
+    return document_evidence_uses(document_type, role)
+
+
+def document_source_reliability_for_field(
+    document_type: DocumentType,
+    field_path: str,
+    *,
+    value: object | None = None,
+    role: DocumentRole = DocumentRole.UNKNOWN,
+) -> EvidenceSourceReliability:
+    """Return source reliability for one document field.
+
+    Args:
+        document_type: Detected or confirmed document type.
+        field_path: Stable fact path.
+        value: Optional extracted value used for A.TR reference gating.
+        role: Reviewer/downstream role used as fallback for unlisted types.
+
+    Returns:
+        Reliability label used by downstream review workbenches.
+    """
+
+    uses = document_field_evidence_uses(document_type, field_path, value=value, role=role)
+    if uses == [DocumentEvidenceUse.REVIEW_ONLY]:
+        return "review_only"
+    policy = _DOCUMENT_EVIDENCE_POLICIES.get(document_type)
+    normalized_field = _normalized_field_path(field_path)
+    if policy is not None and normalized_field in policy.source_reliability_for_field:
+        return policy.source_reliability_for_field[normalized_field]
+    if DocumentEvidenceUse.ORIGIN in uses and document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
+        return "high"
+    if DocumentEvidenceUse.CLASSIFICATION in uses and document_type == DocumentType.COMMERCIAL_INVOICE:
+        return "high"
+    return "medium" if DocumentEvidenceUse.REVIEW_ONLY not in uses else "low"
+
+
+def document_evidence_strength_for_field(
+    document_type: DocumentType,
+    field_path: str,
+    *,
+    value: object | None = None,
+    role: DocumentRole = DocumentRole.UNKNOWN,
+) -> EvidenceStrength:
+    """Return evidence strength for one document field.
+
+    Args:
+        document_type: Detected or confirmed document type.
+        field_path: Stable fact path.
+        value: Optional extracted value used for A.TR reference gating.
+        role: Reviewer/downstream role used as fallback for unlisted types.
+
+    Returns:
+        Evidence strength label used by downstream review workbenches.
+    """
+
+    reliability = document_source_reliability_for_field(
+        document_type,
+        field_path,
+        value=value,
+        role=role,
+    )
+    if reliability == "review_only":
+        return "audit_only"
+    policy = _DOCUMENT_EVIDENCE_POLICIES.get(document_type)
+    normalized_field = _normalized_field_path(field_path)
+    if policy is not None and normalized_field in policy.evidence_strength_for_field:
+        return policy.evidence_strength_for_field[normalized_field]
+    uses = document_field_evidence_uses(document_type, field_path, value=value, role=role)
+    if DocumentEvidenceUse.CLASSIFICATION in uses and reliability == "high":
+        return "decisive"
+    return "corroborating"
+
+
+def _normalized_field_path(field_path: str) -> str:
+    return (field_path or "").strip().casefold()
+
+
+def _is_atr_reference_value(value: object | None) -> bool:
+    text = str(value or "").casefold()
+    if not text:
+        return False
+    collapsed = "".join(char for char in text if char.isalnum())
+    ascii_collapsed = collapsed.replace("\u015f", "s").replace("\u0131", "i")
+    return "atr" in collapsed or "dolasimbelgesi" in ascii_collapsed
+
+
+def _dedupe_document_uses(values: list[DocumentEvidenceUse]) -> list[DocumentEvidenceUse]:
+    deduped: list[DocumentEvidenceUse] = []
+    for value in values:
+        if value not in deduped:
+            deduped.append(value)
+    return deduped
 
 
 class DocumentInput(BaseModel):
@@ -1741,6 +2090,8 @@ class DocumentBundle(BaseModel):
                 certificate["document_type"] = DocumentType.CERTIFICATE_OF_ORIGIN.value
                 certificate["proof_subtype"] = "Certificate of Origin"
                 certificate["legal_function"] = "origin-country evidence"
+                if claimed_origin:
+                    certificate["country_of_origin"] = claimed_origin
             details = self._fact_excerpt(origin_facts.proof_type)
             citation = self._fact_citation(origin_facts.proof_type)
             if details:

@@ -36,6 +36,8 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     TransportEvidence,
     ValuationEvidence,
+    document_evidence_uses,
+    document_legal_function,
 )
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
@@ -428,6 +430,9 @@ class ReconcilerClassificationMixin:
             language_codes,
         )
         has_origin_proof = origin_match is not None
+        origin_match_is_atr_reference = bool(
+            origin_match is not None and self._origin_match_is_atr_reference(origin_match.alias)
+        )
         has_technical_sheet = any(
             signal in lower_text
             for signal in (
@@ -450,7 +455,7 @@ class ReconcilerClassificationMixin:
             title = "Supplier declaration"
             matched_alias = supplier_match.alias if supplier_match else None
             matched_span = (supplier_match.start, supplier_match.end) if supplier_match else None
-        elif has_origin_proof:
+        elif has_origin_proof and not origin_match_is_atr_reference:
             document_type = DocumentType.PROOF_OF_ORIGIN
             role = DocumentRole.SUPPORTING_ORIGIN
             confidence = fixed_document_confidence(document_type)
@@ -489,6 +494,13 @@ class ReconcilerClassificationMixin:
                 if cmr_heading_match
                 else None
             )
+        elif has_origin_proof:
+            document_type = DocumentType.PROOF_OF_ORIGIN
+            role = DocumentRole.SUPPORTING_ORIGIN
+            confidence = fixed_document_confidence(document_type)
+            title = "Proof of origin"
+            matched_alias = origin_match.alias if origin_match else None
+            matched_span = (origin_match.start, origin_match.end) if origin_match else None
         elif has_freight and (
             has_route or has_vehicle or "transport invoice" in lower_text or "freight invoice" in lower_text
         ):
@@ -686,32 +698,21 @@ class ReconcilerClassificationMixin:
         return _ORIGIN_CERTIFICATE_STRUCTURE_RE.search(text) is not None
 
     @staticmethod
+    def _origin_match_is_atr_reference(alias: str) -> bool:
+        """Return whether an origin proof alias is specifically A.TR-like."""
+
+        normalized = " ".join(alias.casefold().replace(".", " ").split())
+        ascii_normalized = normalized.replace("\u015f", "s").replace("\u0131", "i")
+        return bool(
+            re.search(r"\ba\s*t\s*r\b", normalized)
+            or "dolasim belgesi" in ascii_normalized
+        )
+
+    @staticmethod
     def _legal_function_for_document_type(document_type: DocumentType) -> str:
         """Return the legal function attached to a detected document type."""
 
-        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-            return "movement_free_circulation"
-        if document_type in {
-            DocumentType.PROOF_OF_ORIGIN,
-            DocumentType.CERTIFICATE_OF_ORIGIN,
-            DocumentType.SUPPLIER_DECLARATION,
-        }:
-            return "product_origin_proof"
-        if document_type in {
-            DocumentType.CUSTOMS_DECLARATION,
-            DocumentType.TEMPORARY_STORAGE_DECLARATION,
-            DocumentType.TRANSIT_DECLARATION,
-            DocumentType.TRANSIT_ITEM_LIST,
-        }:
-            return "customs_or_movement_context"
-        if document_type in {
-            DocumentType.TRANSPORT_DOCUMENT,
-            DocumentType.BILL_OF_LADING,
-            DocumentType.CMR,
-            DocumentType.AIR_WAYBILL,
-        }:
-            return "transport_route_evidence"
-        return ""
+        return document_legal_function(document_type)
 
     @staticmethod
     def _evidence_uses_for_document_type(
@@ -720,33 +721,7 @@ class ReconcilerClassificationMixin:
     ) -> list[DocumentEvidenceUse]:
         """Return allowed evidence uses for a detected document type."""
 
-        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-            return [
-                DocumentEvidenceUse.MOVEMENT,
-                DocumentEvidenceUse.TRANSPORT,
-                DocumentEvidenceUse.REVIEW_ONLY,
-            ]
-        if document_type in {
-            DocumentType.CUSTOMS_DECLARATION,
-            DocumentType.TEMPORARY_STORAGE_DECLARATION,
-        }:
-            return [DocumentEvidenceUse.REVIEW_ONLY]
-        uses: list[DocumentEvidenceUse] = []
-        if role in {
-            DocumentRole.SUPPORTING_GOODS_DETAIL,
-            DocumentRole.SUPPORTING_PACKING,
-        }:
-            uses.append(DocumentEvidenceUse.CLASSIFICATION)
-        if role == DocumentRole.SUPPORTING_ORIGIN:
-            uses.append(DocumentEvidenceUse.ORIGIN)
-        if role in {
-            DocumentRole.SUPPORTING_VALUATION,
-            DocumentRole.SUPPORTING_TRANSPORT,
-        }:
-            uses.append(DocumentEvidenceUse.VALUATION)
-        if role == DocumentRole.SUPPORTING_TRANSPORT:
-            uses.append(DocumentEvidenceUse.TRANSPORT)
-        return uses or [DocumentEvidenceUse.REVIEW_ONLY]
+        return document_evidence_uses(document_type, role)
 
     @staticmethod
     def _line_for_span(text: str, start: int, end: int) -> str:

@@ -412,7 +412,7 @@ def _line_summary(
                 f"Preference eligible: {item.preference_eligible}" if item.preference_eligible is not None else "",
                 f"Agreement: {item.preference_agreement}" if item.preference_agreement else "",
                 f"Origin rule: {item.origin_rule}" if item.origin_rule else "",
-                *[f"Evidence: {value}" for value in item.origin_evidence],
+                *_origin_evidence_summary_lines(item.origin_evidence),
                 *_origin_attachment_summary_lines(item),
                 _origin_acknowledgement_summary_line(item),
                 *[f"Missing: {value}" for value in item.missing_information],
@@ -624,8 +624,18 @@ def _origin_attachment_summary_lines(item: ProcessedLineItem) -> list[str]:
 
     lines: list[str] = []
     for attachment in item.origin_evidence_attachments:
+        category = _origin_evidence_category(
+            " ".join(
+                [
+                    attachment.filename,
+                    attachment.proof_type or "",
+                    *attachment.summary_lines,
+                    attachment.source_text_excerpt,
+                ]
+            )
+        )
         parts = [
-            f"Origin attachment: {attachment.filename}",
+            f"{category}: attachment {attachment.filename}",
             f"status={attachment.extraction_status}",
             f"sha256={attachment.sha256}",
         ]
@@ -635,6 +645,70 @@ def _origin_attachment_summary_lines(item: ProcessedLineItem) -> list[str]:
             parts.append(f"proof_type={attachment.proof_type}")
         lines.append("; ".join(parts))
     return lines
+
+
+def _origin_evidence_summary_lines(values: list[str]) -> list[str]:
+    """Return categorized origin evidence summary lines."""
+
+    return [
+        f"{_origin_evidence_category(value)}: {value}"
+        for value in values
+        if value
+    ]
+
+
+def _origin_evidence_category(value: str) -> str:
+    """Return the audit-pack category for an origin-adjacent evidence line."""
+
+    text = value.casefold()
+    if re.search(r"\bA\.?\s*T\.?\s*R\.?\b", value, re.IGNORECASE) or any(
+        marker in text
+        for marker in (
+            "free-circulation",
+            "free circulation",
+            "movement certificate",
+            "customs union",
+        )
+    ):
+        return "Movement evidence"
+    if any(
+        marker in text
+        for marker in (
+            "cmr",
+            "carrier",
+            "transport",
+            "route",
+            "dispatch",
+            "destination",
+            "delivery",
+        )
+    ):
+        return "Transport evidence"
+    if any(
+        marker in text
+        for marker in (
+            "packing",
+            "package",
+            "pallet",
+            "carton",
+            "gross weight",
+            "net weight",
+        )
+    ):
+        return "Packing evidence"
+    if any(
+        marker in text
+        for marker in (
+            "certificate of origin",
+            "statement on origin",
+            "origin declaration",
+            "country of origin",
+            "origin country",
+            "claimed origin",
+        )
+    ):
+        return "Product origin evidence"
+    return "Review evidence"
 
 
 def _unresolved_warnings(

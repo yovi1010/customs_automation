@@ -25,6 +25,11 @@ from customs_assistant.batch.document_intelligence import (
     DocumentShipmentLinkage,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    document_evidence_strength_for_field,
+    document_field_evidence_uses,
+    document_legal_function,
+)
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
@@ -2112,24 +2117,31 @@ def _classification_evidence_metadata(
     """
 
     link = links_by_source.get(source_document)
+    if document_type == DocumentType.UNKNOWN and link is not None:
+        policy_uses = [use.value for use in link.usable_for] or ["review_only"]
+    else:
+        policy_uses = [
+            use.value
+            for use in document_field_evidence_uses(
+                document_type,
+                field_key,
+            )
+        ]
     if link is None:
         status = "linked"
         score = 1.0
-        usable_for = ["classification"]
-        source_role = ""
+        usable_for = policy_uses or ["review_only"]
+        source_role = document_legal_function(document_type)
     else:
         status = _classification_status_for_link(link)
         score = link.confidence
-        usable_for = [use.value for use in link.usable_for] or ["review_only"]
-        source_role = link.relation
-
-    if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
-        usable_for = list(dict.fromkeys([*usable_for, "movement"]))
-        if "origin" in usable_for:
-            usable_for = [use for use in usable_for if use != "origin"]
-            if "review_only" not in usable_for:
-                usable_for.append("review_only")
-        source_role = source_role or "movement_free_circulation"
+        link_uses = [use.value for use in link.usable_for] or ["review_only"]
+        usable_for = [
+            use
+            for use in policy_uses
+            if use in link_uses or use == "review_only"
+        ] or ["review_only"]
+        source_role = link.relation or document_legal_function(document_type)
 
     reliability = _source_reliability_for_classification_field(
         document_type=document_type,
@@ -2142,6 +2154,12 @@ def _classification_evidence_metadata(
         usable_for=usable_for,
         reliability=reliability,
     )
+    policy_strength = document_evidence_strength_for_field(
+        document_type,
+        field_key,
+    )
+    if document_type != DocumentType.UNKNOWN and policy_strength == "audit_only":
+        evidence_strength = "audit_only"
     return {
         "source_role": source_role,
         "shipment_match_status": status,

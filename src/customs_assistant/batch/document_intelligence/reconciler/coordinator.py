@@ -22,6 +22,8 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     SchemaExtractionResult,
     ValuationEvidence,
+    document_evidence_uses,
+    document_legal_function,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.reconciler.classification import (
@@ -596,6 +598,7 @@ class DocumentReconciler(
             normalized_text,
             filename=filename,
             source_type=source_type,
+            document_type=document_record.document_type,
             language_codes=language_codes,
         )
         transport_evidence = self._extract_transport_evidence(
@@ -1390,6 +1393,12 @@ class DocumentReconciler(
             record.document_type = document.confirmed_document_type
         if document.confirmed_role is not None:
             record.role = document.confirmed_role
+        record.legal_function = document_legal_function(record.document_type)
+        record.usable_for = document_evidence_uses(record.document_type, record.role)
+        self._sanitize_origin_evidence_for_document_type(
+            bundle.origin_evidence,
+            document_type=record.document_type,
+        )
         record.source_file_id = document.source_file_id
         record.parent_filename = document.parent_filename
         record.segment_id = document.segment_id
