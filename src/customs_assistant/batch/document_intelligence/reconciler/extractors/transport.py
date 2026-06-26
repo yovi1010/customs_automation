@@ -78,10 +78,77 @@ class TransportExtractorMixin:
 
         evidence = TransportEvidence(freight_amounts=list(freight_facts))
         applied_language_codes = normalize_language_codes(language_codes or ["en"])
+        pending_cmr_route_direction: str | None = None
+        pending_cmr_route_city: str | None = None
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
             stripped = line.strip()
             if not stripped:
                 continue
+            cmr_route_hint = self._cmr_route_direction_hint(stripped)
+            if cmr_route_hint is not None:
+                pending_cmr_route_direction = cmr_route_hint
+                pending_cmr_route_city = None
+            cmr_place = self._cmr_route_place_value(stripped)
+            if pending_cmr_route_direction is not None and cmr_place:
+                pending_cmr_route_city = cmr_place
+            cmr_country = self._cmr_route_country_value(stripped)
+            if pending_cmr_route_direction is not None and (cmr_place or cmr_country):
+                route_value = self._cmr_route_value(
+                    city=cmr_place or pending_cmr_route_city,
+                    country=cmr_country,
+                )
+                if route_value:
+                    if (
+                        pending_cmr_route_direction == "from"
+                        and evidence.route_from is None
+                    ):
+                        evidence.route_from = self._make_fact(
+                            key="transport.route_from",
+                            value=route_value,
+                            label="Route from",
+                            filename=filename,
+                            source_type=source_type,
+                            line=stripped,
+                            line_number=line_number,
+                            confidence=reconciler_confidence("transport_route"),
+                            material=False,
+                            notes="CMR loading place found in OCR text.",
+                        )
+                    elif (
+                        pending_cmr_route_direction == "from"
+                        and evidence.route_from is not None
+                        and cmr_country
+                        and pending_cmr_route_city
+                        and str(evidence.route_from.value).upper() == pending_cmr_route_city
+                    ):
+                        evidence.route_from.value = route_value
+                    elif (
+                        pending_cmr_route_direction == "to"
+                        and evidence.route_to is None
+                    ):
+                        evidence.route_to = self._make_fact(
+                            key="transport.route_to",
+                            value=route_value,
+                            label="Route to",
+                            filename=filename,
+                            source_type=source_type,
+                            line=stripped,
+                            line_number=line_number,
+                            confidence=reconciler_confidence("transport_route"),
+                            material=False,
+                            notes="CMR delivery place found in OCR text.",
+                        )
+                    elif (
+                        pending_cmr_route_direction == "to"
+                        and evidence.route_to is not None
+                        and cmr_country
+                        and pending_cmr_route_city
+                        and str(evidence.route_to.value).upper() == pending_cmr_route_city
+                    ):
+                        evidence.route_to.value = route_value
+                    if cmr_country:
+                        pending_cmr_route_direction = None
+                        pending_cmr_route_city = None
             route_from = self._route_line_value(
                 stripped,
                 tuple(self._route_aliases_for_direction(applied_language_codes, "from")),
@@ -133,6 +200,77 @@ class TransportExtractorMixin:
                     )
                 )
         return evidence
+
+    @staticmethod
+    def _cmr_route_direction_hint(line: str) -> str | None:
+        """Return route direction hinted by CMR box labels."""
+
+        lowered = line.casefold()
+        if any(
+            token in lowered
+            for token in (
+                "место разгрузки",
+                "auslieferungsort",
+                "place of delivery",
+                "delivery place",
+            )
+        ):
+            return "to"
+        if any(
+            token in lowered
+            for token in (
+                "übernahme",
+                "ubernahme",
+                "taking over",
+                "place of taking",
+                "place of loading",
+            )
+        ):
+            return "from"
+        return None
+
+    @staticmethod
+    def _cmr_route_place_value(line: str) -> str | None:
+        """Return CMR city/place value from multilingual box rows."""
+
+        match = re.search(
+            r"^\s*(?:место\s*/\s*ort|place\s*/\s*ort)\s*:?\s*(?P<value>[A-ZА-Я][A-ZА-Я .'-]{1,80})$",
+            line,
+            re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        value = re.sub(r"\s+", " ", match.group("value")).strip(" ,.;:-")
+        return value.upper() if value else None
+
+    @staticmethod
+    def _cmr_route_country_value(line: str) -> str | None:
+        """Return CMR country value from multilingual box rows."""
+
+        match = re.search(
+            r"^\s*(?:страна\s*/\s*land|country\s*/\s*land|land)\s*:?\s*(?P<value>.+)$",
+            line,
+            re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        value = re.split(
+            r"\s+\d+\s+|\s+(?:оговорки|remarks|последующий|nachfolgende)\b",
+            match.group("value"),
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        value = re.sub(r"\s+", " ", value).strip(" ,.;:-")
+        return value.upper() if value else None
+
+    @staticmethod
+    def _cmr_route_value(*, city: str | None, country: str | None) -> str | None:
+        """Combine CMR city and country route components."""
+
+        parts = [part for part in (city, country) if part]
+        if not parts:
+            return None
+        return ", ".join(dict.fromkeys(parts))
 
     def _route_line_value(self, line: str, labels: tuple[str, ...]) -> str | None:
         """Extract route endpoint from a route-labelled line."""

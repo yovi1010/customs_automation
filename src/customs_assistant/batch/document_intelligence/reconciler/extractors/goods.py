@@ -222,6 +222,13 @@ class GoodsExtractorMixin:
             seen.add(key)
             candidates.append(split_form_candidate)
 
+        if any(
+            candidate.provenance
+            and candidate.provenance[0].table_id == "turkish-efatura-lines"
+            for candidate in candidates
+        ):
+            return candidates
+
         def append_candidate(
             *,
             description: str,
@@ -257,6 +264,21 @@ class GoodsExtractorMixin:
             )
 
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
+            logistics_candidate = self._candidate_from_logistics_goods_line(
+                line,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                line_number=line_number,
+                table_id="logistics-goods-lines",
+            )
+            if logistics_candidate is not None:
+                key = self._goods_candidate_key(logistics_candidate)
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(logistics_candidate)
+                continue
+
             product_tail = self._label_tail_from_line(
                 line,
                 line_item_aliases(applied_language_codes, "description"),
@@ -316,8 +338,17 @@ class GoodsExtractorMixin:
         normalized = re.sub(r"[^a-zа-я0-9]+", " ", lowered).strip()
         if normalized in {
             "goods",
+            "net",
+            "gross",
             "of goods",
             "description of goods",
+            "net weight total gross weight",
+            "address country",
+            "name address country",
+            "адрес страна",
+            "name anschrift land",
+            "anschrift land",
+            "наименование адрес страна",
             "marks and numbers",
             "marks and numbers of pkgs",
             "number and kind of packages description of goods",
@@ -355,6 +386,20 @@ class GoodsExtractorMixin:
         language_codes: list[str],
     ) -> InvoiceLineExtractionResult:
         """Extract line-item candidates from OCR tables and aligned text rows."""
+
+        efatura_candidates = self._extract_turkish_efatura_multiline_candidates(
+            normalized_text,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            currency=currency,
+        )
+        if efatura_candidates:
+            return InvoiceLineExtractionResult(
+                candidates=efatura_candidates,
+                tables=[],
+                warnings=[],
+            )
 
         tables = self._ocr_tables_from_text(raw_text, normalized_text, language_codes)
         candidates: list[GoodsLineCandidate] = []
@@ -1132,6 +1177,16 @@ class GoodsExtractorMixin:
         )
         if flat_bg_candidate is not None:
             return flat_bg_candidate
+        logistics_candidate = self._candidate_from_logistics_goods_line(
+            text,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            line_number=row.line_number or row.row_number or 1,
+            table_id=table_id,
+        )
+        if logistics_candidate is not None:
+            return logistics_candidate
         vehicle = self._vehicle_goods_candidate_from_line(text)
         if vehicle is not None:
             description, value = vehicle
@@ -1242,8 +1297,203 @@ class GoodsExtractorMixin:
             unit_price_column_count=1,
             has_quantity=True,
             header="description quantity unit price amount",
-            table_id="flattened-invoice-lines",
+        table_id="flattened-invoice-lines",
         )
+
+    def _extract_turkish_efatura_multiline_candidates(
+        self,
+        normalized_text: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+    ) -> list[GoodsLineCandidate]:
+        """Extract split Turkish e-Fatura line rows from OCR text."""
+
+        if document_type != DocumentType.COMMERCIAL_INVOICE:
+            return []
+        lowered_text = normalized_text.casefold()
+        if "e-fatura" not in lowered_text or "malzeme / hizmet" not in lowered_text:
+            return []
+
+        lines = [
+            (line_number, re.sub(r"\s+", " ", line).strip())
+            for line_number, line in enumerate(normalized_text.splitlines(), 1)
+            if line.strip()
+        ]
+        header_index = next(
+            (
+                index
+                for index, (_line_number, line) in enumerate(lines)
+                if "malzeme / hizmet" in line.casefold()
+            ),
+            None,
+        )
+        if header_index is None:
+            return []
+
+        candidates: list[GoodsLineCandidate] = []
+        index = header_index + 1
+        while index < len(lines):
+            line_number, line = lines[index]
+            row_start = re.match(r"^\s*\d+\s+\d{3,}\b", line)
+            if row_start is None:
+                index += 1
+                continue
+
+            row_parts = [line]
+            end_index = index
+            for next_index in range(index + 1, min(index + 12, len(lines))):
+                _next_line_number, next_line = lines[next_index]
+                lowered = next_line.casefold()
+                if re.match(r"^\s*\d+\s+\d{3,}\b", next_line):
+                    break
+                if re.match(r"^(?:mal\s*/\s*hizmet\s+toplam|toplam|vergiler|ödenecek|odenecek)\b", lowered):
+                    break
+                row_parts.append(next_line)
+                end_index = next_index
+                if re.search(r"\b\d{10,12}\b", next_line):
+                    break
+
+            candidate = self._candidate_from_turkish_efatura_row(
+                " ".join(row_parts),
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                line_number=line_number,
+            )
+            if candidate is not None:
+                candidates.append(candidate)
+            index = max(end_index + 1, index + 1)
+        return candidates
+
+    def _candidate_from_turkish_efatura_row(
+        self,
+        row_text: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        line_number: int,
+    ) -> GoodsLineCandidate | None:
+        """Build one goods candidate from a split Turkish e-Fatura row."""
+
+        working = re.sub(r"^\s*\d+\s+\d{3,}\s*", "", row_text).strip()
+        quantity_match = re.search(
+            rf"\b(?P<qty>{self._AMOUNT_PATTERN})\s*(?P<unit>kg|kgs|mt|t|pcs|pieces|units?)\b",
+            working,
+            re.IGNORECASE,
+        )
+        if quantity_match is None:
+            return None
+
+        description = self._clean_product_description(working[: quantity_match.start()])
+        if description is None or self._non_goods_description(description):
+            return None
+
+        quantity = self._parse_quantity_amount(quantity_match.group("qty"), quantity_match.group("unit"))
+        line_value = self._line_value_from_turkish_efatura_row(working)
+        if quantity is None or line_value is None:
+            return None
+
+        row_currency = self._currency_from_text(working) or currency
+        return self._build_goods_candidate(
+            description=description,
+            value=line_value,
+            quantity=quantity,
+            unit=quantity_match.group("unit").upper(),
+            currency=row_currency,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            excerpt=row_text,
+            line_number=line_number,
+            confidence=0.84,
+            table_id="turkish-efatura-lines",
+        )
+
+    def _line_value_from_turkish_efatura_row(self, row_text: str) -> float | None:
+        """Return the largest two-decimal money amount from an e-Fatura row."""
+
+        money_pattern = re.compile(
+            rf"(?P<amount>(?:\d{{1,3}}(?:[.\s]\d{{3}})+,\d{{2}}|\d+,\d{{2}}|"
+            rf"\d{{1,3}}(?:,\d{{3}})+\.\d{{2}}|\d+\.\d{{2}}))\s*"
+            rf"(?P<currency>{self._CURRENCY_TOKEN_PATTERN})",
+            re.IGNORECASE,
+        )
+        values = [
+            parsed
+            for match in money_pattern.finditer(row_text)
+            if (parsed := self._parse_decimal_amount(match.group("amount"))) is not None
+        ]
+        positive_values = [value for value in values if value > 0]
+        return max(positive_values, default=None)
+
+    def _candidate_from_logistics_goods_line(
+        self,
+        line: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        line_number: int,
+        table_id: str,
+    ) -> GoodsLineCandidate | None:
+        """Build a supporting goods candidate from CMR or packing rows."""
+
+        if document_type not in {
+            DocumentType.PACKING_LIST,
+            DocumentType.CMR,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.AIR_WAYBILL,
+        }:
+            return None
+
+        text = re.sub(r"\s+", " ", line).strip()
+        amount = self._AMOUNT_PATTERN
+        package = r"(?:big\s*bags?|bigbags?|bags?|pallets?|cartons?|boxes?|packages?)"
+        patterns = (
+            re.compile(
+                rf"^(?P<description>.+?)\s+"
+                rf"(?P<net>{amount})\s*(?P<net_unit>kg|kgs)\s+"
+                rf"(?P<gross>{amount})\s*(?P<gross_unit>kg|kgs)\b",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                rf"^(?:(?P<count>\d+(?:[.,]\d+)?)\s*(?P<package>{package})\s+)?"
+                rf"(?P<description>.+?)\s+(?P<gross>{amount})\s*(?P<unit>kg|kgs)?\s+gross\b",
+                re.IGNORECASE,
+            ),
+        )
+        for pattern in patterns:
+            match = pattern.match(text)
+            if match is None:
+                continue
+            description = self._clean_product_description(match.group("description"))
+            if description is None or self._non_goods_description(description):
+                continue
+            quantity_text = match.groupdict().get("net") or match.groupdict().get("gross")
+            unit = match.groupdict().get("net_unit") or match.groupdict().get("unit") or "KG"
+            quantity = self._parse_quantity_amount(quantity_text, unit) if quantity_text else None
+            return self._build_goods_candidate(
+                description=description,
+                value=None,
+                quantity=quantity,
+                unit=unit.upper(),
+                currency="",
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                excerpt=text,
+                line_number=line_number,
+                confidence=0.74,
+                table_id=table_id,
+            )
+        return None
 
     def _remove_rightmost_percent_token(self, text: str) -> str:
         """Remove a rightmost VAT/tax percentage token from a row fragment."""
@@ -1608,6 +1858,8 @@ class GoodsExtractorMixin:
             "total to pay",
             "zahlbetrag",
             "deductions",
+            "net weight",
+            "gross weight",
             "packing",
             "vat",
             "ust.",
@@ -1633,9 +1885,14 @@ class GoodsExtractorMixin:
             "buyer",
             "bill to",
             "ship to",
+            "адрес",
+            "anschrift",
+            "signed by",
             "terms",
             "container",
             "tax",
+            "hereby certify",
+            "true and correct",
             "say:",
             "two thousand",
             "стойност на сделката",

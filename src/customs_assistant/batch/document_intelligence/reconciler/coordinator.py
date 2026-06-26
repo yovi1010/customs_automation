@@ -413,12 +413,12 @@ class DocumentReconciler(
     )
     _PACKAGE_RE = re.compile(
         r"\b(?P<count>\d+(?:[.,]\d+)?)\s*"
-        r"(?P<type>cartons?|cases?|packages?|boxes?|pallets?|pcs|pieces|colli|kolli)\b",
+        r"(?P<type>cartons?|cases?|packages?|boxes?|pallets?|big\s*bags?|bigbags?|bags?|pcs|pieces|colli|kolli)\b",
         re.IGNORECASE,
     )
     _WEIGHT_RE = re.compile(
         r"\b(?P<label>gross\s+weight|net\s+weight|gewicht)\s*[:#-]?\s*"
-        r"(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
+        rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
         re.IGNORECASE,
     )
     _TRANSPORT_MODE_RE = re.compile(
