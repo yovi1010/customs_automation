@@ -1,3 +1,5 @@
+# ruff: noqa: RUF001
+
 import json
 import logging
 from unittest.mock import AsyncMock
@@ -8,6 +10,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentEvidenceUse,
     DocumentRole,
     DocumentTriageClassifier,
+    DocumentTriageDecision,
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
@@ -579,6 +582,13 @@ async def test_triage_emits_deterministic_disagreement_and_grouping_events(caplo
     assert "document_triage_deterministic_llm_disagreement" in events
     assert "document_triage_deterministic_only_success" in events
     assert "document_triage_grouping_anomaly" in events
+    disagreement_payloads = [
+        json.loads(record.message)
+        for record in caplog.records
+        if getattr(record, "event", "") == "document_triage_deterministic_llm_disagreement"
+    ]
+    assert disagreement_payloads
+    assert all("triage_disagreement_scope" in payload for payload in disagreement_payloads)
 
 
 @pytest.mark.asyncio
@@ -656,6 +666,123 @@ async def test_deterministic_proof_vs_llm_customs_becomes_review_not_proof() -> 
     assert decision.needs_human_review is True
     assert decision.document_type != DocumentType.PROOF_OF_ORIGIN
     assert "legal_material_triage_disagreement" in decision.missing_signals
+
+
+def test_same_family_role_disagreement_preserves_family_and_requires_review() -> None:
+    """Role/legal-use disagreements should not erase a clear document family."""
+
+    classifier = DocumentTriageClassifier()
+    decision = classifier._resolve_material_disagreement(
+        "МИТНИЧЕСКА ДЕКЛАРАЦИЯ\n"
+        "MRN 26BG005807H000001\n"
+        "Единен административен документ\n"
+        "Customs Office Sofia\n"
+        "Commodity code 39012090\n",
+        deterministic=DocumentTriageDecision(
+            filename="bulgarian_customs_declaration.pdf",
+            document_type=DocumentType.CUSTOMS_DECLARATION,
+            role=DocumentRole.IGNORE,
+            confidence=0.84,
+            evidence_snippets=["МИТНИЧЕСКА ДЕКЛАРАЦИЯ"],
+            recommended_extraction_profile=ExtractionProfile.IGNORE,
+            needs_human_review=False,
+            applied_language_packs=["bg"],
+        ),
+        llm_decision=DocumentTriageDecision(
+            filename="bulgarian_customs_declaration.pdf",
+            document_type=DocumentType.CUSTOMS_DECLARATION,
+            role=DocumentRole.SUPPORTING_VALUATION,
+            confidence=0.90,
+            evidence_snippets=["MRN 26BG005807H000001"],
+            recommended_extraction_profile=ExtractionProfile.GENERIC,
+            needs_human_review=False,
+            applied_language_packs=["bg"],
+        ),
+    )
+
+    assert decision is not None
+    assert decision.document_type == DocumentType.CUSTOMS_DECLARATION
+    assert decision.role == DocumentRole.SUPPORTING_VALUATION
+    assert decision.needs_human_review is True
+    assert decision.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert "role" in decision.triage_disagreement_scope
+    assert "legal_material_triage_disagreement" in decision.missing_signals
+
+
+def test_non_english_cmr_family_evidence_preserves_llm_family_for_review() -> None:
+    """Language-pack CMR structure should beat weak conflicting proof evidence."""
+
+    classifier = DocumentTriageClassifier()
+    decision = classifier._resolve_material_disagreement(
+        "СЕРТИФИКАТ ПРОИСХОЖДЕНИЯ\n"
+        "МЕЖДУНАРОДНАЯ ТОВАРНО-ТРАНСПОРТНАЯ НАКЛАДНАЯ\n"
+        "1 Отправитель: Exporter GmbH\n"
+        "2 Получатель: Importer EOOD\n"
+        "3 Место разгрузки: Sofia\n",
+        deterministic=DocumentTriageDecision(
+            filename="ru_cmr.pdf",
+            document_type=DocumentType.PROOF_OF_ORIGIN,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+            confidence=0.79,
+            evidence_snippets=["СЕРТИФИКАТ ПРОИСХОЖДЕНИЯ"],
+            recommended_extraction_profile=ExtractionProfile.ORIGIN,
+            needs_human_review=False,
+        ),
+        llm_decision=DocumentTriageDecision(
+            filename="ru_cmr.pdf",
+            document_type=DocumentType.CMR,
+            role=DocumentRole.SUPPORTING_TRANSPORT,
+            confidence=0.81,
+            evidence_snippets=["МЕЖДУНАРОДНАЯ ТОВАРНО-ТРАНСПОРТНАЯ НАКЛАДНАЯ"],
+            recommended_extraction_profile=ExtractionProfile.TRANSPORT,
+            needs_human_review=False,
+            applied_language_packs=["ru"],
+        ),
+    )
+
+    assert decision is not None
+    assert decision.document_type == DocumentType.CMR
+    assert decision.role == DocumentRole.SUPPORTING_TRANSPORT
+    assert DocumentEvidenceUse.TRANSPORT in decision.usable_for
+    assert decision.needs_human_review is True
+    assert "family" in decision.triage_disagreement_scope
+
+
+def test_atr_template_identity_preserves_family_but_marks_disagreement_review() -> None:
+    """Strong A.TR template identity should survive conflicting role/use signals."""
+
+    classifier = DocumentTriageClassifier()
+    decision = classifier._resolve_material_disagreement(
+        "A.TR\n"
+        "A.TR Movement Certificate\n"
+        "A.TR Dolaşım Belgesi\n"
+        "REQUEST FOR VERIFICATION\n",
+        deterministic=DocumentTriageDecision(
+            filename="a_tr.pdf",
+            document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+            confidence=0.88,
+            evidence_snippets=["A.TR Movement Certificate"],
+            recommended_extraction_profile=ExtractionProfile.ORIGIN,
+            needs_human_review=False,
+        ),
+        llm_decision=DocumentTriageDecision(
+            filename="a_tr.pdf",
+            document_type=DocumentType.FREIGHT_INVOICE,
+            role=DocumentRole.SUPPORTING_TRANSPORT,
+            confidence=0.84,
+            evidence_snippets=["REQUEST FOR VERIFICATION"],
+            recommended_extraction_profile=ExtractionProfile.TRANSPORT,
+            needs_human_review=False,
+        ),
+    )
+
+    assert decision is not None
+    assert decision.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+    assert decision.legal_function == "movement_free_circulation"
+    assert DocumentEvidenceUse.MOVEMENT in decision.usable_for
+    assert decision.needs_human_review is True
+    assert "family" in decision.triage_disagreement_scope
 
 
 @pytest.mark.asyncio
