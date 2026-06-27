@@ -136,6 +136,30 @@ def test_packet_workbench_feedback_redacts_address_like_free_text_note() -> None
     assert "Sofia" not in payload
 
 
+def test_packet_workbench_feedback_redacts_assignment_amount_fragments() -> None:
+    """Feedback note redaction does not leave partial invoice amounts behind."""
+
+    event = build_batch_review_feedback_event(
+        job_id="job-packet-feedback",
+        correction_note=(
+            "Delivery evidence showed address: 123 Main Street Sofia and "
+            "invoice value EUR 12,000 for Acme Imports Ltd."
+        ),
+        would_save_time=BrokerSaveTimeAnswer.YES,
+        missing_document_checks_useful=BrokerFeedbackUsefulness.USEFUL,
+    )
+    payload = _event_json(event)
+
+    assert event.feedback_note_redacted is not None
+    assert REDACTED in event.feedback_note_redacted
+    assert "123 Main Street Sofia" not in payload
+    assert "Main Street" not in payload
+    assert "EUR 12,000" not in payload
+    assert "12,000" not in payload
+    assert ",000" not in payload
+    assert "Acme Imports" not in payload
+
+
 def test_packet_workbench_feedback_correction_topics_are_normalized() -> None:
     """Correction topics are structured safe labels with deterministic de-duplication."""
 

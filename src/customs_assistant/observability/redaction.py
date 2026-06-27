@@ -157,14 +157,14 @@ def redact_text(value: str) -> str:
         Text with recognizable sensitive snippets replaced by ``REDACTED``.
     """
 
-    redacted = SENSITIVE_ASSIGNMENT_PATTERN.sub(
-        lambda match: f"{match.group(1)}={REDACTED}",
-        value,
-    )
-    redacted = BEARER_TOKEN_PATTERN.sub(f"Bearer {REDACTED}", redacted)
+    redacted = BEARER_TOKEN_PATTERN.sub(f"Bearer {REDACTED}", value)
     redacted = API_TOKEN_PATTERN.sub(REDACTED, redacted)
     redacted = EMAIL_PATTERN.sub(REDACTED, redacted)
     redacted = CURRENCY_AMOUNT_PATTERN.sub(REDACTED, redacted)
+    redacted = SENSITIVE_ASSIGNMENT_PATTERN.sub(
+        lambda match: f"{match.group(1)}={REDACTED}",
+        redacted,
+    )
     redacted = ADDRESS_TEXT_PATTERN.sub(REDACTED, redacted)
     return COMPANY_SUFFIX_PATTERN.sub(REDACTED, redacted)
 
