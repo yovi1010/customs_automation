@@ -15,6 +15,7 @@ from customs_assistant.batch.declaration_completeness import DeclarationComplete
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
+from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.batch.origin_results import (
     CountryOfOriginResult,
@@ -953,6 +954,7 @@ class BatchJob(BaseModel):
     supporting_context: SupportingDocContext | None = None
     document_bundle: DocumentBundle | None = None
     document_validation_report: DocumentValidationReport | None = None
+    packet_review_summary: PacketReviewSummary | None = None
     normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
     classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
     declaration_classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)

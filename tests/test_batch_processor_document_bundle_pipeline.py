@@ -49,10 +49,19 @@ from customs_assistant.batch.document_intelligence.reconciler.coordinator import
     DocumentReconciler,
 )
 from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationIssue,
     DocumentValidationReport,
+    DocumentValidationSeverity,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem, UploadedInvoice
+from customs_assistant.batch.document_intelligence.review_summary import PacketReviewStatus
+from customs_assistant.batch.models import (
+    BatchJob,
+    ItemStatus,
+    JobStatus,
+    ProcessedLineItem,
+    UploadedInvoice,
+)
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.display import format_taric_display
 from customs_assistant.core.models import Alternative, ConfidenceLevel, ValuationResult
@@ -178,8 +187,40 @@ class BlockingClassifier(FakeClassifier):
         return self.result
 
 
-def _uploaded_invoice(bundle: DocumentBundle | None = None) -> UploadedInvoice:
+def _validation_issue(
+    issue_id: str,
+    severity: DocumentValidationSeverity,
+    *,
+    field_key: str = "invoice.invoice_number",
+    document: str = "synthetic_invoice.pdf",
+    message: str = "Synthetic validation issue for packet review.",
+) -> DocumentValidationIssue:
+    """Build a synthetic validation issue for document-bundle processor tests."""
+
+    return DocumentValidationIssue(
+        issue_id=issue_id,
+        severity=severity,
+        field_key=field_key,
+        document=document,
+        page_range=[1],
+        message=message,
+        evidence_snippets=["Synthetic evidence snippet."],
+        suggested_action="Review the synthetic issue.",
+    )
+
+
+def _uploaded_invoice(
+    bundle: DocumentBundle | None = None,
+    *,
+    validation_report: DocumentValidationReport | None = None,
+) -> UploadedInvoice:
     """Build an uploaded invoice with an optional passing document bundle report."""
+
+    if bundle is not None and validation_report is None:
+        validation_report = DocumentValidationReport(
+            status=DocumentValidationStatus.PASS,
+            can_process=True,
+        )
 
     return UploadedInvoice(
         filename="set1.pdf",
@@ -187,14 +228,7 @@ def _uploaded_invoice(bundle: DocumentBundle | None = None) -> UploadedInvoice:
         raw_content=b"%PDF synthetic",
         ocr_verified=bool(bundle),
         document_bundle=bundle,
-        document_validation_report=(
-            DocumentValidationReport(
-                status=DocumentValidationStatus.PASS,
-                can_process=True,
-            )
-            if bundle is not None
-            else None
-        ),
+        document_validation_report=validation_report,
     )
 
 
@@ -374,6 +408,154 @@ async def _run_document_bundle_job(
     processor.jobs[job_id] = BatchJob(job_id=job_id)
     await processor._process_job(job_id, invoice)
     return processor.jobs[job_id]
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_job_stores_ready_packet_review_summary() -> None:
+    """Passing document validation should be exposed on batch job state."""
+
+    processor = _processor()
+
+    job = await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(hostalen_document_bundle()),
+        job_id="set1-packet-ready",
+    )
+
+    assert job.status == JobStatus.COMPLETE
+    assert job.packet_review_summary is not None
+    assert job.packet_review_summary.status == PacketReviewStatus.READY
+    assert job.packet_review_summary.validation_status == DocumentValidationStatus.PASS
+    assert job.packet_review_summary.can_process is True
+    assert job.packet_review_summary.issue_count == 0
+    assert job.packet_review_summary.issues == []
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_review_required_validation_stores_summary_and_processes() -> None:
+    """Review-required validation should preserve summary while allowing processing."""
+
+    review_issue = _validation_issue(
+        "missing_fact:invoice.invoice_number",
+        DocumentValidationSeverity.REVIEW_REQUIRED,
+    )
+    validation_report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        issues=[review_issue],
+        review_issue_count=1,
+        can_process=True,
+    )
+    processor = _processor()
+
+    job = await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(
+            hostalen_document_bundle(),
+            validation_report=validation_report,
+        ),
+        job_id="set1-packet-needs-review",
+    )
+
+    assert job.status == JobStatus.COMPLETE
+    assert len(job.items) == 1
+    assert job.packet_review_summary is not None
+    assert job.packet_review_summary.status == PacketReviewStatus.NEEDS_REVIEW
+    assert job.packet_review_summary.validation_status == (
+        DocumentValidationStatus.REVIEW_REQUIRED
+    )
+    assert job.packet_review_summary.can_process is True
+    assert job.packet_review_summary.review_issue_count == 1
+    assert [issue.issue_id for issue in job.packet_review_summary.issues] == [
+        "missing_fact:invoice.invoice_number"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_blocked_validation_stores_summary_before_error() -> None:
+    """Blocked validation should expose packet review state before the job returns."""
+
+    blocking_issue = _validation_issue(
+        "missing_primary_goods_invoice",
+        DocumentValidationSeverity.BLOCKING,
+        field_key="document.primary_goods_document",
+        message="Synthetic packet has no confirmed primary goods invoice.",
+    )
+    validation_report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        issues=[blocking_issue],
+        blocking_issue_count=1,
+        can_process=False,
+    )
+    classifier = FakeClassifier(hostalen_classification_result())
+    processor = _processor(classifier=classifier)
+
+    job = await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(
+            hostalen_document_bundle(),
+            validation_report=validation_report,
+        ),
+        job_id="set1-packet-blocked",
+    )
+
+    assert job.status == JobStatus.ERROR
+    assert job.total_items == 0
+    assert job.processed_items == 0
+    assert job.items == []
+    assert classifier.items == []
+    assert processor.extractor.extract_items.call_count == 0
+    assert job.packet_review_summary is not None
+    assert job.packet_review_summary.status == PacketReviewStatus.BLOCKED
+    assert job.packet_review_summary.validation_status == DocumentValidationStatus.BLOCKED
+    assert job.packet_review_summary.can_process is False
+    assert job.packet_review_summary.blocking_issue_count == 1
+    assert [issue.issue_id for issue in job.packet_review_summary.issues] == [
+        "missing_primary_goods_invoice"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_document_bundle_packet_review_summary_is_returned_in_job_snapshots() -> None:
+    """Job retrieval and snapshot serialization should include packet review summary."""
+
+    review_issue = _validation_issue(
+        "invoice_total_mismatch",
+        DocumentValidationSeverity.REVIEW_REQUIRED,
+        field_key="invoice.total_amount",
+        message="Synthetic invoice total differs from goods total.",
+    )
+    validation_report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        issues=[review_issue],
+        review_issue_count=1,
+        can_process=True,
+    )
+    processor = _processor()
+    job_id = "set1-packet-snapshot"
+
+    await _run_document_bundle_job(
+        processor,
+        _uploaded_invoice(
+            hostalen_document_bundle(),
+            validation_report=validation_report,
+        ),
+        job_id=job_id,
+    )
+
+    retrieved = processor.get_job(job_id)
+    snapshots = processor.snapshot_jobs()
+    snapshot = next(job for job in snapshots if job.job_id == job_id)
+    serialized = snapshot.model_dump(mode="json")
+
+    assert retrieved is not None
+    assert retrieved.packet_review_summary is not None
+    assert retrieved.packet_review_summary.status == PacketReviewStatus.NEEDS_REVIEW
+    assert snapshot.packet_review_summary is not None
+    assert snapshot.packet_review_summary.status == PacketReviewStatus.NEEDS_REVIEW
+    assert serialized["packet_review_summary"]["status"] == "needs_review"
+    assert serialized["packet_review_summary"]["issues"][0]["issue_id"] == (
+        "invoice_total_mismatch"
+    )
 
 
 @pytest.mark.asyncio
