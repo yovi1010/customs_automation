@@ -60,6 +60,12 @@ from customs_assistant.batch.document_intelligence.review_schemas import (
     get_review_schema,
     supported_review_document_types,
 )
+from customs_assistant.batch.document_intelligence.review_summary import (
+    PacketReviewStatus,
+    PacketReviewSummary,
+    build_packet_review_summary,
+    packet_review_status_from_validation,
+)
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
@@ -115,6 +121,8 @@ __all__ = [
     "OcrTable",
     "OcrTableRow",
     "PackageDeclarationFacts",
+    "PacketReviewStatus",
+    "PacketReviewSummary",
     "PartyDeclarationFacts",
     "ReferenceNumberDeclarationFacts",
     "ReviewFieldSpec",
@@ -134,6 +142,8 @@ __all__ = [
     "TransportEvidence",
     "TriageSignalExplanation",
     "ValuationEvidence",
+    "build_packet_review_summary",
     "get_review_schema",
+    "packet_review_status_from_validation",
     "supported_review_document_types",
 ]
