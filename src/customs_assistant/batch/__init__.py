@@ -17,6 +17,7 @@ from .declaration_classification import (
     classify_declaration_line,
     classify_declaration_lines,
 )
+from .declaration_group_classification import approve_declaration_group_candidate
 from .declaration_group_classification_summary import (
     GroupClassificationCandidateSummary,
     GroupClassificationQuestionPriority,
@@ -120,6 +121,7 @@ __all__ = [
     "ResultAggregator",
     "UploadedInvoice",
     "approve_declaration_classification",
+    "approve_declaration_group_candidate",
     "build_batch_decision_synthesis",
     "build_declaration_completeness_resolution",
     "build_declaration_export_roadmap",
