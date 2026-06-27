@@ -44,6 +44,7 @@ from customs_assistant.batch.document_intelligence import (
     GoodsLineCandidate,
     IncotermDeclarationFacts,
     InvoiceDeclarationFacts,
+    PartyDeclarationFacts,
     ReferenceNumberDeclarationFacts,
 )
 from customs_assistant.core.models import ConfidenceLevel, EvidenceConflict, EvidenceProvenance
@@ -239,6 +240,8 @@ def build_blocked_golden_packet() -> GoldenPacketFixture:
         trade_name="SynPoly pending",
         polymer_type=None,
         packaging_summary="40 bags on 2 pallets",
+        source_document="synthetic_invoice_a.pdf",
+        package_document="synthetic_invoice_a.pdf",
     )
     return GoldenPacketFixture(
         fixture_id="golden_packet_blocked",
@@ -270,6 +273,8 @@ def build_blocked_golden_packet() -> GoldenPacketFixture:
                     quantity="1000",
                     value="1250.00",
                     hs_code=None,
+                    source_document="synthetic_invoice_a.pdf",
+                    package_document="synthetic_invoice_a.pdf",
                     page_number=1,
                     row_number=1,
                 )
@@ -389,31 +394,11 @@ def _document_bundle(
             page_range=[1],
         ),
     ]
+    document_links = _document_links_for_records(records, invoice_document)
     return DocumentBundle(
         bundle_id=bundle_id,
         documents=records,
-        document_links=[
-            DocumentLink(
-                source_filename="synthetic_packing_list.pdf",
-                target_filename=invoice_document,
-                relation="supports_goods_lines",
-                confidence=0.91,
-                evidence=[_provenance("synthetic_packing_list.pdf", "package.count")],
-                applicability=DocumentLinkApplicability.LINKED,
-                usable_for=[DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.VALUATION],
-                shipment_linkage=DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT,
-            ),
-            DocumentLink(
-                source_filename="synthetic_bill_of_lading.pdf",
-                target_filename=invoice_document,
-                relation="supports_transport_reference",
-                confidence=0.88,
-                evidence=[_provenance("synthetic_bill_of_lading.pdf", "transport.reference")],
-                applicability=DocumentLinkApplicability.LINKED,
-                usable_for=[DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.CLASSIFICATION],
-                shipment_linkage=DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT,
-            ),
-        ],
+        document_links=document_links,
         primary_goods_document=primary_goods_document,
         supporting_documents=[
             record.filename
@@ -449,6 +434,20 @@ def _document_bundle(
             for line in goods_lines
         ],
         declaration_facts=DeclarationFactBundle(
+            parties=PartyDeclarationFacts(
+                seller=_fact(
+                    "party.seller",
+                    DeclarationFactCategory.PARTY,
+                    "Synthetic Seller Ltd.",
+                    invoice_document,
+                ),
+                buyer=_fact(
+                    "party.buyer",
+                    DeclarationFactCategory.PARTY,
+                    "Synthetic Buyer Ltd.",
+                    invoice_document,
+                ),
+            ),
             invoice=InvoiceDeclarationFacts(
                 invoice_number=_fact(
                     "invoice.invoice_number",
@@ -542,6 +541,53 @@ def _document_record(
     )
 
 
+def _document_links_for_records(
+    records: list[DocumentRecord],
+    invoice_document: str,
+) -> list[DocumentLink]:
+    links: list[DocumentLink] = []
+    filenames = {record.filename for record in records}
+    if invoice_document not in filenames:
+        return links
+
+    packing_document = next(
+        (record.filename for record in records if record.role == DocumentRole.SUPPORTING_PACKING),
+        None,
+    )
+    if packing_document is not None:
+        links.append(
+            DocumentLink(
+                source_filename=packing_document,
+                target_filename=invoice_document,
+                relation="supports_goods_lines",
+                confidence=0.91,
+                evidence=[_provenance(packing_document, "package.count")],
+                applicability=DocumentLinkApplicability.LINKED,
+                usable_for=[DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.VALUATION],
+                shipment_linkage=DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT,
+            )
+        )
+
+    transport_document = next(
+        (record.filename for record in records if record.role == DocumentRole.SUPPORTING_TRANSPORT),
+        None,
+    )
+    if transport_document is not None:
+        links.append(
+            DocumentLink(
+                source_filename=transport_document,
+                target_filename=invoice_document,
+                relation="supports_transport_reference",
+                confidence=0.88,
+                evidence=[_provenance(transport_document, "transport.reference")],
+                applicability=DocumentLinkApplicability.LINKED,
+                usable_for=[DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.CLASSIFICATION],
+                shipment_linkage=DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT,
+            )
+        )
+    return links
+
+
 def _goods_line(
     *,
     line_id: str,
@@ -549,6 +595,8 @@ def _goods_line(
     quantity: str,
     value: str,
     hs_code: str | None,
+    source_document: str = "synthetic_invoice.pdf",
+    package_document: str = "synthetic_packing_list.pdf",
     page_number: int,
     row_number: int,
 ) -> DeclarationGoodsLine:
@@ -558,7 +606,7 @@ def _goods_line(
             f"goods.{line_id}.description",
             DeclarationFactCategory.GOODS,
             description,
-            "synthetic_invoice.pdf",
+            source_document,
             page_number=page_number,
             row_number=row_number,
         ),
@@ -566,7 +614,7 @@ def _goods_line(
             f"goods.{line_id}.quantity",
             DeclarationFactCategory.GOODS,
             quantity,
-            "synthetic_invoice.pdf",
+            source_document,
             page_number=page_number,
             row_number=row_number,
         ),
@@ -574,7 +622,7 @@ def _goods_line(
             f"goods.{line_id}.unit",
             DeclarationFactCategory.GOODS,
             "kg",
-            "synthetic_invoice.pdf",
+            source_document,
             page_number=page_number,
             row_number=row_number,
         ),
@@ -582,7 +630,7 @@ def _goods_line(
             f"goods.{line_id}.value",
             DeclarationFactCategory.GOODS,
             value,
-            "synthetic_invoice.pdf",
+            source_document,
             page_number=page_number,
             row_number=row_number,
         ),
@@ -590,7 +638,7 @@ def _goods_line(
             f"goods.{line_id}.currency",
             DeclarationFactCategory.GOODS,
             "EUR",
-            "synthetic_invoice.pdf",
+            source_document,
             page_number=page_number,
             row_number=row_number,
         ),
@@ -598,7 +646,7 @@ def _goods_line(
             f"goods.{line_id}.origin_country",
             DeclarationFactCategory.GOODS,
             "DE",
-            "synthetic_invoice.pdf",
+            source_document,
             page_number=page_number,
             row_number=row_number,
         ),
@@ -607,7 +655,7 @@ def _goods_line(
                 f"goods.{line_id}.hs_code",
                 DeclarationFactCategory.GOODS,
                 hs_code,
-                "synthetic_invoice.pdf",
+                source_document,
                 page_number=page_number,
                 row_number=row_number,
             )
@@ -618,7 +666,7 @@ def _goods_line(
             f"goods.{line_id}.package_count",
             DeclarationFactCategory.GOODS,
             "40 bags",
-            "synthetic_packing_list.pdf",
+            package_document,
             page_number=1,
             row_number=row_number,
         ),
@@ -670,9 +718,11 @@ def _normalized_line(
     trade_name: str,
     polymer_type: str | None,
     packaging_summary: str,
+    source_document: str = "synthetic_invoice.pdf",
+    package_document: str = "synthetic_packing_list.pdf",
 ) -> NormalizedDeclarationLine:
     document_reference = DeclarationDocumentReference(
-        source_document="synthetic_invoice.pdf",
+        source_document=source_document,
         field_path=f"goods.{source_line_id}.description",
         excerpt=f"Synthetic row for {description}",
         page_number=1,
@@ -714,7 +764,7 @@ def _normalized_line(
                 [
                     DocumentSuppliedClassificationCode(
                         code=hs_code,
-                        source_document="synthetic_invoice.pdf",
+                        source_document=source_document,
                         document_type=DocumentType.COMMERCIAL_INVOICE,
                         page_number=1,
                         excerpt=f"Synthetic source code {hs_code}",
@@ -731,7 +781,7 @@ def _normalized_line(
                 ClassificationEvidenceIndicator(
                     indicator_type="primary_form",
                     value="granules in bags",
-                    source_document="synthetic_packing_list.pdf",
+                    source_document=package_document,
                     field_path="package.physical_presentation",
                     excerpt=packaging_summary,
                     page_number=1,

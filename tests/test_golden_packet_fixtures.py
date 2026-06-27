@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from customs_assistant.batch.document_intelligence import (
     DocumentRole,
+    DocumentValidationEngine,
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
@@ -31,6 +32,22 @@ def test_golden_packet_fixture_names_are_stable_and_ordered() -> None:
         "needs_review",
         "blocked",
     ]
+
+
+def test_declared_packet_statuses_match_validation_engine() -> None:
+    """Fixture reports must stay consistent with central validation rules."""
+
+    engine = DocumentValidationEngine()
+
+    for fixture in build_all_golden_packet_fixtures():
+        engine_report = engine.validate(fixture.document_bundle)
+
+        assert engine_report.status == fixture.validation_report.status
+        assert engine_report.can_process == fixture.validation_report.can_process
+        assert (
+            engine_report.requires_primary_invoice_confirmation
+            == fixture.validation_report.requires_primary_invoice_confirmation
+        )
 
 
 def test_happy_path_golden_packet_contains_reviewable_packet_shapes() -> None:
@@ -70,6 +87,20 @@ def test_review_required_golden_packet_surfaces_ocr_and_invoice_issues() -> None
     assert all(issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED for issue in fixture.validation_report.issues)
     assert fixture.classification_workbenches[0].review_actions[0].action_id == "confirm_density_evidence"
     assert fixture.classification_workbenches[0].can_advance_to_taric_enrichment is False
+
+
+def test_blocked_golden_packet_references_only_actual_documents() -> None:
+    """Blocked fixture provenance must not point at default happy-path documents."""
+
+    fixture = build_blocked_golden_packet()
+    actual_documents = {record.filename for record in fixture.document_bundle.documents}
+    referenced_documents = _referenced_source_documents(fixture)
+
+    assert actual_documents == {"synthetic_invoice_a.pdf", "synthetic_invoice_b.pdf"}
+    assert referenced_documents <= actual_documents
+    assert "synthetic_invoice.pdf" not in referenced_documents
+    assert "synthetic_packing_list.pdf" not in referenced_documents
+    assert "synthetic_bill_of_lading.pdf" not in referenced_documents
 
 
 def test_blocked_golden_packet_blocks_without_silent_success() -> None:
@@ -129,3 +160,40 @@ def _assert_common_fixture_shape(fixture: GoldenPacketFixture) -> None:
         assert line.document_references
         assert line.classification_evidence is not None
         assert line.classification_evidence.primary_form_indicators
+
+
+def _referenced_source_documents(fixture: GoldenPacketFixture) -> set[str]:
+    references: set[str] = set()
+    bundle = fixture.document_bundle
+
+    for record in bundle.documents:
+        references.update(provenance.source_document for provenance in record.provenance)
+    for link in bundle.document_links:
+        references.add(link.source_filename)
+        references.add(link.target_filename)
+        references.update(provenance.source_document for provenance in link.evidence)
+    for candidate in [*bundle.goods_candidates, *bundle.merged_goods_candidates]:
+        references.update(provenance.source_document for provenance in candidate.provenance)
+    for fact in bundle.declaration_facts.all_facts():
+        references.update(anchor.source_document for anchor in fact.anchors)
+    for conflict in [*bundle.conflicts, *bundle.declaration_facts.conflicts]:
+        references.update(provenance.source_document for provenance in conflict.provenance)
+    for issue in fixture.validation_report.issues:
+        references.add(issue.document)
+
+    for line in fixture.normalized_lines:
+        references.update(reference.source_document for reference in line.document_references)
+        evidence = line.classification_evidence
+        if evidence is None:
+            continue
+        references.update(code.source_document for code in evidence.document_hs_codes)
+        for indicator in [
+            *evidence.primary_form_indicators,
+            *evidence.finished_article_indicators,
+            *evidence.intended_use_indicators,
+        ]:
+            references.add(indicator.source_document)
+            references.update(provenance.source_document for provenance in indicator.provenance)
+        references.update(provenance.source_document for provenance in evidence.evidence_refs)
+
+    return {reference for reference in references if reference}
