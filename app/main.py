@@ -100,6 +100,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrTextPanel,
     OcrVerificationPanel,
     OriginBulkApplyBanner,
+    PacketReviewSummaryPanel,
     ProgressiveReviewTable,
     ReviewProgressOob,
     UploadProgressContainer,
@@ -4583,6 +4584,16 @@ def get(job_id: str, session=None):
         _emit_first_draft_analytics(job, _session_id_from_mapping(session))
     # Use progressive loading which works for both processing and complete states
     return ProgressiveReviewTable(job_id, job)
+
+
+@rt("/batch/packet-review/{job_id}")
+def get(job_id: str):
+    """Return the packet review summary partial for a batch job."""
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    return PacketReviewSummaryPanel(job)
 
 
 @rt("/batch/review/{job_id}/feedback")
