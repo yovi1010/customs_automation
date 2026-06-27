@@ -287,13 +287,8 @@ def _normalize_field_key_values(values: tuple[str, ...]) -> tuple[str, ...]:
 
 def _field_key_only(value: str) -> str:
     text = value.strip()
-    for separator in ("=", ":"):
-        if separator in text:
-            text = text.split(separator, maxsplit=1)[0]
-            break
-    candidate = _normalize_safe_label(text)
-    if _is_safe_field_key(text, candidate):
-        return candidate
+    if _is_safe_field_key(text):
+        return text
     return "redacted_field"
 
 
@@ -342,14 +337,16 @@ def _normalize_export_action_label(value: str) -> str:
     return "other_export_action"
 
 
-def _is_safe_field_key(raw_value: str, candidate: str) -> bool:
-    if not candidate or candidate in {"redacted", "redacted_field"}:
+def _is_safe_field_key(value: str) -> bool:
+    if not value or value in {"redacted", "redacted_field"}:
         return False
-    if "." not in candidate and "_" not in candidate:
+    if value != value.lower():
         return False
-    if _has_unsafe_raw_label_tokens(raw_value):
+    if "." not in value and "_" not in value:
         return False
-    return bool(_FIELD_KEY_PATTERN.fullmatch(candidate))
+    if _has_unsafe_raw_label_tokens(value):
+        return False
+    return bool(_FIELD_KEY_PATTERN.fullmatch(value))
 
 
 def _has_unsafe_raw_label_tokens(value: str) -> bool:

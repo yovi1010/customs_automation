@@ -107,8 +107,8 @@ def test_review_correction_event_records_field_keys_only_not_raw_values() -> Non
         job_id="job-packet-1",
         session_id="session-1",
         manual_correction_fields=(
-            "invoice.total_amount=50000 EUR",
-            "party.seller: Acme Imports Ltd",
+            "invoice.total_amount",
+            "party.seller",
             "goods.description",
         ),
         metadata={
@@ -140,8 +140,8 @@ def test_taric_override_event_is_pii_safe() -> None:
         session_id="session-1",
         packet_status="needs_review",
         taric_override_fields=(
-            "classification.taric_code=8517620000",
-            "goods.description: Sensitive router module",
+            "classification.taric_code",
+            "goods.description",
         ),
         normalized_line_count=6,
         line_group_count=2,
@@ -234,6 +234,7 @@ def test_field_key_labels_drop_raw_values_without_separators() -> None:
         job_id="job-packet-unsafe-correction",
         manual_correction_fields=(
             "invoice.total_amount",
+            "invoice.total_amount=50000 EUR",
             "INV-2026-000123",
             "123 Main Street Sofia",
         ),
@@ -242,6 +243,7 @@ def test_field_key_labels_drop_raw_values_without_separators() -> None:
         job_id="job-packet-unsafe-override",
         taric_override_fields=(
             "classification.taric_code",
+            "classification.taric_code=8517620000",
             "8517620000",
             "router module 8517620000",
         ),
@@ -256,6 +258,35 @@ def test_field_key_labels_drop_raw_values_without_separators() -> None:
     assert "Main" not in payload
     assert "Sofia" not in payload
     assert "8517620000" not in payload
+
+
+def test_field_key_labels_reject_field_prefix_plus_description_text() -> None:
+    """Field-key metrics do not extend a valid prefix with raw product text."""
+
+    correction = build_broker_review_correction_applied_event(
+        job_id="job-packet-unsafe-prefix-correction",
+        manual_correction_fields=(
+            "goods.description Sensitive router module",
+            "country.origin_country Supplier stated DE",
+        ),
+    )
+    override = build_broker_taric_override_applied_event(
+        job_id="job-packet-unsafe-prefix-override",
+        taric_override_fields=(
+            "goods.description Sensitive router module",
+            "classification.taric_code reviewer override to router module",
+        ),
+    )
+
+    payload = _event_json(correction) + _event_json(override)
+
+    assert correction.manual_correction_fields == ("redacted_field",)
+    assert override.taric_override_fields == ("redacted_field",)
+    assert "goods.description_sensitive_router_module" not in payload
+    assert "classification.taric_code_reviewer_override" not in payload
+    assert "Sensitive" not in payload
+    assert "router" not in payload
+    assert "Supplier" not in payload
 
 
 def test_export_action_is_allowlisted_not_arbitrary_text() -> None:
