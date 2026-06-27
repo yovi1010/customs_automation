@@ -24,6 +24,87 @@ from customs_assistant.observability.models import (
 from customs_assistant.observability.redaction import REDACTED, redact_mapping, redact_text
 
 BROKER_WORKFLOW_EVENT_SCHEMA_VERSION = "CA-P3-041.broker_workflow_event.v1"
+_SAFE_DOCUMENT_TYPE_LABELS = {
+    "air_waybill",
+    "atr_movement_certificate",
+    "bill_of_lading",
+    "bill_of_materials",
+    "certificate",
+    "certificate_of_origin",
+    "cmr",
+    "commercial_invoice",
+    "customs_declaration",
+    "doc",
+    "docx",
+    "freight_invoice",
+    "image",
+    "inspection_certificate",
+    "invoice",
+    "jpeg",
+    "jpg",
+    "non_manipulation_statement",
+    "other",
+    "packing_list",
+    "payment_order",
+    "pdf",
+    "png",
+    "proof_of_origin",
+    "service_invoice",
+    "supplier_declaration",
+    "technical_sheet",
+    "temporary_storage_declaration",
+    "tif",
+    "tiff",
+    "transit_declaration",
+    "transit_item_list",
+    "transport_document",
+    "unknown",
+    "uploaded_document",
+    "xls",
+    "xlsx",
+}
+_DOCUMENT_TYPE_PHRASES = (
+    ("atr movement certificate", "atr_movement_certificate"),
+    ("a.tr movement certificate", "atr_movement_certificate"),
+    ("bill of lading", "bill_of_lading"),
+    ("bill of materials", "bill_of_materials"),
+    ("certificate of origin", "certificate_of_origin"),
+    ("commercial invoice", "commercial_invoice"),
+    ("customs declaration", "customs_declaration"),
+    ("freight invoice", "freight_invoice"),
+    ("inspection certificate", "inspection_certificate"),
+    ("non manipulation statement", "non_manipulation_statement"),
+    ("non-manipulation statement", "non_manipulation_statement"),
+    ("packing list", "packing_list"),
+    ("payment order", "payment_order"),
+    ("proof of origin", "proof_of_origin"),
+    ("service invoice", "service_invoice"),
+    ("supplier declaration", "supplier_declaration"),
+    ("technical sheet", "technical_sheet"),
+    ("temporary storage declaration", "temporary_storage_declaration"),
+    ("transit declaration", "transit_declaration"),
+    ("transit item list", "transit_item_list"),
+    ("transport document", "transport_document"),
+    ("air waybill", "air_waybill"),
+    ("invoice", "invoice"),
+    ("certificate", "certificate"),
+)
+_SAFE_EXPORT_ACTIONS = {
+    "audit_pack_exported",
+    "audit_workbook_exported",
+    "review_workbook_downloaded",
+    "review_workbook_exported",
+}
+_FIELD_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*$")
+_LONG_NUMERIC_TOKEN_PATTERN = re.compile(r"\d{4,}")
+_FILE_EXTENSION_PATTERN = re.compile(
+    r"\.(?:csv|docx?|jpe?g|pdf|png|tiff?|xlsx?)\b",
+    re.IGNORECASE,
+)
+_ADDRESS_TOKEN_PATTERN = re.compile(
+    r"\b(?:address|apartment|apt|avenue|ave|blvd|boulevard|drive|dr|floor|lane|ln|road|rd|sofia|street|str|suite)\b",
+    re.IGNORECASE,
+)
 
 
 class BrokerWorkflowEventName(StrEnum):
@@ -134,8 +215,12 @@ class BrokerWorkflowEvent(BaseModel):
     taric_override_fields: tuple[str, ...] = Field(default_factory=tuple)
     metadata: dict[str, TelemetryValue] = Field(default_factory=dict)
 
+    @field_validator("document_types")
+    @classmethod
+    def _normalize_document_types(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        return _normalize_document_type_values(values)
+
     @field_validator(
-        "document_types",
         "missing_fields",
         "feedback_correction_topics",
     )
@@ -163,7 +248,7 @@ class BrokerWorkflowEvent(BaseModel):
     def _normalize_export_action(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _normalize_safe_label(value) or None
+        return _normalize_export_action_label(value) or None
 
     @field_validator("metadata", mode="before")
     @classmethod
@@ -177,6 +262,15 @@ def _normalize_label_values(values: tuple[str, ...]) -> tuple[str, ...]:
     normalized: list[str] = []
     for value in values:
         text = _normalize_safe_label(value)
+        if text and text not in normalized:
+            normalized.append(text)
+    return tuple(normalized)
+
+
+def _normalize_document_type_values(values: tuple[str, ...]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for value in values:
+        text = _document_type_label(value)
         if text and text not in normalized:
             normalized.append(text)
     return tuple(normalized)
@@ -197,7 +291,75 @@ def _field_key_only(value: str) -> str:
         if separator in text:
             text = text.split(separator, maxsplit=1)[0]
             break
-    return _normalize_safe_label(text)
+    candidate = _normalize_safe_label(text)
+    if _is_safe_field_key(text, candidate):
+        return candidate
+    return "redacted_field"
+
+
+def _document_type_label(value: str) -> str:
+    text = value.strip()
+    if not text:
+        return ""
+
+    candidate = _normalize_safe_label(text)
+    if candidate in _SAFE_DOCUMENT_TYPE_LABELS:
+        return candidate
+
+    phrase_label = _document_type_from_known_phrase(text)
+    if phrase_label is not None:
+        return phrase_label
+
+    extension_label = _document_type_from_file_extension(text)
+    if extension_label is not None:
+        return extension_label
+
+    if _has_unsafe_raw_label_tokens(text):
+        return "unknown"
+    return "unknown"
+
+
+def _document_type_from_known_phrase(value: str) -> str | None:
+    normalized_text = re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+    for phrase, label in _DOCUMENT_TYPE_PHRASES:
+        if re.search(rf"(^|\s){re.escape(phrase)}($|\s)", normalized_text):
+            return label
+    return None
+
+
+def _document_type_from_file_extension(value: str) -> str | None:
+    match = _FILE_EXTENSION_PATTERN.search(value)
+    if match is None:
+        return None
+    extension = match.group(0).lstrip(".").lower()
+    return extension if extension in _SAFE_DOCUMENT_TYPE_LABELS else "uploaded_document"
+
+
+def _normalize_export_action_label(value: str) -> str:
+    candidate = _normalize_safe_label(value)
+    if candidate in _SAFE_EXPORT_ACTIONS:
+        return candidate
+    return "other_export_action"
+
+
+def _is_safe_field_key(raw_value: str, candidate: str) -> bool:
+    if not candidate or candidate in {"redacted", "redacted_field"}:
+        return False
+    if "." not in candidate and "_" not in candidate:
+        return False
+    if _has_unsafe_raw_label_tokens(raw_value):
+        return False
+    return bool(_FIELD_KEY_PATTERN.fullmatch(candidate))
+
+
+def _has_unsafe_raw_label_tokens(value: str) -> bool:
+    redacted = redact_text(value)
+    return (
+        REDACTED in redacted
+        or bool(_LONG_NUMERIC_TOKEN_PATTERN.search(value))
+        or bool(_FILE_EXTENSION_PATTERN.search(value))
+        or bool(_ADDRESS_TOKEN_PATTERN.search(value))
+    )
 
 
 def _normalize_safe_label(value: str) -> str:
@@ -543,7 +705,9 @@ def build_broker_review_correction_applied_event(
         packet_status=packet_status,
         manual_correction_fields=field_keys,
         manual_correction_count=(
-            len(field_keys) if manual_correction_count is None else manual_correction_count
+            len(manual_correction_fields)
+            if manual_correction_count is None
+            else manual_correction_count
         ),
         metadata=metadata,
     )
@@ -584,7 +748,7 @@ def build_broker_taric_override_applied_event(
         packet_status=packet_status,
         normalized_line_count=normalized_line_count,
         line_group_count=line_group_count,
-        override_count=len(field_keys) if override_count is None else override_count,
+        override_count=len(taric_override_fields) if override_count is None else override_count,
         taric_override_fields=field_keys,
         metadata=metadata,
     )

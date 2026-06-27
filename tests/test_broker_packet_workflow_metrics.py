@@ -199,3 +199,85 @@ def test_existing_broker_workflow_builder_remains_backward_compatible() -> None:
     assert restored.event_name is BrokerWorkflowEventName.UPLOAD_COMPLETED
     assert restored.upload_count == 1
     assert restored.packet_status is None
+
+
+def test_document_type_labels_drop_filenames_invoice_numbers_and_addresses() -> None:
+    """Document type labels never preserve filenames, invoice numbers, or addresses."""
+
+    event = build_broker_packet_uploaded_event(
+        job_id="job-packet-unsafe-doc-types",
+        document_count=4,
+        document_types=(
+            "Commercial Invoice",
+            "INV-2026-000123.pdf",
+            "123 Main Street Sofia customs packet",
+            "Acme Imports Ltd packing list",
+        ),
+    )
+
+    payload = _event_json(event)
+
+    assert "commercial_invoice" in event.document_types
+    assert "INV-2026-000123" not in payload
+    assert "000123" not in payload
+    assert "Main" not in payload
+    assert "Sofia" not in payload
+    assert "Acme" not in payload
+    assert "Ltd" not in payload
+    assert "inv-2026-000123.pdf" not in event.document_types
+
+
+def test_field_key_labels_drop_raw_values_without_separators() -> None:
+    """Correction and override labels reject raw values when no separator is present."""
+
+    correction = build_broker_review_correction_applied_event(
+        job_id="job-packet-unsafe-correction",
+        manual_correction_fields=(
+            "invoice.total_amount",
+            "INV-2026-000123",
+            "123 Main Street Sofia",
+        ),
+    )
+    override = build_broker_taric_override_applied_event(
+        job_id="job-packet-unsafe-override",
+        taric_override_fields=(
+            "classification.taric_code",
+            "8517620000",
+            "router module 8517620000",
+        ),
+    )
+
+    payload = _event_json(correction) + _event_json(override)
+
+    assert "invoice.total_amount" in correction.manual_correction_fields
+    assert "classification.taric_code" in override.taric_override_fields
+    assert "INV-2026-000123" not in payload
+    assert "000123" not in payload
+    assert "Main" not in payload
+    assert "Sofia" not in payload
+    assert "8517620000" not in payload
+
+
+def test_export_action_is_allowlisted_not_arbitrary_text() -> None:
+    """Export action labels collapse unsafe arbitrary text to a safe bucket."""
+
+    event = build_broker_review_workbook_exported_event(
+        job_id="job-packet-unsafe-export",
+        packet_status=BrokerPacketStatus.READY,
+        document_count=1,
+        issue_count=0,
+        blocking_issue_count=0,
+        review_issue_count=0,
+        normalized_line_count=1,
+        line_group_count=1,
+        time_to_export_seconds=10.0,
+        export_action="Downloaded INV-2026-000123.pdf for 123 Main Street Sofia",
+    )
+
+    payload = _event_json(event)
+
+    assert event.export_action == "other_export_action"
+    assert "INV-2026-000123" not in payload
+    assert "000123" not in payload
+    assert "Main" not in payload
+    assert "Sofia" not in payload
