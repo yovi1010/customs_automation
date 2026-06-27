@@ -171,6 +171,8 @@ from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
 )
+from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.models import (
     BatchReviewerOverrideRecord,
     BatchJob,
@@ -6148,14 +6150,132 @@ def post(
     )
 
 
+def _packet_review_shipment_id(job: BatchJob) -> str:
+    """Return the shipment identifier to use for packet-review workbook exports."""
+
+    bundle_id = getattr(job.document_bundle, "bundle_id", None)
+    if bundle_id:
+        return str(bundle_id)
+    return job.job_id
+
+
+def _packet_review_classification_workbenches(
+    job: BatchJob,
+) -> list[DeclarationClassificationWorkbench]:
+    """Return classification workbenches using canonical job fields first."""
+
+    if job.declaration_classification_workbenches:
+        return list(job.declaration_classification_workbenches)
+    return list(job.classification_workbenches)
+
+
+def _packet_review_declaration_lines(job: BatchJob) -> list[NormalizedDeclarationLine]:
+    """Return declaration lines for workbook export, falling back to group members."""
+
+    if job.normalized_declaration_lines:
+        return list(job.normalized_declaration_lines)
+    lines = []
+    seen: set[str] = set()
+    for group in job.declaration_line_groups:
+        for line in group.lines:
+            if line.line_id in seen:
+                continue
+            seen.add(line.line_id)
+            lines.append(line)
+    return lines
+
+
+def _packet_review_export_warnings(job: BatchJob) -> list[str]:
+    """Return non-sensitive warnings for incomplete packet-review export sections."""
+
+    warnings: list[str] = []
+    if not job.declaration_line_groups:
+        warnings.append(
+            "Line grouping data is not available; workbook includes packet summary "
+            "and validation issues only."
+        )
+    if job.declaration_line_groups and not _packet_review_classification_workbenches(job):
+        warnings.append(
+            "Classification workbench data is not available; group classification "
+            "review is not checked."
+        )
+    if job.declaration_line_groups and not job.declaration_group_taric_statuses:
+        warnings.append(
+            "TARIC/NTM group status is not checked for this packet-review export."
+        )
+    return warnings
+
+
+def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
+    """Build packet-review workbook bytes when packet-review state is available."""
+
+    if job.packet_review_summary is None:
+        return None
+
+    from customs_assistant.batch.declaration_export import build_declaration_export_package
+    from customs_assistant.batch.declaration_group_classification_summary import (
+        build_group_classification_summaries,
+    )
+    from customs_assistant.batch.declaration_packet_review_export import (
+        DeclarationPacketReviewAuditMetadata,
+        build_declaration_packet_review_export,
+    )
+
+    workbenches = _packet_review_classification_workbenches(job)
+    line_groups = list(job.declaration_line_groups)
+    group_summaries = (
+        build_group_classification_summaries(line_groups, workbenches)
+        if line_groups
+        else []
+    )
+    generated_at = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    packet_review_export = build_declaration_packet_review_export(
+        job_id=job.job_id,
+        shipment_id=_packet_review_shipment_id(job),
+        generated_at=generated_at,
+        packet_summary=job.packet_review_summary,
+        line_groups=line_groups,
+        group_classification_summaries=group_summaries,
+        taric_ntm_statuses=list(job.declaration_group_taric_statuses),
+        export_warnings=_packet_review_export_warnings(job),
+        audit_metadata=DeclarationPacketReviewAuditMetadata(
+            source="batch_job_state",
+            source_id=job.job_id,
+            workflow="packet_review_export",
+            notes=["Generated from synthetic or reviewed batch job state for human review."],
+        ),
+    )
+    package = build_declaration_export_package(
+        declaration_id=packet_review_export.shipment_id,
+        lines=_packet_review_declaration_lines(job),
+        completeness_resolution=job.declaration_completeness_resolution,
+        classifications=workbenches,
+        taric_enrichments=list(job.declaration_taric_enrichments),
+        origin_preferences=list(job.declaration_origin_preferences),
+        valuation_worksheet=job.declaration_valuation_worksheet,
+        packet_review_export=packet_review_export,
+    )
+    return package.excel_bytes
+
+
 @rt("/batch/export/{job_id}/excel")
 def get(job_id: str):
-    """Excel export — real .xlsx via openpyxl with Items + Decision Audit sheets."""
+    """Excel export with packet-review workbook sheets when review data exists."""
     from customs_assistant.batch.export import generate_excel as gen_xlsx
 
     job = batch_processor.get_job(job_id)
     if not job:
         return "Job not found"
+
+    packet_review_bytes = _packet_review_workbook_bytes(job)
+    if packet_review_bytes:
+        return Response(
+            content=packet_review_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f'attachment; filename="packet_review_{job_id}.xlsx"'
+            },
+        )
 
     excel_bytes = gen_xlsx(job.items)
     if not excel_bytes:
