@@ -27,6 +27,9 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
+from customs_assistant.batch.document_intelligence.review_summary import (
+    build_packet_review_summary,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ConfidenceLevel,
@@ -434,6 +437,9 @@ class BatchProcessor:
             job.document_bundle = invoice.document_bundle
         if invoice.document_validation_report is not None:
             job.document_validation_report = invoice.document_validation_report
+            job.packet_review_summary = build_packet_review_summary(
+                invoice.document_validation_report
+            )
 
         with self._lock:
             self.jobs[job_id] = job
@@ -542,9 +548,11 @@ class BatchProcessor:
                     invoice.document_bundle
                 )
             if validation_report is not None:
+                packet_review_summary = build_packet_review_summary(validation_report)
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
                     job.document_validation_report = validation_report
+                    job.packet_review_summary = packet_review_summary
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                 if (
@@ -572,6 +580,9 @@ class BatchProcessor:
                     job.document_bundle = invoice.document_bundle
                     if invoice.document_validation_report is not None:
                         job.document_validation_report = invoice.document_validation_report
+                        job.packet_review_summary = build_packet_review_summary(
+                            invoice.document_validation_report
+                        )
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                     job.processing_start_time = datetime.now()
