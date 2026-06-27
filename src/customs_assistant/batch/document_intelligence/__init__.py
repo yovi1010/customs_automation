@@ -61,6 +61,7 @@ from customs_assistant.batch.document_intelligence.review_schemas import (
     supported_review_document_types,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
+    PacketReviewIssueCard,
     PacketReviewIssueSection,
     PacketReviewIssueSectionSummary,
     PacketReviewStatus,
@@ -125,6 +126,7 @@ __all__ = [
     "OcrTable",
     "OcrTableRow",
     "PackageDeclarationFacts",
+    "PacketReviewIssueCard",
     "PacketReviewIssueSection",
     "PacketReviewIssueSectionSummary",
     "PacketReviewStatus",

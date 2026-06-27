@@ -54,6 +54,14 @@ PACKET_REVIEW_ISSUE_SECTION_ORDER: tuple[PacketReviewIssueSection, ...] = (
     PacketReviewIssueSection.CERTIFICATES,
     PacketReviewIssueSection.OTHER,
 )
+_PACKET_REVIEW_ISSUE_SECTION_INDEX = {
+    section: index for index, section in enumerate(PACKET_REVIEW_ISSUE_SECTION_ORDER)
+}
+_PACKET_REVIEW_ISSUE_SEVERITY_ORDER = {
+    DocumentValidationSeverity.BLOCKING: 0,
+    DocumentValidationSeverity.REVIEW_REQUIRED: 1,
+    DocumentValidationSeverity.INFO: 2,
+}
 
 _PRIMARY_INVOICE_ISSUE_IDS = {
     "missing_primary_goods_invoice",
@@ -77,18 +85,45 @@ _TRANSPORT_FIELD_KEYS = {
 }
 
 
+class PacketReviewIssueCard(BaseModel):
+    """Reviewer-facing packet issue card with routed checklist section.
+
+    Args:
+        issue_id: Stable issue identifier from validation.
+        severity: Whether this issue blocks or requires review.
+        field_key: Affected declaration/document field.
+        document: Source document filename when known.
+        page_range: One-based page range when known.
+        message: Reviewer-facing issue message.
+        evidence_snippets: Short supporting excerpts.
+        suggested_action: Suggested reviewer action.
+        section: Routed packet review checklist section.
+    """
+
+    issue_id: str
+    severity: DocumentValidationSeverity
+    field_key: str = ""
+    document: str = ""
+    page_range: list[int] = Field(default_factory=list)
+    message: str
+    evidence_snippets: list[str] = Field(default_factory=list)
+    suggested_action: str = ""
+    section: PacketReviewIssueSection
+
+
 class PacketReviewIssueSectionSummary(BaseModel):
     """Validation issues grouped for one operator checklist section.
 
     Args:
         section: Stable packet review issue section.
         issue_count: Number of issues in this section.
-        issues: Validation issues preserved with source evidence and actions.
+        issues: Issue cards preserved with source evidence, actions, and
+            routed section.
     """
 
     section: PacketReviewIssueSection
     issue_count: int = Field(default=0, ge=0)
-    issues: list[DocumentValidationIssue] = Field(default_factory=list)
+    issues: list[PacketReviewIssueCard] = Field(default_factory=list)
 
 
 class PacketReviewSummary(BaseModel):
@@ -103,9 +138,8 @@ class PacketReviewSummary(BaseModel):
         review_issue_count: Count of review-required validation issues.
         requires_primary_invoice_confirmation: Whether primary invoice review is
             required.
-        issues: Validation issues preserved for review and audit context.
-        issue_sections: Validation issues grouped into operator checklist
-            sections.
+        issues: Issue cards preserved for review and audit context.
+        issue_sections: Issue cards grouped into operator checklist sections.
     """
 
     status: PacketReviewStatus = PacketReviewStatus.READY
@@ -115,7 +149,7 @@ class PacketReviewSummary(BaseModel):
     blocking_issue_count: int = Field(default=0, ge=0)
     review_issue_count: int = Field(default=0, ge=0)
     requires_primary_invoice_confirmation: bool = False
-    issues: list[DocumentValidationIssue] = Field(default_factory=list)
+    issues: list[PacketReviewIssueCard] = Field(default_factory=list)
     issue_sections: list[PacketReviewIssueSectionSummary] = Field(default_factory=list)
 
 
@@ -197,11 +231,69 @@ def build_packet_review_issue_sections(
         Non-empty section summaries ordered by the packet review checklist order.
     """
 
-    grouped: dict[PacketReviewIssueSection, list[DocumentValidationIssue]] = {
+    issue_cards = _build_packet_review_issue_cards(issues)
+    return _build_packet_review_issue_sections_from_cards(issue_cards)
+
+
+def _build_packet_review_issue_cards(
+    issues: Iterable[DocumentValidationIssue],
+) -> list[PacketReviewIssueCard]:
+    """Return issue cards sorted by section, severity, then source order."""
+
+    indexed_cards = [
+        (index, _packet_review_issue_card_from_validation(issue))
+        for index, issue in enumerate(issues)
+    ]
+    return [
+        card
+        for _, card in sorted(
+            indexed_cards,
+            key=_packet_review_issue_card_sort_key,
+        )
+    ]
+
+
+def _packet_review_issue_card_from_validation(
+    issue: DocumentValidationIssue,
+) -> PacketReviewIssueCard:
+    """Copy a validation issue into a routed packet review issue card."""
+
+    return PacketReviewIssueCard(
+        issue_id=issue.issue_id,
+        severity=issue.severity,
+        field_key=issue.field_key,
+        document=issue.document,
+        page_range=list(issue.page_range),
+        message=issue.message,
+        evidence_snippets=list(issue.evidence_snippets),
+        suggested_action=issue.suggested_action,
+        section=route_packet_review_issue(issue),
+    )
+
+
+def _packet_review_issue_card_sort_key(
+    indexed_card: tuple[int, PacketReviewIssueCard],
+) -> tuple[int, int, int]:
+    """Return deterministic section and severity sort key for an issue card."""
+
+    source_index, card = indexed_card
+    return (
+        _PACKET_REVIEW_ISSUE_SECTION_INDEX[card.section],
+        _PACKET_REVIEW_ISSUE_SEVERITY_ORDER[card.severity],
+        source_index,
+    )
+
+
+def _build_packet_review_issue_sections_from_cards(
+    issue_cards: Iterable[PacketReviewIssueCard],
+) -> list[PacketReviewIssueSectionSummary]:
+    """Group pre-routed issue cards into non-empty deterministic sections."""
+
+    grouped: dict[PacketReviewIssueSection, list[PacketReviewIssueCard]] = {
         section: [] for section in PACKET_REVIEW_ISSUE_SECTION_ORDER
     }
-    for issue in issues:
-        grouped[route_packet_review_issue(issue)].append(issue)
+    for issue_card in issue_cards:
+        grouped[issue_card.section].append(issue_card)
 
     return [
         PacketReviewIssueSectionSummary(
@@ -253,10 +345,11 @@ def build_packet_review_summary(
         report: Validation report to summarize.
 
     Returns:
-        Pydantic-backed packet review summary with validation counts and review
-        flags preserved from the source report.
+        Pydantic-backed packet review summary with validation counts, review
+        flags, routed sections, and issue cards copied from the source report.
     """
 
+    issue_cards = _build_packet_review_issue_cards(report.issues)
     return PacketReviewSummary(
         status=packet_review_status_from_validation(report),
         validation_status=report.status,
@@ -267,6 +360,6 @@ def build_packet_review_summary(
         requires_primary_invoice_confirmation=(
             report.requires_primary_invoice_confirmation
         ),
-        issues=list(report.issues),
-        issue_sections=build_packet_review_issue_sections(report.issues),
+        issues=issue_cards,
+        issue_sections=_build_packet_review_issue_sections_from_cards(issue_cards),
     )
