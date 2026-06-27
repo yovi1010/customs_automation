@@ -31,6 +31,9 @@ from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine 
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPreferenceResult,  # noqa: TC001
 )
+from customs_assistant.batch.declaration_packet_review_export import (
+    DeclarationPacketReviewExport,  # noqa: TC001
+)
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment  # noqa: TC001
 from customs_assistant.core.approval import ApprovalRecord, ReviewerRole
 from customs_assistant.core.audit_evidence import (
@@ -378,6 +381,7 @@ def build_declaration_export_package(
     valuation_worksheet: object | None = None,
     approval_records: list[ApprovalRecord] | None = None,
     audit_packs: list[AuditEvidencePack] | None = None,
+    packet_review_export: DeclarationPacketReviewExport | None = None,
 ) -> DeclarationExportPackage:
     """Build all declaration-ready exports for a broker handoff.
 
@@ -391,6 +395,8 @@ def build_declaration_export_package(
         valuation_worksheet: Optional valuation worksheet contract.
         approval_records: Approval records containing reviewer decisions.
         audit_packs: Reusable audit evidence packs to include in audit JSON.
+        packet_review_export: Optional packet-review export DTO used to append
+            review worksheets to the declaration workbook.
 
     Returns:
         Declaration export package with CSV, XLSX, JSON, and ZIP bytes.
@@ -407,6 +413,7 @@ def build_declaration_export_package(
         valuation_worksheet=valuation_worksheet,
         approval_records=approval_records or [],
         audit_packs=audit_packs or [],
+        packet_review_export=packet_review_export,
         generated_at=generated_at,
     )
     field_map = tuple(_field_map_entries(context))
@@ -473,6 +480,7 @@ class _ExportContext(BaseModel):
     valuation_worksheet: object | None = None
     approval_records: list[ApprovalRecord]
     audit_packs: list[AuditEvidencePack]
+    packet_review_export: DeclarationPacketReviewExport | None = None
     generated_at: datetime
 
     model_config = {"arbitrary_types_allowed": True}
@@ -1185,6 +1193,8 @@ def _excel_bytes(
     _write_sheet(ws_map, _FIELD_MAP_HEADERS, [_field_map_row(entry) for entry in field_map])
     ws_dossier = wb.create_sheet("Evidence Dossier")
     _write_sheet(ws_dossier, _DOSSIER_HEADERS, _dossier_rows(evidence_dossier))
+    if context.packet_review_export is not None:
+        _write_packet_review_sheets(wb, context.packet_review_export)
     output = io.BytesIO()
     wb.save(output)
     return output.getvalue()
@@ -1356,6 +1366,287 @@ def _dossier_rows(dossier: DeclarationEvidenceDossier) -> list[dict[str, str | i
             }
         )
     return rows
+
+
+def _write_packet_review_sheets(
+    wb: Workbook,
+    packet_review_export: DeclarationPacketReviewExport,
+) -> None:
+    ws_summary = wb.create_sheet("Packet Summary")
+    _write_sheet(ws_summary, _PACKET_SUMMARY_HEADERS, _packet_summary_rows(packet_review_export))
+    ws_groups = wb.create_sheet("Line Groups")
+    _write_sheet(ws_groups, _LINE_GROUP_HEADERS, _line_group_rows(packet_review_export))
+    ws_issues = wb.create_sheet("Validation Issues")
+    _write_sheet(ws_issues, _VALIDATION_ISSUE_HEADERS, _validation_issue_rows(packet_review_export))
+    ws_classification = wb.create_sheet("Classification Review")
+    _write_sheet(
+        ws_classification,
+        _CLASSIFICATION_REVIEW_HEADERS,
+        _classification_review_rows(packet_review_export),
+    )
+    ws_taric = wb.create_sheet("TARIC NTM Status")
+    _write_sheet(ws_taric, _TARIC_NTM_STATUS_HEADERS, _taric_ntm_status_rows(packet_review_export))
+
+
+def _packet_summary_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    summary = packet_review_export.packet_summary
+    audit = packet_review_export.audit_metadata
+    return [
+        {
+            "Job ID": packet_review_export.job_id,
+            "Shipment ID": packet_review_export.shipment_id,
+            "Generated At": packet_review_export.generated_at.isoformat(),
+            "Packet Status": _export_text(summary.status),
+            "Validation Status": _export_text(summary.validation_status),
+            "Can Process": _bool_text(summary.can_process),
+            "Issue Count": summary.issue_count,
+            "Blocking Issue Count": summary.blocking_issue_count,
+            "Review Issue Count": summary.review_issue_count,
+            "Requires Primary Invoice Confirmation": _bool_text(
+                summary.requires_primary_invoice_confirmation
+            ),
+            "Export Warnings": _join_values(packet_review_export.export_warnings),
+            "Audit Source": audit.source,
+            "Audit Source ID": audit.source_id,
+            "Correlation ID": audit.correlation_id,
+            "Fixture ID": audit.fixture_id,
+            "Audit Notes": _join_values(audit.notes),
+        }
+    ]
+
+
+def _line_group_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    return [
+        {
+            "Group ID": group.group_id,
+            "Grouping Code Source": _export_text(group.grouping_code_source),
+            "Grouping Code": group.grouping_code,
+            "Description Family": group.normalized_description_family,
+            "Line IDs": _join_values(group.line_ids),
+            "Line Count": group.line_count,
+            "Total Value": _export_text(group.total_value),
+            "Currency": group.currency,
+            "Review Required": _bool_text(group.review_required),
+            "Review Reasons": _join_values(group.review_reasons),
+        }
+        for group in packet_review_export.line_groups
+    ]
+
+
+def _validation_issue_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    return [
+        {
+            "Issue ID": issue.issue_id,
+            "Section": _export_text(issue.section),
+            "Severity": _export_text(issue.severity),
+            "Field Key": issue.field_key,
+            "Document": issue.document,
+            "Page Range": _join_values(issue.page_range),
+            "Message": issue.message,
+            "Evidence Snippets": _join_values(issue.evidence_snippets),
+            "Suggested Action": issue.suggested_action,
+        }
+        for issue in packet_review_export.validation_issues
+    ]
+
+
+def _classification_review_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    summaries_by_group = {
+        summary.group_id: summary
+        for summary in packet_review_export.group_classification_summaries
+    }
+    overrides_by_group: dict[str, list[object]] = {}
+    for override in packet_review_export.manual_taric_overrides:
+        overrides_by_group.setdefault(override.group_id, []).append(override)
+
+    group_ids = list(summaries_by_group)
+    for override in packet_review_export.manual_taric_overrides:
+        if override.group_id not in summaries_by_group and override.group_id not in group_ids:
+            group_ids.append(override.group_id)
+
+    rows: list[dict[str, str | int | None]] = []
+    for group_id in group_ids:
+        summary = summaries_by_group.get(group_id)
+        overrides = overrides_by_group.get(group_id, [])
+        selected_candidate = summary.selected_candidate if summary is not None else None
+        rows.append(
+            {
+                "Group ID": group_id,
+                "Member Line IDs": _join_values(summary.member_line_ids) if summary is not None else None,
+                "Representative Description": (
+                    summary.representative_description if summary is not None else None
+                ),
+                "Status": _export_text(summary.status) if summary is not None else None,
+                "Review Required": (
+                    _bool_text(summary.review_required) if summary is not None else None
+                ),
+                "Selected TARIC Code": (
+                    selected_candidate.taric_code if selected_candidate is not None else None
+                ),
+                "Top Candidate Codes": (
+                    _join_values(candidate.taric_code for candidate in summary.top_candidates)
+                    if summary is not None
+                    else None
+                ),
+                "Confidence": _export_text(summary.confidence) if summary is not None else None,
+                "Missing Attributes": (
+                    _join_values(summary.missing_attributes) if summary is not None else None
+                ),
+                "Clarification Question": (
+                    summary.clarification_question if summary is not None else None
+                ),
+                "Review Questions": (
+                    _join_values(question.question for question in summary.review_questions)
+                    if summary is not None
+                    else None
+                ),
+                "Review Reasons": (
+                    _join_values(summary.review_reasons) if summary is not None else None
+                ),
+                "BTI References": (
+                    _join_values(summary.bti_references) if summary is not None else None
+                ),
+                "ECJ References": (
+                    _join_values(summary.ecj_references) if summary is not None else None
+                ),
+                "Override TARIC Code": _join_values(
+                    _object_attr(override, "taric_code") for override in overrides
+                ),
+                "Override Reviewer": _join_values(
+                    _object_attr(override, "reviewer") for override in overrides
+                ),
+                "Override Reason": _join_values(
+                    _object_attr(override, "reason") for override in overrides
+                ),
+                "Override Decided At": _join_values(
+                    _object_attr(override, "decided_at") for override in overrides
+                ),
+                "Override Affected Line IDs": _join_values(
+                    _join_values(_object_attr(override, "affected_member_line_ids") or [])
+                    for override in overrides
+                ),
+                "Original Candidate References": _join_values(
+                    _manual_override_candidate_references(overrides)
+                ),
+                "Override Downstream TARIC/NTM Status": _join_values(
+                    _object_attr(override, "downstream_taric_ntm_status")
+                    for override in overrides
+                ),
+            }
+        )
+    return rows
+
+
+def _taric_ntm_status_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    return [
+        {
+            "Group ID": status.group_id,
+            "Member Line IDs": _join_values(status.member_line_ids),
+            "Status": _export_text(status.status),
+            "Review Required": _bool_text(status.review_required),
+            "Missing Line IDs": _join_values(status.missing_line_ids),
+            "Line TARIC Codes": _join_values(_line_taric_code_rows(status.line_enrichments)),
+            "Measure Risks": _join_values(_measure_risk_text(risk) for risk in status.measure_risks),
+            "Additional Codes": _join_values(
+                _additional_code_text(code) for code in status.additional_codes
+            ),
+            "Preferential Opportunities": _join_values(
+                _preferential_opportunity_text(opportunity)
+                for opportunity in status.preferential_opportunities
+            ),
+            "Review Actions": _join_values(
+                _taric_review_action_text(action) for action in status.review_actions
+            ),
+            "Blocking Action Count": status.blocking_action_count,
+            "Regulatory Summaries": _join_values(status.regulatory_summaries),
+            "Review Reasons": _join_values(status.review_reasons),
+        }
+        for status in packet_review_export.taric_ntm_statuses
+    ]
+
+
+def _manual_override_candidate_references(overrides: list[object]) -> list[str]:
+    references: list[str] = []
+    for override in overrides:
+        for reference in _object_attr(override, "original_candidate_references") or []:
+            line_id = _object_attr(reference, "line_id")
+            taric_code = _object_attr(reference, "taric_code")
+            rank = _object_attr(reference, "candidate_rank")
+            selected = _object_attr(reference, "selected")
+            parts = [
+                _export_text(line_id),
+                _export_text(taric_code),
+                f"rank {rank}" if rank is not None else None,
+                "selected" if selected else None,
+            ]
+            references.append(" ".join(part for part in parts if part))
+    return references
+
+
+def _line_taric_code_rows(enrichments: list[object]) -> list[str]:
+    rows: list[str] = []
+    for enrichment in enrichments:
+        line_id = _object_attr(enrichment, "line_id")
+        taric_code = _object_attr(enrichment, "taric_code")
+        if line_id and taric_code:
+            rows.append(f"{line_id}: {taric_code}")
+    return rows
+
+
+def _measure_risk_text(risk: object) -> str | None:
+    label = _export_text(_object_attr(risk, "label"))
+    category = _export_text(_object_attr(risk, "risk_category"))
+    severity = _export_text(_object_attr(risk, "severity"))
+    if not label:
+        return None
+    if category and severity:
+        return f"{category}: {label} ({severity})"
+    if category:
+        return f"{category}: {label}"
+    if severity:
+        return f"{label} ({severity})"
+    return label
+
+
+def _additional_code_text(additional_code: object) -> str | None:
+    code = _export_text(_object_attr(additional_code, "code"))
+    if not code:
+        return None
+    code_type = _export_text(_object_attr(additional_code, "type"))
+    description = _export_text(_object_attr(additional_code, "description"))
+    details = _join_values(value for value in (code_type, description) if value)
+    return f"{code}: {details}" if details else code
+
+
+def _preferential_opportunity_text(opportunity: object) -> str | None:
+    label = _export_text(_object_attr(opportunity, "label"))
+    reason = _export_text(_object_attr(opportunity, "reason"))
+    source = _export_text(_object_attr(opportunity, "source"))
+    if not label:
+        return None
+    suffix = _join_values(value for value in (source, reason) if value)
+    return f"{label}: {suffix}" if suffix else label
+
+
+def _taric_review_action_text(action: object) -> str | None:
+    label = _export_text(_object_attr(action, "label"))
+    field_key = _export_text(_object_attr(action, "field_key"))
+    reason = _export_text(_object_attr(action, "reason"))
+    if not label:
+        return None
+    field_text = f" [{field_key}]" if field_key else ""
+    reason_text = f": {reason}" if reason else ""
+    return f"{label}{field_text}{reason_text}"
 
 
 def _entry_value(entries: dict[str, DeclarationFieldMapEntry], key: str) -> str | None:
@@ -1647,6 +1938,26 @@ def _stringify(value: object | None) -> str | None:
     return text or None
 
 
+def _export_text(value: object | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return _bool_text(value)
+    enum_value = getattr(value, "value", None)
+    if enum_value is not None:
+        return str(enum_value)
+    return _stringify(value)
+
+
+def _bool_text(value: bool) -> str:
+    return str(value).lower()
+
+
+def _join_values(values: Iterable[object]) -> str:
+    rendered = [_export_text(value) for value in values]
+    return "; ".join(value for value in rendered if value)
+
+
 def _dedupe(values: Iterable[object]) -> list[str]:
     results: list[str] = []
     seen: set[str] = set()
@@ -1697,4 +2008,88 @@ _DOSSIER_HEADERS = [
     "Type/Role",
     "Value",
     "Reason/Notes",
+]
+
+_PACKET_SUMMARY_HEADERS = [
+    "Job ID",
+    "Shipment ID",
+    "Generated At",
+    "Packet Status",
+    "Validation Status",
+    "Can Process",
+    "Issue Count",
+    "Blocking Issue Count",
+    "Review Issue Count",
+    "Requires Primary Invoice Confirmation",
+    "Export Warnings",
+    "Audit Source",
+    "Audit Source ID",
+    "Correlation ID",
+    "Fixture ID",
+    "Audit Notes",
+]
+
+_LINE_GROUP_HEADERS = [
+    "Group ID",
+    "Grouping Code Source",
+    "Grouping Code",
+    "Description Family",
+    "Line IDs",
+    "Line Count",
+    "Total Value",
+    "Currency",
+    "Review Required",
+    "Review Reasons",
+]
+
+_VALIDATION_ISSUE_HEADERS = [
+    "Issue ID",
+    "Section",
+    "Severity",
+    "Field Key",
+    "Document",
+    "Page Range",
+    "Message",
+    "Evidence Snippets",
+    "Suggested Action",
+]
+
+_CLASSIFICATION_REVIEW_HEADERS = [
+    "Group ID",
+    "Member Line IDs",
+    "Representative Description",
+    "Status",
+    "Review Required",
+    "Selected TARIC Code",
+    "Top Candidate Codes",
+    "Confidence",
+    "Missing Attributes",
+    "Clarification Question",
+    "Review Questions",
+    "Review Reasons",
+    "BTI References",
+    "ECJ References",
+    "Override TARIC Code",
+    "Override Reviewer",
+    "Override Reason",
+    "Override Decided At",
+    "Override Affected Line IDs",
+    "Original Candidate References",
+    "Override Downstream TARIC/NTM Status",
+]
+
+_TARIC_NTM_STATUS_HEADERS = [
+    "Group ID",
+    "Member Line IDs",
+    "Status",
+    "Review Required",
+    "Missing Line IDs",
+    "Line TARIC Codes",
+    "Measure Risks",
+    "Additional Codes",
+    "Preferential Opportunities",
+    "Review Actions",
+    "Blocking Action Count",
+    "Regulatory Summaries",
+    "Review Reasons",
 ]
