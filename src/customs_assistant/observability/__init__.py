@@ -82,9 +82,11 @@ from customs_assistant.observability.redaction import (
 )
 from customs_assistant.observability.broker_workflow import (
     BROKER_WORKFLOW_EVENT_SCHEMA_VERSION,
+    BrokerFeedbackUsefulness,
     BrokerPacketStatus,
     BrokerReviewFeedback,
     BrokerSaveTimeAnswer,
+    BrokerWorkbenchExtractionQuality,
     BrokerWorkflowAnalyticsRepository,
     BrokerWorkflowEvent,
     BrokerWorkflowEventName,
@@ -107,9 +109,11 @@ __all__ = [
     "BROKER_WORKFLOW_EVENT_SCHEMA_VERSION",
     "REDACTED",
     "BatchRateLimitSnapshot",
+    "BrokerFeedbackUsefulness",
     "BrokerPacketStatus",
     "BrokerReviewFeedback",
     "BrokerSaveTimeAnswer",
+    "BrokerWorkbenchExtractionQuality",
     "BrokerWorkflowAnalyticsRepository",
     "BrokerWorkflowEvent",
     "BrokerWorkflowEventName",

@@ -105,6 +105,10 @@ _ADDRESS_TOKEN_PATTERN = re.compile(
     r"\b(?:address|apartment|apt|avenue|ave|blvd|boulevard|drive|dr|floor|lane|ln|road|rd|sofia|street|str|suite)\b",
     re.IGNORECASE,
 )
+_FEEDBACK_NOTE_FILE_TOKEN_PATTERN = re.compile(
+    r"\b[^\s,;:()\"']+\.(?:csv|docx?|jpe?g|pdf|png|tiff?|xlsx?)\b",
+    re.IGNORECASE,
+)
 
 
 class BrokerWorkflowEventName(StrEnum):
@@ -144,6 +148,26 @@ class BrokerSaveTimeAnswer(StrEnum):
     UNSURE = "unsure"
 
 
+class BrokerWorkbenchExtractionQuality(StrEnum):
+    """Structured packet-workbench extraction quality feedback values."""
+
+    EXCELLENT = "excellent"
+    GOOD = "good"
+    PARTIAL = "partial"
+    POOR = "poor"
+    NOT_USED = "not_used"
+
+
+class BrokerFeedbackUsefulness(StrEnum):
+    """Structured answer to whether a packet-workbench feature was useful."""
+
+    USEFUL = "useful"
+    PARTIALLY_USEFUL = "partially_useful"
+    NOT_USEFUL = "not_useful"
+    UNSURE = "unsure"
+    NOT_USED = "not_used"
+
+
 class BrokerPacketStatus(StrEnum):
     """PII-safe packet review status values for pilot analytics."""
 
@@ -168,6 +192,11 @@ class BrokerWorkflowEvent(BaseModel):
         time_to_first_draft_seconds: Seconds from upload to first draft.
         missing_fields: Fields most often missing from the draft.
         abandoned_step: Workflow step where the user abandoned review.
+        feedback_extraction_quality: Structured packet extraction quality feedback.
+        feedback_missing_document_checks_useful: Whether missing-document checks were useful.
+        feedback_tariff_grouping_useful: Whether tariff grouping was useful.
+        feedback_excel_export_useful: Whether Excel export was useful.
+        feedback_would_process_another_packet: Whether user would process another packet.
         feedback_correction_topics: Structured correction topics from feedback.
         would_save_time: Structured answer from broker feedback.
         packet_status: Packet review status after validation.
@@ -197,6 +226,11 @@ class BrokerWorkflowEvent(BaseModel):
     time_to_first_draft_seconds: float | None = Field(default=None, ge=0)
     missing_fields: tuple[str, ...] = Field(default_factory=tuple)
     abandoned_step: BrokerWorkflowStep | None = None
+    feedback_extraction_quality: BrokerWorkbenchExtractionQuality | None = None
+    feedback_missing_document_checks_useful: BrokerFeedbackUsefulness | None = None
+    feedback_tariff_grouping_useful: BrokerFeedbackUsefulness | None = None
+    feedback_excel_export_useful: BrokerFeedbackUsefulness | None = None
+    feedback_would_process_another_packet: BrokerSaveTimeAnswer | None = None
     feedback_correction_topics: tuple[str, ...] = Field(default_factory=tuple)
     feedback_note_redacted: str | None = None
     would_save_time: BrokerSaveTimeAnswer | None = None
@@ -233,6 +267,13 @@ class BrokerWorkflowEvent(BaseModel):
     def _normalize_field_keys(cls, values: tuple[str, ...]) -> tuple[str, ...]:
         return _normalize_field_key_values(values)
 
+    @field_validator("feedback_note_redacted")
+    @classmethod
+    def _redact_feedback_note_field(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        return _redact_feedback_note(value)
+
     @field_validator("packet_status", mode="before")
     @classmethod
     def _normalize_packet_status(cls, value: object) -> BrokerPacketStatus | None:
@@ -261,7 +302,7 @@ class BrokerWorkflowEvent(BaseModel):
 def _normalize_label_values(values: tuple[str, ...]) -> tuple[str, ...]:
     normalized: list[str] = []
     for value in values:
-        text = _normalize_safe_label(value)
+        text = "redacted" if _has_unsafe_raw_label_tokens(value) else _normalize_safe_label(value)
         if text and text not in normalized:
             normalized.append(text)
     return tuple(normalized)
@@ -365,15 +406,31 @@ def _normalize_safe_label(value: str) -> str:
     return re.sub(r"[^a-z0-9_.-]+", "_", text).strip("_")
 
 
+def _redact_feedback_note(value: str) -> str:
+    redacted = redact_text(value)
+    redacted = _FEEDBACK_NOTE_FILE_TOKEN_PATTERN.sub(REDACTED, redacted)
+    return _LONG_NUMERIC_TOKEN_PATTERN.sub(REDACTED, redacted)
+
+
 class BrokerReviewFeedback(BaseModel):
     """Structured feedback prompt shown after batch review.
 
     Args:
+        extraction_quality: Structured extraction quality feedback.
+        missing_document_checks_useful: Whether missing-document checks were useful.
+        tariff_grouping_useful: Whether tariff grouping was useful.
+        excel_export_useful: Whether Excel export was useful.
+        would_process_another_packet: Whether user would process another packet.
         correction_topics: Structured topics the broker corrected.
         correction_note: Optional free-text note, redacted before persistence.
         would_save_time: Whether the user believes the workflow saves time.
     """
 
+    extraction_quality: BrokerWorkbenchExtractionQuality | None = None
+    missing_document_checks_useful: BrokerFeedbackUsefulness | None = None
+    tariff_grouping_useful: BrokerFeedbackUsefulness | None = None
+    excel_export_useful: BrokerFeedbackUsefulness | None = None
+    would_process_another_packet: BrokerSaveTimeAnswer | None = None
     correction_topics: tuple[str, ...] = Field(default_factory=tuple)
     correction_note: str = ""
     would_save_time: BrokerSaveTimeAnswer = BrokerSaveTimeAnswer.UNSURE
@@ -392,8 +449,15 @@ class BrokerReviewFeedback(BaseModel):
         return BrokerWorkflowEvent(
             event_name=BrokerWorkflowEventName.BATCH_REVIEW_FEEDBACK,
             context=TelemetryContext(job_id=job_id, session_id=session_id),
+            feedback_extraction_quality=self.extraction_quality,
+            feedback_missing_document_checks_useful=self.missing_document_checks_useful,
+            feedback_tariff_grouping_useful=self.tariff_grouping_useful,
+            feedback_excel_export_useful=self.excel_export_useful,
+            feedback_would_process_another_packet=self.would_process_another_packet,
             feedback_correction_topics=self.correction_topics,
-            feedback_note_redacted=redact_text(self.correction_note) if self.correction_note else None,
+            feedback_note_redacted=(
+                _redact_feedback_note(self.correction_note) if self.correction_note else None
+            ),
             would_save_time=self.would_save_time,
         )
 
@@ -814,6 +878,29 @@ def build_batch_review_feedback_event(
     job_id: str,
     correction_note: str,
     would_save_time: Literal["yes", "no", "unsure"] | BrokerSaveTimeAnswer,
+    extraction_quality: (
+        Literal["excellent", "good", "partial", "poor", "not_used"]
+        | BrokerWorkbenchExtractionQuality
+        | None
+    ) = None,
+    missing_document_checks_useful: (
+        Literal["useful", "partially_useful", "not_useful", "unsure", "not_used"]
+        | BrokerFeedbackUsefulness
+        | None
+    ) = None,
+    tariff_grouping_useful: (
+        Literal["useful", "partially_useful", "not_useful", "unsure", "not_used"]
+        | BrokerFeedbackUsefulness
+        | None
+    ) = None,
+    excel_export_useful: (
+        Literal["useful", "partially_useful", "not_useful", "unsure", "not_used"]
+        | BrokerFeedbackUsefulness
+        | None
+    ) = None,
+    would_process_another_packet: (
+        Literal["yes", "no", "unsure"] | BrokerSaveTimeAnswer | None
+    ) = None,
     correction_topics: tuple[str, ...] = (),
     session_id: str | None = None,
 ) -> BrokerWorkflowEvent:
@@ -823,6 +910,11 @@ def build_batch_review_feedback_event(
         job_id: Batch job identifier.
         correction_note: Free-text correction note to redact.
         would_save_time: Structured time-savings answer.
+        extraction_quality: Structured packet extraction quality feedback.
+        missing_document_checks_useful: Whether missing-document checks were useful.
+        tariff_grouping_useful: Whether tariff grouping was useful.
+        excel_export_useful: Whether Excel export was useful.
+        would_process_another_packet: Whether user would process another packet.
         correction_topics: Structured correction topics.
         session_id: Optional session identifier.
 
@@ -836,6 +928,11 @@ def build_batch_review_feedback_event(
         else BrokerSaveTimeAnswer(would_save_time)
     )
     feedback = BrokerReviewFeedback(
+        extraction_quality=extraction_quality,
+        missing_document_checks_useful=missing_document_checks_useful,
+        tariff_grouping_useful=tariff_grouping_useful,
+        excel_export_useful=excel_export_useful,
+        would_process_another_packet=would_process_another_packet,
         correction_topics=correction_topics,
         correction_note=correction_note,
         would_save_time=answer,
