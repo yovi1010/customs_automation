@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Sequence
 from datetime import date  # noqa: TC003
 from typing import Protocol
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationDecisionStatus,
+    DeclarationClassificationWorkbench,
+)
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
 from customs_assistant.core.duty_service import DutyResult, TaricDutyService
 from customs_assistant.core.models import ReviewFieldKey, TaricAdditionalCode, TaricMeasureRisk
+
+logger = logging.getLogger(__name__)
 
 
 class DeclarationTaricLineContext(BaseModel):
@@ -123,6 +133,50 @@ class DeclarationTaricRiskProvider(Protocol):
         """
 
 
+async def enrich_approved_declaration_taric_lines(
+    lines: Sequence[NormalizedDeclarationLine],
+    classification_workbenches: Sequence[DeclarationClassificationWorkbench],
+    *,
+    duty_service: DeclarationTaricRiskProvider | None = None,
+    reference_date: date | str | None = None,
+    preferential_agreements: Sequence[str] | None = None,
+) -> list[DeclarationTaricEnrichment]:
+    """Enrich approved declaration lines with an injectable TARIC provider.
+
+    Args:
+        lines: Normalized declaration lines in workflow order.
+        classification_workbenches: Classification workbenches keyed by line ID.
+        duty_service: Optional async duty/risk provider. Defaults per line to
+            ``enrich_declaration_taric_line`` runtime behavior.
+        reference_date: Date used for TARIC validity context when supplied.
+        preferential_agreements: Optional declaration-level preference context.
+
+    Returns:
+        TARIC enrichments for approved and non-blocked line classifications.
+        Provider failures are returned as reviewable non-success enrichments.
+    """
+
+    contexts = _approved_taric_line_contexts(
+        lines,
+        classification_workbenches,
+        reference_date=reference_date,
+        preferential_agreements=preferential_agreements or [],
+    )
+    if not contexts:
+        return []
+    return list(
+        await asyncio.gather(
+            *(
+                _enrich_taric_context_with_failure_state(
+                    context,
+                    duty_service=duty_service,
+                )
+                for context in contexts
+            )
+        )
+    )
+
+
 async def enrich_declaration_taric_line(
     context: DeclarationTaricLineContext,
     *,
@@ -160,6 +214,114 @@ async def enrich_declaration_taric_line(
         blocking_action_count=sum(1 for action in review_actions if action.blocking),
         regulatory_summary=_summary(result.rate, risks, review_actions, opportunities),
     )
+
+
+def _approved_taric_line_contexts(
+    lines: Sequence[NormalizedDeclarationLine],
+    classification_workbenches: Sequence[DeclarationClassificationWorkbench],
+    *,
+    reference_date: date | str | None,
+    preferential_agreements: Sequence[str],
+) -> list[DeclarationTaricLineContext]:
+    workbench_by_line = {
+        workbench.line_id: workbench for workbench in classification_workbenches
+    }
+    contexts: list[DeclarationTaricLineContext] = []
+    for line in lines:
+        workbench = workbench_by_line.get(line.line_id)
+        if workbench is None or not _workbench_can_run_taric_enrichment(workbench):
+            continue
+        taric_code = _selected_taric_code(workbench) or _digits(line.hs_code or "")
+        if len(taric_code) != 10:
+            continue
+        contexts.append(
+            DeclarationTaricLineContext(
+                line_id=line.line_id,
+                taric_code=taric_code,
+                origin_country=line.origin_country or workbench.origin_country,
+                reference_date=reference_date,
+                preferential_agreements=list(preferential_agreements),
+            )
+        )
+    return contexts
+
+
+async def _enrich_taric_context_with_failure_state(
+    context: DeclarationTaricLineContext,
+    *,
+    duty_service: DeclarationTaricRiskProvider | None,
+) -> DeclarationTaricEnrichment:
+    try:
+        return await enrich_declaration_taric_line(context, duty_service=duty_service)
+    except Exception:
+        logger.warning(
+            "taric_enrichment.provider_lookup_failed line_id=%s taric_code=%s provider=%s",
+            context.line_id,
+            context.taric_code,
+            _provider_name(duty_service),
+        )
+        return _failed_taric_enrichment(context)
+
+
+def _failed_taric_enrichment(
+    context: DeclarationTaricLineContext,
+) -> DeclarationTaricEnrichment:
+    reason = (
+        "TARIC/NTM enrichment was not checked because the provider lookup failed; "
+        "retry enrichment or record reviewer evidence before relying on TARIC/NTM status."
+    )
+    return DeclarationTaricEnrichment(
+        line_id=context.line_id,
+        taric_code=context.taric_code,
+        origin_country=context.origin_country,
+        review_actions=[
+            DeclarationTaricReviewAction(
+                action_id=f"taric_enrichment:not_checked:{context.line_id}",
+                label="Retry TARIC/NTM enrichment",
+                category="taric_enrichment_failure",
+                field_key="manual_signoff",
+                blocking=False,
+                reason=reason,
+            )
+        ],
+        regulatory_summary=reason,
+    )
+
+
+def _workbench_can_run_taric_enrichment(
+    workbench: DeclarationClassificationWorkbench,
+) -> bool:
+    if workbench.can_advance_to_taric_enrichment:
+        return True
+    return (
+        workbench.decision.status is DeclarationClassificationDecisionStatus.APPROVED
+        and not any(action.blocking for action in workbench.review_actions)
+    )
+
+
+def _selected_taric_code(workbench: DeclarationClassificationWorkbench) -> str | None:
+    decision_code = _digits(workbench.decision.selected_taric_code or "")
+    if len(decision_code) == 10:
+        return decision_code
+    for candidate in workbench.candidates:
+        candidate_code = _digits(candidate.taric_code)
+        if candidate.selected and len(candidate_code) == 10:
+            return candidate_code
+    for candidate in workbench.candidates:
+        candidate_code = _digits(candidate.taric_code)
+        if len(candidate_code) == 10:
+            return candidate_code
+    return None
+
+
+def _provider_name(duty_service: DeclarationTaricRiskProvider | None) -> str:
+    if duty_service is None:
+        return "TaricDutyService"
+    return duty_service.__class__.__name__
+
+
+def _digits(value: str) -> str:
+    return "".join(character for character in value if character.isdigit())
 
 
 def _preferential_opportunities(

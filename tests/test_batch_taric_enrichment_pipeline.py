@@ -1,0 +1,285 @@
+"""Tests for batch TARIC enrichment provider injection and group status flow."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from customs_assistant.batch import decision_pipeline as pipeline_module
+from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationWorkbench,
+    DocumentCodeCandidateExpansion,
+    approve_declaration_classification,
+    classify_declaration_line,
+)
+from customs_assistant.batch.declaration_group_classification import (
+    DeclarationGroupTaricDownstreamStatus,
+    build_group_taric_enrichment_statuses,
+)
+from customs_assistant.batch.declaration_line_grouping import group_declaration_lines_for_review
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine, normalize_declaration_lines
+from customs_assistant.batch.models import BatchJob
+from customs_assistant.batch.taric_enrichment import (
+    DeclarationTaricEnrichment,
+    enrich_approved_declaration_taric_lines,
+)
+from customs_assistant.core.duty_service import DutyResult
+from customs_assistant.core.models import ConfidenceLevel, TaricMeasureRisk, ValuationResult
+from tests.batch_set1_helpers import (
+    FakeClassifier,
+    hostalen_classification_result,
+    hostalen_document_bundle,
+)
+
+
+class FakeExpansionProvider:
+    """Document-code expansion fake used instead of live TARIC."""
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Expand only the synthetic SET_1 8-digit CN code."""
+
+        _ = language
+        if code != "39012090":
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="3901209000",
+                description="Synthetic polyethylene, specific gravity >= 0.94",
+                source_document="Bill_of_Landing.pdf",
+                confidence=0.9,
+            )
+        ]
+
+
+class FakeTaricRiskProvider:
+    """Fake TARIC provider that records calls and returns synthetic duty data."""
+
+    def __init__(self, *, measure_risks: list[TaricMeasureRisk] | None = None) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.measure_risks = measure_risks or []
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> DutyResult:
+        """Return synthetic TARIC duty and measure risks."""
+
+        self.calls.append((taric_code, origin_country))
+        return DutyResult(rate=6.5, measure_risks=list(self.measure_risks))
+
+
+class FailingTaricRiskProvider:
+    """Fake TARIC provider that simulates provider failure."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> DutyResult:
+        """Raise after recording the attempted synthetic lookup."""
+
+        self.calls.append((taric_code, origin_country))
+        raise OSError("synthetic TARIC provider unavailable")
+
+
+class FakeValuationProvider:
+    """Declaration valuation fake used instead of live duty/FX services."""
+
+    async def calculate(self, valuation_input: object, item_info: object) -> ValuationResult:
+        """Return a deterministic Method A valuation result."""
+
+        _ = item_info
+        customs_value = Decimal(str(getattr(valuation_input, "base_price")))
+        return ValuationResult(
+            transaction_value=customs_value,
+            currency=str(getattr(valuation_input, "currency")),
+            customs_value=customs_value,
+            valuation_method="Method A - Transaction Value",
+            confidence=ConfidenceLevel.HIGH,
+            finality="final",
+            duty_rate=Decimal("0"),
+            duty_amount=Decimal("0"),
+            total_landed_cost=customs_value,
+        )
+
+
+@pytest.mark.asyncio
+async def test_fake_provider_enriches_approved_line_context() -> None:
+    """Approved declaration classification lines call the injected TARIC provider."""
+
+    line, approved = await _approved_line_and_workbench()
+    provider = FakeTaricRiskProvider()
+
+    enrichments = await enrich_approved_declaration_taric_lines(
+        [line],
+        [approved],
+        duty_service=provider,
+        reference_date="2024-02-09",
+    )
+
+    assert provider.calls == [("3901209000", "DE")]
+    assert len(enrichments) == 1
+    assert enrichments[0].line_id == line.line_id
+    assert enrichments[0].taric_code == "3901209000"
+    assert enrichments[0].origin_country == "DE"
+    assert enrichments[0].mfn_duty_rate == 6.5
+    assert "MFN duty 6.5%" in enrichments[0].regulatory_summary
+
+
+@pytest.mark.asyncio
+async def test_unapproved_classification_is_skipped_without_provider_call() -> None:
+    """Pending or blocked classification workbenches are explicit not-checked paths."""
+
+    line, pending = await _pending_line_and_workbench()
+    provider = FakeTaricRiskProvider()
+
+    enrichments = await enrich_approved_declaration_taric_lines(
+        [line],
+        [pending],
+        duty_service=provider,
+    )
+    groups = group_declaration_lines_for_review([line], [pending])
+    statuses = build_group_taric_enrichment_statuses(groups, enrichments)
+
+    assert provider.calls == []
+    assert enrichments == []
+    assert statuses[0].status is DeclarationGroupTaricDownstreamStatus.NOT_CHECKED
+    assert statuses[0].missing_line_ids == [line.line_id]
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_becomes_needs_review_not_success() -> None:
+    """Provider failure is represented as reviewable TARIC state, not a clean check."""
+
+    line, approved = await _approved_line_and_workbench()
+    provider = FailingTaricRiskProvider()
+
+    enrichments = await enrich_approved_declaration_taric_lines(
+        [line],
+        [approved],
+        duty_service=provider,
+    )
+    groups = group_declaration_lines_for_review([line], [approved])
+    statuses = build_group_taric_enrichment_statuses(groups, enrichments)
+
+    assert provider.calls == [("3901209000", "DE")]
+    assert len(enrichments) == 1
+    assert enrichments[0].review_actions[0].category == "taric_enrichment_failure"
+    assert enrichments[0].review_actions[0].blocking is False
+    assert "not checked" in enrichments[0].regulatory_summary
+    assert statuses[0].status is DeclarationGroupTaricDownstreamStatus.NEEDS_REVIEW
+    assert statuses[0].review_required is True
+
+
+@pytest.mark.asyncio
+async def test_pipeline_flows_enrichments_into_group_taric_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decision pipeline exposes group TARIC/NTM status from line enrichments."""
+
+    bundle = hostalen_document_bundle()
+    lines = _normalized_lines(bundle)
+    approved = await _approved_workbench_for_line(lines[0])
+    provider = FakeTaricRiskProvider()
+
+    async def fake_classify_declaration_lines(
+        supplied_lines: list[NormalizedDeclarationLine],
+        *,
+        classifier: object | None = None,
+        document_code_expansion_provider: object | None = None,
+        language: str = "en",
+    ) -> list[DeclarationClassificationWorkbench]:
+        """Return the approved synthetic workbench in pipeline line order."""
+
+        _ = classifier, document_code_expansion_provider, language
+        assert [line.line_id for line in supplied_lines] == [approved.line_id]
+        return [approved]
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "classify_declaration_lines",
+        fake_classify_declaration_lines,
+    )
+
+    job = BatchJob(job_id="taric-enrichment-pipeline", document_bundle=bundle)
+    result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
+        job=job,
+        document_bundle=bundle,
+        valuation_provider=FakeValuationProvider(),
+    )
+
+    assert provider.calls == [("3901209000", "DE")]
+    assert [enrichment.line_id for enrichment in result.taric_enrichments] == [approved.line_id]
+    assert len(result.group_taric_statuses) == 1
+    status = result.group_taric_statuses[0]
+    assert status.status is DeclarationGroupTaricDownstreamStatus.CHECKED_NO_ISSUES
+    assert status.line_enrichments == result.taric_enrichments
+    assert job.declaration_group_taric_statuses == result.group_taric_statuses
+    assert result.synthesis.line_summaries[0].regulatory_summary.startswith("MFN duty 6.5%")
+
+
+async def _pending_line_and_workbench() -> tuple[
+    NormalizedDeclarationLine,
+    DeclarationClassificationWorkbench,
+]:
+    line = _normalized_lines(hostalen_document_bundle())[0]
+    workbench = await classify_declaration_line(
+        line,
+        classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=FakeExpansionProvider(),
+    )
+    return line, workbench
+
+
+async def _approved_line_and_workbench() -> tuple[
+    NormalizedDeclarationLine,
+    DeclarationClassificationWorkbench,
+]:
+    line, workbench = await _pending_line_and_workbench()
+    return line, approve_declaration_classification(
+        workbench,
+        selected_taric_code="3901209000",
+        reviewer="taric-enrichment-test",
+        notes="Synthetic approval for TARIC enrichment.",
+    )
+
+
+async def _approved_workbench_for_line(
+    line: NormalizedDeclarationLine,
+) -> DeclarationClassificationWorkbench:
+    workbench = await classify_declaration_line(
+        line,
+        classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=FakeExpansionProvider(),
+    )
+    return approve_declaration_classification(
+        workbench,
+        selected_taric_code="3901209000",
+        reviewer="taric-enrichment-test",
+        notes="Synthetic group approval for TARIC enrichment.",
+    )
+
+
+def _normalized_lines(bundle: object) -> list[NormalizedDeclarationLine]:
+    source_document_types = {
+        document.filename: document.document_type
+        for document in getattr(bundle, "documents")
+    }
+    return normalize_declaration_lines(
+        getattr(bundle, "declaration_facts"),
+        source_document_types=source_document_types,
+        primary_goods_document=getattr(bundle, "primary_goods_document"),
+        document_links=getattr(bundle, "document_links"),
+    ).lines

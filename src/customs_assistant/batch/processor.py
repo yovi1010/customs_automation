@@ -41,6 +41,7 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.batch.ocr import DocumentExtractor
 from customs_assistant.batch.rate_limiter import RateLimiter
+from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvider
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
@@ -312,6 +313,7 @@ class BatchProcessor:
         document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
         declaration_origin_rule_provider: DeclarationOriginRuleProvider | None = None,
         declaration_valuation_provider: DeclarationValuationProvider | None = None,
+        declaration_taric_risk_provider: DeclarationTaricRiskProvider | None = None,
     ):
         """
         Initialize batch processor.
@@ -330,6 +332,8 @@ class BatchProcessor:
                 provider for declaration-origin decisions.
             declaration_valuation_provider: Optional declaration valuation
                 provider for tests or custom valuation wiring.
+            declaration_taric_risk_provider: Optional TARIC duty/risk provider
+                for tests or custom TARIC enrichment wiring.
         """
         self.jobs: dict[str, BatchJob] = {}
         self._lock = threading.Lock()
@@ -345,11 +349,14 @@ class BatchProcessor:
         )
         self.declaration_origin_rule_provider = declaration_origin_rule_provider
         self.declaration_valuation_provider = declaration_valuation_provider
+        self.declaration_taric_risk_provider = declaration_taric_risk_provider
 
         # Use provided RPM or fall back to config
         rpm = requests_per_minute or get_settings().batch_requests_per_minute
         self.rate_limiter = RateLimiter(rpm)
-        self.decision_pipeline = BatchDecisionPipeline()
+        self.decision_pipeline = BatchDecisionPipeline(
+            default_taric_risk_provider=self.declaration_taric_risk_provider
+        )
         self.decision_pipeline.origin_rule_provider = self.declaration_origin_rule_provider
         self.decision_pipeline.default_valuation_provider = self.valuator.valuation_orchestrator
         self.decision_pipeline.rate_limiter = self.rate_limiter
@@ -598,6 +605,7 @@ class BatchProcessor:
                         or self.valuator.valuation_orchestrator
                     ),
                     origin_rule_provider=self.declaration_origin_rule_provider,
+                    taric_risk_provider=self.declaration_taric_risk_provider,
                 )
                 _log_decision_pipeline_selected(
                     "hardened_document_bundle",
@@ -610,6 +618,7 @@ class BatchProcessor:
                     job.declaration_classification_workbenches = result.classification_workbenches
                     job.declaration_origin_preferences = result.origin_preferences
                     job.declaration_taric_enrichments = result.taric_enrichments
+                    job.declaration_group_taric_statuses = result.group_taric_statuses
                     job.declaration_valuation_worksheet = result.valuation_worksheet
                     job.declaration_completeness_resolution = result.completeness_resolution
                     job.decision_synthesis = result.synthesis
