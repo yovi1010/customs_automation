@@ -1,0 +1,184 @@
+"""Batch decision pipeline line-group exposure tests."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+
+from customs_assistant.batch.decision_pipeline import (
+    BatchDecisionPipeline,
+    BatchDecisionPipelineResult,
+)
+from customs_assistant.batch.declaration_classification import (
+    DocumentCodeCandidateExpansion,
+)
+from customs_assistant.batch.declaration_line_grouping import (
+    DeclarationLineGroupingCodeSource,
+)
+from customs_assistant.batch.document_intelligence import DocumentBundle
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationReport,
+    DocumentValidationStatus,
+)
+from customs_assistant.batch.models import BatchJob, JobStatus, UploadedInvoice
+from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.models import ConfidenceLevel, ValuationResult
+
+from .batch_set1_helpers import (
+    FakeClassifier,
+    hostalen_classification_result,
+    hostalen_document_bundle,
+)
+
+
+class FakeExpansionProvider:
+    """Document-code expansion fake used instead of live TARIC."""
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Expand the SET_1 document CN to a deterministic TARIC candidate."""
+
+        _ = language
+        if code != "39012090":
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="3901209000",
+                description="Polyethylene having a specific gravity of 0.94 or more, other",
+                source_document="Bill_of_Lading.pdf",
+                confidence=0.9,
+            )
+        ]
+
+
+class FakeValuationProvider:
+    """Declaration valuation fake used instead of live duty or FX services."""
+
+    async def calculate(
+        self,
+        valuation_input: object,
+        item_info: object,
+    ) -> ValuationResult:
+        """Return a deterministic Method A valuation result."""
+
+        _ = item_info
+        customs_value = Decimal(str(getattr(valuation_input, "base_price")))
+        return ValuationResult(
+            transaction_value=customs_value,
+            currency=str(getattr(valuation_input, "currency")),
+            customs_value=customs_value,
+            valuation_method="Method A - Transaction Value",
+            confidence=ConfidenceLevel.HIGH,
+            finality="final",
+            duty_rate=Decimal("0"),
+            duty_amount=Decimal("0"),
+            total_landed_cost=customs_value,
+        )
+
+
+@pytest.mark.asyncio
+async def test_decision_pipeline_result_exposes_line_groups() -> None:
+    """Pipeline results expose deterministic groups built from classified lines."""
+
+    result = await _run_set1_pipeline()
+
+    assert len(result.line_groups) == 1
+    group = result.line_groups[0]
+    assert group.grouping_code_source is DeclarationLineGroupingCodeSource.SELECTED_TARIC
+    assert group.grouping_code == "3901209000"
+    assert group.line_ids == [result.normalized_lines[0].line_id]
+    assert [line.line_id for line in group.lines] == group.line_ids
+    assert group.lines[0].hs_code == "3901209000"
+    assert group.group_id.startswith("dlrg-")
+    assert group.total_value == Decimal("25712.50")
+    assert group.currency == "EUR"
+
+
+@pytest.mark.asyncio
+async def test_decision_pipeline_empty_lines_exposes_empty_line_groups() -> None:
+    """An empty normalized declaration line list produces an empty group list."""
+
+    result = await BatchDecisionPipeline().run(
+        job=BatchJob(job_id="empty-pipeline"),
+        document_bundle=DocumentBundle(bundle_id="empty-bundle"),
+        classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=FakeExpansionProvider(),
+        valuation_provider=FakeValuationProvider(),
+    )
+
+    assert result.normalized_lines == []
+    assert result.classification_workbenches == []
+    assert result.line_groups == []
+    assert result.processed_items == []
+
+
+@pytest.mark.asyncio
+async def test_batch_job_state_exposes_decision_line_groups() -> None:
+    """Completed document-bundle jobs retain line groups for UI/export readers."""
+
+    processor = BatchProcessor(
+        requests_per_minute=999,
+        declaration_classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=FakeExpansionProvider(),
+        declaration_valuation_provider=FakeValuationProvider(),
+    )
+    processor.extractor.extract_items = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not call legacy extraction")
+    )
+    processor.classifier.classify_item = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not call legacy classification")
+    )
+    processor.valuator.extract_supporting_context = AsyncMock(
+        side_effect=AssertionError("document-bundle route must not extract supporting context")
+    )
+    job_id = "set1-line-groups"
+    processor.jobs[job_id] = BatchJob(job_id=job_id)
+
+    await processor._process_job(job_id, _uploaded_invoice(hostalen_document_bundle()))
+
+    job = processor.get_job(job_id)
+    assert job is not None
+    assert job.status == JobStatus.COMPLETE
+    assert len(job.declaration_line_groups) == 1
+    assert job.declaration_line_groups[0].line_ids == [
+        job.normalized_declaration_lines[0].line_id
+    ]
+    assert job.declaration_line_groups[0].grouping_code == "3901209000"
+
+    snapshot = next(
+        snapshot for snapshot in processor.snapshot_jobs() if snapshot.job_id == job_id
+    )
+    serialized = snapshot.model_dump(mode="json")
+    assert serialized["declaration_line_groups"][0]["line_ids"] == ["decl-line-001"]
+    assert serialized["declaration_line_groups"][0]["grouping_code"] == "3901209000"
+
+
+async def _run_set1_pipeline() -> BatchDecisionPipelineResult:
+    return await BatchDecisionPipeline().run(
+        job=BatchJob(job_id="set1-pipeline"),
+        document_bundle=hostalen_document_bundle(),
+        classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=FakeExpansionProvider(),
+        valuation_provider=FakeValuationProvider(),
+    )
+
+
+def _uploaded_invoice(bundle: DocumentBundle) -> UploadedInvoice:
+    return UploadedInvoice(
+        filename="set1.pdf",
+        file_type="pdf",
+        raw_content=b"%PDF synthetic",
+        ocr_verified=True,
+        document_bundle=bundle,
+        document_validation_report=DocumentValidationReport(
+            status=DocumentValidationStatus.PASS,
+            can_process=True,
+        ),
+    )

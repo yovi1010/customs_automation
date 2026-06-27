@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_completeness import DeclarationCompletenessResolution
+from customs_assistant.batch.declaration_line_grouping import DeclarationLineReviewGroup
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
@@ -956,6 +957,7 @@ class BatchJob(BaseModel):
     document_validation_report: DocumentValidationReport | None = None
     packet_review_summary: PacketReviewSummary | None = None
     normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    declaration_line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
     classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
     declaration_classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
     declaration_origin_preferences: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
