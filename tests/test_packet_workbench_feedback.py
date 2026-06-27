@@ -114,6 +114,28 @@ def test_packet_workbench_feedback_redacts_free_text_note() -> None:
     assert "broker@example.com" not in payload
 
 
+def test_packet_workbench_feedback_redacts_address_like_free_text_note() -> None:
+    """Feedback notes remove address-like phrases before analytics serialization."""
+
+    event = build_batch_review_feedback_event(
+        job_id="job-packet-feedback",
+        correction_note=(
+            "Missing-document check helped, but delivery evidence listed "
+            "123 Main Street Sofia and needed broker review."
+        ),
+        would_save_time=BrokerSaveTimeAnswer.YES,
+        missing_document_checks_useful=BrokerFeedbackUsefulness.USEFUL,
+    )
+    note = event.feedback_note_redacted or ""
+    payload = _event_json(event)
+
+    assert REDACTED in note
+    assert "123 Main Street Sofia" not in note
+    assert "123 Main Street Sofia" not in payload
+    assert "Main Street" not in payload
+    assert "Sofia" not in payload
+
+
 def test_packet_workbench_feedback_correction_topics_are_normalized() -> None:
     """Correction topics are structured safe labels with deterministic de-duplication."""
 

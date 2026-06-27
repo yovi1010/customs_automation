@@ -73,6 +73,9 @@ SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
         | supplier(?:[_\-\s]?name)?
         | company(?:[_\-\s]?name)?
         | customer(?:[_\-\s]?name)?
+        | delivery[_\-\s]?address
+        | ship[_\-\s]?to
+        | address
         | invoice(?:[_\-\s]?(?:amount|value|number|no))?
         | amount
         | value
@@ -91,6 +94,18 @@ COMPANY_SUFFIX_PATTERN = re.compile(
     \b
     """,
     re.VERBOSE,
+)
+ADDRESS_TEXT_PATTERN = re.compile(
+    r"""
+    \b
+    \d{1,6}
+    (?:\s+[A-Za-z0-9.'-]+){1,5}
+    \s+
+    (?:street|str|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln)
+    (?:\s+[A-Za-z.'-]+){0,3}
+    \b
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
@@ -150,6 +165,7 @@ def redact_text(value: str) -> str:
     redacted = API_TOKEN_PATTERN.sub(REDACTED, redacted)
     redacted = EMAIL_PATTERN.sub(REDACTED, redacted)
     redacted = CURRENCY_AMOUNT_PATTERN.sub(REDACTED, redacted)
+    redacted = ADDRESS_TEXT_PATTERN.sub(REDACTED, redacted)
     return COMPANY_SUFFIX_PATTERN.sub(REDACTED, redacted)
 
 
