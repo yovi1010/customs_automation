@@ -28,6 +28,10 @@ from customs_assistant.batch.declaration_completeness import (
     DeclarationCompletenessResolution,
     build_declaration_completeness_resolution,
 )
+from customs_assistant.batch.declaration_group_classification import (
+    DeclarationGroupTaricEnrichmentStatus,
+    build_group_taric_enrichment_statuses,
+)
 from customs_assistant.batch.declaration_line_grouping import (
     DeclarationLineReviewGroup,
     group_declaration_lines_for_review,
@@ -63,7 +67,11 @@ from customs_assistant.batch.models import (
     OriginEvidenceAttachment,
     ProcessedLineItem,
 )
-from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
+from customs_assistant.batch.taric_enrichment import (
+    DeclarationTaricEnrichment,
+    DeclarationTaricRiskProvider,
+    enrich_approved_declaration_taric_lines,
+)
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.countries import normalize_country_code
@@ -132,6 +140,7 @@ class BatchDecisionPipelineResult(BaseModel):
         taric_enrichments: Per-line TARIC enrichment results, when available.
         completeness_resolution: Declaration completeness result, when available.
         line_groups: Review groups built from classified declaration lines.
+        group_taric_statuses: Group-level TARIC/NTM status summaries.
         processed_items: UI-grid compatibility items mapped from hardened outputs.
         synthesis: Shipment-level broker decision synthesis.
     """
@@ -143,6 +152,9 @@ class BatchDecisionPipelineResult(BaseModel):
     taric_enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
     completeness_resolution: DeclarationCompletenessResolution | None = None
     line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
+    group_taric_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(
+        default_factory=list
+    )
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
 
@@ -155,6 +167,7 @@ class BatchDecisionPipeline:
         *,
         origin_rule_provider: DeclarationOriginRuleProvider | None = None,
         default_valuation_provider: DeclarationValuationProvider | None = None,
+        default_taric_risk_provider: DeclarationTaricRiskProvider | None = None,
         rate_limiter: AsyncRateLimiter | None = None,
         regulatory_context_extractor: RegulatoryContextExtractor | None = None,
     ) -> None:
@@ -163,6 +176,7 @@ class BatchDecisionPipeline:
         Args:
             origin_rule_provider: Optional provider for deterministic origin PSR lookup.
             default_valuation_provider: Optional fallback valuation provider.
+            default_taric_risk_provider: Optional TARIC duty/risk provider.
             rate_limiter: Optional async limiter used before classifier calls.
             regulatory_context_extractor: Optional callable that maps valuation
                 results to regulatory warnings/citations for the batch grid.
@@ -173,6 +187,7 @@ class BatchDecisionPipeline:
 
         self.origin_rule_provider = origin_rule_provider
         self.default_valuation_provider = default_valuation_provider
+        self.default_taric_risk_provider = default_taric_risk_provider
         self.rate_limiter = rate_limiter
         self.regulatory_context_extractor = regulatory_context_extractor
 
@@ -186,6 +201,7 @@ class BatchDecisionPipeline:
         document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
         valuation_provider: DeclarationValuationProvider | None = None,
         origin_rule_provider: DeclarationOriginRuleProvider | None = None,
+        taric_risk_provider: DeclarationTaricRiskProvider | None = None,
     ) -> BatchDecisionPipelineResult:
         """Run the hardened document-bundle decision path.
 
@@ -198,6 +214,7 @@ class BatchDecisionPipeline:
                 document-supplied CN codes to TARIC candidates.
             valuation_provider: Optional declaration valuation provider.
             origin_rule_provider: Optional origin PSR provider for this run.
+            taric_risk_provider: Optional TARIC duty/risk provider for this run.
 
         Returns:
             Hardened outputs and UI-compatible processed line items.
@@ -271,7 +288,17 @@ class BatchDecisionPipeline:
                 item.error_message = "Invoice date is required before declaration valuation."
                 _append_missing(item, "invoice_date")
 
-        taric_enrichments: list[DeclarationTaricEnrichment] = []
+        taric_enrichments = await self._enrich_taric_lines(
+            classified_lines,
+            workbenches=workbenches,
+            job=job,
+            taric_risk_provider=taric_risk_provider,
+        )
+        group_taric_statuses = build_group_taric_enrichment_statuses(
+            line_groups,
+            taric_enrichments,
+        )
+        job.declaration_group_taric_statuses = group_taric_statuses
         completeness_resolution = build_declaration_completeness_resolution(
             shipment_id=shipment_id,
             lines=classified_lines,
@@ -308,6 +335,7 @@ class BatchDecisionPipeline:
             taric_enrichments=taric_enrichments,
             completeness_resolution=completeness_resolution,
             line_groups=line_groups,
+            group_taric_statuses=group_taric_statuses,
             processed_items=processed_items,
             synthesis=synthesis,
         )
@@ -371,6 +399,24 @@ class BatchDecisionPipeline:
             shipment,
             orchestrator=provider,
             duty_treatment_country=_duty_treatment_country_from_bundle(bundle),
+        )
+
+    async def _enrich_taric_lines(
+        self,
+        lines: list[NormalizedDeclarationLine],
+        *,
+        workbenches: list[DeclarationClassificationWorkbench],
+        job: BatchJob,
+        taric_risk_provider: DeclarationTaricRiskProvider | None,
+    ) -> list[DeclarationTaricEnrichment]:
+        provider = taric_risk_provider or self.default_taric_risk_provider
+        preferential_agreements = [job.trade_agreement] if job.trade_agreement else []
+        return await enrich_approved_declaration_taric_lines(
+            lines,
+            workbenches,
+            duty_service=provider,
+            reference_date=job.invoice_date,
+            preferential_agreements=preferential_agreements,
         )
 
     def _processed_items_from_declaration(
