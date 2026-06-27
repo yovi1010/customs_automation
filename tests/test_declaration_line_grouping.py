@@ -115,6 +115,24 @@ def test_mixed_currencies_have_no_group_total_and_require_review() -> None:
     assert any("Mixed line currencies" in reason for reason in groups[0].review_reasons)
 
 
+def test_unit_token_currency_does_not_create_misleading_total() -> None:
+    """Quantity-unit tokens in the currency field require review."""
+
+    groups = group_declaration_lines_for_review(
+        [_line("line-001", description="HDPE granules", value="100.00", currency="KGS")],
+        [_workbench("line-001", selected_taric_code="3901209000")],
+    )
+
+    assert len(groups) == 1
+    assert groups[0].total_value is None
+    assert groups[0].currency is None
+    assert groups[0].review_required is True
+    assert any(
+        "invalid or ambiguous" in reason and "KGS" in reason
+        for reason in groups[0].review_reasons
+    )
+
+
 def test_unparseable_value_does_not_crash_and_requires_review() -> None:
     """Bad value text should make totals unavailable instead of raising."""
 

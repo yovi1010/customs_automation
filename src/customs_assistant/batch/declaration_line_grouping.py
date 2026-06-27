@@ -67,6 +67,7 @@ class _ParsedLineValue(NamedTuple):
     currency: str | None
     missing: bool
     unparseable: bool
+    invalid_currency_text: str | None
 
 
 _DESCRIPTION_STOPWORDS = {
@@ -264,7 +265,17 @@ def _value_summary(
     reasons: list[str] = []
     missing_line_ids = [value.line_id for value in parsed_values if value.missing]
     unparseable_line_ids = [value.line_id for value in parsed_values if value.unparseable]
+    invalid_currency_details = [
+        f"{value.line_id} ({value.invalid_currency_text})"
+        for value in parsed_values
+        if value.invalid_currency_text
+    ]
     parsed_amounts = [value for value in parsed_values if value.amount is not None]
+    missing_currency_line_ids = [
+        value.line_id
+        for value in parsed_amounts
+        if value.currency is None and value.invalid_currency_text is None
+    ]
 
     if missing_line_ids:
         reasons.append(
@@ -276,14 +287,18 @@ def _value_summary(
             "Line values could not be parsed for "
             f"{', '.join(unparseable_line_ids)}; group total is not calculated."
         )
-    if missing_line_ids or unparseable_line_ids or not parsed_amounts:
+    if invalid_currency_details:
+        reasons.append(
+            "Line currencies are invalid or ambiguous for "
+            f"{', '.join(invalid_currency_details)}; group total is not calculated."
+        )
+    if missing_currency_line_ids:
+        reasons.append(
+            "Line currencies are missing or ambiguous for "
+            f"{', '.join(missing_currency_line_ids)}; group total is not calculated."
+        )
+    if reasons or not parsed_amounts:
         return None, None, reasons
-
-    if any(value.currency is None for value in parsed_amounts):
-        return None, None, [
-            *reasons,
-            "Line currencies are missing or ambiguous; group total is not calculated.",
-        ]
 
     currencies = sorted({value.currency for value in parsed_amounts if value.currency is not None})
     if len(currencies) != 1:
@@ -299,16 +314,18 @@ def _value_summary(
 
 def _parse_line_value(line: NormalizedDeclarationLine) -> _ParsedLineValue:
     raw_value = (line.value or "").strip()
+    raw_currency_text = (line.currency or "").strip().upper()
+    line_currency = _line_currency(line)
     if not raw_value:
         return _ParsedLineValue(
             line_id=line.line_id,
             amount=None,
-            currency=_line_currency(line),
+            currency=line_currency,
             missing=True,
             unparseable=False,
+            invalid_currency_text=_invalid_currency_text(raw_currency_text, line_currency),
         )
 
-    line_currency = _line_currency(line)
     parsed = parse_money_amount(raw_value, default_currency=line_currency)
     if parsed is None:
         return _ParsedLineValue(
@@ -317,23 +334,28 @@ def _parse_line_value(line: NormalizedDeclarationLine) -> _ParsedLineValue:
             currency=line_currency,
             missing=False,
             unparseable=True,
+            invalid_currency_text=_invalid_currency_text(raw_currency_text, line_currency),
         )
 
+    parsed_currency = parsed.currency or line_currency
     return _ParsedLineValue(
         line_id=line.line_id,
         amount=parsed.amount,
-        currency=parsed.currency or line_currency,
+        currency=parsed_currency,
         missing=False,
         unparseable=False,
+        invalid_currency_text=_invalid_currency_text(raw_currency_text, parsed_currency),
     )
 
 
 def _line_currency(line: NormalizedDeclarationLine) -> str | None:
-    normalized = normalize_monetary_currency(line.currency)
-    if normalized is not None:
-        return normalized
-    text = (line.currency or "").strip().upper()
-    return text or None
+    return normalize_monetary_currency(line.currency)
+
+
+def _invalid_currency_text(raw_currency_text: str, resolved_currency: str | None) -> str | None:
+    if raw_currency_text and resolved_currency is None:
+        return raw_currency_text
+    return None
 
 
 def _normalized_description_family(description: str) -> str:
