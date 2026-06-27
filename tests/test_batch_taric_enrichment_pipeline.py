@@ -230,6 +230,53 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
     assert result.synthesis.line_summaries[0].regulatory_summary.startswith("MFN duty 6.5%")
 
 
+@pytest.mark.asyncio
+async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed TARIC lookup must not complete the TARIC completeness gate."""
+
+    bundle = hostalen_document_bundle()
+    lines = _normalized_lines(bundle)
+    approved = await _approved_workbench_for_line(lines[0])
+    provider = FailingTaricRiskProvider()
+
+    async def fake_classify_declaration_lines(
+        supplied_lines: list[NormalizedDeclarationLine],
+        *,
+        classifier: object | None = None,
+        document_code_expansion_provider: object | None = None,
+        language: str = "en",
+    ) -> list[DeclarationClassificationWorkbench]:
+        """Return the approved synthetic workbench in pipeline line order."""
+
+        _ = classifier, document_code_expansion_provider, language
+        assert [line.line_id for line in supplied_lines] == [approved.line_id]
+        return [approved]
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "classify_declaration_lines",
+        fake_classify_declaration_lines,
+    )
+
+    result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
+        job=BatchJob(job_id="taric-failure-pipeline", document_bundle=bundle),
+        document_bundle=bundle,
+        valuation_provider=FakeValuationProvider(),
+    )
+
+    assert result.group_taric_statuses[0].status is DeclarationGroupTaricDownstreamStatus.NEEDS_REVIEW
+    taric_field = next(
+        field
+        for field in result.completeness_resolution.lines[0].fields
+        if field.field_key == "taric.enrichment"
+    )
+    assert taric_field.status.value == "not_checked"
+    assert taric_field.blocking is True
+    assert "not checked" in taric_field.reason
+
+
 async def _pending_line_and_workbench() -> tuple[
     NormalizedDeclarationLine,
     DeclarationClassificationWorkbench,
