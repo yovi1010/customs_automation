@@ -60,6 +60,13 @@ from customs_assistant.batch.document_intelligence.review_schemas import (
     get_review_schema,
     supported_review_document_types,
 )
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    ReviewCorrectionAuditRecord,
+    ReviewCorrectionRejection,
+    ReviewCorrectionResult,
+    ReviewFieldCorrection,
+    apply_review_corrections,
+)
 from customs_assistant.batch.document_intelligence.review_summary import (
     PacketReviewIssueCard,
     PacketReviewIssueSection,
@@ -136,6 +143,10 @@ __all__ = [
     "ReviewFieldSpec",
     "ReviewFieldType",
     "ReviewLineItemColumnSpec",
+    "ReviewCorrectionAuditRecord",
+    "ReviewCorrectionRejection",
+    "ReviewCorrectionResult",
+    "ReviewFieldCorrection",
     "ReviewTotalsMode",
     "ReviewTotalsPolicy",
     "ReviewUiSection",
@@ -150,6 +161,7 @@ __all__ = [
     "TransportEvidence",
     "TriageSignalExplanation",
     "ValuationEvidence",
+    "apply_review_corrections",
     "build_packet_review_issue_sections",
     "build_packet_review_summary",
     "get_review_schema",
