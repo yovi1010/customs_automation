@@ -33,6 +33,11 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
     GoodsLineCandidate,
+    PacketReviewIssueCard,
+    PacketReviewIssueSection,
+    PacketReviewIssueSectionSummary,
+    PacketReviewStatus,
+    PacketReviewSummary,
     ReviewFieldSpec,
     get_review_schema,
 )
@@ -10849,6 +10854,175 @@ def ValidationSummaryPanel(
     )
 
 
+def _packet_review_status_badge_class(status_token: str) -> str:
+    """Return the existing validation badge class for a packet status."""
+
+    if status_token == PacketReviewStatus.READY.value:
+        return "pass"
+    if status_token == PacketReviewStatus.BLOCKED.value:
+        return "blocked"
+    return "review"
+
+
+def _packet_review_section_label(section: object) -> str:
+    """Return reviewer-facing section copy from a packet section token."""
+
+    label = _humanize_snake_case_display(_status_token(section))
+    return label[:1].upper() + label[1:] if label else ""
+
+
+def _packet_review_severity_class(issue: PacketReviewIssueCard) -> str:
+    """Return the existing validation severity class for a packet issue."""
+
+    if issue.severity == DocumentValidationSeverity.BLOCKING:
+        return "blocking"
+    if issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED:
+        return "review"
+    return "info"
+
+
+def _packet_review_issue_card(issue: PacketReviewIssueCard) -> object:
+    """Render one packet review issue without exposing raw document text."""
+
+    page_label = _page_range_text(issue.page_range)
+    meta_parts = [
+        f"Document: {issue.document}" if issue.document else "",
+        f"Pages: {page_label}" if page_label else "",
+        f"Field: {issue.field_key}" if issue.field_key else "",
+    ]
+    suggested_action = issue.suggested_action.strip()
+    return Div(
+        Span(
+            issue.severity.value.replace("_", " "),
+            cls=f"vibe-validation-severity {_packet_review_severity_class(issue)}",
+        ),
+        Div(
+            Div(issue.message, cls="vibe-validation-message"),
+            Div(
+                " | ".join(part for part in meta_parts if part),
+                cls="vibe-validation-meta",
+            )
+            if any(meta_parts)
+            else None,
+            Div(
+                f"Suggested action: {suggested_action}",
+                cls="vibe-validation-meta",
+            )
+            if suggested_action
+            else None,
+            cls="vibe-validation-copy",
+        ),
+        cls="vibe-validation-issue",
+        data_packet_issue_id=issue.issue_id,
+        data_packet_issue_document=issue.document,
+        data_packet_issue_pages=page_label,
+    )
+
+
+def _packet_review_sections(
+    summary: PacketReviewSummary,
+) -> list[PacketReviewIssueSectionSummary]:
+    """Return grouped packet issue sections, falling back for legacy payloads."""
+
+    if summary.issue_sections:
+        return list(summary.issue_sections)
+    if not summary.issues:
+        return []
+    return [
+        PacketReviewIssueSectionSummary(
+            section=PacketReviewIssueSection.OTHER,
+            issue_count=len(summary.issues),
+            issues=list(summary.issues),
+        )
+    ]
+
+
+def _packet_review_section_panel(
+    section: PacketReviewIssueSectionSummary,
+) -> object:
+    """Render one grouped packet review issue section."""
+
+    section_token = _status_token(section.section)
+    return Div(
+        Div(
+            f"{_packet_review_section_label(section.section)} ({section.issue_count})",
+            cls="vibe-doc-evidence-section-title",
+        ),
+        *[_packet_review_issue_card(issue) for issue in section.issues],
+        cls="vibe-doc-evidence-section",
+        data_packet_issue_section=section_token,
+    )
+
+
+def PacketReviewSummaryPanel(job: BatchJob) -> object:
+    """Render packet status and grouped review issues for a batch job.
+
+    Args:
+        job: Batch job whose packet review state should be shown.
+
+    Returns:
+        FastHTML partial with status, counts, grouped issues, and reviewer
+        action metadata when available.
+    """
+
+    summary = job.packet_review_summary
+    if summary is None:
+        return Div(
+            Div(
+                Div("Packet review", cls="vibe-doc-evidence-section-title"),
+                Span("not_checked", cls="vibe-validation-badge review"),
+                cls="vibe-validation-header",
+            ),
+            Div(
+                "No packet review summary is available for this batch job yet.",
+                cls="vibe-doc-evidence-empty",
+            ),
+            id="packet-review-summary",
+            cls="vibe-doc-evidence-section vibe-validation-summary",
+            data_packet_status="not_checked",
+            data_packet_review_job_id=job.job_id,
+        )
+
+    status_token = _status_token(summary.status)
+    count_badges = [
+        Span(f"Issues: {summary.issue_count}", cls="badge text-bg-light"),
+        Span(
+            f"Blocking issues: {summary.blocking_issue_count}",
+            cls="badge text-bg-light",
+        ),
+        Span(
+            f"Review issues: {summary.review_issue_count}",
+            cls="badge text-bg-light",
+        ),
+    ]
+    if summary.requires_primary_invoice_confirmation:
+        count_badges.append(
+            Span("Primary invoice confirmation required", cls="badge text-bg-warning")
+        )
+
+    issue_sections = _packet_review_sections(summary)
+    section_panels = [
+        _packet_review_section_panel(section) for section in issue_sections
+    ] or [Div("No packet review issues.", cls="vibe-doc-evidence-empty")]
+
+    return Div(
+        Div(
+            Div("Packet review", cls="vibe-doc-evidence-section-title"),
+            Span(
+                status_token,
+                cls=f"vibe-validation-badge {_packet_review_status_badge_class(status_token)}",
+            ),
+            cls="vibe-validation-header",
+        ),
+        Div(*count_badges, cls="d-flex flex-wrap gap-2 mb-3"),
+        *section_panels,
+        id="packet-review-summary",
+        cls="vibe-doc-evidence-section vibe-validation-summary",
+        data_packet_status=status_token,
+        data_packet_review_job_id=job.job_id,
+    )
+
+
 def DocumentEvidencePanel(
     ocr_text: str,
     filename: str = "",
@@ -12680,6 +12854,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     return Div(
         WorkflowHeader("review"),
         progress_header,
+        PacketReviewSummaryPanel(job),
         Div(id="batch-inline-action-bar", cls="vibe-batch-inline-action-bar-shell"),
         Div(id="batch-review-row-payloads", hidden=True),
         Div(
