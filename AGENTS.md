@@ -1,135 +1,319 @@
-# Customs Assistant - Project Context
 
-You are an expert AI software engineer working on a Customs Automation Platform (Python 3.11+, FastHTML, multi-provider LLMs).
+````markdown
+# AGENTS.md — Customs Automation Platform
 
-## Global Directives (Always Follow)
+## Product context
 
-- **Modular Boundaries:** Logic is strictly separated into `classification/`, `origin/`, and `valuation/`. NEVER import domain logic across module boundaries. Shared utilities go in `core/`.
-- **LLM Abstraction:** NEVER call raw API clients directly. Always use `get_llm_provider()` from `src/customs_assistant/core/llm_providers.py`.
-- **Async-First:** All I/O (LLMs, HTTP, DB) MUST be `async`.
-- **Typing:** Strict Python 3.11+ type hints are mandatory. Use Pydantic models for cross-module data exchange. No raw dicts.
-- **Centralized Configuration:** All LLM settings, providers, and system parameters are managed in `src/customs_assistant/core/config.py`. Use `get_config()` to access settings. Never read env vars directly in domain logic.
-- **Session State Machine:** The conversation flow is driven by `SessionStage` and sub-stages in `core/conversation.py`. All stage transitions must go through `ConversationHandler`.
+This repository powers a Customs Automation Platform for document-heavy customs workflows.
 
-## Coding Standards
+Current product direction:
 
-- **Strict Typing:** Use Python 3.11+ type hints for all function signatures and variable declarations. Avoid `Any` — use `Union`, `Optional`, or specific types.
-- **Docstrings:** All classes and public methods must have Google-style docstrings with Args, Returns, and Raises sections.
-- **Async-First:** All I/O operations (LLM calls, HTTP requests, database queries) must be `async`. No synchronous I/O in domain logic.
-- **Logging:**
-  - `logger.debug()` for raw LLM request/response payloads.
-  - `logger.info()` for flow transitions and key business events.
-  - `logger.warning()` for recoverable issues (e.g., parse fallback triggered).
-  - `logger.error()` for failures requiring attention.
-- **Error Handling:** All LLM response parsing must have fallback logic. Follow the `_parse_response` pattern — attempt JSON parse, fall back to regex extraction, log warnings on fallback.
-- **LLM Prompt Standards:** Request JSON output with `json_mode=True` where supported. Define system prompts as uppercase module-level constants. All prompts must work across OpenAI, Anthropic, and Google providers.
+Upload customs document packets → extract structured fields → detect missing or inconsistent information → normalize declaration lines → group lines by tariff candidate → support classification, valuation, origin, and TARIC/NTM review → export Excel/audit outputs for human review.
 
-## Security & Data Handling
+The product is human-in-the-loop. Never present AI output as final legal advice or autonomous filing. Prefer reviewable evidence, source provenance, confidence, missing-information flags, reviewer actions, and explicit audit trails.
 
-- **API Keys:** Always loaded via `.env` and `python-dotenv`. Never hardcode keys or log them.
-- **Input Sanitization:** User-provided product descriptions and invoice data must be treated as untrusted. Validate via Pydantic before passing to LLM prompts.
-- **No PII in Logs:** Never log invoice amounts, company names, or other commercially sensitive data at INFO level or above.
+The strongest current MVP wedge is:
 
-## Dependencies
+- document extraction
+- missing/incomplete document detection
+- error/inconsistency checking
+- tariff grouping
+- Excel/audit export
 
-- All dependencies must be declared in `pyproject.toml` with minimum version pins (e.g., `>=1.0`).
-- Adding a new dependency requires justification — prefer stdlib or existing deps where possible.
+## Core engineering principles
 
-## Testing
+- Keep patches narrow and ticket-scoped.
+- Do not refactor unrelated modules.
+- Prefer deterministic pure functions for workflow logic.
+- Add or update tests for every behavior change.
+- Do not call real external APIs in unit tests.
+- Do not call real LLM providers in tests unless the test is explicitly marked integration and skipped by default.
+- Use existing architecture and models before creating new parallel systems.
+- Preserve human review, provenance, auditability, and explicit uncertainty.
 
-- **Testing:** Run tests using `pytest`.
-- **Bug Fixing:** You MUST follow a reproduction-first strategy. Create a script in `tests/reproductions/repro_<issue>.py`, run it to prove the failure, fix the code, and run it again to prove success.
-- Every new feature must have a corresponding test in `tests/`.
-- **Unit tests** must mock all LLM calls and external APIs. Use `unittest.mock.AsyncMock` for async providers.
-- **Integration tests** (marked with `@pytest.mark.integration`) may call live APIs but must be skippable via env vars.
+## Repo layout
 
-## Domain & Architecture Routing (READ BEFORE MODIFYING)
+Important directories:
 
-Before working on specific areas, you MUST read the relevant sections of `DESIGN.md`:
-- **If modifying the UI:** Read the "FastHTML UI Conventions" section.
-- **If working on Origin/RAG logic:** Read the "Origin Module" section.
-- **If working on Customs Valuation:** Read the "Valuation Module" section.
-- **If adding a new LLM Feature or API:** Read the "Common Workflows" section.
+- `app/` — FastHTML/FastAPI UI and routes.
+- `src/customs_assistant/core/` — shared config, LLM providers, models, session, duty service, utilities.
+- `src/customs_assistant/classification/` — TARIC classification, BTI/ECJ retrieval, classification decision logic.
+- `src/customs_assistant/origin/` — origin and preferential-origin workflows.
+- `src/customs_assistant/valuation/` — customs valuation workflows.
+- `src/customs_assistant/batch/` — batch processing, document intelligence, declaration line normalization, decision pipeline, export, review workflow.
+- `src/customs_assistant/batch/document_intelligence/` — OCR/document triage, document bundles, validation, review schemas, document facts.
+- `src/customs_assistant/observability/` — product analytics and telemetry.
+- `tests/` — unit, integration, regression, and workflow tests.
+- `docs/` — product, design, architecture, roadmap, and ticket docs.
 
-## Common Workflows
+## Current roadmap priority
 
-### Adding a New LLM Feature
-1. Define Pydantic input/output models in the appropriate domain `models.py` (or `core/models.py` if shared).
-2. Create the async function using `get_llm_provider()`.
-3. Add a system prompt as an uppercase constant in the same module.
-4. Implement `_parse_response` with JSON + regex fallback.
-5. Write unit tests with mocked LLM responses.
-6. Register in `ConversationHandler` if it's part of the session flow.
+When implementing roadmap tickets, prefer this sequence of product value:
 
-### Adding a New External API Integration
-1. Add the client in `core/` or the relevant domain module.
-2. Make all calls `async` via `httpx.AsyncClient`.
-3. Add configuration (URLs, timeouts) to `core/config.py`.
-4. Handle failures gracefully — external APIs must never crash the session.
-5. Write integration tests with `@pytest.mark.integration`.
+1. Golden packet fixtures and vertical acceptance tests.
+2. Packet review summary and validation issue surfacing.
+3. Batch job integration for packet review state.
+4. Deterministic line grouping by tariff candidate.
+5. Group classification summary and reviewer questions.
+6. TARIC/NTM status and enrichment wiring.
+7. Packet-review export DTO and Excel/audit workbook integration.
+8. UI route or export route integration.
+9. Pilot metrics and feedback.
 
-### Classification Module
-- One-shot classification via `TARICClassifier` with clarification loop for ambiguous items.
-- Declarability check ensures codes are valid leaf nodes (10-digit), not headings.
-- BTI and ECJ lookups run in parallel for legal context enrichment.
+Avoid building isolated DTOs that are not exposed through a test, job state, export object, or UI route.
 
-### Origin Module
-- RAG-based preferential origin assessment via `OriginEngine`.
-- Conversational sub-stages collect: target market -> source country -> trade agreement -> manufacturing details -> BOM.
-- Rules of origin are matched against the classified TARIC code.
-- Chat uses `origin_decision_channel="chat_advisory"` and is a consultant workflow: advisory likely-qualifies answers must stay conditional on valid proof, exporter identifier, transport/non-alteration evidence, and retained records.
-- Batch/declaration paths use strict `batch_filing` semantics: direct filing is blocked unless the deterministic PSR and `OriginClaimEvidencePack` are filing-ready.
-- Never treat REX as proof by itself; it is exporter authorization/identifier evidence that must be paired with a valid statement on origin or origin declaration where applicable.
+## Architecture boundaries
 
-### Valuation Module
-- Follows the UCC Article 70-74 method cascade: Transaction Value -> Identical Goods -> Similar Goods.
-- `ValuationOrchestrator` coordinates: invoice analysis -> currency conversion (ECB) -> duty rate fetch (TARIC SOAP) -> duty calculation.
-- Incoterms detection (CIF, FOB, EXW, etc.) drives the adjustment logic.
+### Shared code
 
-### Batch Processing
-- Bulk classification from uploaded documents (PDF, Excel).
-- OCR via Mistral for scanned documents.
-- Rate limiting and chunking to respect LLM API quotas.
-- Results exported as Excel with per-item classification details.
+Shared cross-domain code belongs in `core/`.
 
-### FastHTML UI Conventions
-- **Routing:** Use `@rt` decorator for defining endpoints. Follow a REST-like structure.
-- **State Management:** Prefer server-side state (FastLite/SQLite) or standard FastHTML/Starlette sessions.
-- **Interactivity:** Use HTMX for partial DOM updates. Key attributes: `hx-post`, `hx-target`, `hx-swap`, `hx-trigger`.
-- **Polling:** Implement background status checks via HTMX polling (`hx-trigger="every 1s"`).
-- **Styling:** Standard Bootstrap 5 classes, supplemented by `assets/styles.css`. Use FastHTML Python tags directly.
+Use Pydantic models for cross-module contracts, persisted payloads, public API shapes, and export/audit contracts.
 
-## Design System (DESIGN.md)
+Local dicts are acceptable for internal transformations, workbook rows, test fixtures, JSON serialization helpers, and telemetry metadata when they do not leak across module boundaries as unstable contracts.
 
-Refer to `DESIGN.md` for the full design specification. Key rules:
-- **8px grid:** All margins and padding must be multiples of 8.
-- **Color Palette:** Nav `#1E293B`, Canvas `#F8FAFC`, Surface `#FFFFFF`, Action Blue `#2563EB`.
-- **Typography:** Inter/Segoe UI for UI, JetBrains Mono for codes.
-- **AG Grid:** 48px row height, Slate-50 headers, Action Blue selection.
-- **Chat:** User bubbles right-aligned Action Blue, Assistant bubbles left-aligned white.
+### LLM calls
 
-## Git Worktrees
+Never call raw provider SDKs directly from domain logic.
 
-This repo uses git worktrees:
-- `customs_automation/` - main checkout (typically the default branch)
-- `batch-flow/` - worktree for batch processing branch
-- `chat-flow/` - worktree for chat interface branch
+Use the existing provider abstraction in:
 
-When implementing a ticket, create the branch in the appropriate worktree based on which part of the codebase is being changed.
+`src/customs_assistant/core/llm_providers.py`
 
-## Ticket Workflow
+Use the existing configuration accessors in `core/config.py`, including the specific accessors already used by the repo, such as `get_config()`, `get_settings()`, `get_classification_config()`, and `get_valuation_config()`.
 
-When implementing a ticket:
+Do not read environment variables directly in domain logic.
 
-1. **Understand**: Read AGENTS.md and DESIGN.md. Identify the affected domain module. Determine the correct worktree.
-2. **Branch**: Create a branch named `ticket-<id>` from the current worktree's base branch.
-3. **Implement**: Follow all coding standards from AGENTS.md — async-first, strict typing, Pydantic models, Google docstrings, `get_llm_provider()` for LLM calls, no cross-module imports.
-4. **Review**: Invoke @code-reviewer to review your implementation. Wait for its report and fix all issues.
-5. **Test**: Run `pytest` from the project root. Fix any failures and re-run until all pass.
-6. **PR**: Commit with a message like `ticket-<id>: <brief description>`. Push the branch. Create a PR with `gh pr create --title "ticket-<id>: <description>" --body "Closes #<id>"`.
-7. **Cleanup**: After all tickets are implemented and their PRs are merged, delete the local and remote ticket branches:
-   ```bash
-   git branch -D ticket-<id>
-   git push origin --delete ticket-<id>   # only if remote branch still exists
-   git remote prune origin
-   ```
+### External APIs
+
+External API clients should live in `core/` or the relevant domain boundary.
+
+Runtime network/HTTP/LLM/database operations should be async or use the existing async wrapper pattern.
+
+Do not introduce new live API calls in tests.
+
+### Domain boundaries
+
+- Classification logic should stay in `classification/` or declaration-classification batch adapters.
+- Origin logic should stay in `origin/` or declaration-origin batch adapters.
+- Valuation logic should stay in `valuation/` or declaration-valuation batch adapters.
+- Document packet review, validation, OCR triage, line grouping, and export workflow belong in `batch/` and `batch/document_intelligence/`.
+- Shared audit/provenance/config utilities belong in `core/`.
+
+Do not import classification/origin/valuation domain internals into each other. Use shared models or batch adapter contracts.
+
+## Product non-goals for now
+
+Do not build:
+
+- fully autonomous customs filing
+- broad generic customs chatbot features
+- new model-provider integrations
+- new external API integrations
+- XML export unless a ticket gives a specific schema
+- origin-heavy workflows unless the ticket explicitly requires them
+- UI polish before the workflow is testable
+- fuzzy/semantic grouping unless explicitly requested and tested
+
+## Security and data handling
+
+- Never hardcode API keys.
+- Never log API keys, access tokens, raw document text, invoice amounts, company names, addresses, or commercially sensitive data at INFO level or above.
+- Avoid raw LLM payload logging. If debugging LLM prompts/responses, use redacted payloads and keep logs at DEBUG only.
+- Treat uploaded documents, invoice data, supplier names, and product descriptions as untrusted input.
+- Use Pydantic validation for public/cross-module data structures.
+- Analytics and telemetry must be PII-safe and redacted.
+
+## Coding standards
+
+- Python 3.11+ type hints are required for public functions and new models.
+- Prefer explicit return types.
+- Avoid `Any` in new public contracts. If unavoidable, explain why.
+- Use Pydantic `BaseModel` for stable workflow contracts.
+- Keep pure builders deterministic and side-effect free.
+- Public classes and public functions should have concise Google-style docstrings.
+- Private helpers need docstrings only when behavior is non-obvious.
+- Do not add production dependencies unless the ticket explicitly asks and includes justification.
+- Prefer stdlib and existing dependencies.
+
+## Error handling
+
+- LLM response parsing must have robust fallback behavior where relevant.
+- JSON parsing fallbacks should log a warning without leaking sensitive payloads.
+- External API failures should become reviewable warnings/errors where possible, not silent success.
+- Packet review workflows must prefer explicit statuses:
+  - `ready`
+  - `needs_review`
+  - `blocked`
+  - `not_checked` where a check has not run
+
+Never treat missing enrichment or missing evidence as success.
+
+## Testing rules
+
+Default test environment:
+
+```bash
+CUSTOMS_USE_MOCK_LLM=true
+````
+
+Use targeted tests first:
+
+```bash
+CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/<target_test_file>.py -q
+```
+
+For central workflow changes, also run a relevant broader subset, for example:
+
+```bash
+CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/ -q
+```
+
+Unit tests must not call live LLMs, live OCR providers, live TARIC endpoints, or external network APIs.
+
+Integration tests may call live services only when:
+
+* explicitly marked with `@pytest.mark.integration`
+* skipped by default unless required environment variables are present
+* clearly documented in the test
+
+For bug fixes:
+
+1. Add or update a failing test that reproduces the bug.
+2. Run it and confirm failure.
+3. Fix the bug.
+4. Re-run and confirm success.
+
+Use `tests/reproductions/repro_<issue>.py` only when a standalone reproduction script is helpful. Do not create reproduction scripts for ordinary feature tickets unless requested.
+
+## Document-packet workflow expectations
+
+For packet review, validation, grouping, export, and pilot tickets:
+
+* Prefer synthetic golden fixtures over real customer documents.
+* Do not commit raw customer documents.
+* Fixture data must be anonymized or synthetic.
+* Tests should cover:
+
+  * happy path
+  * review-required path
+  * blocked path
+  * deterministic ordering
+  * empty optional sections
+  * no-live-API behavior
+* Workflow outputs should preserve:
+
+  * issue IDs
+  * field keys
+  * document/page references
+  * evidence snippets where safe
+  * suggested reviewer actions
+  * group IDs and member line IDs
+  * audit metadata
+  * explicit not-checked state
+
+## FastHTML UI rules
+
+Before modifying UI, inspect the relevant `app/` routes and `DESIGN.md`.
+
+Use existing FastHTML conventions:
+
+* `@rt` routes
+* HTMX partial updates
+* server-side state where possible
+* Bootstrap 5 classes plus `assets/styles.css`
+* no large frontend framework additions unless explicitly requested
+
+Follow the design system in `DESIGN.md` for spacing, colors, typography, tables, and chat-like surfaces.
+
+## Domain notes
+
+### Classification
+
+* Use existing `TARICClassifier` and declaration classification workbench contracts.
+* Do not bypass existing BTI/ECJ/reasoning/audit mechanisms.
+* Classification recommendations must remain reviewable and evidence-backed.
+* Human reviewer approval or override must be explicit and auditable.
+
+### Origin
+
+* Chat/advisory origin answers are conditional.
+* Batch/declaration origin paths must remain strict.
+* Do not treat REX as proof by itself; it is exporter authorization/identifier evidence and must be paired with a valid statement on origin or origin declaration where applicable.
+
+### Valuation
+
+* Preserve UCC Article 70–74 method cascade behavior.
+* Do not mix valuation logic into classification reasoning.
+* Incoterms, freight, insurance, currency, and duty calculation belong in valuation/declaration valuation workflows.
+
+### Batch and document intelligence
+
+* `DocumentBundle` and document validation are authoritative for multi-document packet workflows.
+* Do not create parallel validation systems if existing `DocumentValidationEngine` can be adapted.
+* OCR quality warnings, primary invoice issues, missing facts, conflicts, and certificate issues should become reviewable packet issues.
+* Review corrections must preserve auditability and should re-run validation where relevant.
+
+## Codex ticket workflow
+
+For each ticket:
+
+1. Read the ticket fully.
+2. Identify the smallest implementation surface.
+3. Inspect listed files first.
+4. Add or update targeted tests before or alongside implementation.
+5. Keep changes narrow.
+6. Do not add unrelated refactors.
+7. Run the required targeted test command.
+8. Run broader tests only when the touched area justifies it.
+9. Review the diff for regressions, data leaks, and scope creep.
+10. Report changed files, behavior, tests, commands, results, and limitations.
+
+Only create branches, commits, pushes, or PRs when the user or ticket explicitly asks for that workflow.
+
+If branch/PR workflow is requested:
+
+```bash
+git checkout -b ticket-<id>
+# implement and test
+git status
+git add <files>
+git commit -m "ticket-<id>: <brief description>"
+git push -u origin ticket-<id>
+gh pr create --title "ticket-<id>: <description>" --body "Closes #<id>"
+```
+
+Do not delete branches unless explicitly asked.
+
+## Done means
+
+A ticket is done only when:
+
+* The requested behavior is implemented.
+* Tests were added or updated.
+* Required targeted tests pass.
+* No live external services were called in unit tests.
+* The patch is narrow and scoped.
+* Sensitive data is not logged.
+* New public contracts are typed and documented.
+* The final response includes:
+
+  * files changed
+  * behavior implemented
+  * tests added/updated
+  * exact commands run
+  * command results
+  * limitations or follow-up recommendations
+
+## When unsure
+
+If a product or legal/compliance behavior is ambiguous, do not guess silently.
+
+Prefer:
+
+* preserving existing behavior
+* adding explicit review-required status
+* returning not-checked instead of success
+* asking for clarification before broad changes
+
+````
