@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -20,7 +21,7 @@ from customs_assistant.observability.models import (
     TelemetryStatus,
     TelemetryValue,
 )
-from customs_assistant.observability.redaction import redact_mapping, redact_text
+from customs_assistant.observability.redaction import REDACTED, redact_mapping, redact_text
 
 BROKER_WORKFLOW_EVENT_SCHEMA_VERSION = "CA-P3-041.broker_workflow_event.v1"
 
@@ -35,6 +36,11 @@ class BrokerWorkflowEventName(StrEnum):
     MISSING_FIELD_OBSERVED = "broker.missing_field_observed"
     STEP_ABANDONED = "broker.step_abandoned"
     BATCH_REVIEW_FEEDBACK = "broker.batch_review_feedback"
+    PACKET_UPLOADED = "broker.packet_uploaded"
+    PACKET_SUMMARY_READY = "broker.packet_summary_ready"
+    REVIEW_CORRECTION_APPLIED = "broker.review_correction_applied"
+    TARIC_OVERRIDE_APPLIED = "broker.taric_override_applied"
+    REVIEW_WORKBOOK_EXPORTED = "broker.review_workbook_exported"
 
 
 class BrokerWorkflowStep(StrEnum):
@@ -57,6 +63,15 @@ class BrokerSaveTimeAnswer(StrEnum):
     UNSURE = "unsure"
 
 
+class BrokerPacketStatus(StrEnum):
+    """PII-safe packet review status values for pilot analytics."""
+
+    READY = "ready"
+    NEEDS_REVIEW = "needs_review"
+    BLOCKED = "blocked"
+    NOT_CHECKED = "not_checked"
+
+
 class BrokerWorkflowEvent(BaseModel):
     """PII-safe product analytics event for broker validation.
 
@@ -74,6 +89,19 @@ class BrokerWorkflowEvent(BaseModel):
         abandoned_step: Workflow step where the user abandoned review.
         feedback_correction_topics: Structured correction topics from feedback.
         would_save_time: Structured answer from broker feedback.
+        packet_status: Packet review status after validation.
+        document_count: Count of documents in the packet.
+        issue_count: Total packet review issue count.
+        blocking_issue_count: Blocking packet review issue count.
+        review_issue_count: Review-required packet issue count.
+        normalized_line_count: Count of normalized declaration lines.
+        line_group_count: Count of deterministic tariff candidate line groups.
+        manual_correction_count: Count of reviewer corrections applied.
+        override_count: Count of reviewer overrides applied.
+        export_action: PII-safe export action label.
+        time_to_summary_seconds: Seconds from upload to packet summary readiness.
+        time_to_export_seconds: Seconds from upload to review workbook export.
+        taric_override_fields: Field keys affected by TARIC overrides.
         metadata: Redacted scalar metadata.
     """
 
@@ -91,22 +119,91 @@ class BrokerWorkflowEvent(BaseModel):
     feedback_correction_topics: tuple[str, ...] = Field(default_factory=tuple)
     feedback_note_redacted: str | None = None
     would_save_time: BrokerSaveTimeAnswer | None = None
+    packet_status: BrokerPacketStatus | None = None
+    document_count: int | None = Field(default=None, ge=0)
+    issue_count: int | None = Field(default=None, ge=0)
+    blocking_issue_count: int | None = Field(default=None, ge=0)
+    review_issue_count: int | None = Field(default=None, ge=0)
+    normalized_line_count: int | None = Field(default=None, ge=0)
+    line_group_count: int | None = Field(default=None, ge=0)
+    manual_correction_count: int | None = Field(default=None, ge=0)
+    override_count: int | None = Field(default=None, ge=0)
+    export_action: str | None = None
+    time_to_summary_seconds: float | None = Field(default=None, ge=0)
+    time_to_export_seconds: float | None = Field(default=None, ge=0)
+    taric_override_fields: tuple[str, ...] = Field(default_factory=tuple)
     metadata: dict[str, TelemetryValue] = Field(default_factory=dict)
 
     @field_validator(
         "document_types",
-        "manual_correction_fields",
         "missing_fields",
         "feedback_correction_topics",
     )
     @classmethod
     def _normalize_labels(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        normalized: list[str] = []
-        for value in values:
-            text = value.strip().lower().replace(" ", "_")
-            if text and text not in normalized:
-                normalized.append(text)
-        return tuple(normalized)
+        return _normalize_label_values(values)
+
+    @field_validator("manual_correction_fields", "taric_override_fields")
+    @classmethod
+    def _normalize_field_keys(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        return _normalize_field_key_values(values)
+
+    @field_validator("packet_status", mode="before")
+    @classmethod
+    def _normalize_packet_status(cls, value: object) -> BrokerPacketStatus | None:
+        if value is None or isinstance(value, BrokerPacketStatus):
+            return value
+        text = _normalize_safe_label(str(value))
+        if not text:
+            return None
+        return BrokerPacketStatus(text)
+
+    @field_validator("export_action")
+    @classmethod
+    def _normalize_export_action(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_safe_label(value) or None
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _redact_metadata(cls, value: object) -> dict[str, TelemetryValue]:
+        if value is None:
+            return {}
+        return redact_mapping(value)  # type: ignore[arg-type]
+
+
+def _normalize_label_values(values: tuple[str, ...]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for value in values:
+        text = _normalize_safe_label(value)
+        if text and text not in normalized:
+            normalized.append(text)
+    return tuple(normalized)
+
+
+def _normalize_field_key_values(values: tuple[str, ...]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for value in values:
+        text = _field_key_only(value)
+        if text and text not in normalized:
+            normalized.append(text)
+    return tuple(normalized)
+
+
+def _field_key_only(value: str) -> str:
+    text = value.strip()
+    for separator in ("=", ":"):
+        if separator in text:
+            text = text.split(separator, maxsplit=1)[0]
+            break
+    return _normalize_safe_label(text)
+
+
+def _normalize_safe_label(value: str) -> str:
+    text = redact_text(value.strip()).replace(REDACTED, "redacted")
+    text = text.lower().replace(" ", "_")
+    return re.sub(r"[^a-z0-9_.-]+", "_", text).strip("_")
 
 
 class BrokerReviewFeedback(BaseModel):
@@ -261,6 +358,19 @@ def build_broker_workflow_event(
     time_to_first_draft_seconds: float | None = None,
     missing_fields: tuple[str, ...] = (),
     abandoned_step: BrokerWorkflowStep | None = None,
+    packet_status: BrokerPacketStatus | str | None = None,
+    document_count: int | None = None,
+    issue_count: int | None = None,
+    blocking_issue_count: int | None = None,
+    review_issue_count: int | None = None,
+    normalized_line_count: int | None = None,
+    line_group_count: int | None = None,
+    manual_correction_count: int | None = None,
+    override_count: int | None = None,
+    export_action: str | None = None,
+    time_to_summary_seconds: float | None = None,
+    time_to_export_seconds: float | None = None,
+    taric_override_fields: tuple[str, ...] = (),
     metadata: dict[str, object] | None = None,
 ) -> BrokerWorkflowEvent:
     """Build a PII-safe broker workflow event.
@@ -275,6 +385,19 @@ def build_broker_workflow_event(
         time_to_first_draft_seconds: Seconds until first draft generation.
         missing_fields: Missing field keys.
         abandoned_step: Step abandoned by the user.
+        packet_status: Optional packet review status.
+        document_count: Count of packet documents.
+        issue_count: Total packet review issue count.
+        blocking_issue_count: Blocking packet review issue count.
+        review_issue_count: Review-required packet issue count.
+        normalized_line_count: Count of normalized declaration lines.
+        line_group_count: Count of tariff candidate line groups.
+        manual_correction_count: Count of reviewer corrections.
+        override_count: Count of reviewer overrides.
+        export_action: PII-safe export action label.
+        time_to_summary_seconds: Seconds until packet summary readiness.
+        time_to_export_seconds: Seconds until review workbook export.
+        taric_override_fields: Field keys affected by TARIC overrides.
         metadata: Optional scalar metadata redacted before use.
 
     Returns:
@@ -290,7 +413,238 @@ def build_broker_workflow_event(
         time_to_first_draft_seconds=time_to_first_draft_seconds,
         missing_fields=missing_fields,
         abandoned_step=abandoned_step,
-        metadata=redact_mapping(metadata or {}),
+        packet_status=packet_status,
+        document_count=document_count,
+        issue_count=issue_count,
+        blocking_issue_count=blocking_issue_count,
+        review_issue_count=review_issue_count,
+        normalized_line_count=normalized_line_count,
+        line_group_count=line_group_count,
+        manual_correction_count=manual_correction_count,
+        override_count=override_count,
+        export_action=export_action,
+        time_to_summary_seconds=time_to_summary_seconds,
+        time_to_export_seconds=time_to_export_seconds,
+        taric_override_fields=taric_override_fields,
+        metadata=metadata or {},
+    )
+
+
+def build_broker_packet_uploaded_event(
+    *,
+    document_count: int,
+    job_id: str | None = None,
+    session_id: str | None = None,
+    document_types: tuple[str, ...] = (),
+    metadata: dict[str, object] | None = None,
+) -> BrokerWorkflowEvent:
+    """Build a packet-uploaded pilot analytics event.
+
+    Args:
+        document_count: Number of documents in the uploaded packet.
+        job_id: Optional batch job identifier.
+        session_id: Optional session identifier.
+        document_types: Document type labels only, never filenames.
+        metadata: Optional scalar metadata redacted before use.
+
+    Returns:
+        PII-safe packet upload analytics event.
+    """
+
+    return build_broker_workflow_event(
+        event_name=BrokerWorkflowEventName.PACKET_UPLOADED,
+        job_id=job_id,
+        session_id=session_id,
+        upload_count=document_count,
+        document_count=document_count,
+        document_types=document_types,
+        packet_status=BrokerPacketStatus.NOT_CHECKED,
+        metadata=metadata,
+    )
+
+
+def build_broker_packet_summary_ready_event(
+    *,
+    packet_status: BrokerPacketStatus | str,
+    document_count: int,
+    issue_count: int,
+    blocking_issue_count: int,
+    review_issue_count: int,
+    normalized_line_count: int,
+    line_group_count: int,
+    time_to_summary_seconds: float,
+    job_id: str | None = None,
+    session_id: str | None = None,
+    metadata: dict[str, object] | None = None,
+) -> BrokerWorkflowEvent:
+    """Build a packet summary readiness pilot analytics event.
+
+    Args:
+        packet_status: Packet review status.
+        document_count: Number of documents in the packet.
+        issue_count: Total validation issue count.
+        blocking_issue_count: Count of blocking issues.
+        review_issue_count: Count of review-required issues.
+        normalized_line_count: Count of normalized declaration lines.
+        line_group_count: Count of tariff candidate line groups.
+        time_to_summary_seconds: Seconds from upload to summary readiness.
+        job_id: Optional batch job identifier.
+        session_id: Optional session identifier.
+        metadata: Optional scalar metadata redacted before use.
+
+    Returns:
+        PII-safe packet summary analytics event.
+    """
+
+    return build_broker_workflow_event(
+        event_name=BrokerWorkflowEventName.PACKET_SUMMARY_READY,
+        job_id=job_id,
+        session_id=session_id,
+        packet_status=packet_status,
+        document_count=document_count,
+        issue_count=issue_count,
+        blocking_issue_count=blocking_issue_count,
+        review_issue_count=review_issue_count,
+        normalized_line_count=normalized_line_count,
+        line_group_count=line_group_count,
+        time_to_summary_seconds=time_to_summary_seconds,
+        metadata=metadata,
+    )
+
+
+def build_broker_review_correction_applied_event(
+    *,
+    manual_correction_fields: tuple[str, ...],
+    job_id: str | None = None,
+    session_id: str | None = None,
+    packet_status: BrokerPacketStatus | str | None = None,
+    manual_correction_count: int | None = None,
+    metadata: dict[str, object] | None = None,
+) -> BrokerWorkflowEvent:
+    """Build a review-correction pilot analytics event.
+
+    Args:
+        manual_correction_fields: Corrected field keys only, never raw values.
+        job_id: Optional batch job identifier.
+        session_id: Optional session identifier.
+        packet_status: Optional packet review status after the correction.
+        manual_correction_count: Optional explicit correction count.
+        metadata: Optional scalar metadata redacted before use.
+
+    Returns:
+        PII-safe review correction analytics event.
+    """
+
+    field_keys = _normalize_field_key_values(manual_correction_fields)
+    return build_broker_workflow_event(
+        event_name=BrokerWorkflowEventName.REVIEW_CORRECTION_APPLIED,
+        job_id=job_id,
+        session_id=session_id,
+        packet_status=packet_status,
+        manual_correction_fields=field_keys,
+        manual_correction_count=(
+            len(field_keys) if manual_correction_count is None else manual_correction_count
+        ),
+        metadata=metadata,
+    )
+
+
+def build_broker_taric_override_applied_event(
+    *,
+    taric_override_fields: tuple[str, ...],
+    job_id: str | None = None,
+    session_id: str | None = None,
+    packet_status: BrokerPacketStatus | str | None = None,
+    normalized_line_count: int | None = None,
+    line_group_count: int | None = None,
+    override_count: int | None = None,
+    metadata: dict[str, object] | None = None,
+) -> BrokerWorkflowEvent:
+    """Build a PII-safe TARIC override analytics event.
+
+    Args:
+        taric_override_fields: TARIC-related field keys only, never raw values.
+        job_id: Optional batch job identifier.
+        session_id: Optional session identifier.
+        packet_status: Optional packet review status after override.
+        normalized_line_count: Count of normalized declaration lines.
+        line_group_count: Count of tariff candidate line groups.
+        override_count: Optional explicit override count.
+        metadata: Optional scalar metadata redacted before use.
+
+    Returns:
+        PII-safe TARIC override analytics event.
+    """
+
+    field_keys = _normalize_field_key_values(taric_override_fields)
+    return build_broker_workflow_event(
+        event_name=BrokerWorkflowEventName.TARIC_OVERRIDE_APPLIED,
+        job_id=job_id,
+        session_id=session_id,
+        packet_status=packet_status,
+        normalized_line_count=normalized_line_count,
+        line_group_count=line_group_count,
+        override_count=len(field_keys) if override_count is None else override_count,
+        taric_override_fields=field_keys,
+        metadata=metadata,
+    )
+
+
+def build_broker_review_workbook_exported_event(
+    *,
+    packet_status: BrokerPacketStatus | str,
+    document_count: int,
+    issue_count: int,
+    blocking_issue_count: int,
+    review_issue_count: int,
+    normalized_line_count: int,
+    line_group_count: int,
+    time_to_export_seconds: float,
+    job_id: str | None = None,
+    session_id: str | None = None,
+    manual_correction_count: int | None = None,
+    override_count: int | None = None,
+    export_action: str = "review_workbook_exported",
+    metadata: dict[str, object] | None = None,
+) -> BrokerWorkflowEvent:
+    """Build a review workbook export pilot analytics event.
+
+    Args:
+        packet_status: Packet review status at export time.
+        document_count: Number of documents in the packet.
+        issue_count: Total validation issue count.
+        blocking_issue_count: Count of blocking issues.
+        review_issue_count: Count of review-required issues.
+        normalized_line_count: Count of normalized declaration lines.
+        line_group_count: Count of tariff candidate line groups.
+        time_to_export_seconds: Seconds from upload to workbook export.
+        job_id: Optional batch job identifier.
+        session_id: Optional session identifier.
+        manual_correction_count: Count of reviewer corrections before export.
+        override_count: Count of reviewer overrides before export.
+        export_action: PII-safe export action label.
+        metadata: Optional scalar metadata redacted before use.
+
+    Returns:
+        PII-safe review workbook export analytics event.
+    """
+
+    return build_broker_workflow_event(
+        event_name=BrokerWorkflowEventName.REVIEW_WORKBOOK_EXPORTED,
+        job_id=job_id,
+        session_id=session_id,
+        packet_status=packet_status,
+        document_count=document_count,
+        issue_count=issue_count,
+        blocking_issue_count=blocking_issue_count,
+        review_issue_count=review_issue_count,
+        normalized_line_count=normalized_line_count,
+        line_group_count=line_group_count,
+        manual_correction_count=manual_correction_count,
+        override_count=override_count,
+        export_action=export_action,
+        time_to_export_seconds=time_to_export_seconds,
+        metadata=metadata,
     )
 
 
