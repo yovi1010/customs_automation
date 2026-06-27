@@ -605,6 +605,7 @@ class BatchProcessor:
                 )
                 with self._lock:
                     job.normalized_declaration_lines = result.normalized_lines
+                    job.declaration_line_groups = result.line_groups
                     job.classification_workbenches = result.classification_workbenches
                     job.declaration_classification_workbenches = result.classification_workbenches
                     job.declaration_origin_preferences = result.origin_preferences

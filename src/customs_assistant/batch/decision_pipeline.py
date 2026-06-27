@@ -28,6 +28,10 @@ from customs_assistant.batch.declaration_completeness import (
     DeclarationCompletenessResolution,
     build_declaration_completeness_resolution,
 )
+from customs_assistant.batch.declaration_line_grouping import (
+    DeclarationLineReviewGroup,
+    group_declaration_lines_for_review,
+)
 from customs_assistant.batch.declaration_lines import (
     NormalizedDeclarationLine,
     normalize_declaration_lines,
@@ -127,6 +131,7 @@ class BatchDecisionPipelineResult(BaseModel):
         origin_preferences: Per-line origin preference determinations.
         taric_enrichments: Per-line TARIC enrichment results, when available.
         completeness_resolution: Declaration completeness result, when available.
+        line_groups: Review groups built from classified declaration lines.
         processed_items: UI-grid compatibility items mapped from hardened outputs.
         synthesis: Shipment-level broker decision synthesis.
     """
@@ -137,6 +142,7 @@ class BatchDecisionPipelineResult(BaseModel):
     origin_preferences: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
     taric_enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
     completeness_resolution: DeclarationCompletenessResolution | None = None
+    line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
 
@@ -228,6 +234,8 @@ class BatchDecisionPipeline:
             language=language,
         ) if lines else []
         classified_lines = _lines_with_selected_classification(lines, workbenches)
+        line_groups = group_declaration_lines_for_review(classified_lines, workbenches)
+        job.declaration_line_groups = line_groups
         origin_preferences = await self._determine_origin_preferences(
             classified_lines,
             job=job,
@@ -299,6 +307,7 @@ class BatchDecisionPipeline:
             origin_preferences=origin_preferences,
             taric_enrichments=taric_enrichments,
             completeness_resolution=completeness_resolution,
+            line_groups=line_groups,
             processed_items=processed_items,
             synthesis=synthesis,
         )
@@ -709,6 +718,7 @@ def _publish_normalized_line_progress(
     """Expose normalized document-bundle lines before slow decision work starts."""
 
     job.normalized_declaration_lines = lines
+    job.declaration_line_groups = []
     job.total_items = len(lines)
     job.processed_items = 0
     job.items = [
