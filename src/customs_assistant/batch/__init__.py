@@ -17,6 +17,16 @@ from .declaration_classification import (
     classify_declaration_line,
     classify_declaration_lines,
 )
+from .declaration_group_classification_summary import (
+    GroupClassificationCandidateSummary,
+    GroupClassificationQuestionPriority,
+    GroupClassificationQuestionSource,
+    GroupClassificationReviewActionSummary,
+    GroupClassificationReviewQuestion,
+    GroupClassificationSummary,
+    GroupClassificationSummaryStatus,
+    build_group_classification_summaries,
+)
 from .declaration_completeness import (
     DeclarationCompletenessField,
     DeclarationCompletenessLineResult,
@@ -93,6 +103,13 @@ __all__ = [
     "DeclarationOriginRuleProvider",
     "DocumentExtractor",
     "EvidenceTableEntry",
+    "GroupClassificationCandidateSummary",
+    "GroupClassificationQuestionPriority",
+    "GroupClassificationQuestionSource",
+    "GroupClassificationReviewActionSummary",
+    "GroupClassificationReviewQuestion",
+    "GroupClassificationSummary",
+    "GroupClassificationSummaryStatus",
     "ItemStatus",
     "JobStatus",
     "OcrDocumentFields",
@@ -107,6 +124,7 @@ __all__ = [
     "build_declaration_completeness_resolution",
     "build_declaration_export_roadmap",
     "build_ocr_fields_from_context",
+    "build_group_classification_summaries",
     "classify_declaration_line",
     "classify_declaration_lines",
     "declaration_export_target_contracts",
