@@ -1,6 +1,4 @@
-
-````markdown
-# AGENTS.md — Customs Automation Platform
+# Customs Automation Platform
 
 ## Product context
 
@@ -315,5 +313,3 @@ Prefer:
 * adding explicit review-required status
 * returning not-checked instead of success
 * asking for clarification before broad changes
-
-````
