@@ -6789,6 +6789,8 @@ def ReviewSecondaryActions(job_id: str, include_result_exports: bool = False) ->
             type="button",
             cls="batch-review-secondary-menu-btn",
             data_bs_toggle="dropdown",
+            data_bs_boundary="viewport",
+            data_bs_offset="0,8",
             aria_expanded="false",
             aria_label=t("batch.more_review_actions"),
             title=t("batch.more_review_actions"),
@@ -6998,7 +7000,7 @@ def ReviewTable(
                                 cls="vibe-approve-selected-btn",
                                 disabled=True,
                                 hx_post=f"/batch/item/{job_id}/approve-selected",
-                                hx_target="#review-table-body",
+                                hx_target="#batch-review-row-payloads",
                                 hx_swap="outerHTML",
                                 hx_include="[name='approve_idx']",
                             ),
@@ -8375,6 +8377,26 @@ def _evidence_excerpt(text: str, max_len: int = 140) -> str:
     if len(cleaned) <= max_len:
         return cleaned
     return cleaned[: max_len - 1].rstrip() + "..."
+
+
+def _validation_evidence_summary(
+    snippets: Sequence[str],
+    *,
+    max_items: int = 3,
+) -> str:
+    """Return a bounded reviewer-facing validation evidence summary."""
+
+    cleaned = [
+        _evidence_excerpt(snippet, max_len=80)
+        for snippet in snippets
+        if snippet.strip()
+    ]
+    if not cleaned:
+        return ""
+    visible = cleaned[:max_items]
+    if len(cleaned) > max_items:
+        visible.append(f"+{len(cleaned) - max_items} more")
+    return f"Evidence: {' | '.join(visible)}"
 
 
 def _segment_quality_warning_row(warnings: list[str]) -> object | None:
@@ -10807,6 +10829,8 @@ def ValidationSummaryPanel(
             f"pages {page_label}" if page_label else "",
             issue.field_key,
         ]
+        suggested_action = issue.suggested_action.strip()
+        evidence_summary = _validation_evidence_summary(issue.evidence_snippets)
         issue_rows.append(
             Div(
                 Span(
@@ -10822,10 +10846,16 @@ def ValidationSummaryPanel(
                     if any(meta_parts)
                     else None,
                     Div(
-                        _evidence_excerpt(issue.evidence_snippets[0], max_len=120),
+                        evidence_summary,
                         cls="vibe-validation-evidence",
                     )
-                    if issue.evidence_snippets
+                    if evidence_summary
+                    else None,
+                    Div(
+                        f"Suggested action: {suggested_action}",
+                        cls="vibe-validation-action",
+                    )
+                    if suggested_action
                     else None,
                     cls="vibe-validation-copy",
                 ),
@@ -12872,7 +12902,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                             cls="vibe-approve-selected-btn",
                             disabled=True,
                             hx_post=f"/batch/item/{job_id}/approve-selected",
-                            hx_target="#review-table-body",
+                            hx_target="#batch-review-row-payloads",
                             hx_swap="outerHTML",
                             hx_include="[name='approve_idx']",
                         ),

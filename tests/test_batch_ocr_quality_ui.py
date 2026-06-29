@@ -323,7 +323,51 @@ def test_document_evidence_panel_renders_validation_summary() -> None:
 
     assert "Validation blocked" in html
     assert "No confirmed seller-to-buyer goods commercial invoice" in html
+    assert "Suggested action: Mark exactly one goods commercial invoice segment as primary." in html
     assert "vibe-validation-summary" in html
+
+
+def test_document_evidence_panel_renders_multiple_validation_evidence_items() -> None:
+    """Multiple-primary blockers should name the selected invoice segments."""
+
+    set_lang("en")
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="multiple_primary_goods_invoices",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="document.primary_goods_document",
+                message="Multiple primary commercial invoice segments are selected.",
+                evidence_snippets=[
+                    "commercial_invoice.pdf#pages=1",
+                    "A_TR.pdf#pages=1",
+                ],
+                suggested_action="Keep one primary invoice and set the others to supporting or ignore.",
+            )
+        ],
+        blocking_issue_count=1,
+        review_issue_count=0,
+        can_process=False,
+        requires_primary_invoice_confirmation=True,
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nA.TR CERTIFICATE",
+            filename="packet.pdf",
+            file_id=7,
+            evidence_bundle=DocumentBundle(),
+            validation_report=report,
+        )
+    )
+
+    assert "Multiple primary commercial invoice segments are selected." in html
+    assert "Evidence: commercial_invoice.pdf#pages=1 | A_TR.pdf#pages=1" in html
+    assert (
+        "Suggested action: Keep one primary invoice and set the others to supporting or ignore."
+        in html
+    )
 
 
 def test_document_quality_warnings_render_as_separate_compact_items() -> None:

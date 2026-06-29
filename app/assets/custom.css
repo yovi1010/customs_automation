@@ -382,7 +382,7 @@ html, body {
 .batch-review-secondary-note {
     color: var(--ca-text-muted) !important;
     font-size: 12px !important;
-    line-height: 1.4 !important;
+    line-height: 1.35 !important;
     max-width: 280px !important;
     white-space: normal !important;
 }
@@ -6162,6 +6162,7 @@ button.vibe-approve-selected-btn {
 .batch-review-secondary-actions {
     display: inline-flex !important;
     align-items: center !important;
+    position: relative !important;
 }
 
 .batch-review-secondary-menu-btn {
@@ -6206,7 +6207,11 @@ button.vibe-approve-selected-btn {
     border: 1px solid #E2E8F0 !important;
     border-radius: 6px !important;
     box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
+    max-width: min(360px, calc(100vw - 32px)) !important;
+    min-width: 280px !important;
+    overflow-wrap: anywhere !important;
     padding: 4px !important;
+    z-index: 1080 !important;
 }
 
 .batch-review-secondary-item {
@@ -6217,6 +6222,7 @@ button.vibe-approve-selected-btn {
     font-size: 13px !important;
     gap: 8px !important;
     padding: 8px !important;
+    white-space: normal !important;
 }
 
 .batch-review-secondary-item:hover,
@@ -10644,11 +10650,18 @@ button.vibe-approve-selected-btn {
 
 .vibe-validation-meta,
 .vibe-validation-evidence,
+.vibe-validation-action,
 .vibe-validation-more {
     color: #64748B !important;
     font-size: 12px !important;
     line-height: 1.35 !important;
     overflow-wrap: anywhere !important;
+}
+
+.vibe-validation-action {
+    color: #334155 !important;
+    font-weight: 600 !important;
+    margin-top: 4px !important;
 }
 
 .vibe-validation-evidence {

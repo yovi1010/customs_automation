@@ -1004,6 +1004,9 @@ def test_review_status_and_detail_actions_have_visible_states() -> None:
 
     assert "batch-review-queue-filters" not in html
     assert "batch-review-secondary-actions" in html
+    assert 'hx-target="#batch-review-row-payloads"' in html
+    assert 'data-bs-boundary="viewport"' in html
+    assert 'data-bs-offset="0,8"' in html
     assert "vibe-batch-detail-action-footer" in panel_html
     assert "vibe-batch-action-approve" in panel_html
     assert "Mark as Reviewed" not in panel_html
@@ -2280,6 +2283,13 @@ def test_batch_css_enforces_design_system_tokens() -> None:
     assert "padding-right: 16px !important;" in numeric_border_rule
     assert ".batch-review-secondary-menu-btn:focus-visible" in css
     assert "box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25) !important;" in css
+    secondary_menu_rule = _css_rule(css, ".batch-review-secondary-menu {")
+    assert "min-width: 280px !important;" in secondary_menu_rule
+    assert "max-width: min(360px, calc(100vw - 32px)) !important;" in secondary_menu_rule
+    assert "z-index: 1080 !important;" in secondary_menu_rule
+    secondary_note_rule = _css_rule(css, ".batch-review-secondary-note")
+    assert "white-space: normal !important;" in secondary_note_rule
+    assert "line-height: 1.35 !important;" in secondary_note_rule
     assert ".batch-review-status-reason" not in css
     assert ".batch-review-confidence-dot" in css
     assert ".vibe-batch-action-btn" in css and "border-radius: 6px !important;" in css

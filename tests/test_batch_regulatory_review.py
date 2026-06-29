@@ -369,6 +369,56 @@ def test_approval_endpoint_approves_ready_item_from_valuation_tab() -> None:
         assert "review-table-body" in response.text
 
 
+def test_bulk_approval_endpoint_updates_ag_grid_payloads() -> None:
+    """Bulk approval should patch the visible AG Grid rows."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        job = BatchJob(
+            job_id="bulk-approve-grid",
+            status=JobStatus.COMPLETE,
+            total_items=2,
+            processed_items=2,
+            items=[
+                ProcessedLineItem(
+                    line_number=1,
+                    description="PVC resin",
+                    taric_code="3904100090",
+                    origin_country="TR",
+                    invoice_value=100.0,
+                    customs_value=100.0,
+                    currency="EUR",
+                    status=ItemStatus.SUCCESS,
+                    classification_candidate_confirmed=True,
+                ),
+                ProcessedLineItem(
+                    line_number=2,
+                    description="Freight line",
+                    taric_code="3904100090",
+                    origin_country="TR",
+                    invoice_value=50.0,
+                    customs_value=50.0,
+                    currency="EUR",
+                    status=ItemStatus.SUCCESS,
+                    classification_candidate_confirmed=True,
+                ),
+            ],
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).post(
+            f"/batch/item/{job.job_id}/approve-selected",
+            content="approve_idx=0&approve_idx=1",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+
+        assert response.status_code == 200
+        assert all(item.approved for item in job.items)
+        assert "batch-review-row-payloads" in response.text
+        assert '"approved": true' in response.text
+        assert "review-table-body" not in response.text
+
+
 def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
     """Manual side-sheet overrides should update the item and patch AG Grid."""
 

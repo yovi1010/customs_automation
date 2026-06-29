@@ -5517,23 +5517,22 @@ def _approval_blocker_labels(item: ProcessedLineItem) -> str:
 
 
 @rt("/batch/item/{job_id}/approve-selected")
-def post(job_id: str, approve_idx: list[str] | str | None = None):
-    """Bulk-approve checked rows and return an updated tbody."""
-    from fasthtml.common import Tbody
+async def post(request, job_id: str):
+    """Bulk-approve checked rows and patch the visible AG Grid rows."""
 
     job = batch_processor.get_job(job_id)
     if not job:
         return ""
 
+    form = await request.form()
     indices: list[int] = []
-    if approve_idx is not None:
-        raw = approve_idx if isinstance(approve_idx, list) else [approve_idx]
-        for v in raw:
-            try:
-                indices.append(int(v))
-            except (ValueError, TypeError):
-                pass
+    for value in form.getlist("approve_idx"):
+        try:
+            indices.append(int(value))
+        except (ValueError, TypeError):
+            pass
 
+    updated_items: list[tuple[int, ProcessedLineItem]] = []
     for i in indices:
         if 0 <= i < len(job.items):
             item = job.items[i]
@@ -5546,11 +5545,9 @@ def post(job_id: str, approve_idx: list[str] | str | None = None):
                 )
                 continue
             item.approved = True
+            updated_items.append((i, item))
 
-    return Tbody(
-        *_build_review_rows(job_id, job.items),
-        id="review-table-body",
-    )
+    return _grid_rows_update_script(updated_items)
 
 
 @rt("/batch/item/{job_id}/{idx}/approve")

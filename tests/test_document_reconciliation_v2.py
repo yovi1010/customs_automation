@@ -10,6 +10,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentReconciler,
     DocumentRole,
     DocumentType,
+    DocumentValidationEngine,
+    DocumentValidationStatus,
 )
 from customs_assistant.batch.origin import build_ocr_fields_from_context
 
@@ -547,6 +549,57 @@ def test_reconcile_documents_selects_primary_and_links_supporting_documents():
         "Zitrusfrüchte",
     }
     assert bundle.transport_evidence.freight_amounts
+
+
+def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
+    """A single reviewer-selected invoice should override auto primary roles."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="selected_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No INV-1
+                Product widgets
+                Quantity 10 PCS
+                Unit price 10.00 EUR
+                Goods value 100.00 EUR
+                """,
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="auto_detected_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No SUPPORT-1
+                Product widgets support reference
+                Quantity 10 PCS
+                Unit price 10.00 EUR
+                Goods value 100.00 EUR
+                """,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=False,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "selected_invoice.pdf"
+    roles_by_filename = {record.filename: record.role for record in bundle.documents}
+    assert roles_by_filename == {
+        "selected_invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
+        "auto_detected_invoice.pdf": DocumentRole.SUPPORTING_GOODS_DETAIL,
+    }
+    report = DocumentValidationEngine().validate(bundle)
+    assert report.status is not DocumentValidationStatus.BLOCKED
+    assert not any(
+        issue.issue_id == "multiple_primary_goods_invoices"
+        for issue in report.issues
+    )
 
 
 def test_reconcile_documents_marks_unrelated_support_documents_review_only():
