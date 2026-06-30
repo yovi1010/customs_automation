@@ -15,8 +15,8 @@ from app.pages.batch.fasthtml_routes import (
     DocumentEvidencePanel,
     FileQueueItem,
     ItemDetailPanel,
-    OcrVerificationPanel,
     OcrTextPanel,
+    OcrVerificationPanel,
     ProgressiveReviewTable,
     UploadGuidanceCard,
     WorkflowHeader,
@@ -33,13 +33,20 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationFactCategory,
     DeclarationSourceAnchor,
     DocumentBundle,
-    DocumentRecord,
     DocumentReconciler,
+    DocumentRecord,
     DocumentReviewSchema,
     DocumentRole,
     DocumentType,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
     GoodsLineCandidate,
     InvoiceDeclarationFacts,
+    PacketReviewIssueCard,
+    PacketReviewIssueSection,
+    PacketReviewIssueSectionSummary,
+    PacketReviewStatus,
+    PacketReviewSummary,
     ReviewFieldSpec,
 )
 from customs_assistant.batch.models import (
@@ -338,13 +345,15 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
             session_id="batch-ui-polish",
         )
     )
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
 
     assert "vibe-verify-tabs" not in html
     assert 'id="vibe-verify-document-select"' not in html
     assert "vibe-verify-document-select" in html
     assert "vibe-verify-document-menu" in html
     assert 'data-review-status="pending"' in html
-    assert "0/12" in html
+    assert "batch-ocr-confirmed-count" not in html
+    assert "vibe-verify-document-count" not in html
     assert "Document 1 of 12" in html
     assert "verification-toolbar" not in html
     assert "verify-context-strip" not in html
@@ -362,7 +371,9 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert 'id="pdf-page-input-1"' in html
     assert 'inputmode="numeric"' in html
     assert 'pattern="[0-9]*"' in html
-    assert 'type="text"' in html
+    assert 'type="number"' in html
+    assert 'min="1"' in html
+    assert 'step="1"' in html
     assert 'data-action="jump-page-input"' in html
     pager_start = html.index('class="pdf-viewer-pagination"')
     pager_end = html.index('class="pdf-zoom-controls"', pager_start)
@@ -373,6 +384,14 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert "window.__pdfPageInputHandlerRegistered" in html
     assert "jumpToPage" in html
     assert "syncBatchDetectedSegmentForPage" in html
+    assert 'data-approved-label="Approved"' in html
+    assert "showBatchOcrConfirmApproved" in main_source
+    assert "vibe-button-spinner" in main_source
+    assert 'data-batch-ocr-confirm-icon="true"' in html
+    assert "querySelector('[data-batch-ocr-confirm-icon]')" in main_source
+    assert "icon.style.display = 'none'" in main_source
+    assert "icon.style.removeProperty('display')" in main_source
+    assert "button.removeAttribute('data-busy-previous-label')" in main_source
 
 
 def test_ocr_verification_renders_main_invoice_required_warning(monkeypatch) -> None:
@@ -528,6 +547,7 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     )
     primary_rule = _css_rule(css, ".vibe-doc-line-primary {")
     amount_input_rule = _css_rule(css, ".vibe-doc-line-input.amount {")
+    material_review_rule = _css_rule(css, ".vibe-material-field-review {")
 
     assert html.count("vibe-doc-line-header-cell") == 3
     assert "ITEM" in html
@@ -542,6 +562,10 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     assert "vibe-doc-line-subinput" in html
     assert 'name="field_goods_candidate_1_origin_country"' in html
     assert 'name="field_goods_candidate_1_quantity"' in html
+    row_start = html.index('class="vibe-doc-line-grid-row"')
+    detail_start = html.index('class="vibe-doc-line-source-detail"', row_start)
+    metadata_start = html.index('class="vibe-material-field-review"', row_start)
+    assert metadata_start < detail_start
     assert "overflow-x: auto" not in line_grid_rule
     assert "min-width: 736px" not in line_row_rule
     assert "min-width: 736px" not in line_item_rule
@@ -550,7 +574,11 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     assert "grid-template-columns: 20px minmax(0, 1fr) 20px 20px 20px" in primary_rule
     assert "white-space: nowrap" in amount_input_rule
     assert "text-overflow: clip" in amount_input_rule
+    assert "display: flex" in material_review_rule
+    assert "justify-content: space-between" in material_review_rule
+    assert "grid-template-columns" not in material_review_rule
     assert ".vibe-doc-line-grid-item > .vibe-doc-line-source-detail:not([open])" in css
+    assert ".vibe-doc-line-grid-row > .vibe-material-field-review" in css
     assert ".vibe-doc-source-toggle" in css
     assert ".vibe-doc-line-grid-item:hover .vibe-doc-source-toggle" in css
 
@@ -754,6 +782,47 @@ def test_ocr_totals_reconciliation_uses_anchor_when_numeric_fact_is_scaled() -> 
     assert "vibe-doc-totals-reconciliation success" in html
 
 
+def test_ocr_totals_reconciliation_does_not_treat_kgs_as_invoice_currency() -> None:
+    """Weights and package counts must not render as monetary invoice totals."""
+
+    bundle = DocumentBundle(
+        goods_candidates=[
+            GoodsLineCandidate(
+                description="PVC INOVYN 267RD",
+                value=20700.0,
+                currency="EUR",
+            )
+        ],
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                goods_value=DeclarationFact(
+                    key="invoice.goods_value",
+                    category=DeclarationFactCategory.INVOICE,
+                    value="20.700,00 EUR",
+                ),
+                total_amount=DeclarationFact(
+                    key="invoice.total_amount",
+                    category=DeclarationFactCategory.INVOICE,
+                    value="18 KGS",
+                ),
+            ),
+            currencies=CurrencyDeclarationFacts(
+                transaction_currency=DeclarationFact(
+                    key="currency.transaction_currency",
+                    category=DeclarationFactCategory.CURRENCY,
+                    value="KGS",
+                )
+            ),
+        ),
+    )
+
+    html = to_xml(batch_routes._totals_reconciliation(bundle))
+
+    assert "20,700.00 EUR" in html
+    assert "18.00 KGS" not in html
+    assert 'data-currency="EUR"' in html
+
+
 def test_ocr_totals_difference_can_be_acknowledged() -> None:
     """A totals mismatch should expose a reviewer escape hatch that persists."""
 
@@ -864,6 +933,8 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     assert ".vibe-doc-evidence-badge.success" in css
     assert ".vibe-doc-evidence-badge.warning" in css
     assert "font-weight: 500 !important;" in css
+    assert ".vibe-btn-action.is-busy" in css
+    assert ".vibe-btn-action.is-approved" in css
     assert ".ocr-markdown-preview" in css
     assert "font-size: 12px !important;" in css
     assert ".vibe-ocr-source-drawer" in css
@@ -887,6 +958,9 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
         ".vibe-segment-card-list:has(.vibe-segment-row.active) .vibe-segment-row:not(.active) .vibe-segment-card-body",
     )
     assert ".vibe-segment-card-list .vibe-segment-row.ignored" in css
+    assert "opacity: 0.5 !important;" in _css_rule(
+        css, ".vibe-segment-card-list .vibe-segment-row.ignored"
+    )
     assert ".vibe-segment-actions-label" in css
     assert ".vibe-segment-detail-panels" in css
     assert ".vibe-segment-detail-panel[hidden]" in css
@@ -898,6 +972,9 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     )
     assert "border: 0 !important;" in _css_rule(css, ".pdf-viewer-pagination {")
     assert "border: 0 !important;" in _css_rule(css, ".pdf-zoom-controls {")
+    segment_warning_rule = _css_rule(css, ".vibe-segment-quality-warning {")
+    assert "background: #FEFCE8 !important;" in segment_warning_rule
+    assert "color: #A16207 !important;" in segment_warning_rule
     optional_rule = _css_rule(css, ".vibe-doc-summary-optional-summary {")
     assert "color: #334155 !important;" in optional_rule
     assert "font-weight: 600 !important;" in optional_rule
@@ -1227,6 +1304,99 @@ def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:
     assert ".vibe-taric-icon-button i" in css
 
 
+def test_classification_overview_contains_hierarchy_but_origin_tab_does_not() -> None:
+    """Classification hierarchy belongs to the classification result overview."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="3904100090",
+        origin_country="BE",
+        invoice_value=20700.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="high",
+    )
+
+    panel_html = to_xml(ItemDetailPanel("classification-hierarchy", 0, item))
+    classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+        "vibe-detail-tab-panel-origin",
+        1,
+    )[0]
+    origin_tab = panel_html.split("vibe-detail-tab-panel-origin", 1)[1].split(
+        "vibe-detail-tab-panel-valuation",
+        1,
+    )[0]
+
+    assert "Classification Hierarchy" in classification_tab
+    assert "TARIC Code 3904.10.00.90" in classification_tab
+    assert "Classification Hierarchy" not in origin_tab
+
+
+def test_classification_overview_renders_partial_hierarchy_for_hs_subheading() -> None:
+    """A 6-digit source code should still show available hierarchy levels."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="390410",
+        origin_country="BE",
+        invoice_value=20700.0,
+        currency="EUR",
+        status=ItemStatus.WARNING,
+        classification_confidence="medium",
+    )
+
+    panel_html = to_xml(ItemDetailPanel("classification-partial-hierarchy", 0, item))
+    classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+        "vibe-detail-tab-panel-origin",
+        1,
+    )[0]
+
+    assert "Classification Hierarchy" in classification_tab
+    assert "Chapter 39" in classification_tab
+    assert "Heading 39.04" in classification_tab
+    assert "Subheading 3904.10" in classification_tab
+    assert "TARIC Code 3904.10" not in classification_tab
+
+
+def test_classification_overview_renders_bulgarian_hierarchy_descriptions() -> None:
+    """Bulgarian hierarchy rows should include available code descriptions."""
+
+    set_lang("bg")
+    try:
+        item = ProcessedLineItem(
+            line_number=1,
+            description="PVC INOVYN 267RD",
+            taric_code="3904100015",
+            origin_country="BE",
+            invoice_value=20700.0,
+            currency="EUR",
+            status=ItemStatus.WARNING,
+            classification_confidence="medium",
+        )
+
+        panel_html = to_xml(ItemDetailPanel("classification-bg-hierarchy", 0, item))
+        classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+            "vibe-detail-tab-panel-origin",
+            1,
+        )[0]
+
+        assert "Класификационна йерархия" in classification_tab
+        assert "Глава 39" in classification_tab
+        assert "Пластмаси и пластмасови изделия" in classification_tab
+        assert "Позиция 39.04" in classification_tab
+        assert "Полимери на винилхлорида" in classification_tab
+        assert "Подпозиция 3904.10" in classification_tab
+        assert "Поли(винилхлорид), несмесен с други вещества" in classification_tab
+        assert "TARIC код 3904.10.00.15" in classification_tab
+        assert "Под формата на гранули" in classification_tab
+    finally:
+        set_lang("en")
+
+
 def test_item_detail_panel_final_polish_contract() -> None:
     """Side-sheet summary, overrides, citations, and codes should stay premium and scannable."""
 
@@ -1461,6 +1631,10 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
         not in reason_summary
     )
     assert "vibe-detail-review-reason-detail" in reason_summary
+    assert "vibe-detail-review-reason-detail-list" in reason_summary
+    assert "list-disc pl-4 space-y-1.5 mt-2" in reason_summary
+    assert "<ul" in reason_summary
+    assert "<li" in reason_summary
     assert "vibe-detail-review-reason-stack" in reason_summary
     assert "country_of_origin" not in panel_html
     assert "Missing data" in panel_html
@@ -1486,11 +1660,50 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
     assert "width: 100% !important;" in reason_list_rule
     assert "width: 100% !important;" in reason_list_global_rule
     assert "width: 100% !important;" in reason_stack_rule
-    assert "color: #64748B !important;" in reason_detail_rule
-    assert "font-size: 12px !important;" in reason_detail_rule
+    assert "color: #334155 !important;" in reason_detail_rule
+    assert "font-size: 14px !important;" in reason_detail_rule
     assert "white-space: nowrap !important;" in reason_pill_rule
+    assert ".vibe-detail-review-reason-detail-list" in css
     assert "-webkit-line-clamp: 2 !important;" in css
     assert ".vibe-alt-reason-text.is-clamped.is-expanded" in css
+
+
+def test_decision_summary_splits_concatenated_review_reason_text() -> None:
+    """Concatenated backend reason copy should become readable bullets."""
+
+    set_lang("bg")
+    item_data = {
+        "line_number": 1,
+        "description": "PVC INOVYN 267RD",
+        "taric_code": "3904100090",
+        "origin_country": "BE",
+        "invoice_value": 20700.0,
+        "currency": "EUR",
+        "status": "success",
+        "classification_confidence": "medium",
+        "classification_candidate_confirmed": False,
+        "missing_information": [
+            (
+                "Експертът трябва да одобри AI черновата\n"
+                "Потвърдете класификацията: документните доказателства си противоречат."
+            )
+        ],
+    }
+
+    panel_html = to_xml(ItemDetailPanel("reason-list-bg", 0, item_data))
+    decision_summary = panel_html.split('id="review-decision-summary"', 1)[1].split(
+        "vibe-detail-tab-nav",
+        1,
+    )[0]
+
+    assert "vibe-detail-review-reason-pill" in decision_summary
+    assert "vibe-detail-review-reason-detail-list" in decision_summary
+    assert "Експертът трябва да одобри AI черновата</li>" in decision_summary
+    assert (
+        "Потвърдете класификацията: документните доказателства си противоречат.</li>"
+        in decision_summary
+    )
+    assert "<p>Експертът трябва" not in decision_summary
 
 
 def test_decision_summary_hides_and_localizes_machine_blockers() -> None:
@@ -1584,6 +1797,138 @@ def test_provisional_valuation_inputs_have_persistent_labels() -> None:
     assert 'placeholder="Currency"' not in panel_html
 
 
+def test_packet_review_value_conflict_routes_to_inline_valuation_field() -> None:
+    """Packet review value conflicts should appear next to the editable value field."""
+
+    set_lang("bg")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="3904100090",
+        invoice_value=20700.0,
+        duty_amount=0.0,
+        currency="EUR",
+        origin_country="BE",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="high",
+    )
+    issue = PacketReviewIssueCard(
+        issue_id="value_disagreement:invoice.total_amount",
+        severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+        field_key="invoice.total_amount",
+        document="commercial_invoice.pdf",
+        page_range=[1],
+        message=(
+            "value_disagreement: conflicting declaration values were extracted for "
+            "invoice.total_amount: commercial_invoice.pdf#pages=1: 20.700,00 EUR; "
+            "packing_list.pdf#pages=1: 18 KGS. Selected commercial_invoice evidence "
+            "for invoice.total_amount; source priority starts with commercial_invoice."
+        ),
+        suggested_action="Review conflicting source documents and confirm the correct value.",
+        evidence_snippets=["20.700,00 EUR", "18 KGS"],
+        section=PacketReviewIssueSection.TOTALS,
+    )
+    packet_summary = PacketReviewSummary(
+        status=PacketReviewStatus.NEEDS_REVIEW,
+        validation_status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        issue_count=1,
+        review_issue_count=1,
+        issues=[issue],
+        issue_sections=[
+            PacketReviewIssueSectionSummary(
+                section=PacketReviewIssueSection.TOTALS,
+                issue_count=1,
+                issues=[issue],
+            )
+        ],
+    )
+
+    panel_html = to_xml(
+        ItemDetailPanel(
+            "packet-conflict",
+            0,
+            item,
+            active_tab="valuation",
+            packet_review_summary=packet_summary,
+        )
+    )
+
+    assert "vibe-packet-conflict-field" in panel_html
+    assert "Разминаване в документите" in panel_html
+    assert "vibe-packet-conflict-source-summary" in panel_html
+    assert 'data-packet-conflict-field="invoice.total_amount"' in panel_html
+    assert 'data-packet-conflict-control="invoice_value"' in panel_html
+    assert 'data-packet-conflict-value="20700.00"' in panel_html
+    assert "commercial_invoice.pdf#pages=1" in panel_html
+    assert "packing_list.pdf#pages=1" in panel_html
+    assert 'id="resolved-packet-conflict-fields-packet-conflict-0"' in panel_html
+
+    item.packet_conflict_resolved_fields = ["invoice.total_amount"]
+    resolved_html = to_xml(
+        ItemDetailPanel(
+            "packet-conflict",
+            0,
+            item,
+            active_tab="valuation",
+            packet_review_summary=packet_summary,
+        )
+    )
+    assert "vibe-packet-conflict-field" not in resolved_html
+    assert "Разминаване в документите" not in resolved_html
+
+
+def test_packet_review_pills_wire_to_grid_filter_metadata() -> None:
+    """Step 3 packet issue pills should be clickable table filters."""
+
+    set_lang("bg")
+    item = _job().items[0]
+    issue = PacketReviewIssueCard(
+        issue_id="missing_fact:invoice.invoice_number",
+        severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+        field_key="invoice.invoice_number",
+        document="commercial_invoice.pdf",
+        page_range=[1],
+        message="Invoice number needs reviewer confirmation.",
+        suggested_action="Confirm the invoice number.",
+        section=PacketReviewIssueSection.INVOICE_FACTS,
+    )
+    packet_summary = PacketReviewSummary(
+        status=PacketReviewStatus.NEEDS_REVIEW,
+        validation_status=DocumentValidationStatus.REVIEW_REQUIRED,
+        can_process=True,
+        issue_count=1,
+        review_issue_count=1,
+        issues=[issue],
+        issue_sections=[
+            PacketReviewIssueSectionSummary(
+                section=PacketReviewIssueSection.INVOICE_FACTS,
+                issue_count=1,
+                issues=[issue],
+            )
+        ],
+    )
+    job = BatchJob(
+        job_id="packet-filter-grid",
+        status=JobStatus.COMPLETE,
+        total_items=1,
+        processed_items=1,
+        items=[item],
+        packet_review_summary=packet_summary,
+    )
+
+    html = to_xml(ProgressiveReviewTable(job.job_id, job))
+
+    assert "Данни по фактура" in html
+    assert "vibe-packet-review-pill" in html
+    assert "flex flex-wrap items-center gap-3 py-4" in html
+    assert 'data-packet-filter-section="invoice_facts"' in html
+    assert "toggleBatchPacketIssueFilter" in html
+    assert "isExternalFilterPresent" in html
+    assert "doesExternalFilterPass" in html
+    assert '"packet_review_sections": ["invoice_facts"]' in html
+
+
 def test_value_tab_localizes_backend_strings_and_uses_progressive_disclosure() -> None:
     """Value tab should avoid backend English and keep provisional valuation collapsed."""
 
@@ -1673,6 +2018,185 @@ def test_value_tab_localizes_backend_strings_and_uses_progressive_disclosure() -
     assert "color: #FFFFFF !important;" in approved_rule
     assert "height: 40px !important;" in valuation_input_rule
     assert 'placeholder="Guarantee amount"' not in panel_html
+
+
+def test_value_tab_makes_adjustments_editable_with_source_badges_and_fallback_help() -> None:
+    """Fallback estimates should be editable, sourced, and visibly review-only."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="3904100090",
+        origin_country="BE",
+        invoice_value=20700.0,
+        customs_value=20762.10,
+        duty_amount=0.0,
+        currency="EUR",
+        incoterm="FCA",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="high",
+        valuation_cascade_review={
+            "selected_method_code": "A",
+            "selected_method": "Transaction Value",
+            "additions": [
+                {
+                    "key": "transport_to_border",
+                    "label": "Transport to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "status": "missing",
+                    "source": "missing",
+                    "amount": 0,
+                    "currency": "EUR",
+                },
+                {
+                    "key": "insurance",
+                    "label": "Insurance to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "status": "needs_review",
+                    "source": "fallback_estimate",
+                    "source_state": "fallback_estimate",
+                    "amount": "62.10",
+                    "currency": "EUR",
+                    "note": (
+                        "No insurance amount was found in uploaded documents. "
+                        "20,700.00 EUR × 0.3% = 62.10 EUR."
+                    ),
+                },
+                {
+                    "key": "assists",
+                    "label": "Assists, tooling, materials, or design work",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "status": "needs_review",
+                    "source": "manual condition check",
+                    "amount": 0,
+                    "currency": "EUR",
+                },
+                {
+                    "key": "royalties",
+                    "label": "Royalties and licence fees",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "status": "needs_review",
+                    "source": "manual condition check",
+                    "amount": 0,
+                    "currency": "EUR",
+                },
+            ],
+            "deductions": [
+                {
+                    "key": "transport_internal_eu",
+                    "label": "Transport after EU entry",
+                    "category": "deduction",
+                    "article": "UCC Article 72",
+                    "status": "not_applicable",
+                    "source": "not_applicable",
+                    "amount": 0,
+                    "currency": "EUR",
+                }
+            ],
+            "incoterm": {
+                "incoterm": "FCA",
+                "logic": "Freight to the EU border and insurance are includable additions.",
+                "insurance_estimated": True,
+                "review_required": True,
+            },
+        },
+    )
+
+    panel_html = to_xml(ItemDetailPanel("valuation-adjustments", 0, item, active_tab="valuation"))
+
+    assert "vibe-valuation-adjustment-row" in panel_html
+    assert 'name="valuation_addition_transport_to_border"' in panel_html
+    assert 'name="valuation_addition_insurance"' in panel_html
+    assert 'name="valuation_addition_assists"' in panel_html
+    assert 'name="valuation_addition_royalties"' in panel_html
+    assert 'name="valuation_deduction_transport_internal_eu"' in panel_html
+    assert 'data-valuation-source-state="fallback_estimate"' in panel_html
+    assert "Fallback estimate" in panel_html
+    assert "No insurance amount was found in uploaded documents" in panel_html
+    assert "not extracted evidence" in panel_html
+    assert "20,700.00 EUR × 0.3% = 62.10 EUR" in panel_html
+    assert "replace it with the actual insurance cost" in panel_html
+    assert "vibe-valuation-estimate-info" in panel_html
+    assert "vibe-batch-action-approve" in panel_html
+    approve_match = re.search(
+        r'<button[^>]*id="approve-item-valuation-adjustments-0"[^>]*>',
+        panel_html,
+    )
+    assert approve_match is not None
+    assert "disabled" in approve_match.group(0)
+
+
+def test_valuation_adjustment_override_preserves_estimate_audit_and_recalculates() -> None:
+    """Reviewer edits to fallback valuation rows become audited overrides."""
+
+    from app.main import _apply_valuation_adjustment_overrides
+
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="3904100090",
+        origin_country="BE",
+        invoice_value=20700.0,
+        currency="EUR",
+        duty_rate=6.5,
+        status=ItemStatus.SUCCESS,
+        valuation_cascade_review={
+            "selected_method_code": "A",
+            "selected_method": "Transaction value",
+            "incoterm": {"incoterm": "FCA", "review_required": True},
+            "additions": [
+                {
+                    "key": "transport_to_border",
+                    "label": "Transport to EU border",
+                    "category": "addition",
+                    "article": "UCC Art. 71(1)(e)",
+                    "amount": Decimal("0"),
+                    "currency": "EUR",
+                    "status": "missing",
+                    "source": "missing",
+                    "source_state": "missing",
+                },
+                {
+                    "key": "insurance",
+                    "label": "Insurance to EU border",
+                    "category": "addition",
+                    "article": "UCC Art. 71(1)(e)",
+                    "amount": Decimal("62.10"),
+                    "currency": "EUR",
+                    "status": "needs_review",
+                    "source": "estimate",
+                    "source_state": "fallback_estimate",
+                },
+            ],
+        },
+    )
+
+    changed = _apply_valuation_adjustment_overrides(
+        item,
+        {"valuation_addition_insurance": "75.00"},
+        reviewer_identity="reviewer-test",
+        target_row_index=0,
+    )
+
+    assert changed is True
+    assert item.customs_value == 20775.0
+    assert item.duty_amount == 1350.38
+    assert item.valuation_cascade_review is not None
+    insurance = item.valuation_cascade_review.additions[1]
+    assert insurance.amount == Decimal("75.00")
+    assert insurance.source_state == "reviewer_override"
+    assert insurance.status == "present"
+    assert len(item.valuation_override_records) == 1
+    record = item.valuation_override_records[0]
+    assert record.old_value == "62.10 EUR (fallback_estimate)"
+    assert record.new_value == "75.00 EUR (reviewer_override)"
+    assert record.reviewer_identity == "reviewer-test"
+    assert record.recalculation_status == "completed"
 
 
 def test_progressive_review_table_processing_script_renders_progress_placeholders() -> None:

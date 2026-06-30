@@ -2563,6 +2563,13 @@ ValuationReviewStatus: TypeAlias = Literal[
     "needs_review",
     "not_applicable",
 ]
+ValuationAdjustmentSourceState: TypeAlias = Literal[
+    "document_extracted",
+    "fallback_estimate",
+    "reviewer_override",
+    "missing",
+    "not_applicable",
+]
 ValuationCascadeMethodStatus: TypeAlias = Literal[
     "selected",
     "attempted",
@@ -2643,6 +2650,7 @@ class ValuationAdjustmentReview(BaseModel):
         eur_amount: EUR amount when a calculation step supplied one.
         status: Whether the adjustment is present, missing, needs review, or not applicable.
         source: Source of the adjustment, such as invoice, incoterm, estimate, or manual input.
+        source_state: Normalized source state for review UI and audit.
         note: Reviewer-facing explanation.
 
     Returns:
@@ -2661,6 +2669,7 @@ class ValuationAdjustmentReview(BaseModel):
     eur_amount: Decimal | None = None
     status: ValuationReviewStatus = "not_applicable"
     source: str = "invoice"
+    source_state: ValuationAdjustmentSourceState = "document_extracted"
     note: str = ""
 
 

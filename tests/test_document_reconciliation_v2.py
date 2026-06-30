@@ -176,6 +176,124 @@ def test_reconciler_extracts_multiline_invoice_parties_from_mistral_ocr():
     assert bundle.declaration_facts.invoice.total_amount.value == "9,100.00 CAD"
 
 
+def test_reconciler_extracts_huzur_invoice_counterparties_without_footer_noise():
+    """Combined party labels should not leak label fragments or invoice footers."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        SHIPPER/EXPORTER
+        HUZUR PLASTIK KIMYEVI MAD ITH IHR SAN VE TIC LTD STI
+        DATE 09 FEB 2024 COMMERCIAL INVOICE NO
+        CI-TR-24-064-2
+        PLACE OF LOADING
+        ISTANBUL/TURKEY
+        CONSIGNEE / IMPORTER
+        BULTEM LTD
+        BG:126705405
+        City Haskovo, bul.
+        Bulgaria" 150, fl.5 PLACE OF DISCHARGE
+        BULGARIA
+        TERMS OF SALE
+        FCA ISTANBUL WITH ATR
+        QUANTITY (MT) DESCRIPTION UNIT PRICE EUR/MT TOTAL PRICE EUR
+        22,50 PVC INOVYN 267RD EUR 920,00 EUR 20.700,00
+        "WE HEREBY CERTIFY THIS INVOICE TO BE TRUE AND CORRECT." TOTAL FCA EUR 20.700,00
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.exporter is not None
+    assert str(parties.exporter.value).startswith("HUZUR PLASTIK KIMYEVI")
+    assert "COMMERCIAL INVOICE NO" not in str(parties.exporter.value)
+    assert parties.importer is not None
+    assert str(parties.importer.value).startswith("BULTEM LTD BG:126705405")
+    assert "PLACE OF DISCHARGE" not in str(parties.importer.value)
+    assert parties.buyer is not None
+    assert str(parties.buyer.value).startswith("BULTEM LTD BG:126705405")
+    assert "BE TRUE AND CORRECT" not in str(parties.buyer.value)
+    assert parties.shipper is not None
+    assert str(parties.shipper.value).startswith("HUZUR PLASTIK KIMYEVI")
+    assert parties.consignee is not None
+    assert str(parties.consignee.value).startswith("BULTEM LTD BG:126705405")
+
+
+def test_reconciler_replaces_amount_like_buyer_and_trims_same_line_date():
+    """Importer/consignee aliases should replace amount-like buyer fragments."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        SHIPPER/EXPORTER
+        HUZUR PLASTIK KIMYEVI MAD ITH IHR SAN VE TIC LTD STI MAHMUTBEY MH.
+        TASOCAGI YOLU CD. No: 19/2 IC KAPI NO:11 34217 BAGCILAR / ISTANBUL DATE 09 FEB 2024
+        COMMERCIAL INVOICE NO
+        CI-TR-24-064-2
+        CONSIGNEE / IMPORTER
+        BULTEM LTD
+        BG:126705405
+        City Haskovo, bul.
+        Bulgaria" 150, fl.5
+        BUYER
+        HD 485.68
+        TERMS OF SALE
+        FCA ISTANBUL WITH ATR
+        QUANTITY (MT) DESCRIPTION UNIT PRICE EUR/MT TOTAL PRICE EUR
+        22,50 PVC INOVYN 267RD EUR 920,00 EUR 20.700,00
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert str(parties.seller.value).startswith("HUZUR PLASTIK KIMYEVI")
+    assert "DATE" not in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert str(parties.buyer.value).startswith("BULTEM LTD BG:126705405")
+    assert "HD 485.68" not in str(parties.buyer.value)
+
+
+def test_reconciler_extracts_turkish_efatura_seller_and_buyer_blocks():
+    """Turkish e-fatura OCR usually exposes seller above SAYIN and buyer below it."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        HUZUR PLASTIK KIM.MAD.ITH.IHR.SAN.VE TIC.LTD.STI.
+        TASOCAGI YOLU CD. BALANCE GUNESLI NO:19/2 IC KAPI NO:11
+        34217 BAGCILAR / ISTANBUL
+        VKN : 4640121690
+        Ticaret Sicil No: 402922
+        e-FATURA
+        SAYIN
+        BULTEM LTD
+        BG:126705405 City Haskovo, bul. Bulgaria" 150, fl.5
+        E-Posta: muhasebe@huzurplastik.com
+        ETTN: 723B0DF3-2934-4182-B6A3-B496E2CD7E0E
+        Fatura No: MUH2024000000408
+        Fatura Tarihi: 08- 02- 2024
+        Sıra No Malzeme / Hizmet Kodu Malzeme / Hizmet Açıklaması Miktar Birim Fiyat Malzeme / Hizmet Tutarı
+        1 6105 PVC İNOVYN 267RD 22.500 KG 0,9200 EUR 20.700,00 EUR
+        Mal / Hizmet Toplam Tutarı 20.700,00 EUR
+        Vergiler Dahil Toplam Tutarı 20.700,00 EUR
+        """,
+        filename="e_faktura.pdf",
+        source_type="mistral_ocr",
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert str(parties.seller.value).startswith("HUZUR PLASTIK")
+    assert "SAYIN" not in str(parties.seller.value)
+    assert parties.buyer is not None
+    assert str(parties.buyer.value).startswith("BULTEM LTD BG:126705405")
+    assert "ETTN" not in str(parties.buyer.value)
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "MUH2024000000408"
+
+
 def test_reconciler_extracts_bulgarian_invoice_declaration_facts():
     """Bulgarian invoice labels should produce mandatory declaration facts."""
 
@@ -309,6 +427,81 @@ def test_reconciler_extracts_invoice_header_table_number_and_date():
     assert bundle.declaration_facts.invoice.invoice_number.value == "6041962"
     assert bundle.declaration_facts.invoice.invoice_date is not None
     assert bundle.declaration_facts.invoice.invoice_date.value["parsed_date"] == "2019-03-12"
+
+
+def test_split_invoice_header_uses_label_anchored_number_not_date_fragment():
+    """Split OCR headers should not use the date token as the invoice number."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        DATE 09 FEB 2024 COMMERCIAL INVOICE NO
+        CI-TR-24-064-2
+        PROFORMA INVOICE NO DETAILS:
+        PI-TR-24-064
+        TOTAL FCA EUR 20.700,00
+        """,
+        filename="commercial_invoice.pdf",
+    )
+
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "CI-TR-24-064-2"
+
+
+def test_date_like_invoice_number_is_valid_when_anchored_to_invoice_label():
+    """Invoice IDs may legitimately contain date-shaped tokens."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        Commercial Invoice
+        Invoice No: BG-I-05-05-2025
+        Invoice Date: 06.05.2025
+        Total EUR 1200.00
+        """,
+        filename="commercial_invoice.pdf",
+    )
+
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "BG-I-05-05-2025"
+
+
+def test_proforma_reference_does_not_override_commercial_invoice_number():
+    """A pro-forma reference is retained as an alternative, not selected over CI number."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        Commercial Invoice
+        Pro-forma Invoice No: PI-TR-24-064
+        Commercial Invoice No: CI-TR-24-064-2
+        Invoice Date: 09 FEB 2024
+        Total FCA EUR 20.700,00
+        """,
+        filename="commercial_invoice.pdf",
+    )
+
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "CI-TR-24-064-2"
+    assert any(
+        str(fact.value) == "PI-TR-24-064"
+        for fact in bundle.declaration_facts.alternatives
+    )
+
+
+def test_numeric_invoice_number_still_extracts_when_clearly_labelled():
+    """Numeric invoice identifiers are valid when the field label is unambiguous."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        Commercial Invoice
+        Invoice Number: 6041962
+        Invoice Date: 12.03.2019
+        Total EUR 1850.00
+        """,
+        filename="numeric_invoice.pdf",
+    )
+
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "6041962"
 
 
 def test_reconciler_extracts_bulgarian_factura_table_rows_and_totals():

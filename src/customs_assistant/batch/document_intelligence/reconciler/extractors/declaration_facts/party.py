@@ -76,9 +76,47 @@ class PartyFactExtractorMixin:
 
     _PARTY_BLOCK_STOP_RE = re.compile(
         r"^(?:bill\s+to\s+party\b|ship\s+to\s+party\b|invoice\b|"
-        r"invoice\s+number\b|invoice\s+date\b|container\b|terms\b|"
-        r"payment\b|original\s+invoice\b|subtotal\b|total\b|n\s+make\b|"
-        r"<!--\s*table\b|<table\b)",
+        r"invoice\s+number\b|invoice\s+date\b|commercial\s+invoice\s+no\b|"
+        r"date\b|container\b|terms\b|payment\b|original\s+invoice\b|"
+        r"place\s+of\s+(?:loading|discharge)\b|trax+x?\b|track\b|"
+        r"packing\b|subtotal\b|total\b|net\s+weight\b|gross\s+weight\b|"
+        r"country\s+of\s+goods\s+origin\b|hs\s+code\b|quantity\b|n\s+make\b|"
+        r"fatura\s+no\b|fatura\s+tarihi\b|ettn\b|s[ıi]ra\s+no\b|"
+        r"malzeme\b|mal\s*/\s*hizmet\b|<!--\s*table\b|<table\b)",
+        re.IGNORECASE,
+    )
+    _PARTY_EMBEDDED_STOP_RE = re.compile(
+        r"\b(?:commercial\s+invoice\s+no|invoice\s+no|invoice\s+number|"
+        r"invoice\s+date|date|packing\s+list\s+no|proforma\s+invoice\s+no|"
+        r"pro-forma\s+invoice\s+no|place\s+of\s+(?:loading|discharge)|terms\s+of\s+sale|"
+        r"terms\s+of\s+payment|packing\s*:|total\s+of|net\s+weight|"
+        r"gross\s+weight|country\s+of\s+goods\s+origin|hs\s+code|"
+        r"quantity\s*\(|fatura\s+no|fatura\s+tarihi|ettn|"
+        r"s[ıi]ra\s+no|malzeme\s*/\s*hizmet|mal\s*/\s*hizmet|toplam)\b.*$",
+        re.IGNORECASE,
+    )
+    _EFATURA_BUYER_STOP_RE = re.compile(
+        r"^(?:ettn\b|fatura\s+no\b|fatura\s+tarihi\b|özelleştirme\b|"
+        r"ozellestirme\b|senaryo\b|irsaliye\b|sipariş\b|siparis\b|"
+        r"s[ıi]ra\s+no\b|malzeme\b|mal\s*/\s*hizmet\b|toplam\b|"
+        r"vergiler\b|ödenecek\b|odenecek\b)",
+        re.IGNORECASE,
+    )
+    _PARTY_VALUE_REJECT_RE = re.compile(
+        r"^(?:be\s+true\s+and\s+correct\b|total\b|subtotal\b|fca\b)|"
+        r"\b(?:we\s+hereby\s+certify|invoice\s+to\s+be\s+true|"
+        r"true\s+and\s+correct|total\s+fca|total\s+price)\b",
+        re.IGNORECASE,
+    )
+    _PARTY_AMOUNT_OR_REFERENCE_FRAGMENT_RE = re.compile(
+        r"^(?:[A-Z]{1,6}\s*[-/]?\s*)?\d+(?:[.,]\d+)?(?:\s*[A-Z]{1,6})?$",
+        re.IGNORECASE,
+    )
+    _PARTY_ADDRESS_HINT_RE = re.compile(
+        r"\b(?:ltd|limited|gmbh|inc|llc|corp|company|co\.?|s\.?a\.?|s\.?r\.?l\.?|"
+        r"eood|ood|sti|şti|tic|san|ith|ihr|importer|exporter|consignee|shipper|"
+        r"street|str\.?|road|rd\.?|avenue|ave\.?|bul\.?|blvd\.?|city|country|"
+        r"vat|vkn|bg:|no:|kap[iı]|kapi|cd\.?|mh\.?|istanbul|bulgaria|turkey)\b",
         re.IGNORECASE,
     )
 
@@ -358,7 +396,41 @@ class PartyFactExtractorMixin:
         """Return whether a party fact is only a section-word artifact."""
 
         value = str(fact.value or "").strip().casefold()
-        return value in {"", "party", "to party", "bill to party", "ship to party"}
+        return value in {"", "party", "to party", "bill to party", "ship to party"} or (
+            self._is_party_label_fragment(value, ["en"])
+        )
+
+    def _party_fact_needs_counterparty_replacement(self, fact: DeclarationFact | None) -> bool:
+        """Return whether an invoice seller/buyer fact should yield to a stronger alias."""
+
+        if fact is None:
+            return True
+        if self._party_fact_needs_block_value(fact):
+            return True
+        value = str(fact.value or "").strip()
+        if not value:
+            return True
+        if self._PARTY_VALUE_REJECT_RE.search(value):
+            return True
+        compact = re.sub(r"\s+", " ", value).strip()
+        if (
+            self._PARTY_AMOUNT_OR_REFERENCE_FRAGMENT_RE.fullmatch(compact)
+            and not self._looks_like_party_address_text(compact)
+        ):
+            return True
+        alnum = [character for character in compact if character.isalnum()]
+        digits = [character for character in compact if character.isdigit()]
+        if alnum and len(digits) / len(alnum) >= 0.55 and not self._looks_like_party_address_text(compact):
+            return True
+        return False
+
+    def _looks_like_party_address_text(self, value: str) -> bool:
+        """Return whether text has company/address markers expected in party facts."""
+
+        if self._PARTY_ADDRESS_HINT_RE.search(value):
+            return True
+        words = [token for token in re.split(r"[\s,;/]+", value.strip()) if token]
+        return len(words) >= 3 and any(token.isalpha() and len(token) >= 4 for token in words)
 
     def _party_block_value(
         self,
@@ -377,7 +449,11 @@ class PartyFactExtractorMixin:
                 continue
             if self._party_block_should_stop(stripped, language_codes):
                 break
-            collected.append(stripped)
+            trimmed, stop_after_line = self._trim_party_line_at_embedded_stop(stripped)
+            if trimmed:
+                collected.append(trimmed)
+            if stop_after_line:
+                break
         value = " ".join(collected).strip(" ,.;:-")
         return value[:220] if value else None
 
@@ -400,6 +476,164 @@ class PartyFactExtractorMixin:
                 "consignee",
                 "shipper",
                 "carrier",
+            )
+        )
+
+    def _trim_party_line_at_embedded_stop(self, line: str) -> tuple[str, bool]:
+        """Trim trailing invoice/table metadata accidentally joined to an address line."""
+
+        match = self._PARTY_EMBEDDED_STOP_RE.search(line)
+        if not match:
+            return line, False
+        trimmed = line[: match.start()].strip(" ,.;:-")
+        return trimmed, True
+
+    def _extract_turkish_efatura_party_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+    ) -> None:
+        """Extract seller and buyer blocks from Turkish e-fatura OCR layout."""
+
+        if not self._looks_like_turkish_efatura(normalized_text):
+            return
+        lines = [line.strip() for line in normalized_text.splitlines() if line.strip()]
+        sayin_index = self._efatura_sayin_index(lines)
+        if sayin_index is None:
+            return
+        if bundle.parties.seller is None:
+            seller_block = self._efatura_seller_block(lines, sayin_index)
+            if seller_block:
+                bundle.parties.seller = self._make_party_fact_from_block(
+                    role="seller",
+                    block=seller_block,
+                    filename=filename,
+                    source_type=source_type,
+                    normalized_text=normalized_text,
+                    confidence=min(reconciler_confidence("party_fact"), 0.74),
+                    notes="Extracted from Turkish e-fatura seller header block; OCR candidate only.",
+                )
+        if bundle.parties.buyer is None:
+            buyer_block = self._efatura_buyer_block(lines, sayin_index)
+            if buyer_block:
+                bundle.parties.buyer = self._make_party_fact_from_block(
+                    role="buyer",
+                    block=buyer_block,
+                    filename=filename,
+                    source_type=source_type,
+                    normalized_text=normalized_text,
+                    confidence=min(reconciler_confidence("party_fact"), 0.76),
+                    notes="Extracted from Turkish e-fatura SAYIN recipient block; OCR candidate only.",
+                )
+
+    def _looks_like_turkish_efatura(self, normalized_text: str) -> bool:
+        """Return whether OCR text has Turkish e-fatura layout markers."""
+
+        normalized = self._turkish_ascii_fold(normalized_text)
+        return "fatura" in normalized and (
+            "e-fatura" in normalized
+            or "efatura" in normalized
+            or "fatura no" in normalized
+            or "malzeme" in normalized
+        )
+
+    def _efatura_sayin_index(self, lines: list[str]) -> int | None:
+        """Return the line index of the Turkish recipient marker."""
+
+        for index, line in enumerate(lines):
+            normalized = self._turkish_ascii_fold(line).strip(" :")
+            if normalized == "sayin" or normalized.startswith("sayin "):
+                return index
+        return None
+
+    def _efatura_seller_block(self, lines: list[str], sayin_index: int) -> list[str]:
+        """Return the most plausible e-fatura seller block before SAYIN."""
+
+        blocks: list[list[str]] = []
+        current: list[str] = []
+        for line in lines[:sayin_index]:
+            normalized = self._turkish_ascii_fold(line).strip(" :")
+            if normalized in {"e-fatura", "efatura", "fatura"}:
+                if current:
+                    blocks.append(current)
+                    current = []
+                continue
+            if self._EFATURA_BUYER_STOP_RE.search(line):
+                if current:
+                    blocks.append(current)
+                    current = []
+                continue
+            current.append(line)
+        if current:
+            blocks.append(current)
+        for block in reversed(blocks):
+            if self._looks_like_party_address_block(block):
+                return block[:8]
+        return []
+
+    def _efatura_buyer_block(self, lines: list[str], sayin_index: int) -> list[str]:
+        """Return the e-fatura recipient block after SAYIN."""
+
+        block: list[str] = []
+        for line in lines[sayin_index + 1 : sayin_index + 9]:
+            if self._EFATURA_BUYER_STOP_RE.search(line):
+                break
+            if self._PARTY_BLOCK_STOP_RE.search(line):
+                break
+            trimmed, stop_after_line = self._trim_party_line_at_embedded_stop(line)
+            if trimmed:
+                block.append(trimmed)
+            if stop_after_line:
+                break
+        return block[:8] if self._looks_like_party_address_block(block) else []
+
+    def _make_party_fact_from_block(
+        self,
+        *,
+        role: str,
+        block: list[str],
+        filename: str,
+        source_type: str,
+        normalized_text: str,
+        confidence: float,
+        notes: str,
+    ) -> DeclarationFact:
+        """Return a party fact from a normalized address block."""
+
+        return self._make_declaration_fact(
+            key=f"party.{role}",
+            category=DeclarationFactCategory.PARTY,
+            value=self._compact_party_block(block),
+            label=self._party_role_label(role),
+            filename=filename,
+            source_type=source_type,
+            line=" ".join(block),
+            line_number=self._block_line_number(normalized_text, block),
+            confidence=confidence,
+            material=role in {"seller", "buyer", "exporter", "importer"},
+            requires_confirmation=True,
+            notes=notes,
+        )
+
+    @staticmethod
+    def _turkish_ascii_fold(value: str) -> str:
+        """Return case-folded Turkish text with ASCII-compatible key letters."""
+
+        folded = value.casefold()
+        return folded.translate(
+            str.maketrans(
+                {
+                    "ı": "i",
+                    "ğ": "g",
+                    "ü": "u",
+                    "ş": "s",
+                    "ö": "o",
+                    "ç": "c",
+                    "İ": "i",
+                }
             )
         )
 
@@ -450,6 +684,65 @@ class PartyFactExtractorMixin:
                 material=True,
                 requires_confirmation=True,
             )
+
+    def _sync_invoice_party_aliases(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        language_codes: list[str],
+    ) -> None:
+        """Mirror invoice counterparty roles into seller/buyer when labels differ."""
+
+        if not self._looks_like_invoice_document(normalized_text, language_codes):
+            return
+        if self._party_fact_needs_counterparty_replacement(bundle.parties.seller):
+            source = bundle.parties.exporter or bundle.parties.shipper
+            if source is not None and not self._party_fact_needs_block_value(source):
+                bundle.parties.seller = self._copy_party_fact(
+                    source,
+                    role="seller",
+                    notes="Mirrored from invoice exporter/shipper because no explicit seller label was found.",
+                )
+        if self._party_fact_needs_counterparty_replacement(bundle.parties.buyer):
+            source = bundle.parties.importer or bundle.parties.consignee
+            if source is not None and not self._party_fact_needs_block_value(source):
+                bundle.parties.buyer = self._copy_party_fact(
+                    source,
+                    role="buyer",
+                    notes="Mirrored from invoice importer/consignee because no explicit buyer label was found.",
+                )
+
+    def _looks_like_invoice_document(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether text is invoice-like enough for seller/buyer aliases."""
+
+        lowered = normalized_text.casefold()
+        return any(alias.casefold() in lowered for alias in group_aliases(language_codes, "invoice_heading"))
+
+    def _copy_party_fact(
+        self,
+        fact: DeclarationFact,
+        *,
+        role: str,
+        notes: str,
+    ) -> DeclarationFact:
+        """Return a copy of a party fact under another invoice counterparty role."""
+
+        existing_notes = str(getattr(fact, "notes", "") or "").strip()
+        merged_notes = f"{existing_notes} {notes}".strip() if existing_notes else notes
+        return fact.model_copy(
+            update={
+                "key": f"party.{role}",
+                "label": self._party_role_label(role),
+                "material": True,
+                "notes": merged_notes,
+            },
+            deep=True,
+        )
 
     def _buyer_header_block(
         self,
@@ -584,6 +877,8 @@ class PartyFactExtractorMixin:
             value = self._extract_label_value(line, labels)
             if not value:
                 continue
+            if self._is_party_label_fragment(value, language_codes):
+                continue
             setattr(
                 bundle.parties,
                 attr,
@@ -601,6 +896,27 @@ class PartyFactExtractorMixin:
                     requires_confirmation=True,
                 ),
             )
+
+    def _is_party_label_fragment(
+        self,
+        value: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether an extracted value is only another party label."""
+
+        normalized = re.sub(r"^[\\/\-|:;,.\s]+|[\\/\-|:;,.\s]+$", "", value or "").casefold()
+        normalized = re.sub(r"\s+", " ", normalized)
+        if not normalized:
+            return True
+        if self._PARTY_VALUE_REJECT_RE.search(normalized):
+            return True
+        labels: set[str] = set()
+        for role in ("seller", "buyer", "exporter", "importer", "consignee", "shipper", "carrier"):
+            labels.update(alias.casefold() for alias in party_aliases(language_codes, role))
+        if normalized in labels:
+            return True
+        tokens = [token for token in re.split(r"[\s/&+,;-]+", normalized) if token]
+        return bool(tokens) and len(tokens) <= 3 and all(token in labels for token in tokens)
 
     def _extract_country_declaration_facts(
         self,

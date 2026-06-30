@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -109,6 +110,7 @@ from app.pages.batch.fasthtml_routes import (
     _build_review_rows,
     _origin_proof_missing_for_data,
     _review_grid_money_payload,
+    _valuation_review_blocker_labels_from_data,
     batch_files,
     get_session_batch_files,
     normalize_ocr_review_text,
@@ -208,6 +210,7 @@ from customs_assistant.core.models import (
     PendingValuationDocuments,
     SharedShipmentDocument,
     SharedShipmentDocumentContext,
+    ValuationCascadeReview,
 )
 from customs_assistant.core.startup_diagnostics import build_startup_diagnostics_sync
 from customs_assistant.observability import (
@@ -1156,15 +1159,59 @@ window.updateBatchOcrConfirmButton = function(idx, total) {
 
 window.setBatchOcrConfirmBusy = function(isBusy) {
     var button = document.getElementById('batch-ocr-confirm-btn');
+    var text = document.getElementById('batch-ocr-confirm-text');
+    var icon = button ? button.querySelector('[data-batch-ocr-confirm-icon]') : null;
     if (!button) return;
     if (isBusy) {
+        if (text && !button.getAttribute('data-busy-previous-label')) {
+            button.setAttribute('data-busy-previous-label', text.textContent || '');
+        }
         button.disabled = true;
         button.setAttribute('aria-busy', 'true');
+        button.classList.add('is-busy');
+        button.classList.remove('is-approved');
+        if (icon) icon.style.display = 'none';
+        if (text) {
+            text.innerHTML = '<span class="vibe-button-spinner" aria-hidden="true"></span>';
+        }
     } else {
         button.disabled = false;
         window.__batchOcrFinalSubmitInFlight = false;
         button.removeAttribute('aria-busy');
+        button.classList.remove('is-busy');
+        if (icon) icon.style.removeProperty('display');
+        if (text && button.getAttribute('data-busy-previous-label')) {
+            text.textContent = button.getAttribute('data-busy-previous-label') || text.textContent || '';
+            button.removeAttribute('data-busy-previous-label');
+        }
+        if (!button.classList.contains('is-approved') && window.updateBatchOcrConfirmButton) {
+            window.updateBatchOcrConfirmButton();
+        }
     }
+};
+
+window.showBatchOcrConfirmApproved = function(callback) {
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    var text = document.getElementById('batch-ocr-confirm-text');
+    var icon = button ? button.querySelector('[data-batch-ocr-confirm-icon]') : null;
+    if (!button || !text) {
+        if (typeof callback === 'function') callback();
+        return;
+    }
+    button.disabled = true;
+    window.__batchOcrFinalSubmitInFlight = false;
+    button.removeAttribute('aria-busy');
+    button.removeAttribute('data-busy-previous-label');
+    button.classList.remove('is-busy');
+    button.classList.add('is-approved');
+    if (icon) icon.style.removeProperty('display');
+    text.textContent = button.getAttribute('data-approved-label') || 'Approved';
+    setTimeout(function() {
+        button.classList.remove('is-approved');
+        button.disabled = false;
+        if (window.updateBatchOcrConfirmButton) window.updateBatchOcrConfirmButton();
+        if (typeof callback === 'function') callback();
+    }, 420);
 };
 
 window.switchVerifyTab = function(fileId, idx, total) {
@@ -1305,7 +1352,16 @@ window.handleBatchOcrReviewSubmit = function(event) {
     }
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
     if (nextOption) {
-        window.switchVerifyDocumentOption(nextOption);
+        window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(true);
+        setTimeout(function() {
+            if (window.showBatchOcrConfirmApproved) {
+                window.showBatchOcrConfirmApproved(function() {
+                    window.switchVerifyDocumentOption(nextOption);
+                });
+            } else {
+                window.switchVerifyDocumentOption(nextOption);
+            }
+        }, 140);
     } else {
         window.updateBatchOcrConfirmButton();
         if (button) button.focus();
@@ -1566,6 +1622,11 @@ def _segment_inputs_from_verified_context(
 
     inputs: list[DocumentInput] = []
     segment_text_by_filename: dict[str, str] = {}
+    primary_file_ids = {
+        int(file_record["id"])
+        for file_record in files
+        if bool(file_record.get("is_primary"))
+    }
     for file_record in files:
         file_id = int(file_record["id"])
         text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
@@ -1591,6 +1652,8 @@ def _segment_inputs_from_verified_context(
                 page_results=page_results,
                 triage_result=triage_result,
                 review_fields=_segment_review_fields_for_file(file_id, form, review_state),
+                file_is_primary=bool(file_record.get("is_primary")),
+                primary_file_selected_elsewhere=bool(primary_file_ids - {file_id}),
             )
             for segment in segments:
                 segment_text_by_filename[segment.filename] = segment.text
@@ -4472,6 +4535,20 @@ async def post(request, session):
         _ocr_page_text_cache.pop(file_id, None)
         _ocr_page_result_cache.pop(file_id, None)
         _session_file_map[file_id] = session.get("session_id") or ""
+    session_id = session.get("session_id") or ""
+    session_files = list(get_session_batch_files(session_id))
+    active_file_record = (
+        next(
+            (
+                file_record
+                for file_record in session_files
+                if file_id is not None and _batch_row_id(file_record) == file_id
+            ),
+            None,
+        )
+        if file_id is not None
+        else None
+    )
     return DocumentEvidencePanel(
         ocr_text,
         filename=filename,
@@ -4479,6 +4556,13 @@ async def post(request, session):
         evidence_bundle=bundle,
         triage_result=_triage_cache.get(file_id or -1),
         page_results=_ocr_page_result_cache.get(file_id or -1),
+        file_is_primary=bool(active_file_record and active_file_record.get("is_primary")),
+        primary_file_selected_elsewhere=any(
+            bool(file_record.get("is_primary"))
+            and file_id is not None
+            and _batch_row_id(file_record) != file_id
+            for file_record in session_files
+        ),
     )
 
 
@@ -4530,6 +4614,12 @@ async def get(file_id: int, session):
         evidence_bundle=_document_bundle_cache.get(file_id),
         triage_result=_triage_cache.get(file_id),
         page_results=_ocr_page_result_cache.get(file_id),
+        file_is_primary=bool(active_file.get("is_primary")),
+        primary_file_selected_elsewhere=any(
+            bool(file_record.get("is_primary"))
+            and _batch_row_id(file_record) != file_id
+            for file_record in files
+        ),
     )
 
 
@@ -4816,6 +4906,31 @@ def _same_optional_float(left: float | None, right: float | None) -> bool:
     if left is None or right is None:
         return left is None and right is None
     return abs(float(left) - float(right)) < 0.000001
+
+
+def _packet_conflict_fields_from_form(form: object) -> set[str]:
+    """Return packet conflict field keys resolved by the item-detail UI."""
+
+    raw = _form_text(form, "resolved_packet_conflict_fields")
+    return {part.strip() for part in raw.split("|") if part.strip()}
+
+
+def _mark_packet_conflicts_resolved(
+    item: ProcessedLineItem,
+    fields: set[str],
+) -> None:
+    """Persist item-level packet conflict resolutions without changing audit issues."""
+
+    if not fields:
+        return
+    existing = list(getattr(item, "packet_conflict_resolved_fields", []) or [])
+    seen = {field.strip().lower() for field in existing if field}
+    for field in sorted(fields):
+        key = field.strip()
+        if key and key.lower() not in seen:
+            existing.append(key)
+            seen.add(key.lower())
+    item.packet_conflict_resolved_fields = existing
 
 
 def _normalize_iso2(value: str | None) -> str | None:
@@ -5513,7 +5628,211 @@ def _approval_blocker_labels(item: ProcessedLineItem) -> str:
     labels = [_missing_regulatory_labels(item)] if item.missing_regulatory_review_fields() else []
     if item.missing_classification_confirmation():
         labels.append("Classification candidate confirmation")
+    labels.extend(_valuation_review_blocker_labels_from_data(item.model_dump()))
     return "; ".join(label for label in labels if label)
+
+
+def _valuation_adjustment_form_key(category: object, key: object) -> str:
+    """Return the form key used by editable valuation adjustment rows."""
+
+    category_text = str(category or "addition").strip().lower()
+    prefix = "valuation_deduction" if category_text == "deduction" else "valuation_addition"
+    key_text = str(key or "adjustment").strip().lower()
+    key_text = re.sub(r"[^a-z0-9]+", "_", key_text).strip("_") or "adjustment"
+    return f"{prefix}_{key_text}"
+
+
+def _valuation_override_form_keys(form: object) -> set[str]:
+    """Return valuation adjustment keys submitted by the detail form."""
+
+    keys = getattr(form, "keys", lambda: [])()
+    return {
+        str(key)
+        for key in keys
+        if str(key).startswith(("valuation_addition_", "valuation_deduction_"))
+    }
+
+
+def _valuation_review_payload(item: ProcessedLineItem) -> dict[str, object]:
+    """Return mutable valuation cascade review data for an item."""
+
+    review = item.valuation_cascade_review
+    if review is None:
+        return {}
+    if isinstance(review, ValuationCascadeReview):
+        return review.model_dump(mode="python")
+    if hasattr(review, "model_dump"):
+        return review.model_dump(mode="python")
+    if isinstance(review, dict):
+        return dict(review)
+    return {}
+
+
+def _parse_valuation_adjustment_decimal(value: str | None) -> Decimal | None:
+    """Parse a valuation adjustment amount from reviewer form data."""
+
+    cleaned = _clean_optional_text(value)
+    if cleaned is None:
+        return None
+    normalized = cleaned.replace(" ", "").replace(",", ".")
+    try:
+        return Decimal(normalized)
+    except InvalidOperation:
+        return None
+
+
+def _same_optional_decimal(left: Decimal | None, right: Decimal | None) -> bool:
+    """Return whether optional decimal amounts are equal at cent precision."""
+
+    if left is None or right is None:
+        return left is None and right is None
+    return abs(left - right) <= Decimal("0.005")
+
+
+def _decimal_from_optional_float(value: float | None) -> Decimal | None:
+    """Return a Decimal from a model float without binary artifacts."""
+
+    if value is None:
+        return None
+    return Decimal(str(value))
+
+
+def _format_valuation_audit_amount(
+    amount: Decimal | None,
+    currency: object,
+    source_state: object,
+) -> str | None:
+    """Render a valuation audit amount with source context."""
+
+    if amount is None:
+        return None
+    currency_text = str(currency or "").strip().upper()
+    source_text = str(source_state or "").strip() or "unknown"
+    suffix = f" {currency_text}" if currency_text else ""
+    return f"{amount.quantize(Decimal('0.01'))}{suffix} ({source_text})"
+
+
+def _recalculate_customs_value_from_review(item: ProcessedLineItem) -> None:
+    """Recalculate customs value from invoice value and active review adjustments."""
+
+    base_value = _decimal_from_optional_float(item.invoice_value)
+    if base_value is None:
+        _recalculate_override_dependencies(item)
+        return
+    review = _valuation_review_payload(item)
+    additions = Decimal("0")
+    deductions = Decimal("0")
+    for collection_name, accumulator_name in (
+        ("additions", "additions"),
+        ("deductions", "deductions"),
+    ):
+        for adjustment in review.get(collection_name, []) or []:
+            if not isinstance(adjustment, dict):
+                continue
+            status = str(adjustment.get("status") or "").strip().lower()
+            if status in {"not_applicable", "skipped"}:
+                continue
+            amount = _parse_valuation_adjustment_decimal(str(adjustment.get("amount") or "0"))
+            if amount is None:
+                continue
+            if accumulator_name == "additions":
+                additions += amount
+            else:
+                deductions += amount
+    customs_value = base_value + additions - deductions
+    item.customs_value = float(customs_value)
+    if item.duty_amount_override is not None:
+        item.duty_amount = float(item.duty_amount_override)
+    elif item.duty_rate is not None:
+        item.duty_amount = round(float(customs_value) * float(item.duty_rate) / 100, 2)
+
+
+def _apply_valuation_adjustment_overrides(
+    item: ProcessedLineItem,
+    form: object,
+    *,
+    reviewer_identity: str,
+    target_row_index: int,
+) -> bool:
+    """Apply reviewer edits to valuation adjustment rows and append audit records."""
+
+    submitted_keys = _valuation_override_form_keys(form)
+    if not submitted_keys:
+        return False
+    review = _valuation_review_payload(item)
+    if not review:
+        return False
+
+    changed = False
+    for collection_name in ("additions", "deductions"):
+        adjustments = review.get(collection_name)
+        if not isinstance(adjustments, list):
+            continue
+        for adjustment in adjustments:
+            if not isinstance(adjustment, dict):
+                continue
+            field_name = _valuation_adjustment_form_key(
+                adjustment.get("category"),
+                adjustment.get("key"),
+            )
+            if field_name not in submitted_keys:
+                continue
+            new_amount = _parse_valuation_adjustment_decimal(_form_text(form, field_name))
+            if new_amount is None:
+                continue
+            old_amount = _parse_valuation_adjustment_decimal(
+                str(adjustment.get("amount") or "0")
+            ) or Decimal("0")
+            if _same_optional_decimal(new_amount, old_amount):
+                continue
+            old_source_state = str(adjustment.get("source_state") or adjustment.get("source") or "")
+            currency = adjustment.get("currency") or item.currency or "EUR"
+            record = BatchReviewerOverrideRecord(
+                override_id=_batch_action_id("valuation-override"),
+                field_path=f"valuation.{collection_name}.{adjustment.get('key')}",
+                old_value=_format_valuation_audit_amount(
+                    old_amount,
+                    currency,
+                    old_source_state,
+                ),
+                new_value=_format_valuation_audit_amount(
+                    new_amount,
+                    currency,
+                    "reviewer_override",
+                ),
+                scope="item",
+                reviewer_identity=reviewer_identity,
+                reason=(
+                    "Reviewer changed valuation adjustment; original source state preserved "
+                    "and customs value recalculated."
+                ),
+                target_row_index=target_row_index,
+                recalculation_status="pending",
+            )
+            adjustment["amount"] = new_amount
+            adjustment["source"] = "reviewer_override"
+            adjustment["source_state"] = "reviewer_override"
+            adjustment["status"] = "present" if new_amount > 0 else "not_applicable"
+            item.valuation_override_records.append(record)
+            changed = True
+
+    if not changed:
+        return False
+
+    try:
+        item.valuation_cascade_review = ValuationCascadeReview.model_validate(review)
+        _recalculate_customs_value_from_review(item)
+        for record in item.valuation_override_records:
+            if record.recalculation_status == "pending":
+                record.recalculation_status = "completed"
+    except Exception as exc:
+        for record in item.valuation_override_records:
+            if record.recalculation_status == "pending":
+                record.recalculation_status = "failed"
+                record.recalculation_message = str(exc)
+        raise
+    item.user_edited = True
+    return True
 
 
 @rt("/batch/item/{job_id}/approve-selected")
@@ -5536,7 +5855,11 @@ async def post(request, job_id: str):
     for i in indices:
         if 0 <= i < len(job.items):
             item = job.items[i]
-            if item.missing_regulatory_review_fields() or item.missing_classification_confirmation():
+            if (
+                item.missing_regulatory_review_fields()
+                or item.missing_classification_confirmation()
+                or _valuation_review_blocker_labels_from_data(item.model_dump())
+            ):
                 logger.info(
                     "Blocked batch bulk approval for job=%s idx=%s blockers=%s",
                     job_id,
@@ -5568,7 +5891,12 @@ def post(
     detail_tab = _batch_detail_active_tab(active_tab) if active_tab else "classification"
     item = job.items[idx]
     missing_regulatory_fields = item.missing_regulatory_review_fields()
-    if missing_regulatory_fields or item.missing_classification_confirmation():
+    valuation_blockers = _valuation_review_blocker_labels_from_data(item.model_dump())
+    if (
+        missing_regulatory_fields
+        or item.missing_classification_confirmation()
+        or valuation_blockers
+    ):
         logger.info(
             "Blocked batch item approval for job=%s idx=%s blockers=%s",
             job_id,
@@ -5582,6 +5910,7 @@ def post(
                 item,
                 approval_guard_fields=missing_regulatory_fields,
                 active_tab=detail_tab,
+                packet_review_summary=job.packet_review_summary,
             ),
             Tbody(
                 *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -5597,7 +5926,13 @@ def post(
         "yes",
     }:
         return Div(
-            ItemDetailPanel(job_id, idx, item, active_tab=detail_tab or "origin"),
+            ItemDetailPanel(
+                job_id,
+                idx,
+                item,
+                active_tab=detail_tab or "origin",
+                packet_review_summary=job.packet_review_summary,
+            ),
             Script(
                 f"const modal=document.getElementById('origin-risk-modal-{job_id}-{idx}');"
                 "if(modal){modal.hidden=false;modal.classList.add('is-open');}"
@@ -5639,6 +5974,8 @@ async def post(request, job_id: str, idx: int, session=None):
     form = await request.form()
     item = job.items[idx]
     active_tab = _batch_detail_active_tab(_form_text(form, "active_tab"))
+    original_taric_code = item.taric_code or ""
+    original_invoice_value = item.invoice_value
     original_origin_country = (item.origin_country or "").upper()
     original_currency = (item.currency or "").upper()
     original_duty_amount = item.duty_amount
@@ -5646,7 +5983,13 @@ async def post(request, job_id: str, idx: int, session=None):
     taric_code = _clean_optional_text(_form_text(form, "taric_code"))
     if taric_code is None or not (taric_code.isdigit() and len(taric_code) == 10):
         return Div(
-            ItemDetailPanel(job_id, idx, item, active_tab=active_tab),
+            ItemDetailPanel(
+                job_id,
+                idx,
+                item,
+                active_tab=active_tab,
+                packet_review_summary=job.packet_review_summary,
+            ),
             Script("alert('TARIC must be exactly 10 digits.');"),
         )
 
@@ -5654,7 +5997,13 @@ async def post(request, job_id: str, idx: int, session=None):
     raw_origin = _clean_optional_text(_form_text(form, "origin_country"))
     if raw_origin and origin_country is None:
         return Div(
-            ItemDetailPanel(job_id, idx, item, active_tab=active_tab),
+            ItemDetailPanel(
+                job_id,
+                idx,
+                item,
+                active_tab=active_tab,
+                packet_review_summary=job.packet_review_summary,
+            ),
             Script("alert('Origin must be a valid ISO alpha-2 country code.');"),
         )
 
@@ -5664,6 +6013,24 @@ async def post(request, job_id: str, idx: int, session=None):
     new_origin_country = origin_country or ""
     origin_changed = new_origin_country != original_origin_country
     duty_amount_changed = not _same_optional_float(duty_amount, original_duty_amount)
+    invoice_value_changed = not _same_optional_float(invoice_value, original_invoice_value)
+    resolved_packet_fields = _packet_conflict_fields_from_form(form)
+    if (taric_code or "") != original_taric_code:
+        resolved_packet_fields.update(
+            {"taric_code", "classification.taric_code", "goods.document_hs_code"}
+        )
+    if invoice_value_changed:
+        resolved_packet_fields.update(
+            {"invoice.total_amount", "invoice.goods_value", "valuation.invoice_value"}
+        )
+    if duty_amount_changed:
+        resolved_packet_fields.update(
+            {"valuation.duty_amount", "duty_amount", "duty_amount_override", "invoice.tax_amount"}
+        )
+    if origin_changed:
+        resolved_packet_fields.update(
+            {"country.origin_country", "goods.origin_country", "origin.origin_country"}
+        )
 
     item.taric_code = taric_code
     item.invoice_value = invoice_value
@@ -5679,10 +6046,12 @@ async def post(request, job_id: str, idx: int, session=None):
         item,
         "Reviewer saved manual side-sheet overrides for this declaration line.",
     )
+    _mark_packet_conflicts_resolved(item, resolved_packet_fields)
 
     override_record: BatchReviewerOverrideRecord | None = None
     reviewer_identity = _reviewer_identity(session)
     language = get_lang()
+    valuation_adjustment_changed = False
     if origin_changed:
         override_record = _append_origin_override_record(
             item,
@@ -5696,6 +6065,15 @@ async def post(request, job_id: str, idx: int, session=None):
         )
         item = await recompute_batch_item_after_origin_change(item, job, language)
         job.items[idx] = item
+        valuation_adjustment_changed = _apply_valuation_adjustment_overrides(
+            item,
+            form,
+            reviewer_identity=reviewer_identity,
+            target_row_index=idx,
+        )
+        if valuation_adjustment_changed:
+            resolved_packet_fields.update({"valuation.adjustments", "valuation.customs_value"})
+        _mark_packet_conflicts_resolved(item, resolved_packet_fields)
         if item.status in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
             override_record.recalculation_status = "failed"
             override_record.recalculation_message = item.error_message or "Recalculation requires reviewer attention."
@@ -5710,12 +6088,24 @@ async def post(request, job_id: str, idx: int, session=None):
                 language=language,
             )
             job.items[idx] = item
+            _mark_packet_conflicts_resolved(item, resolved_packet_fields)
+        valuation_adjustment_changed = _apply_valuation_adjustment_overrides(
+            item,
+            form,
+            reviewer_identity=reviewer_identity,
+            target_row_index=idx,
+        )
+        if valuation_adjustment_changed:
+            resolved_packet_fields.update({"valuation.adjustments", "valuation.customs_value"})
+            job.items[idx] = item
+            _mark_packet_conflicts_resolved(item, resolved_packet_fields)
         valuate_item = getattr(getattr(batch_processor, "valuator", None), "valuate_item", None)
         if (
             callable(valuate_item)
             and item.invoice_value
             and item.currency
             and job.invoice_date
+            and not valuation_adjustment_changed
         ):
             item = await valuate_item(
                 item,
@@ -5723,8 +6113,10 @@ async def post(request, job_id: str, idx: int, session=None):
                 language=language,
             )
             job.items[idx] = item
+            _mark_packet_conflicts_resolved(item, resolved_packet_fields)
         else:
             _recalculate_override_dependencies(item)
+            _mark_packet_conflicts_resolved(item, resolved_packet_fields)
 
     if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
         item.status = ItemStatus.SUCCESS
@@ -5743,7 +6135,13 @@ async def post(request, job_id: str, idx: int, session=None):
     )
 
     return Div(
-        ItemDetailPanel(job_id, idx, item, active_tab=active_tab),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            item,
+            active_tab=active_tab,
+            packet_review_summary=job.packet_review_summary,
+        ),
         _grid_row_update_script(idx, item),
         OriginBulkApplyBanner(job_id, idx, origin_country or "", len(other_origin_targets)),
         Tbody(
@@ -5766,7 +6164,15 @@ async def post(job_id: str, idx: int, session=None):
     source_item = job.items[idx]
     origin_country = _normalize_iso2(source_item.origin_country or "")
     if not origin_country:
-        return Div(ItemDetailPanel(job_id, idx, source_item, active_tab="origin"))
+        return Div(
+            ItemDetailPanel(
+                job_id,
+                idx,
+                source_item,
+                active_tab="origin",
+                packet_review_summary=job.packet_review_summary,
+            )
+        )
 
     target_indices = _origin_missing_target_indices(job.items, exclude_idx=idx)
     changed: list[tuple[int, ProcessedLineItem]] = []
@@ -5812,7 +6218,13 @@ async def post(job_id: str, idx: int, session=None):
     )
 
     return Div(
-        ItemDetailPanel(job_id, idx, source_item, active_tab="origin"),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            source_item,
+            active_tab="origin",
+            packet_review_summary=job.packet_review_summary,
+        ),
         _grid_rows_update_script([(idx, source_item), *changed]),
         OriginBulkApplyBanner(job_id, idx, "", 0),
         Tbody(
@@ -5836,7 +6248,13 @@ async def post(request, job_id: str, idx: int, session=None):
     upload = form.get("origin_evidence_file")
     if not isinstance(upload, UploadFile) or not upload.filename:
         return Div(
-            ItemDetailPanel(job_id, idx, job.items[idx], active_tab="origin"),
+            ItemDetailPanel(
+                job_id,
+                idx,
+                job.items[idx],
+                active_tab="origin",
+                packet_review_summary=job.packet_review_summary,
+            ),
             Script("alert('Select a valid origin evidence file.');"),
         )
 
@@ -5845,7 +6263,13 @@ async def post(request, job_id: str, idx: int, session=None):
         validated = validate_upload(upload.filename, content, 0)
     except UploadValidationError as exc:
         return Div(
-            ItemDetailPanel(job_id, idx, job.items[idx], active_tab="origin"),
+            ItemDetailPanel(
+                job_id,
+                idx,
+                job.items[idx],
+                active_tab="origin",
+                packet_review_summary=job.packet_review_summary,
+            ),
             Script(f"alert({json.dumps(str(exc), ensure_ascii=False)});"),
         )
 
@@ -5877,7 +6301,13 @@ async def post(request, job_id: str, idx: int, session=None):
     )
 
     return Div(
-        ItemDetailPanel(job_id, idx, job.items[idx], active_tab="origin"),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            job.items[idx],
+            active_tab="origin",
+            packet_review_summary=job.packet_review_summary,
+        ),
         _grid_rows_update_script(changed),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
@@ -5958,7 +6388,12 @@ async def post(request, job_id: str, idx: int, session=None):
     )
 
     return Div(
-        ItemDetailPanel(job_id, idx, item),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            item,
+            packet_review_summary=job.packet_review_summary,
+        ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",
@@ -6009,7 +6444,12 @@ async def post(request, job_id: str, idx: int, session=None):
         )
 
     return Div(
-        ItemDetailPanel(job_id, idx, item),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            item,
+            packet_review_summary=job.packet_review_summary,
+        ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",
@@ -6031,7 +6471,13 @@ def get(job_id: str, idx: int, active_tab: str = ""):
 
     # Return detail panel with OOB swap of table body to highlight active row
     return Div(
-        ItemDetailPanel(job_id, idx, job.items[idx], active_tab=detail_tab),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            job.items[idx],
+            active_tab=detail_tab,
+            packet_review_summary=job.packet_review_summary,
+        ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",
@@ -6057,7 +6503,12 @@ def post(job_id: str, idx: int):
         fields=("classification.confirmation",),
     )
 
-    return ItemDetailPanel(job_id, idx, item)
+    return ItemDetailPanel(
+        job_id,
+        idx,
+        item,
+        packet_review_summary=job.packet_review_summary,
+    )
 
 
 @rt("/batch/item/{job_id}/{idx}/accept")
@@ -6081,7 +6532,12 @@ def post(job_id: str, idx: int):
 
     # Return detail panel + OOB table body update to sync resolved state
     return Div(
-        ItemDetailPanel(job_id, idx, item),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            item,
+            packet_review_summary=job.packet_review_summary,
+        ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",
@@ -6099,7 +6555,13 @@ def post(job_id: str, idx: int):
         return ""
 
     item = job.items[idx]
-    return ItemDetailPanel(job_id, idx, item, show_add_details=True)
+    return ItemDetailPanel(
+        job_id,
+        idx,
+        item,
+        show_add_details=True,
+        packet_review_summary=job.packet_review_summary,
+    )
 
 
 @rt("/batch/item/{job_id}/{idx}/submit-details")
@@ -6138,7 +6600,12 @@ def post(
 
     # Return detail panel + OOB table body update to sync resolved state
     return Div(
-        ItemDetailPanel(job_id, idx, item),
+        ItemDetailPanel(
+            job_id,
+            idx,
+            item,
+            packet_review_summary=job.packet_review_summary,
+        ),
         Tbody(
             *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from customs_assistant.batch.filing_readiness import evaluate_batch_line_filing_readiness
 from customs_assistant.batch.models import BatchReviewerOverrideRecord, ProcessedLineItem
@@ -143,6 +144,49 @@ def test_valuation_requires_input_finality_blocks_batch_filing_readiness() -> No
     _set_structured_field(item, "valuation_finality", "requires_input")
 
     _assert_not_declaration_ready(_evaluate(item), "valuation.finality")
+
+
+def test_fca_fallback_insurance_blocks_batch_filing_readiness_until_reviewed() -> None:
+    """Fallback FCA insurance is not confirmed document evidence for filing."""
+
+    item = _ready_line()
+    item.incoterm = "FCA"
+    item.valuation_cascade_review = {
+        "selected_method_code": "A",
+        "selected_method": "Transaction value",
+        "incoterm": {"incoterm": "FCA", "review_required": True},
+        "additions": [
+            {
+                "key": "transport_to_border",
+                "label": "Transport to EU border",
+                "category": "addition",
+                "article": "UCC Art. 71(1)(e)",
+                "amount": Decimal("0"),
+                "currency": "EUR",
+                "status": "missing",
+                "source": "missing",
+                "source_state": "missing",
+            },
+            {
+                "key": "insurance",
+                "label": "Insurance to EU border",
+                "category": "addition",
+                "article": "UCC Art. 71(1)(e)",
+                "amount": Decimal("62.10"),
+                "currency": "EUR",
+                "status": "needs_review",
+                "source": "estimate",
+                "source_state": "fallback_estimate",
+            },
+        ],
+    }
+
+    readiness = _evaluate(item)
+
+    _assert_not_declaration_ready(readiness, "valuation.finality")
+    assert any("Transport to EU border" in reason for reason in _blocking_reasons(readiness))
+    assert any("Insurance to EU border" in reason for reason in _blocking_reasons(readiness))
+    assert "valuation_fca_freight_insurance_review" in _required_evidence(readiness)
 
 
 def test_origin_unsupported_rule_blocks_batch_filing_readiness() -> None:

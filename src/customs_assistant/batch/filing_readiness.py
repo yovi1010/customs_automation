@@ -234,6 +234,11 @@ def _valuation_readiness(item: ProcessedLineItem) -> DomainReadiness:
         blocking_reasons.extend(str(reason) for reason in cascade_blockers if str(reason).strip())
         if getattr(cascade_review, "review_required", False):
             required_evidence.append("valuation_cascade_review")
+        fca_blockers = _fca_valuation_review_blockers(cascade_review, item)
+        blocking_reasons.extend(fca_blockers)
+        required_evidence.extend(
+            "valuation_fca_freight_insurance_review" for _ in fca_blockers
+        )
     if missing and explicit_finality != "final":
         blocking_reasons.extend(missing)
         required_evidence.extend(missing)
@@ -346,6 +351,37 @@ def _pending_valuation_assumptions(item: ProcessedLineItem) -> list[str]:
     required = set(getattr(item, "valuation_review_required_assumptions", []) or [])
     acknowledged = set(getattr(item, "valuation_assumption_acknowledgements", []) or [])
     return sorted(required - acknowledged)
+
+
+def _fca_valuation_review_blockers(cascade_review: object, item: ProcessedLineItem) -> list[str]:
+    """Return FCA freight/insurance blockers from a valuation cascade review."""
+
+    incoterm_review = _object_get(cascade_review, "incoterm")
+    incoterm = _normalized_text(
+        _object_get(incoterm_review, "incoterm")
+        or getattr(item, "incoterm", None)
+    ).upper()
+    if incoterm != "FCA":
+        return []
+    blockers: list[str] = []
+    for adjustment in _object_get(cascade_review, "additions") or []:
+        key = _normalized_text(_object_get(adjustment, "key"))
+        status = _normalized_text(_object_get(adjustment, "status"))
+        source_state = _normalized_text(_object_get(adjustment, "source_state"))
+        label = str(_object_get(adjustment, "label") or key).strip()
+        if key == "transport_to_border" and status in {"missing", "needs_review"}:
+            blockers.append(f"{label} must be reviewed for FCA.")
+        if key == "insurance" and source_state == "fallback_estimate":
+            blockers.append(f"{label} fallback estimate must be reviewed for FCA.")
+    return _dedupe(blockers)
+
+
+def _object_get(value: object, key: str) -> object:
+    """Read an attribute or dict value from model/dict review payloads."""
+
+    if isinstance(value, dict):
+        return value.get(key)
+    return getattr(value, key, None)
 
 
 def _semantic_bti_confirmation_missing(item: ProcessedLineItem) -> bool:

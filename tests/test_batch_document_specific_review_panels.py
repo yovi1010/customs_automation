@@ -874,13 +874,14 @@ def test_transport_panel_shows_route_reference_carrier_equipment_and_weights() -
 def test_transit_panel_shows_supporting_goods_and_customs_prior_code() -> None:
     """Transit documents should expose support facts without becoming invoices."""
 
+    set_lang("bg")
     filename = "transit_item_list.pdf"
     bundle = _document_bundle(
         DocumentType.TRANSIT_ITEM_LIST,
         DocumentRole.SUPPORTING_TRANSPORT,
         filename,
     )
-    html = _render_panel(
+    html = _render_panel_bg(
         bundle,
         """
         TRANSIT KALEM LISTESI
@@ -894,8 +895,9 @@ def test_transit_panel_shows_supporting_goods_and_customs_prior_code() -> None:
 
     assert "PE - HDPE PIPE - HOSTALEN CRP100 BLACK" in html
     assert "39012090" in html
-    assert "Customs-prior HS/CN code" in html
+    assert "HS/CN КОД НА ДОКУМЕНТА" in html
     assert "23" in html or "23923" in html
+    set_lang("en")
 
 
 def test_transit_segment_label_explains_supporting_use() -> None:

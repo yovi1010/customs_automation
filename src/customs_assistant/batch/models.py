@@ -769,6 +769,7 @@ class ProcessedLineItem(BaseModel):
     valuation_cascade_review: ValuationCascadeReview | None = None
     valuation_review_required_assumptions: list[str] = Field(default_factory=list)
     valuation_assumption_acknowledgements: list[str] = Field(default_factory=list)
+    valuation_override_records: list[BatchReviewerOverrideRecord] = Field(default_factory=list)
     declaration_valuation_worksheet: DeclarationValuationLineWorksheet | None = None
     provisional_valuation: ProvisionalValuation | None = None
     filing_readiness: FilingReadiness | None = None
@@ -796,6 +797,7 @@ class ProcessedLineItem(BaseModel):
     approved: bool = False  # Explicitly approved by user via approval workflow
     resolution_status: str | None = None
     additional_details: str | None = None
+    packet_conflict_resolved_fields: list[str] = Field(default_factory=list)
 
     def regulatory_review_fields(self) -> list[RegulatoryReviewField]:
         """Return the TARIC regulatory reviewer fields required for this item.

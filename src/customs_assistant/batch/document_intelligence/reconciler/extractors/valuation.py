@@ -65,6 +65,14 @@ logger = logging.getLogger(__name__)
 class ValuationExtractorMixin:
     """Mixin for valuation and amount extraction helpers."""
 
+    _MEASUREMENT_UNIT_CURRENCY_TOKENS = {"KG", "KGS", "KGM"}
+    _MEASUREMENT_CONTEXT_RE = re.compile(
+        r"\b(?:gross|brutto|bruto|net|weight|gewicht|kilogram|kg|kgs|kgm|"
+        r"packing|packages?|pallets?|big\s*bags?|bigbags?|bags?|cartons?|"
+        r"cases?|boxes?|colli|kolli|quantity|qty|miktar|количество|тегло)\b",
+        flags=re.IGNORECASE,
+    )
+
     def _extract_freight_amounts(
         self,
         normalized_text: str,
@@ -129,6 +137,11 @@ class ValuationExtractorMixin:
         matches = list(self._CURRENCY_RE.finditer(line)) + list(
             self._CURRENCY_PREFIX_RE.finditer(line)
         )
+        matches = [
+            match
+            for match in matches
+            if not self._currency_match_is_measurement_unit(line, match)
+        ]
         if matches:
             match = sorted(matches, key=lambda item: item.start())[-1]
             return (
@@ -180,14 +193,37 @@ class ValuationExtractorMixin:
     def _currency_from_text(self, value: str) -> str | None:
         """Return the first currency code found in text."""
 
-        suffix_match = self._CURRENCY_RE.search(value)
-        if suffix_match:
-            return self._normalize_currency_token(suffix_match.group("currency"))
-        prefix_match = self._CURRENCY_PREFIX_RE.search(value)
-        if prefix_match:
-            return self._normalize_currency_token(prefix_match.group("currency"))
-        code_match = self._CURRENCY_CODE_RE.search(value)
-        return self._normalize_unpaired_currency_token(code_match.group("currency")) if code_match else None
+        for suffix_match in self._CURRENCY_RE.finditer(value):
+            if not self._currency_match_is_measurement_unit(value, suffix_match):
+                return self._normalize_currency_token(suffix_match.group("currency"))
+        for prefix_match in self._CURRENCY_PREFIX_RE.finditer(value):
+            if not self._currency_match_is_measurement_unit(value, prefix_match):
+                return self._normalize_currency_token(prefix_match.group("currency"))
+        for code_match in self._CURRENCY_CODE_RE.finditer(value):
+            if self._currency_match_is_measurement_unit(value, code_match):
+                continue
+            normalized = self._normalize_unpaired_currency_token(code_match.group("currency"))
+            if normalized:
+                return normalized
+        return None
+
+    def _currency_match_is_measurement_unit(self, line: str, match: re.Match[str]) -> bool:
+        """Return whether a currency-looking token is actually a weight/package unit."""
+
+        currency = self._normalize_currency_token(match.group("currency"))
+        if currency not in self._MEASUREMENT_UNIT_CURRENCY_TOKENS:
+            return False
+        start = max(0, match.start() - 80)
+        end = min(len(line), match.end() + 80)
+        window = line[start:end]
+        if self._MEASUREMENT_CONTEXT_RE.search(window):
+            return True
+        return currency in {"KG", "KGM"}
+
+    def _line_has_measurement_context(self, line: str) -> bool:
+        """Return whether a line appears to describe quantity, package, or weight."""
+
+        return bool(self._MEASUREMENT_CONTEXT_RE.search(line))
 
     def _normalize_currency_token(self, token: str) -> str:
         """Normalize a currency code, symbol, or name to an ISO-like code."""
