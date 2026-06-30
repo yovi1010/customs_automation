@@ -12,9 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_completeness import DeclarationCompletenessResolution
+from customs_assistant.batch.declaration_group_classification import DeclarationGroupTaricEnrichmentStatus
+from customs_assistant.batch.declaration_line_grouping import DeclarationLineReviewGroup
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
+from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.batch.origin_results import (
     CountryOfOriginResult,
@@ -766,6 +769,7 @@ class ProcessedLineItem(BaseModel):
     valuation_cascade_review: ValuationCascadeReview | None = None
     valuation_review_required_assumptions: list[str] = Field(default_factory=list)
     valuation_assumption_acknowledgements: list[str] = Field(default_factory=list)
+    valuation_override_records: list[BatchReviewerOverrideRecord] = Field(default_factory=list)
     declaration_valuation_worksheet: DeclarationValuationLineWorksheet | None = None
     provisional_valuation: ProvisionalValuation | None = None
     filing_readiness: FilingReadiness | None = None
@@ -793,6 +797,7 @@ class ProcessedLineItem(BaseModel):
     approved: bool = False  # Explicitly approved by user via approval workflow
     resolution_status: str | None = None
     additional_details: str | None = None
+    packet_conflict_resolved_fields: list[str] = Field(default_factory=list)
 
     def regulatory_review_fields(self) -> list[RegulatoryReviewField]:
         """Return the TARIC regulatory reviewer fields required for this item.
@@ -953,11 +958,16 @@ class BatchJob(BaseModel):
     supporting_context: SupportingDocContext | None = None
     document_bundle: DocumentBundle | None = None
     document_validation_report: DocumentValidationReport | None = None
+    packet_review_summary: PacketReviewSummary | None = None
     normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    declaration_line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
     classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
     declaration_classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
     declaration_origin_preferences: list[DeclarationOriginPreferenceResult] = Field(default_factory=list)
     declaration_taric_enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
+    declaration_group_taric_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(
+        default_factory=list
+    )
     declaration_valuation_worksheet: DeclarationValuationWorksheet | None = None
     declaration_completeness_resolution: DeclarationCompletenessResolution | None = None
     decision_synthesis: BatchDecisionSynthesis | None = None

@@ -39,6 +39,7 @@ class DeclarationCompletenessStatus(StrEnum):
     CONFLICTING = "conflicting"
     WAIVED = "waived"
     NOT_APPLICABLE = "not_applicable"
+    NOT_CHECKED = "not_checked"
 
 
 class DeclarationCompletenessScope(StrEnum):
@@ -464,6 +465,9 @@ def _taric_fields(
                 waiver_index=waiver_index,
             )
         )
+    failure_field = _taric_enrichment_failure_field(line, taric, waiver_index)
+    if failure_field is not None:
+        fields.append(failure_field)
     if not fields:
         fields.append(
             DeclarationCompletenessField(
@@ -479,6 +483,56 @@ def _taric_fields(
             )
         )
     return fields
+
+
+def _taric_enrichment_failure_field(
+    line: NormalizedDeclarationLine,
+    taric: DeclarationTaricEnrichment,
+    waiver_index: dict[tuple[str | None, str], DeclarationCompletenessWaiver],
+) -> DeclarationCompletenessField | None:
+    action = next(
+        (
+            item
+            for item in taric.review_actions
+            if getattr(item, "category", "") == "taric_enrichment_failure"
+        ),
+        None,
+    )
+    if action is None:
+        return None
+    field_key = "taric.enrichment"
+    waiver = waiver_index.get((line.line_id, field_key)) or waiver_index.get((None, field_key))
+    if waiver is not None:
+        return DeclarationCompletenessField(
+            field_key=field_key,
+            label="TARIC measure enrichment",
+            scope=DeclarationCompletenessScope.LINE,
+            responsible_role=ReviewerRole.REGULATORY_REVIEWER,
+            status=DeclarationCompletenessStatus.WAIVED,
+            line_id=line.line_id,
+            reason=waiver.reason,
+            source="taric",
+            waiver=waiver,
+        )
+    reason = action.reason or taric.regulatory_summary or (
+        "TARIC/NTM enrichment was not checked."
+    )
+    return DeclarationCompletenessField(
+        field_key=field_key,
+        label="TARIC measure enrichment",
+        scope=DeclarationCompletenessScope.LINE,
+        responsible_role=ReviewerRole.REGULATORY_REVIEWER,
+        status=DeclarationCompletenessStatus.NOT_CHECKED,
+        line_id=line.line_id,
+        reason=reason,
+        follow_up_question=(
+            action.label
+            or f"Run TARIC enrichment and resolve measure risks for line {line.line_id}."
+        ),
+        source="taric",
+        blocking=True,
+        evidence_refs=[action.citation] if action.citation else [],
+    )
 
 
 def _origin_fields(

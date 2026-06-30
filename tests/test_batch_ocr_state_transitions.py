@@ -14,10 +14,21 @@ from starlette.testclient import TestClient
 import app.pages.batch.fasthtml_routes as batch_routes
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import (
+    DetectedDocumentsPanel,
     FileQueueItem,
     OcrLoadingContainer,
     OcrVerificationPanel,
     VerifyContextStrip,
+)
+from customs_assistant.batch.document_intelligence import (
+    DocumentRole,
+    DocumentTriageGroup,
+    DocumentTriageResult,
+    DocumentType,
+)
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
+    document_inputs_from_page_segments,
 )
 from customs_assistant.batch.ocr import OcrResult
 
@@ -435,6 +446,88 @@ def test_complete_ocr_document_confirmation_allows_final_handoff() -> None:
         )
         == []
     )
+
+
+def test_segment_inputs_preserve_file_level_primary_invoice_selection() -> None:
+    """Segmented OCR documents must keep the upload-time primary invoice choice."""
+
+    segments = build_document_page_segments(
+        file_id=32,
+        filename="commercial_invoice.pdf",
+        full_text="COMMERCIAL INVOICE\nCI-TR-24-064-2\nEUR 20.700,00",
+        page_texts=["COMMERCIAL INVOICE\nCI-TR-24-064-2\nEUR 20.700,00"],
+        triage_result=DocumentTriageResult(
+            filename="commercial_invoice.pdf",
+            groups=[
+                DocumentTriageGroup(
+                    filename="commercial_invoice.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                    confidence=0.92,
+                    page_range=[1],
+                    needs_human_review=True,
+                )
+            ],
+        ),
+        file_is_primary=True,
+    )
+
+    inputs = document_inputs_from_page_segments(segments)
+
+    assert len(inputs) == 1
+    assert inputs[0].filename == "commercial_invoice.pdf#pages=1"
+    assert inputs[0].is_primary is True
+    assert inputs[0].confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE
+
+
+def test_non_primary_invoice_segment_demotes_when_primary_file_selected_elsewhere() -> None:
+    """Auto-detected invoice segments must not override another reviewer-selected primary file."""
+
+    triage_result = DocumentTriageResult(
+        filename="e_faktura.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="e_faktura.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+                needs_human_review=True,
+            )
+        ],
+    )
+    segments = build_document_page_segments(
+        file_id=33,
+        filename="e_faktura.pdf",
+        full_text="e-FATURA\nFatura No: MUH2024000000408\n20.700,00 EUR",
+        page_texts=["e-FATURA\nFatura No: MUH2024000000408\n20.700,00 EUR"],
+        triage_result=triage_result,
+        file_is_primary=False,
+        primary_file_selected_elsewhere=True,
+    )
+
+    inputs = document_inputs_from_page_segments(segments)
+
+    assert len(segments) == 1
+    assert segments[0].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert segments[0].role == DocumentRole.SUPPORTING_VALUATION
+    assert segments[0].is_primary is False
+    assert inputs[0].confirmed_role == DocumentRole.SUPPORTING_VALUATION
+    assert inputs[0].is_primary is False
+
+    html = to_xml(
+        DetectedDocumentsPanel(
+            ocr_text="e-FATURA\nFatura No: MUH2024000000408\n20.700,00 EUR",
+            filename="e_faktura.pdf",
+            file_id=33,
+            triage_result=triage_result,
+            file_is_primary=False,
+            primary_file_selected_elsewhere=True,
+        )
+    )
+
+    assert 'value="supporting_valuation" selected' in html
+    assert 'value="primary_goods_invoice" selected' not in html
 
 
 def test_process_confirmed_route_blocks_when_ocr_documents_remain_pending(monkeypatch) -> None:

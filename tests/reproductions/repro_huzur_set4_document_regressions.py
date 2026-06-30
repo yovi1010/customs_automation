@@ -148,6 +148,12 @@ def main() -> None:
 
     invoice = reconciler.reconcile_text(COMMERCIAL_INVOICE_OCR, filename="commercial_invoice.pdf")
     assert invoice.documents[0].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert invoice.declaration_facts.invoice.invoice_number is not None
+    assert invoice.declaration_facts.invoice.invoice_number.value == "CI-TR-24-064-2"
+    assert invoice.declaration_facts.invoice.total_amount is not None
+    assert invoice.declaration_facts.invoice.total_amount.value == "20.700,00 EUR"
+    assert invoice.declaration_facts.currencies.transaction_currency is not None
+    assert invoice.declaration_facts.currencies.transaction_currency.value == "EUR"
     assert [line.description for line in invoice.goods_candidates] == ["PVC INOVYN 267RD"]
     assert invoice.goods_candidates[0].value == 20700.0
 
@@ -175,6 +181,8 @@ def main() -> None:
     assert packing.declaration_facts.packages.gross_weight.value == "22.840,00 KGS"
     assert packing.declaration_facts.packages.net_weight is not None
     assert packing.declaration_facts.packages.net_weight.value == "22.500,00 KGS"
+    assert packing.declaration_facts.invoice.total_amount is None
+    assert packing.declaration_facts.currencies.transaction_currency is None
     assert any(candidate.description == "PVC INOVYN 267" for candidate in packing.goods_candidates)
 
     shipment = reconciler.reconcile_documents(
@@ -221,6 +229,13 @@ def main() -> None:
     assert len(normalized.lines) == 1
     assert normalized.lines[0].description == "PVC INOVYN 267RD"
     assert normalized.lines[0].value == "20700.0 EUR"
+    assert shipment.primary_goods_document == "commercial_invoice.pdf"
+    assert shipment.declaration_facts.invoice.invoice_number is not None
+    assert shipment.declaration_facts.invoice.invoice_number.value == "CI-TR-24-064-2"
+    assert shipment.declaration_facts.invoice.total_amount is not None
+    assert shipment.declaration_facts.invoice.total_amount.value == "20.700,00 EUR"
+    assert shipment.declaration_facts.currencies.transaction_currency is not None
+    assert shipment.declaration_facts.currencies.transaction_currency.value == "EUR"
 
     print("Huzur SET_4 document regression reproduction passed.")
 

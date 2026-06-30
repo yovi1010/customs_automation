@@ -1533,6 +1533,32 @@ class TARICClassifier:
             candidates,
             selected_code=result.taric_code,
         )
+        decision_selected_code = self._digits(decision.selected_code or "")
+        current_selected_code = self._digits(result.taric_code)
+        if (
+            len(current_selected_code) == 10
+            and decision_selected_code
+            and len(decision_selected_code) < 10
+            and current_selected_code.startswith(decision_selected_code)
+        ):
+            preserve_note = (
+                "Preserved the resolved 10-digit TARIC child because deterministic "
+                "validation cannot downgrade a filing candidate to an intermediate "
+                "document-supplied code."
+            )
+            decision = decision.model_copy(
+                update={
+                    "selected_code": current_selected_code,
+                    "decision_source": (
+                        "deterministic_candidate_pipeline_preserved_specific_child"
+                    ),
+                    "rule_notes": [
+                        *decision.rule_notes,
+                        preserve_note,
+                    ],
+                },
+                deep=True,
+            )
         result.fact_set_summary = fact_set_summary(fact_set)
         result.candidate_validation_summary = candidate_validation_summary(decision)
         result.selection_decision_source = decision.decision_source

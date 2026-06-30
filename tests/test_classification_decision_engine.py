@@ -378,6 +378,59 @@ async def test_classifier_pipeline_blocks_unexpanded_document_cn_without_live_se
 
 
 @pytest.mark.asyncio
+async def test_classifier_pipeline_preserves_resolved_taric_child_when_decision_returns_parent() -> None:
+    """Deterministic validation must not downgrade a resolved 10-digit filing code."""
+
+    app_config = SimpleNamespace(
+        taric_version="fixture-2026",
+        classification_deterministic_candidate_pipeline_enabled=True,
+        classification_confidence_gate_enabled=True,
+        classification_max_candidate_children=50,
+    )
+    with patch("customs_assistant.classification.classifier.BTISearchEngine"), patch(
+        "customs_assistant.classification.classifier.ECJSearchEngine"
+    ), patch("customs_assistant.classification.classifier.TaricDutyService"), patch(
+        "customs_assistant.classification.classifier.get_config",
+        return_value=app_config,
+    ):
+        classifier = TARICClassifier(llm_provider=MagicMock())
+
+    classifier._enumerate_deterministic_candidates = AsyncMock(return_value=[])
+    classifier.decision_engine.evaluate = MagicMock(
+        return_value=CandidateSelectionDecision(
+            selected_code="390410",
+            confidence_cap="medium",
+            high_confidence_allowed=False,
+            rule_notes=["Document supplied a shorter HS/CN parent code."],
+        )
+    )
+    item = Item(description="PVC INOVYN 267RD")
+    result = ClassificationResult(
+        taric_code="3904100015",
+        taric_code_formatted="3904.10.00.15",
+        description="In the form of granules, for use in certain types of aircraft",
+        confidence=ConfidenceLevel.MEDIUM,
+        confidence_reasoning="Resolved official child.",
+        reasoning="Initial model reasoning.",
+        legal_notes_used=[],
+    )
+
+    updated = await classifier._apply_deterministic_candidate_pipeline(item, result)
+
+    assert updated.taric_code == "3904100015"
+    assert updated.taric_code_formatted == "3904.10.00.15"
+    assert (
+        updated.selection_decision_source
+        == "deterministic_candidate_pipeline_preserved_specific_child"
+    )
+    assert any("Preserved the resolved 10-digit TARIC child" in note for note in updated.fact_validation_notes)
+    assert (
+        updated.debug_metadata["deterministic_candidate_pipeline"]["selected_code"]
+        == "3904100015"
+    )
+
+
+@pytest.mark.asyncio
 async def test_classifier_enumerates_document_supplied_candidates_before_decision() -> None:
     """Document CN codes are expanded before deterministic candidate selection."""
 

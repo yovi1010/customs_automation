@@ -90,9 +90,11 @@ class InvoiceFactExtractorMixin:
     ) -> None:
         """Extract invoice amount and currency facts."""
 
+        amount_text = self._amount_text_from_line(line)
         if self._line_has_any_label(line, group_aliases(language_codes, "freight_signals")):
             return
-        amount_text = self._amount_text_from_line(line)
+        if self._line_has_measurement_context(line) and not amount_text:
+            return
         if not amount_text and currency_hint:
             bare_amount = self._rightmost_amount_match(line)
             if bare_amount and not self._amount_match_is_column_marker(line, bare_amount):

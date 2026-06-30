@@ -57,7 +57,7 @@ def test_batch_status_complete_zero_items_renders_empty_state() -> None:
 
 
 def test_batch_status_error_renders_terminal_failure_state() -> None:
-    """Failed jobs should visibly stop polling and show the error reason."""
+    """Failed jobs should stop polling without exposing raw backend errors."""
     from app.main import app, batch_processor
 
     set_lang("en")
@@ -67,16 +67,30 @@ def test_batch_status_error_renders_terminal_failure_state() -> None:
         status=JobStatus.ERROR,
         total_items=0,
         processed_items=0,
-        error="Extractor timed out while reading the invoice.",
+        error=(
+            "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': "
+            "'Your project has exceeded its monthly spending cap. Please go to AI Studio.'}}"
+        ),
     )
     batch_processor.jobs[job.job_id] = job
 
     response = TestClient(app).get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
-    assert "Processing failed" in response.text or "Обработката е неуспешна" in response.text
-    assert "Extractor timed out while reading the invoice." in response.text
-    assert "vibe-batch-error-icon" in response.text
+    assert "Възникна неочаквана грешка" in response.text
+    assert (
+        "Системата не успя да обработи заявката поради временно претоварване."
+        in response.text
+    )
+    assert "Какво да направите" not in response.text
+    assert "Опитай отново" in response.text
+    assert "vibe-batch-error-retry-btn" in response.text
+    assert "vibe-batch-error-icon" not in response.text
+    assert "vibe-batch-progress-track" not in response.text
+    assert "429" not in response.text
+    assert "RESOURCE_EXHAUSTED" not in response.text
+    assert "AI Studio" not in response.text
+    assert "{'error'" not in response.text
     assert "hx-get" not in response.text
 
 

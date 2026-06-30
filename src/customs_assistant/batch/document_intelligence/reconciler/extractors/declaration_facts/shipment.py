@@ -171,6 +171,12 @@ class ShipmentFactExtractorMixin:
             filename=filename,
             source_type=source_type,
         )
+        self._extract_turkish_efatura_party_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+        )
         self._extract_multiline_party_declaration_facts(
             bundle,
             normalized_text,
@@ -183,6 +189,11 @@ class ShipmentFactExtractorMixin:
             normalized_text,
             filename=filename,
             source_type=source_type,
+            language_codes=applied_language_codes,
+        )
+        self._sync_invoice_party_aliases(
+            bundle,
+            normalized_text,
             language_codes=applied_language_codes,
         )
         self._add_evidence_backed_declaration_facts(
@@ -538,9 +549,12 @@ class ShipmentFactExtractorMixin:
             )
             if not value_line:
                 continue
-            values = value_line.split()
-            if values and bundle.invoice.invoice_number is None:
-                invoice_number = values[0].strip(" ,.;:-")
+            invoice_number = self._invoice_number_from_header_value_lines(
+                line,
+                lines[index + 1 : index + 4],
+                language_codes,
+            )
+            if invoice_number and bundle.invoice.invoice_number is None:
                 if invoice_number:
                     fact = self._make_declaration_fact(
                         key="invoice.invoice_number",
@@ -594,6 +608,22 @@ class ShipmentFactExtractorMixin:
             bundle.invoice.invoice_number = invoice_number_fact
             return
 
+        if self._fact_is_proforma_reference(selected) and not self._fact_is_proforma_reference(invoice_number_fact):
+            selected.requires_confirmation = True
+            selected.notes = self._append_fact_note(
+                selected.notes,
+                "Pro-forma or reference invoice number retained as an alternative.",
+            )
+            bundle.alternatives.append(selected)
+            bundle.invoice.invoice_number = invoice_number_fact
+            if bundle.reference_numbers.invoice_number is not None:
+                bundle.reference_numbers.invoice_number = self._copy_fact_for_group(
+                    invoice_number_fact,
+                    key="reference.invoice_number",
+                    category=DeclarationFactCategory.REFERENCE_NUMBER,
+                )
+            return
+
         selected_value = normalize_conflict_value(selected.key, selected.value)
         incoming_value = normalize_conflict_value(invoice_number_fact.key, invoice_number_fact.value)
         if selected_value == incoming_value:
@@ -635,6 +665,26 @@ class ShipmentFactExtractorMixin:
         }
         if incoming_value.key not in alternative_keys:
             bundle.alternatives.append(invoice_number_fact)
+
+    @staticmethod
+    def _line_has_proforma_reference_label(line: str) -> bool:
+        """Return whether a line labels a pro-forma/reference invoice number."""
+
+        return bool(
+            re.search(
+                r"\b(?:pro[\s-]*forma|proforma|pi\s+details|proforma\s+details)\b",
+                line,
+                flags=re.IGNORECASE,
+            )
+        )
+
+    def _fact_is_proforma_reference(self, fact: DeclarationFact) -> bool:
+        """Return whether an invoice-number fact came from a pro-forma label."""
+
+        return any(
+            self._line_has_proforma_reference_label(anchor.excerpt or "")
+            for anchor in fact.anchors
+        ) or self._line_has_proforma_reference_label(fact.notes or "")
 
     def _extract_package_declaration_facts(
         self,
@@ -1259,6 +1309,78 @@ class ShipmentFactExtractorMixin:
             return value[:80] if any(char.isdigit() for char in value) else None
         candidate = match.group(0).strip(" ,.;:-")
         return candidate if any(char.isdigit() for char in candidate) else None
+
+    def _invoice_number_from_header_value_lines(
+        self,
+        header_line: str,
+        value_lines: Sequence[str],
+        language_codes: list[str],
+    ) -> str | None:
+        """Return the best invoice-number candidate from split OCR header values."""
+
+        candidates: list[tuple[int, str]] = []
+        context = f"{header_line} {' '.join(value_lines)}"
+        for index, value_line in enumerate(value_lines):
+            cleaned_line = value_line.strip()
+            if not cleaned_line:
+                continue
+            labelled_value = self._invoice_number_from_line(cleaned_line, language_codes)
+            if labelled_value:
+                candidates.append((100 - index, labelled_value))
+                continue
+            for match in re.finditer(
+                r"[A-Z\u0410-\u042F0-9][A-Z\u0410-\u042F0-9./-]{1,}",
+                cleaned_line,
+                flags=re.IGNORECASE,
+            ):
+                candidate = match.group(0).strip(" ,.;:-")
+                if not candidate or not any(char.isdigit() for char in candidate):
+                    continue
+                if self._looks_like_date_cell(candidate, context):
+                    continue
+                score = 10 - index
+                if any(char.isalpha() for char in candidate) and any(char.isdigit() for char in candidate):
+                    score += 20
+                if len(candidate) >= 4:
+                    score += 8
+                if candidate.isdigit() and len(candidate) <= 2:
+                    score -= 20
+                if self._line_has_proforma_reference_label(header_line):
+                    score -= 10
+                candidates.append((score, candidate))
+        if not candidates:
+            return None
+        return sorted(candidates, key=lambda item: item[0], reverse=True)[0][1]
+
+    @staticmethod
+    def _looks_like_date_cell(candidate: str, context: str) -> bool:
+        """Return whether a header-table token is more likely a date fragment."""
+
+        cleaned = candidate.strip(" ,.;:-")
+        if not cleaned:
+            return False
+        lowered_context = context.casefold()
+        has_date_context = any(
+            token in lowered_context
+            for token in (
+                "date",
+                "datum",
+                "дата",
+                "fatura tarihi",
+                "invoice date",
+                "belegdatum",
+            )
+        )
+        if not has_date_context:
+            return False
+        if cleaned.isdigit() and len(cleaned) <= 2:
+            return True
+        return bool(
+            re.fullmatch(
+                r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?",
+                cleaned,
+            )
+        )
 
     def _weight_value_from_line(
         self,

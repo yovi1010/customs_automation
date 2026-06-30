@@ -27,6 +27,9 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
+from customs_assistant.batch.document_intelligence.review_summary import (
+    build_packet_review_summary,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ConfidenceLevel,
@@ -38,6 +41,7 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.batch.ocr import DocumentExtractor
 from customs_assistant.batch.rate_limiter import RateLimiter
+from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvider
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
@@ -309,6 +313,7 @@ class BatchProcessor:
         document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
         declaration_origin_rule_provider: DeclarationOriginRuleProvider | None = None,
         declaration_valuation_provider: DeclarationValuationProvider | None = None,
+        declaration_taric_risk_provider: DeclarationTaricRiskProvider | None = None,
     ):
         """
         Initialize batch processor.
@@ -327,6 +332,8 @@ class BatchProcessor:
                 provider for declaration-origin decisions.
             declaration_valuation_provider: Optional declaration valuation
                 provider for tests or custom valuation wiring.
+            declaration_taric_risk_provider: Optional TARIC duty/risk provider
+                for tests or custom TARIC enrichment wiring.
         """
         self.jobs: dict[str, BatchJob] = {}
         self._lock = threading.Lock()
@@ -342,11 +349,14 @@ class BatchProcessor:
         )
         self.declaration_origin_rule_provider = declaration_origin_rule_provider
         self.declaration_valuation_provider = declaration_valuation_provider
+        self.declaration_taric_risk_provider = declaration_taric_risk_provider
 
         # Use provided RPM or fall back to config
         rpm = requests_per_minute or get_settings().batch_requests_per_minute
         self.rate_limiter = RateLimiter(rpm)
-        self.decision_pipeline = BatchDecisionPipeline()
+        self.decision_pipeline = BatchDecisionPipeline(
+            default_taric_risk_provider=self.declaration_taric_risk_provider
+        )
         self.decision_pipeline.origin_rule_provider = self.declaration_origin_rule_provider
         self.decision_pipeline.default_valuation_provider = self.valuator.valuation_orchestrator
         self.decision_pipeline.rate_limiter = self.rate_limiter
@@ -434,6 +444,9 @@ class BatchProcessor:
             job.document_bundle = invoice.document_bundle
         if invoice.document_validation_report is not None:
             job.document_validation_report = invoice.document_validation_report
+            job.packet_review_summary = build_packet_review_summary(
+                invoice.document_validation_report
+            )
 
         with self._lock:
             self.jobs[job_id] = job
@@ -542,9 +555,11 @@ class BatchProcessor:
                     invoice.document_bundle
                 )
             if validation_report is not None:
+                packet_review_summary = build_packet_review_summary(validation_report)
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
                     job.document_validation_report = validation_report
+                    job.packet_review_summary = packet_review_summary
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                 if (
@@ -572,6 +587,9 @@ class BatchProcessor:
                     job.document_bundle = invoice.document_bundle
                     if invoice.document_validation_report is not None:
                         job.document_validation_report = invoice.document_validation_report
+                        job.packet_review_summary = build_packet_review_summary(
+                            invoice.document_validation_report
+                        )
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                     job.processing_start_time = datetime.now()
@@ -587,6 +605,7 @@ class BatchProcessor:
                         or self.valuator.valuation_orchestrator
                     ),
                     origin_rule_provider=self.declaration_origin_rule_provider,
+                    taric_risk_provider=self.declaration_taric_risk_provider,
                 )
                 _log_decision_pipeline_selected(
                     "hardened_document_bundle",
@@ -594,10 +613,12 @@ class BatchProcessor:
                 )
                 with self._lock:
                     job.normalized_declaration_lines = result.normalized_lines
+                    job.declaration_line_groups = result.line_groups
                     job.classification_workbenches = result.classification_workbenches
                     job.declaration_classification_workbenches = result.classification_workbenches
                     job.declaration_origin_preferences = result.origin_preferences
                     job.declaration_taric_enrichments = result.taric_enrichments
+                    job.declaration_group_taric_statuses = result.group_taric_statuses
                     job.declaration_valuation_worksheet = result.valuation_worksheet
                     job.declaration_completeness_resolution = result.completeness_resolution
                     job.decision_synthesis = result.synthesis

@@ -1228,6 +1228,11 @@ class DocumentReconciler(
 
         document_records = [record for bundle in child_bundles for record in bundle.documents]
         primary_record = self._select_primary_document(document_records, documents)
+        self._demote_auto_primary_documents_after_explicit_selection(
+            document_records,
+            primary_record,
+            documents,
+        )
         supporting_documents = [
             record.filename
             for record in document_records
@@ -1309,6 +1314,50 @@ class DocumentReconciler(
                 confirmation for bundle in child_bundles for confirmation in bundle.confirmation_requests
             ],
         )
+
+    def _demote_auto_primary_documents_after_explicit_selection(
+        self,
+        records: list[DocumentRecord],
+        primary_record: DocumentRecord | None,
+        inputs: list[DocumentInput],
+    ) -> None:
+        """Keep exactly one reviewer-selected primary invoice in bundle records.
+
+        Automatic triage treats commercial invoices as primary candidates. When
+        the reviewer has selected exactly one primary invoice, that explicit
+        choice should control downstream validation while other commercial
+        invoices remain reviewable support evidence.
+        """
+
+        explicit_primary_names = {
+            document.filename for document in inputs if document.is_primary
+        }
+        if primary_record is None or len(explicit_primary_names) != 1:
+            return
+
+        demoted_count = 0
+        for record in records:
+            if record.filename == primary_record.filename:
+                continue
+            if (
+                record.document_type == DocumentType.COMMERCIAL_INVOICE
+                and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ):
+                record.role = DocumentRole.SUPPORTING_GOODS_DETAIL
+                record.usable_for = document_evidence_uses(
+                    record.document_type,
+                    record.role,
+                )
+                demoted_count += 1
+
+        if demoted_count:
+            logger.info(
+                "document_reconciler.auto_primary_roles_demoted_by_explicit_choice",
+                extra={
+                    "event": "auto_primary_roles_demoted_by_explicit_choice",
+                    "demoted_count": demoted_count,
+                },
+            )
 
     def _reconcile_child_documents(
         self,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from fasthtml.common import to_xml
 
 from app.i18n import set_lang
@@ -81,9 +83,13 @@ def test_detected_document_cards_show_page_routing_and_quality_metadata() -> Non
     assert "vibe-segment-page-link" in html
     assert "Mistral Ocr" not in html
     assert "1 quality" not in html
-    assert "Scan quality: low" in html
+    assert "Detected name" not in html
+    assert "Commercial invoice · Primary" not in html
+    assert "Scan quality: low" not in html
+    assert "OCR quality" not in html
     assert "Page 2: Low contrast" in html
     assert "vibe-segment-quality-warning" in html
+    assert "vibe-warning-chip" not in html
     assert "Low contrastPage" not in html
     assert "low contrastPage" not in html
     assert "vibe-segment-actions-label" not in html
@@ -209,8 +215,11 @@ def test_detected_document_cards_use_bulgarian_review_copy() -> None:
     assert "Стр. 1" in html
     assert "Тип" in html
     assert "Роля" in html
-    assert "Основен" in html
     assert "Включи" in html
+    assert re.search(
+        r'<input(?=[^>]*name="field_segment_1_primary")(?=[^>]*type="hidden")[^>]*>',
+        html,
+    )
     assert "Detected documents" not in html
     assert "TYPE" not in html
     assert "Include" not in html
@@ -322,8 +331,119 @@ def test_document_evidence_panel_renders_validation_summary() -> None:
     )
 
     assert "Validation blocked" in html
-    assert "No confirmed seller-to-buyer goods commercial invoice" in html
+    assert "No primary commercial invoice is selected." in html
+    assert "Suggested action: Mark exactly one goods commercial invoice segment as primary." in html
     assert "vibe-validation-summary" in html
+
+
+def test_document_evidence_panel_renders_multiple_validation_evidence_items() -> None:
+    """Multiple-primary blockers should name the selected invoice segments."""
+
+    set_lang("en")
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="multiple_primary_goods_invoices",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="document.primary_goods_document",
+                message="Multiple primary commercial invoice segments are selected.",
+                evidence_snippets=[
+                    "commercial_invoice.pdf#pages=1",
+                    "A_TR.pdf#pages=1",
+                ],
+                suggested_action="Keep one primary invoice and set the others to supporting or ignore.",
+            )
+        ],
+        blocking_issue_count=1,
+        review_issue_count=0,
+        can_process=False,
+        requires_primary_invoice_confirmation=True,
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nA.TR CERTIFICATE",
+            filename="packet.pdf",
+            file_id=7,
+            evidence_bundle=DocumentBundle(),
+            validation_report=report,
+        )
+    )
+
+    assert "Multiple primary commercial invoices are selected." in html
+    assert "Evidence: commercial_invoice.pdf | A_TR.pdf" in html
+    assert "#pages=1" not in html
+    assert (
+        "Suggested action: Keep one primary invoice and set the others to supporting or ignore."
+        in html
+    )
+
+
+def test_validation_summary_filters_redundant_approved_ocr_warnings() -> None:
+    """Post-OCR validation should hide OCR quality/routing noise and keep logic issues."""
+
+    set_lang("bg")
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="ocr_routing_review:commercial_invoice.pdf#pages=1",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="ocr.routing",
+                document="commercial_invoice.pdf#pages=1",
+                page_range=[1],
+                message="This segment uses scanned, mixed, or manual OCR routing and needs reviewer confirmation.",
+                evidence_snippets=["mistral_ocr"],
+                suggested_action="Review the PDF page and extracted text for this segment.",
+            ),
+            DocumentValidationIssue(
+                issue_id="ocr_quality:commercial_invoice.pdf#pages=1:1",
+                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="ocr.quality",
+                document="commercial_invoice.pdf#pages=1",
+                page_range=[1],
+                message="Page 1: low contrast",
+                evidence_snippets=["low text density"],
+                suggested_action="Confirm or correct the OCR text before processing.",
+            ),
+            DocumentValidationIssue(
+                issue_id="multiple_primary_goods_invoices",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="document.primary_goods_document",
+                message="Multiple primary commercial invoice segments are selected.",
+                evidence_snippets=[
+                    "commercial_invoice.pdf#pages=1",
+                    "e_faktura.pdf#pages=1",
+                ],
+                suggested_action="Keep one primary invoice and set the others to supporting or ignore.",
+            ),
+        ],
+        blocking_issue_count=1,
+        review_issue_count=2,
+        can_process=False,
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nPACKING LIST",
+            filename="packet.pdf",
+            file_id=7,
+            evidence_bundle=DocumentBundle(),
+            validation_report=report,
+        )
+    )
+
+    assert "Избрани са няколко основни търговски фактури." in html
+    assert "Доказателства: commercial_invoice.pdf | e_faktura.pdf" in html
+    assert "Оставете една основна фактура" in html
+    assert "mistral_ocr" not in html
+    assert "ocr.routing" not in html
+    assert "ocr.quality" not in html
+    assert "low contrast" not in html
+    assert "low text density" not in html
+    assert "#pages=1" not in html
+    assert "document.primary_goods_document" not in html
 
 
 def test_document_quality_warnings_render_as_separate_compact_items() -> None:
@@ -363,3 +483,33 @@ def test_document_quality_warnings_render_as_separate_compact_items() -> None:
     assert "deskewed:-1.02" not in html
     assert "Document appears skewed" in html
     assert "vibe-warning-chip" in html
+
+
+def test_document_quality_warning_page_prefix_is_localized_in_bulgarian() -> None:
+    """OCR warning pills should use the compact Bulgarian page prefix."""
+
+    set_lang("bg")
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="packing_list.pdf",
+                document_type=DocumentType.PACKING_LIST,
+                role=DocumentRole.SUPPORTING_PACKING,
+                confidence=0.82,
+                quality_warnings=["Page 1: low text density", "Page 1: low contrast"],
+            )
+        ],
+        primary_goods_document="packing_list.pdf",
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "PACKING LIST\nTOTAL 18 BIGBAGS",
+            filename="packing_list.pdf",
+            evidence_bundle=bundle,
+        )
+    )
+
+    assert "Стр. 1: Ниска плътност на текста" in html
+    assert "Стр. 1: Нисък контраст" in html
+    assert "Page 1:" not in html

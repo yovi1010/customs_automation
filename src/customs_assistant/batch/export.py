@@ -161,6 +161,28 @@ def _origin_override_summary(item: ProcessedLineItem) -> str:
     return "; ".join(summaries)
 
 
+def _valuation_override_summary(item: ProcessedLineItem) -> str:
+    """Render valuation reviewer override records for audit export."""
+
+    summaries: list[str] = []
+    for record in item.valuation_override_records:
+        parts = [
+            f"id={record.override_id}",
+            f"field={record.field_path}",
+            f"old={record.old_value or ''}",
+            f"new={record.new_value or ''}",
+            f"scope={record.scope}",
+            f"reviewer={record.reviewer_identity}",
+            f"recalculation={record.recalculation_status}",
+        ]
+        if record.reason:
+            parts.append(f"reason={record.reason}")
+        if record.recalculation_message:
+            parts.append(f"message={record.recalculation_message}")
+        summaries.append(" | ".join(parts))
+    return "; ".join(summaries)
+
+
 def _has_add_cvd_exposure(item: ProcessedLineItem) -> bool:
     """Return whether structured or legacy data flags ADD/CVD exposure."""
     return any(
@@ -456,6 +478,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Origin Correlation ID": item.origin_correlation_id or "",
             "Duty Breakdown": item.duty_breakdown or "",
             "Duty Amount Override": item.duty_amount_override,
+            "Valuation Override Records": _valuation_override_summary(item),
             "Valuation Decision ID": item.valuation_decision_id or "",
             "Valuation Model Provider": item.valuation_model_provider or "",
             "Valuation Model ID": item.valuation_model_id or "",
@@ -555,7 +578,8 @@ _AUDIT_HEADER_ORDER = [
     "Classification Correlation ID", "Origin Decision ID",
     "Origin Model Provider", "Origin Model ID", "Origin Prompt SHA",
     "Origin TARIC Version", "Origin Agreement Version", "Origin Decided At",
-    "Origin Correlation ID", "Duty Breakdown", "Duty Amount Override", "Valuation Decision ID",
+    "Origin Correlation ID", "Duty Breakdown", "Duty Amount Override",
+    "Valuation Override Records", "Valuation Decision ID",
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
     "Valuation Correlation ID", "Extraction Confidence", "Source Provenance",

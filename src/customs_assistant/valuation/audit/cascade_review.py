@@ -493,6 +493,7 @@ def _adjustment_reviews(
                 eur_amount=_step_amount_for_label(steps, label),
                 status=status,
                 source=_adjustment_source(key, val_input, status),
+                source_state=_adjustment_source_state(key, amount, val_input, status),
                 note=_adjustment_note(key, status, val_input, result),
             )
         )
@@ -540,6 +541,39 @@ def _adjustment_source(
     if val_input.incoterm and key in {"transport_to_border", "insurance", "eu_duties_taxes"}:
         return "incoterm logic"
     return "invoice or reviewer input"
+
+
+def _adjustment_source_state(
+    key: str,
+    amount: Decimal,
+    val_input: ValuationInput,
+    status: ValuationReviewStatus,
+) -> str:
+    """Return normalized source state for valuation adjustment review UI."""
+
+    if status == "not_applicable":
+        return "not_applicable"
+    if status == "missing":
+        return "missing"
+    if key == "insurance" and val_input.insurance_estimated:
+        return "fallback_estimate"
+    reviewer_paths = {
+        f"valuation.additions.{key}",
+        f"valuation.deductions.{key}",
+        f"additions.{key}",
+        f"deductions.{key}",
+    }
+    if any(
+        provenance.field_path in reviewer_paths
+        and provenance.source_type in {"reviewer_override", "reviewer_input", "manual_override"}
+        for provenance in val_input.source_provenance
+    ):
+        return "reviewer_override"
+    if amount > 0:
+        return "document_extracted"
+    if status == "needs_review":
+        return "missing"
+    return "not_applicable"
 
 
 def _adjustment_note(

@@ -33,6 +33,8 @@ def build_document_page_segments(
     page_results: Sequence[OcrPageResult] | None = None,
     triage_result: DocumentTriageResult | None = None,
     review_fields: Mapping[str, object] | None = None,
+    file_is_primary: bool = False,
+    primary_file_selected_elsewhere: bool = False,
 ) -> list[DocumentPageSegment]:
     """Build reviewer-visible document segments from page OCR and triage.
 
@@ -44,6 +46,10 @@ def build_document_page_segments(
         page_results: OCR page results with source and quality metadata.
         triage_result: Cached page-triage result for the uploaded file.
         review_fields: Reviewer overrides posted by the OCR verification UI.
+        file_is_primary: Whether the uploaded file was selected as the primary
+            invoice before OCR segmentation.
+        primary_file_selected_elsewhere: Whether another uploaded file was
+            explicitly selected as the primary invoice.
 
     Returns:
         Typed document page segments suitable for review and reconciliation.
@@ -58,6 +64,13 @@ def build_document_page_segments(
     groups = _base_groups(filename, normalized_pages, normalized_full_text, triage_result)
     fields = review_fields or {}
     segments: list[DocumentPageSegment] = []
+    has_review_primary = any(
+        str(key).startswith("field_segment_")
+        and str(key).endswith("_primary")
+        and str(value or "").strip().casefold() in _TRUTHY_VALUES
+        for key, value in fields.items()
+    )
+    file_primary_assigned = False
 
     for index, group in enumerate(groups, 1):
         page_range = _review_page_range(fields, index, group.page_range, page_count)
@@ -66,15 +79,33 @@ def build_document_page_segments(
         document_type = _review_document_type(fields, index, detected_type)
         role = _review_role(fields, index, detected_role)
         ignored = _review_flag(fields, index, "ignore")
+        selected_primary = _review_flag(fields, index, "primary")
+        if (
+            primary_file_selected_elsewhere
+            and not file_is_primary
+            and not selected_primary
+            and document_type == DocumentType.COMMERCIAL_INVOICE
+            and role == DocumentRole.PRIMARY_GOODS_INVOICE
+        ):
+            role = DocumentRole.SUPPORTING_VALUATION
         if ignored:
             role = DocumentRole.IGNORE
-        selected_primary = _review_flag(fields, index, "primary")
-        is_primary = (
-            selected_primary
+        inherited_file_primary = (
+            file_is_primary
+            and not has_review_primary
+            and not file_primary_assigned
             and not ignored
             and document_type == DocumentType.COMMERCIAL_INVOICE
             and role == DocumentRole.PRIMARY_GOODS_INVOICE
         )
+        is_primary = (
+            (selected_primary or inherited_file_primary)
+            and not ignored
+            and document_type == DocumentType.COMMERCIAL_INVOICE
+            and role == DocumentRole.PRIMARY_GOODS_INVOICE
+        )
+        if is_primary:
+            file_primary_assigned = True
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
         text = _segment_text(page_range, normalized_pages, normalized_full_text)
