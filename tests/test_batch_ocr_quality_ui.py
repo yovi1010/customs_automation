@@ -331,7 +331,7 @@ def test_document_evidence_panel_renders_validation_summary() -> None:
     )
 
     assert "Validation blocked" in html
-    assert "No primary commercial invoice is selected." in html
+    assert "No confirmed seller-to-buyer goods commercial invoice is selected." in html
     assert "Suggested action: Mark exactly one goods commercial invoice segment as primary." in html
     assert "vibe-validation-summary" in html
 

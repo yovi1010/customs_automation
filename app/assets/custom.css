@@ -11059,7 +11059,7 @@ button.vibe-approve-selected-btn {
     align-items: center !important;
     background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
-    border-radius: 999px !important;
+    border-radius: 16px !important;
     color: #334155 !important;
     cursor: pointer !important;
     display: inline-flex !important;
@@ -11091,7 +11091,7 @@ button.vibe-approve-selected-btn {
 .vibe-packet-review-section-count {
     align-items: center !important;
     background: #EFF6FF !important;
-    border-radius: 999px !important;
+    border-radius: 12px !important;
     color: #1D4ED8 !important;
     display: inline-flex !important;
     font-size: 11px !important;

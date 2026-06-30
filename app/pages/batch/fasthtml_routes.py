@@ -6932,14 +6932,18 @@ def _build_review_grid_script(
     """
     row_data: list[dict[str, object]] = []
     result_packet_summary = _result_review_packet_summary(packet_review_summary)
+    packet_filter_enabled = bool(
+        result_packet_summary and _packet_review_sections(result_packet_summary)
+    )
     for idx, item in enumerate(items):
         payload = review_grid_row_payload(idx, item)
-        payload["packet_review_sections"] = _packet_review_sections_for_grid_row(
-            item,
-            payload,
-            result_packet_summary,
-            total_rows=len(items),
-        )
+        if packet_filter_enabled:
+            payload["packet_review_sections"] = _packet_review_sections_for_grid_row(
+                item,
+                payload,
+                result_packet_summary,
+                total_rows=len(items),
+            )
         row_data.append(payload)
     row_data_json = json.dumps(row_data)
     grid_i18n = json.dumps(
@@ -6960,6 +6964,27 @@ def _build_review_grid_script(
         },
         ensure_ascii=False,
     )
+    external_filter_options = ""
+    packet_filter_ready_script = ""
+    if packet_filter_enabled:
+        external_filter_options = """
+        isExternalFilterPresent: function() {
+            return Boolean(
+                window.batchPacketIssueFilterPresent
+                && window.batchPacketIssueFilterPresent()
+            );
+        },
+        doesExternalFilterPass: function(node) {
+            if (window.batchPacketIssueFilterPass) {
+                return window.batchPacketIssueFilterPass(node);
+            }
+            return true;
+        },"""
+        packet_filter_ready_script = """
+            if (window.syncBatchPacketIssuePills) window.syncBatchPacketIssuePills();
+            if (window.__batchPacketIssueFilter && typeof params.api.onFilterChanged === 'function') {
+                params.api.onFilterChanged();
+            }"""
     return f"""
 (function() {{
     function escapeHtml(value) {{
@@ -7288,18 +7313,7 @@ def _build_review_grid_script(
                 return Boolean(params.data && params.data.workflow_key === 'blocked');
             }}
         }},
-        isExternalFilterPresent: function() {{
-            return Boolean(
-                window.batchPacketIssueFilterPresent
-                && window.batchPacketIssueFilterPresent()
-            );
-        }},
-        doesExternalFilterPass: function(node) {{
-            if (window.batchPacketIssueFilterPass) {{
-                return window.batchPacketIssueFilterPass(node);
-            }}
-            return true;
-        }},
+{external_filter_options}
         onRowClicked: function(event) {{
             if (!event.data) return;
             if (window.lastSelectedRowIdx === event.data.idx) {{
@@ -7327,10 +7341,7 @@ def _build_review_grid_script(
             params.api.refreshHeader();
             refreshBatchReviewActiveRow(params.api);
             autoSizeFinancialColumns(params.api);
-            if (window.syncBatchPacketIssuePills) window.syncBatchPacketIssuePills();
-            if (window.__batchPacketIssueFilter && typeof params.api.onFilterChanged === 'function') {{
-                params.api.onFilterChanged();
-            }}
+{packet_filter_ready_script}
         }},
         onFirstDataRendered: function(params) {{
             autoSizeFinancialColumns(params.api);
@@ -11713,6 +11724,13 @@ def ValidationSummaryPanel(
             else "info"
         )
         page_label = _page_range_text(issue.page_range)
+        field_key = str(issue.field_key or "").strip()
+        validation_attrs = {
+            "data_validation_document": _validation_clean_text(issue.document),
+            "data_validation_page": page_label,
+        }
+        if issue.issue_id == "missing_primary_goods_invoice" and field_key:
+            validation_attrs["data_validation_field"] = field_key
         meta_parts = _validation_meta_parts(issue)
         suggested_action = _validation_action_text(issue)
         evidence_summary = _validation_evidence_summary(issue.evidence_snippets)
@@ -11745,8 +11763,7 @@ def ValidationSummaryPanel(
                     cls="vibe-validation-copy",
                 ),
                 cls="vibe-validation-issue",
-                data_validation_document=_validation_clean_text(issue.document),
-                data_validation_page=page_label,
+                **validation_attrs,
             )
         )
 

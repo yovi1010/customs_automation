@@ -4911,7 +4911,7 @@ def _same_optional_float(left: float | None, right: float | None) -> bool:
 def _packet_conflict_fields_from_form(form: object) -> set[str]:
     """Return packet conflict field keys resolved by the item-detail UI."""
 
-    raw = _form_text(form, "resolved_packet_conflict_fields")
+    raw = _form_text(form, "resolved_packet_conflict_fields") or ""
     return {part.strip() for part in raw.split("|") if part.strip()}
 
 

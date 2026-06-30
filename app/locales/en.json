@@ -650,7 +650,7 @@
         "validation_more_issues": "{count} more validation issues",
         "validation_no_issues": "No validation issues",
         "validation_multiple_primary_invoices": "Multiple primary commercial invoices are selected.",
-        "validation_missing_primary_invoice": "No primary commercial invoice is selected.",
+        "validation_missing_primary_invoice": "No confirmed seller-to-buyer goods commercial invoice is selected.",
         "validation_invalid_primary_invoice": "Only a seller-to-buyer commercial invoice can be used as the primary document.",
         "validation_multiple_commercial_invoices": "Multiple commercial invoices were detected.",
         "validation_action_keep_one_primary": "Keep one primary invoice and set the others to supporting or ignore.",
