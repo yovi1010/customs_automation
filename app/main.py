@@ -83,6 +83,7 @@ def _uvicorn_loop_name() -> str:
 
 
 from fasthtml.common import *
+from fasthtml.core import to_xml
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
@@ -101,6 +102,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrTextPanel,
     OcrVerificationPanel,
     OriginBulkApplyBanner,
+    PacketReviewQueuePanel,
     PacketReviewSummaryPanel,
     ProgressiveReviewTable,
     ReviewProgressOob,
@@ -168,6 +170,12 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationEngine,
     DocumentValidationStatus,
     DocumentType,
+)
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    append_human_correction_event,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    apply_review_queue_action,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
@@ -4688,6 +4696,53 @@ def get(job_id: str):
     return PacketReviewSummaryPanel(job)
 
 
+@rt("/batch/packet-review/{job_id}/queue-action")
+async def post(request, job_id: str, session=None):
+    """Apply one reviewer action to a packet review queue item."""
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    if job.packet_review_queue is None:
+        return PlainTextResponse("Packet review queue is not available.", status_code=400)
+
+    form = await request.form()
+    issue_id = _form_text(form, "issue_id") or ""
+    action = _form_text(form, "action") or ""
+    if action not in {"accept", "edit", "reject", "ignore_issue", "resolve_issue"}:
+        return PlainTextResponse("Unsupported review queue action.", status_code=400)
+
+    try:
+        updated_queue, event = apply_review_queue_action(
+            job.packet_review_queue,
+            issue_id=issue_id,
+            action=action,
+            correction_id=_batch_action_id("packet-review"),
+            packet_id=job.job_id,
+            corrected_value=_form_text(form, "corrected_value"),
+            reason=_form_text(form, "reason") or "",
+            user_id=_reviewer_identity(session),
+        )
+    except ValueError as exc:
+        return Response(
+            content=to_xml(PacketReviewQueuePanel(job, error=str(exc))),
+            media_type="text/html",
+            status_code=400,
+        )
+
+    job.packet_review_queue = updated_queue
+    job.human_correction_events = append_human_correction_event(
+        job.human_correction_events,
+        event,
+    )
+    logger.info(
+        "Applied packet review queue action for job=%s action=%s",
+        job_id,
+        action,
+    )
+    return PacketReviewQueuePanel(job)
+
+
 @rt("/batch/review/{job_id}/feedback")
 def post(
     job_id: str,
@@ -6701,6 +6756,9 @@ def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
         line_groups=line_groups,
         group_classification_summaries=group_summaries,
         taric_ntm_statuses=list(job.declaration_group_taric_statuses),
+        review_queue=job.packet_review_queue,
+        packet_readiness=job.packet_readiness,
+        human_correction_events=job.human_correction_events,
         export_warnings=_packet_review_export_warnings(job),
         audit_metadata=DeclarationPacketReviewAuditMetadata(
             source="batch_job_state",

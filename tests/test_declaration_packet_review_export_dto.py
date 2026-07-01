@@ -131,6 +131,12 @@ def test_packet_review_export_serializes_empty_optional_sections_as_lists() -> N
     assert payload["reviewer_questions"] == []
     assert payload["manual_taric_overrides"] == []
     assert payload["taric_ntm_statuses"] == []
+    assert payload["packet_readiness_status"] == "not_checked"
+    assert payload["packet_readiness"] is None
+    assert payload["open_review_issues"] == []
+    assert payload["review_issue_decisions"] == []
+    assert payload["human_correction_events"] == []
+    assert payload["human_attention_warning"] is None
     assert payload["export_warnings"] == []
 
 

@@ -1,0 +1,127 @@
+{
+  "packet_id": "document_ai_contract_smoke",
+  "contract_version": "document_ai_packet_contract.v1",
+  "source_safety": "synthetic",
+  "scenario_class": "needs_review",
+  "review_focus": [
+    "document_contract",
+    "multi_line_declaration",
+    "tariff_candidate_review"
+  ],
+  "expected_documents": [
+    {
+      "document_id": "doc_invoice_001",
+      "filename": "synthetic_invoice.pdf",
+      "expected_document_type": "commercial_invoice",
+      "expected_role": "primary_goods_invoice",
+      "page_range": [
+        1
+      ],
+      "primary_invoice": true
+    },
+    {
+      "document_id": "doc_packing_001",
+      "filename": "synthetic_packing_list.pdf",
+      "expected_document_type": "packing_list",
+      "expected_role": "supporting_packing",
+      "page_range": [
+        2
+      ],
+      "primary_invoice": false
+    },
+    {
+      "document_id": "doc_origin_001",
+      "filename": "synthetic_origin_statement.pdf",
+      "expected_document_type": "certificate_of_origin",
+      "expected_role": "supporting_origin",
+      "page_range": [
+        3
+      ],
+      "primary_invoice": false
+    }
+  ],
+  "expected_fields": [
+    {
+      "field_key": "invoice.invoice_number",
+      "expected_value": "SYN-DAI-001",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ],
+      "required": true
+    },
+    {
+      "field_key": "invoice.total_amount",
+      "expected_value": "1940.00",
+      "currency": "EUR",
+      "tolerance": "0.01",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ],
+      "required": true
+    },
+    {
+      "field_key": "country.origin_country",
+      "expected_value": "DE",
+      "source_document_id": "doc_origin_001",
+      "source_pages": [
+        3
+      ],
+      "required": true
+    }
+  ],
+  "expected_lines": [
+    {
+      "line_id": "line_001",
+      "source_line_id": "invoice-row-001",
+      "description_contains": [
+        "HDPE",
+        "granules"
+      ],
+      "expected_taric": "3901209000",
+      "expected_origin": "DE",
+      "expected_customs_value": "1250.00",
+      "expected_currency": "EUR",
+      "expected_duty_treatment": "third_country_standard",
+      "expected_source_document_type": "commercial_invoice",
+      "expected_source_document_role": "primary_goods_invoice",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ],
+      "expected_group_id": "tariff_group_3901209000_de",
+      "review_status": "needs_review"
+    },
+    {
+      "line_id": "line_002",
+      "source_line_id": "invoice-row-002",
+      "description_contains": [
+        "PP",
+        "pellets"
+      ],
+      "expected_taric": "3902100000",
+      "expected_origin": "DE",
+      "expected_customs_value": "690.00",
+      "expected_currency": "EUR",
+      "expected_duty_treatment": "third_country_standard",
+      "expected_source_document_type": "commercial_invoice",
+      "expected_source_document_role": "primary_goods_invoice",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ],
+      "expected_group_id": "tariff_group_3902100000_de",
+      "review_status": "needs_review"
+    }
+  ],
+  "expected_issues": {
+    "expected_issue_ids": [
+      "taric_candidate_review_required"
+    ],
+    "forbidden_issue_ids": [
+      "missing_primary_invoice",
+      "invoice_value_missing"
+    ]
+  }
+}

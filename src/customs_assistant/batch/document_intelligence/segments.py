@@ -136,6 +136,8 @@ def build_document_page_segments(
                 page_source_summary=source_summary,
                 quality_warnings=quality_warnings,
                 quality_score=quality_score,
+                triage_disagreement_scope=list(group.triage_disagreement_scope),
+                triage_audits=list(group.triage_audits),
             )
         )
 
@@ -178,6 +180,8 @@ def document_inputs_from_page_segments(
                 page_source_summary=segment.page_source_summary,
                 quality_warnings=list(segment.quality_warnings),
                 quality_score=segment.quality_score,
+                triage_disagreement_scope=list(segment.triage_disagreement_scope),
+                triage_audits=list(segment.triage_audits),
             )
         )
     return inputs

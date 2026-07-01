@@ -165,6 +165,9 @@ Codex must report:
 ## Notes For Codex
 
 - Keep the patch narrow and ticket-scoped.
+- For parallel Codex ticket work, follow
+  `docs/codex_orchestrator_worktree_workflow.md` for isolated worktrees,
+  review handoff fields, reviewer checks, and data-safety rules.
 - Use existing architecture and models before creating new systems.
 - Prefer deterministic pure functions for workflow logic.
 - Add or update tests for every behavior change.

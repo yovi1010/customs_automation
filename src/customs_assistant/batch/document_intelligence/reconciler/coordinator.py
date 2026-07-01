@@ -1455,6 +1455,8 @@ class DocumentReconciler(
         record.page_source_summary = document.page_source_summary
         record.quality_warnings = list(document.quality_warnings)
         record.quality_score = document.quality_score
+        record.triage_disagreement_scope = list(document.triage_disagreement_scope)
+        record.triage_audits = list(document.triage_audits)
         for warning in document.quality_warnings:
             if warning not in record.warnings:
                 record.warnings.append(warning)

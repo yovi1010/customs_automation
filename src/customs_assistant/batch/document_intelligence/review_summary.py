@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.document_intelligence.models import PacketDocumentChecklist
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationIssue,
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 class PacketReviewStatus(StrEnum):
@@ -68,6 +72,7 @@ _PRIMARY_INVOICE_ISSUE_IDS = {
     "multiple_primary_goods_invoices",
 }
 _OCR_ISSUE_PREFIXES = ("ocr_routing_review:", "ocr_quality:")
+_TRIAGE_ISSUE_PREFIXES = ("triage_disagreement:",)
 _TOTAL_FIELD_KEYS = {
     "invoice.goods_value",
     "invoice.tax_amount",
@@ -138,6 +143,7 @@ class PacketReviewSummary(BaseModel):
         review_issue_count: Count of review-required validation issues.
         requires_primary_invoice_confirmation: Whether primary invoice review is
             required.
+        document_checklist: Packet-level expected document-family checklist.
         issues: Issue cards preserved for review and audit context.
         issue_sections: Issue cards grouped into operator checklist sections.
     """
@@ -149,6 +155,9 @@ class PacketReviewSummary(BaseModel):
     blocking_issue_count: int = Field(default=0, ge=0)
     review_issue_count: int = Field(default=0, ge=0)
     requires_primary_invoice_confirmation: bool = False
+    document_checklist: PacketDocumentChecklist = Field(
+        default_factory=PacketDocumentChecklist
+    )
     issues: list[PacketReviewIssueCard] = Field(default_factory=list)
     issue_sections: list[PacketReviewIssueSectionSummary] = Field(default_factory=list)
 
@@ -175,6 +184,9 @@ def route_packet_review_issue(issue: DocumentValidationIssue) -> PacketReviewIss
 
     if issue_id.startswith(_OCR_ISSUE_PREFIXES) or field_key.startswith("ocr."):
         return PacketReviewIssueSection.OCR_QUALITY
+
+    if issue_id.startswith(_TRIAGE_ISSUE_PREFIXES) or field_key == "document.triage":
+        return PacketReviewIssueSection.OTHER
 
     if issue_id.startswith("certificate_markers_missing") or "certificate" in field_key:
         return PacketReviewIssueSection.CERTIFICATES
@@ -360,6 +372,7 @@ def build_packet_review_summary(
         requires_primary_invoice_confirmation=(
             report.requires_primary_invoice_confirmation
         ),
+        document_checklist=report.document_checklist.model_copy(deep=True),
         issues=issue_cards,
         issue_sections=_build_packet_review_issue_sections_from_cards(issue_cards),
     )

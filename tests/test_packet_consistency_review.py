@@ -1,0 +1,707 @@
+"""Tests for packet-level consistency review models."""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+from pydantic import ValidationError
+
+from customs_assistant.batch.document_intelligence import (
+    DeclarationFact,
+    DeclarationFactCategory,
+    DeclarationSourceAnchor,
+    DocumentBundle,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+)
+from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketConsistencyIssue,
+    PacketConsistencyIssueStatus,
+    PacketConsistencyIssueType,
+    PacketConsistencyReport,
+    PacketConsistencyReviewer,
+    PacketConsistencySeverity,
+    PacketConsistencySourceReference,
+    PacketConsistencyStatus,
+    SemanticPacketReviewer,
+)
+from customs_assistant.core.config import CustomsConfig, reset_config, set_config
+from customs_assistant.core.mock_llm_provider import MockLLMProvider
+from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
+from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
+
+
+def test_packet_consistency_issue_json_round_trip() -> None:
+    """Packet consistency issues preserve review evidence through JSON."""
+
+    issue = PacketConsistencyIssue(
+        issue_id="value_mismatch:invoice_total:ci.pdf:packing.pdf",
+        severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+        issue_type=PacketConsistencyIssueType.VALUE_MISMATCH,
+        field_keys=["invoice.total_amount", "goods.line_value"],
+        affected_documents=["ci.pdf", "packing.pdf"],
+        affected_lines=["line-1"],
+        source_references=[
+            PacketConsistencySourceReference(
+                source_document="ci.pdf",
+                page_range=[1],
+                field_key="invoice.total_amount",
+                line_id="line-1",
+            )
+        ],
+        evidence_snippets=["Invoice total 120.00 EUR", "Line values sum to 100.00 EUR"],
+        explanation="Invoice total does not reconcile with extracted line values.",
+        suggested_action="Review invoice totals and line values before declaration preparation.",
+    )
+
+    rehydrated = PacketConsistencyIssue.model_validate_json(issue.model_dump_json())
+
+    assert rehydrated == issue
+    assert rehydrated.status == PacketConsistencyIssueStatus.OPEN
+    assert rehydrated.issue_id == "value_mismatch:invoice_total:ci.pdf:packing.pdf"
+
+
+def test_packet_consistency_report_json_round_trip() -> None:
+    """Packet consistency reports are serializable stable contracts."""
+
+    report = PacketConsistencyReport(
+        status=PacketConsistencyStatus.NEEDS_REVIEW,
+        issues=[
+            PacketConsistencyIssue(
+                issue_id="missing_document:packing_list",
+                severity=PacketConsistencySeverity.BLOCKING,
+                issue_type=PacketConsistencyIssueType.MISSING_DOCUMENT,
+                affected_documents=["packet"],
+                explanation="Packing list is missing from the reviewed packet.",
+                suggested_action="Request or upload the packing list before completing review.",
+            )
+        ],
+    )
+
+    rehydrated = PacketConsistencyReport.model_validate_json(report.model_dump_json())
+
+    assert rehydrated == report
+    assert rehydrated.issues[0].severity == PacketConsistencySeverity.BLOCKING
+
+
+def test_packet_consistency_invalid_issue_type_fails() -> None:
+    """Unknown issue types should fail instead of becoming unstable strings."""
+
+    with pytest.raises(ValidationError):
+        PacketConsistencyIssue(
+            issue_id="invalid:type",
+            severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+            issue_type="not_a_packet_issue",
+            explanation="This issue type should not validate.",
+        )
+
+
+def test_packet_consistency_empty_report_is_valid() -> None:
+    """An empty packet consistency report represents checks not yet run."""
+
+    report = PacketConsistencyReport()
+
+    assert report.status == PacketConsistencyStatus.NOT_CHECKED
+    assert report.issues == []
+    assert PacketConsistencyReport.model_validate_json(report.model_dump_json()) == report
+
+
+def test_packet_consistency_issue_type_vocabulary_covers_foundation_cases() -> None:
+    """The issue vocabulary covers deterministic and semantic consistency cases."""
+
+    assert {issue_type.value for issue_type in PacketConsistencyIssueType} >= {
+        "missing_document",
+        "field_mismatch",
+        "line_item_mismatch",
+        "origin_mismatch",
+        "value_mismatch",
+        "weight_mismatch",
+        "party_mismatch",
+        "incoterm_mismatch",
+        "semantic_goods_conflict",
+        "classification_evidence_gap",
+        "origin_proof_limitation",
+    }
+
+
+@pytest.mark.asyncio
+async def test_semantic_packet_reviewer_maps_mock_goods_conflict_issue() -> None:
+    """Mock LLM semantic goods conflict maps to PacketConsistencyReport."""
+
+    bundle = _semantic_conflict_bundle()
+
+    report = await SemanticPacketReviewer(
+        llm_provider=MockLLMProvider(),
+        enabled=True,
+    ).review(bundle=bundle)
+
+    assert report.status == PacketConsistencyStatus.NEEDS_REVIEW
+    assert [issue.issue_id for issue in report.issues] == [
+        "semantic_goods_conflict:finished_good_vs_bom_components"
+    ]
+    issue = report.issues[0]
+    assert issue.issue_type == PacketConsistencyIssueType.SEMANTIC_GOODS_CONFLICT
+    assert issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
+    assert issue.affected_documents == [
+        "synthetic_invoice.pdf",
+        "synthetic_bill_of_materials.pdf",
+    ]
+    assert issue.affected_lines == ["goods-001"]
+    assert "finished good" in issue.explanation
+    _assert_reviewable_issue(issue)
+
+
+@pytest.mark.asyncio
+async def test_semantic_packet_reviewer_no_contradiction_returns_empty_report() -> None:
+    """Valid empty semantic JSON means no semantic contradictions were found."""
+
+    report = await SemanticPacketReviewer(
+        llm_provider=MockLLMProvider(),
+        enabled=True,
+    ).review(bundle=_happy_bundle_copy())
+
+    assert report.status == PacketConsistencyStatus.READY
+    assert report.issues == []
+
+
+@pytest.mark.parametrize(
+    ("response", "log_fragment"),
+    [
+        ("", "empty JSON"),
+        ("not-json", "invalid JSON"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_semantic_packet_reviewer_bad_json_logs_warning_without_crashing(
+    response: str,
+    log_fragment: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Invalid or empty semantic reviewer JSON does not crash packet review."""
+
+    provider = _RecordingProvider(response)
+    caplog.set_level(
+        logging.WARNING,
+        logger="customs_assistant.batch.document_intelligence.packet_consistency",
+    )
+
+    report = await SemanticPacketReviewer(
+        llm_provider=provider,
+        enabled=True,
+    ).review(bundle=_semantic_conflict_bundle())
+
+    assert report.status == PacketConsistencyStatus.NOT_CHECKED
+    assert report.issues == []
+    assert log_fragment in caplog.text
+    if response:
+        assert response not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_semantic_packet_reviewer_config_disable_skips_llm_call() -> None:
+    """Configuration can disable semantic review without touching validation."""
+
+    provider = _RecordingProvider(_semantic_conflict_response())
+    set_config(CustomsConfig(semantic_packet_reviewer_enabled=False))
+    try:
+        report = await SemanticPacketReviewer(llm_provider=provider).review(
+            bundle=_semantic_conflict_bundle()
+        )
+    finally:
+        reset_config()
+
+    assert report.status == PacketConsistencyStatus.NOT_CHECKED
+    assert report.issues == []
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_semantic_packet_reviewer_prompt_uses_structured_facts_only() -> None:
+    """Prompt excludes full OCR text and carries only structured facts/excerpts."""
+
+    provider = _RecordingProvider(json.dumps({"issues": []}))
+    bundle = _semantic_conflict_bundle()
+    raw_full_ocr_text = (
+        "RAW_FULL_OCR_TEXT_BEGIN "
+        + ("private invoice wording and table content " * 30)
+        + " RAW_FULL_OCR_TEXT_END"
+    )
+    line = bundle.declaration_facts.goods.lines[0]
+    assert line.description is not None
+    line.description.anchors[0].excerpt = raw_full_ocr_text
+
+    report = await SemanticPacketReviewer(
+        llm_provider=provider,
+        enabled=True,
+    ).review(bundle=bundle)
+
+    prompt = str(provider.calls[0]["prompt"])
+    assert report.status == PacketConsistencyStatus.READY
+    assert "Do not classify tariff codes" in prompt
+    assert "Return JSON issues only" in prompt
+    assert "raw OCR/PDF text" in prompt
+    assert "Finished electric control module" in prompt
+    assert "Loose resistors and capacitors" in prompt
+    assert raw_full_ocr_text not in prompt
+    assert "RAW_FULL_OCR_TEXT_END" not in prompt
+
+
+def test_packet_consistency_reviewer_matching_packet_has_no_issues() -> None:
+    """Matching synthetic packet facts should pass deterministic consistency review."""
+
+    bundle = build_happy_path_golden_packet().document_bundle
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert report.status == PacketConsistencyStatus.READY
+    assert report.issues == []
+
+
+def test_packet_consistency_reviewer_flags_invoice_total_mismatch() -> None:
+    """Invoice total mismatch against line values creates a value issue."""
+
+    bundle = _happy_bundle_copy()
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    bundle.declaration_facts.invoice.total_amount.value = "2200.00"
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert report.status == PacketConsistencyStatus.NEEDS_REVIEW
+    assert [issue.issue_id for issue in report.issues] == [
+        "value_mismatch:invoice_total_vs_line_sum"
+    ]
+    issue = report.issues[0]
+    assert issue.issue_type == PacketConsistencyIssueType.VALUE_MISMATCH
+    assert issue.field_keys == ["invoice.total_amount", "goods.line.value"]
+    _assert_reviewable_issue(issue)
+
+
+def test_packet_consistency_reviewer_flags_invoice_vs_packing_weight_mismatch() -> None:
+    """Invoice and packing mass facts with different values create a weight issue."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.packages.gross_weight = _fact(
+        "package.gross_weight",
+        DeclarationFactCategory.PACKAGE,
+        "1500 kg",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "package.gross_weight",
+            DeclarationFactCategory.PACKAGE,
+            "1400 kg",
+            "synthetic_packing_list.pdf",
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert [issue.issue_id for issue in report.issues] == ["weight_mismatch:gross_weight"]
+    issue = report.issues[0]
+    assert issue.issue_type == PacketConsistencyIssueType.WEIGHT_MISMATCH
+    assert issue.affected_documents == [
+        "synthetic_invoice.pdf",
+        "synthetic_packing_list.pdf",
+    ]
+    _assert_reviewable_issue(issue)
+
+
+def test_packet_consistency_reviewer_flags_origin_mismatch() -> None:
+    """Invoice and origin-proof country disagreement creates an origin issue."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "origin.claimed_origin",
+            DeclarationFactCategory.COUNTRY,
+            "TR",
+            "synthetic_certificate_of_origin.pdf",
+        )
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert [issue.issue_id for issue in report.issues] == ["origin_mismatch:country_origin"]
+    issue = report.issues[0]
+    assert issue.issue_type == PacketConsistencyIssueType.ORIGIN_MISMATCH
+    assert issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
+    assert issue.affected_documents == [
+        "synthetic_certificate_of_origin.pdf",
+        "synthetic_invoice.pdf",
+    ]
+    _assert_reviewable_issue(issue)
+
+
+def test_packet_consistency_reviewer_flags_atr_only_origin_proof_limitation() -> None:
+    """A.TR movement evidence alone requires review when product origin is needed."""
+
+    bundle = _happy_bundle_copy()
+    _append_atr_document(bundle)
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert report.status == PacketConsistencyStatus.NEEDS_REVIEW
+    assert "origin_proof_limitation:atr_without_origin_proof" in [
+        issue.issue_id for issue in report.issues
+    ]
+    issue = _issue_by_id(report, "origin_proof_limitation:atr_without_origin_proof")
+    assert issue.issue_type == PacketConsistencyIssueType.ORIGIN_PROOF_LIMITATION
+    assert issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
+    assert "synthetic_atr.pdf" in issue.affected_documents
+    assert "synthetic_invoice.pdf" in issue.affected_documents
+    assert "movement/free-circulation evidence" in issue.explanation
+    assert "limitations for product-origin proof" in issue.explanation
+    assert "Confirm product origin separately" in issue.suggested_action
+    _assert_reviewable_issue(issue)
+
+
+def test_packet_consistency_reviewer_allows_atr_with_certificate_of_origin() -> None:
+    """Independent origin proof prevents A.TR-only limitation from blocking review."""
+
+    bundle = _happy_bundle_copy()
+    _append_atr_document(bundle)
+    _append_certificate_of_origin_document(bundle, origin_country="DE")
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert all(
+        issue.severity is not PacketConsistencySeverity.BLOCKING
+        for issue in report.issues
+    )
+    assert "origin_proof_limitation:atr_without_origin_proof" not in [
+        issue.issue_id for issue in report.issues
+    ]
+
+
+def test_packet_consistency_reviewer_flags_atr_invoice_origin_conflict() -> None:
+    """A.TR context conflicting with invoice origin creates reviewable mismatch."""
+
+    bundle = _happy_bundle_copy()
+    _append_atr_document(bundle, atr_claimed_origin_country="TR")
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert "origin_mismatch:atr_origin_context" in [
+        issue.issue_id for issue in report.issues
+    ]
+    issue = _issue_by_id(report, "origin_mismatch:atr_origin_context")
+    assert issue.issue_type == PacketConsistencyIssueType.ORIGIN_MISMATCH
+    assert issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
+    assert issue.affected_documents == ["synthetic_atr.pdf", "synthetic_invoice.pdf"]
+    assert "A.TR movement/free-circulation context differs" in issue.explanation
+    assert "not standalone product-origin proof" in issue.explanation
+    assert "Confirm the product origin evidence" in issue.suggested_action
+    _assert_reviewable_issue(issue)
+
+
+def test_packet_consistency_reviewer_flags_party_mismatch() -> None:
+    """Seller versus shipper disagreement creates a party review issue."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.parties.shipper = _fact(
+        "party.shipper",
+        DeclarationFactCategory.PARTY,
+        "Synthetic Logistics Ltd.",
+        "synthetic_bill_of_lading.pdf",
+    )
+
+    report = PacketConsistencyReviewer().review(bundle)
+
+    assert [issue.issue_id for issue in report.issues] == ["party_mismatch:seller_vs_shipper"]
+    issue = report.issues[0]
+    assert issue.issue_type == PacketConsistencyIssueType.PARTY_MISMATCH
+    assert issue.field_keys == ["party.seller", "party.shipper"]
+    _assert_reviewable_issue(issue)
+
+
+def test_packet_consistency_reviewer_missing_evidence_does_not_block() -> None:
+    """Missing packet evidence alone must not create false blocking issues."""
+
+    report = PacketConsistencyReviewer().review(DocumentBundle(bundle_id="missing-evidence"))
+
+    assert report.status == PacketConsistencyStatus.READY
+    assert report.issues == []
+    assert not any(
+        issue.severity == PacketConsistencySeverity.BLOCKING for issue in report.issues
+    )
+
+
+def test_packet_consistency_reviewer_issue_ids_remain_stable() -> None:
+    """Deterministic issue IDs and ordering are stable for repeatable review queues."""
+
+    bundle = _happy_bundle_copy()
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    bundle.declaration_facts.invoice.total_amount.value = "2200.00"
+    bundle.declaration_facts.packages.gross_weight = _fact(
+        "package.gross_weight",
+        DeclarationFactCategory.PACKAGE,
+        "1500 kg",
+        "synthetic_invoice.pdf",
+    )
+    bundle.declaration_facts.alternatives.extend(
+        [
+            _fact(
+                "package.gross_weight",
+                DeclarationFactCategory.PACKAGE,
+                "1400 kg",
+                "synthetic_packing_list.pdf",
+            ),
+            _fact(
+                "origin.claimed_origin",
+                DeclarationFactCategory.COUNTRY,
+                "TR",
+                "synthetic_certificate_of_origin.pdf",
+            ),
+        ]
+    )
+    bundle.declaration_facts.parties.shipper = _fact(
+        "party.shipper",
+        DeclarationFactCategory.PARTY,
+        "Synthetic Logistics Ltd.",
+        "synthetic_bill_of_lading.pdf",
+    )
+
+    first = PacketConsistencyReviewer().review(bundle)
+    second = PacketConsistencyReviewer().review(bundle)
+
+    assert [issue.issue_id for issue in first.issues] == [
+        "value_mismatch:invoice_total_vs_line_sum",
+        "weight_mismatch:gross_weight",
+        "origin_mismatch:country_origin",
+        "party_mismatch:seller_vs_shipper",
+    ]
+    assert [issue.issue_id for issue in second.issues] == [
+        issue.issue_id for issue in first.issues
+    ]
+    for issue in first.issues:
+        _assert_reviewable_issue(issue)
+
+
+class _RecordingProvider:
+    """Minimal async LLM provider double that records semantic review prompts."""
+
+    def __init__(self, response: str) -> None:
+        self.response = response
+        self.calls: list[dict[str, object]] = []
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list[object] | None = None,
+    ) -> str:
+        self.calls.append(
+            {
+                "prompt": prompt,
+                "system": system or "",
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "json_mode": json_mode,
+                "tools": tools or [],
+            }
+        )
+        return self.response
+
+
+def _semantic_conflict_response() -> str:
+    """Return a synthetic semantic goods conflict JSON payload."""
+
+    return json.dumps(
+        {
+            "issues": [
+                {
+                    "issue_id": "semantic_goods_conflict:finished_good_vs_bom_components",
+                    "severity": "review_required",
+                    "issue_type": "semantic_goods_conflict",
+                    "field_keys": ["goods.description", "bom.components"],
+                    "affected_documents": [
+                        "synthetic_invoice.pdf",
+                        "synthetic_bill_of_materials.pdf",
+                    ],
+                    "affected_lines": ["goods-001"],
+                    "source_references": [
+                        {
+                            "source_document": "synthetic_invoice.pdf",
+                            "page_range": [1],
+                            "field_key": "goods.description",
+                            "line_id": "goods-001",
+                        }
+                    ],
+                    "evidence_snippets": [
+                        "Invoice goods describe a finished electric control module."
+                    ],
+                    "explanation": "Finished good conflicts with component-level BOM support.",
+                    "suggested_action": "Confirm whether the shipment is finished goods or components.",
+                }
+            ]
+        }
+    )
+
+
+def _semantic_conflict_bundle() -> DocumentBundle:
+    """Return a synthetic packet with a semantic finished-good/BOM conflict."""
+
+    bundle = _happy_bundle_copy()
+    line = bundle.declaration_facts.goods.lines[0]
+    assert line.description is not None
+    line.description.value = "Finished electric control module"
+    line.description.anchors[0].excerpt = (
+        "Commercial invoice line: Finished electric control module."
+    )
+    bom_fact = _fact(
+        "bom.components",
+        DeclarationFactCategory.GOODS,
+        "Loose resistors and capacitors",
+        "synthetic_bill_of_materials.pdf",
+    )
+    line.supporting_facts.append(bom_fact)
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_bill_of_materials.pdf",
+            document_type=DocumentType.BILL_OF_MATERIALS,
+            role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+            confidence=0.91,
+            title="Synthetic Bill of Materials",
+            facts=[bom_fact.to_evidence_fact()],
+            provenance=[bom_fact.anchors[0].to_provenance()],
+            page_range=[1],
+        )
+    )
+    bundle.supporting_documents.append("synthetic_bill_of_materials.pdf")
+    return bundle
+
+
+def _happy_bundle_copy() -> DocumentBundle:
+    return build_happy_path_golden_packet().document_bundle.model_copy(deep=True)
+
+
+def _fact(
+    key: str,
+    category: DeclarationFactCategory,
+    value: object,
+    source_document: str,
+) -> DeclarationFact:
+    return DeclarationFact(
+        key=key,
+        category=category,
+        value=value,
+        confidence=0.9,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document=source_document,
+                field_path=key,
+                excerpt=f"Synthetic evidence for {key}",
+                page_number=1,
+                confidence=0.9,
+            )
+        ],
+    )
+
+
+def _append_atr_document(
+    bundle: DocumentBundle,
+    *,
+    atr_claimed_origin_country: str | None = None,
+) -> None:
+    facts = [
+        _evidence_fact(
+            "origin.proof_type",
+            "A.TR",
+            "synthetic_atr.pdf",
+            "A.TR movement certificate",
+        )
+    ]
+    if atr_claimed_origin_country is not None:
+        facts.append(
+            _evidence_fact(
+                "origin.claimed_origin",
+                atr_claimed_origin_country,
+                "synthetic_atr.pdf",
+                f"A.TR origin context: {atr_claimed_origin_country}",
+            )
+        )
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_atr.pdf",
+            document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+            title="Synthetic A.TR Movement Certificate",
+            facts=facts,
+            page_range=[1],
+        )
+    )
+    bundle.origin_evidence.proof_type = facts[0]
+    if atr_claimed_origin_country is not None:
+        bundle.origin_evidence.claimed_origin = facts[1]
+
+
+def _append_certificate_of_origin_document(
+    bundle: DocumentBundle,
+    *,
+    origin_country: str,
+) -> None:
+    origin_fact = _evidence_fact(
+        "origin.claimed_origin",
+        origin_country,
+        "synthetic_certificate_of_origin.pdf",
+        f"Certificate of origin country: {origin_country}",
+    )
+    bundle.documents.append(
+        DocumentRecord(
+            filename="synthetic_certificate_of_origin.pdf",
+            document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+            title="Synthetic Certificate of Origin",
+            facts=[origin_fact],
+            page_range=[1],
+        )
+    )
+    bundle.origin_evidence.claimed_origin = origin_fact
+
+
+def _evidence_fact(
+    key: str,
+    value: object,
+    source_document: str,
+    excerpt: str,
+) -> EvidenceFact:
+    return EvidenceFact(
+        key=key,
+        value=value,
+        confidence=0.9,
+        material=True,
+        provenance=[
+            EvidenceProvenance(
+                source_document=source_document,
+                field_path=key,
+                excerpt=excerpt,
+                page_number=1,
+                confidence=0.9,
+            )
+        ],
+    )
+
+
+def _issue_by_id(
+    report: PacketConsistencyReport,
+    issue_id: str,
+) -> PacketConsistencyIssue:
+    return next(issue for issue in report.issues if issue.issue_id == issue_id)
+
+
+def _assert_reviewable_issue(issue: PacketConsistencyIssue) -> None:
+    assert issue.issue_id
+    assert issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED
+    assert issue.field_keys
+    assert issue.affected_documents
+    assert issue.evidence_snippets
+    assert issue.suggested_action
+    assert issue.source_references

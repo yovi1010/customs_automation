@@ -1,19 +1,32 @@
 import json
+import logging
+import re
 
 import pytest
 
 from customs_assistant.batch.document_intelligence import (
+    DeclarationFact,
+    DeclarationFactCategory,
+    DeclarationSourceAnchor,
+    DocumentBundle,
+    DocumentRecord,
     DocumentReconciler,
+    DocumentRole,
     DocumentType,
+    GoodsLineCandidate,
 )
 from customs_assistant.batch.document_intelligence.models import (
     SchemaExtractionResult,
     SchemaFieldValue,
+    SchemaLineItem,
+    SchemaValidationIssue,
 )
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
+from customs_assistant.core.config import CustomsConfig
+from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 
 
 INVOICE_OCR = """
@@ -26,6 +39,14 @@ Goods value 1200.00 EUR
 Invoice total 1200.00 EUR
 Fresh oranges 100 cartons 1200.00 EUR
 """
+
+REPAIRABLE_INVOICE_OCR = INVOICE_OCR.replace(
+    "Currency EUR",
+    "Currency EUR\nCurrency euro",
+).replace(
+    "Goods value 1200.00 EUR",
+    "Goods value 1200.00 EUR\nGoods value 1500.00 EUR",
+)
 
 TURKISH_INVOICE_OCR = """
 e-FATURA
@@ -356,6 +377,127 @@ class TaxInclusiveProvider(SchemaInvoiceProvider):
         return json.dumps(payload)
 
 
+class RepairSequenceProvider(SchemaInvoiceProvider):
+    """Provider returning a broken initial extraction and controlled repairs."""
+
+    def __init__(self, repair_outcomes: list[str]) -> None:
+        self.repair_outcomes = repair_outcomes
+        self.calls = 0
+        self.repair_calls = 0
+        self.repair_prompts: list[str] = []
+        self._base_payload: dict[str, object] | None = None
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        self.calls += 1
+        if "Repair the schema extraction JSON" in prompt:
+            self.repair_calls += 1
+            self.repair_prompts.append(prompt)
+            if self.repair_calls > len(self.repair_outcomes):
+                raise AssertionError("unexpected repair call")
+            return self._repair_response(self.repair_outcomes[self.repair_calls - 1])
+
+        payload = json.loads(
+            await super().generate(prompt, system, temperature, max_tokens, json_mode, tools)
+        )
+        self._base_payload = payload
+        return json.dumps(self._payload_for_outcome("broken_total"))
+
+    def _repair_response(self, outcome: str) -> str:
+        """Return one controlled repair response."""
+
+        if outcome == "invalid_json":
+            return "{not valid json"
+        return json.dumps(self._payload_for_outcome(outcome))
+
+    def _payload_for_outcome(self, outcome: str) -> dict[str, object]:
+        """Return a schema payload variant without mutating previous attempts."""
+
+        if self._base_payload is None:
+            raise AssertionError("repair requested before initial extraction")
+        payload = json.loads(json.dumps(self._base_payload))
+        if outcome == "valid":
+            return payload
+        if outcome == "broken_total":
+            payload["totals"][0]["value"] = "1500.00 EUR"
+            payload["totals"][0]["source_excerpt"] = "Goods value 1500.00 EUR"
+            return payload
+        if outcome == "invalid_currency":
+            for field in payload["fields"]:
+                if field["key"] == "currency.transaction_currency":
+                    field["value"] = "euro"
+                    field["source_excerpt"] = "Currency euro"
+            return payload
+        raise AssertionError(f"unknown repair outcome: {outcome}")
+
+
+class CountingFieldVerifierProvider:
+    """Mock provider used by verification-aware enrichment gate tests."""
+
+    def __init__(self, *, dispute_line_value: bool = False) -> None:
+        self.dispute_line_value = dispute_line_value
+        self.calls = 0
+        self.prompts: list[str] = []
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        assert "Verify only these candidate customs-document fields" in prompt
+        assert "Document schema:" in prompt
+        self.calls += 1
+        self.prompts.append(prompt)
+        candidate_ids = re.findall(r'"candidate_id": "([^"]+)"', prompt)
+        field_keys = re.findall(r'"field_key": "([^"]+)"', prompt)
+        results = []
+        for candidate_id, field_key in zip(candidate_ids, field_keys, strict=True):
+            disputed = self.dispute_line_value and field_key == "goods.line_value"
+            results.append(
+                {
+                    "candidate_id": candidate_id,
+                    "field_key": field_key,
+                    "verdict": "disputed" if disputed else "confirmed",
+                    "verifier_value": "10,000 EUR" if disputed else None,
+                    "evidence_excerpt": (
+                        "Widget A net weight 10 kg line value 10,000 EUR"
+                        if disputed
+                        else "Widget A 1 pcs 1200.00 EUR"
+                    ),
+                    "reason": (
+                        "The deterministic value is adjacent to kg; the visible money value is 10,000 EUR."
+                        if disputed
+                        else "The OCR supports the deterministic value."
+                    ),
+                    "confidence": 0.9,
+                }
+            )
+        return json.dumps({"results": results})
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        raise AssertionError("image calls are not used by the material field verifier")
+
+
 @pytest.mark.asyncio
 async def test_document_object_agent_enriches_sparse_invoice_bundle() -> None:
     """The schema agent should populate the canonical review object only."""
@@ -560,6 +702,182 @@ async def test_schema_agent_does_not_overwrite_deterministic_facts() -> None:
 
 
 @pytest.mark.asyncio
+async def test_schema_material_verifier_disabled_preserves_complete_bundle_without_call() -> None:
+    """Verifier config off keeps complete deterministic bundles on the old path."""
+
+    provider = CountingFieldVerifierProvider()
+    base = _complete_deterministic_invoice_bundle(
+        line_value=1200.0,
+        line_confidence=0.55,
+        line_excerpt="Widget A 1 pcs 1200.00 EUR",
+    )
+    ocr_text = _complete_invoice_ocr_text("Widget A 1 pcs 1200.00 EUR")
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=False,
+    ).enrich_bundle(
+        ocr_text=ocr_text,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert provider.calls == 0
+    assert bundle.field_verifications == []
+    assert bundle.goods_candidates[0].value == 1200.0
+
+
+@pytest.mark.asyncio
+async def test_schema_material_verifier_skips_complete_high_confidence_bundle() -> None:
+    """High-confidence deterministic bundles avoid unnecessary verifier cost."""
+
+    provider = CountingFieldVerifierProvider()
+    base = _complete_deterministic_invoice_bundle(
+        line_value=1200.0,
+        line_confidence=0.95,
+        line_excerpt="Widget A 1 pcs 1200.00 EUR",
+    )
+    ocr_text = _complete_invoice_ocr_text("Widget A 1 pcs 1200.00 EUR")
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=True,
+        verification_confidence_threshold=0.82,
+    ).enrich_bundle(
+        ocr_text=ocr_text,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert provider.calls == 0
+    assert bundle.field_verifications == []
+
+
+@pytest.mark.asyncio
+async def test_schema_material_verifier_runs_for_complete_low_confidence_bundle() -> None:
+    """Low-confidence deterministic material fields trigger verifier when enabled."""
+
+    provider = CountingFieldVerifierProvider()
+    base = _complete_deterministic_invoice_bundle(
+        line_value=1200.0,
+        line_confidence=0.55,
+        line_excerpt="Widget A 1 pcs 1200.00 EUR",
+    )
+    ocr_text = _complete_invoice_ocr_text("Widget A 1 pcs 1200.00 EUR")
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=True,
+        verification_confidence_threshold=0.82,
+    ).enrich_bundle(
+        ocr_text=ocr_text,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert provider.calls == 1
+    assert "goods.line_value" in provider.prompts[0]
+    assert len(bundle.field_verifications) == 1
+    assert bundle.field_verifications[0].results[0].verdict.value == "confirmed"
+    assert bundle.goods_candidates[0].value == 1200.0
+    assert not any("Field verification" in item for item in bundle.missing_information)
+
+
+@pytest.mark.asyncio
+async def test_schema_material_verifier_runs_for_semantic_money_weight_issue(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Semantic money-vs-weight validation triggers verifier and review without overwrite."""
+
+    caplog.set_level(
+        logging.WARNING,
+        logger="customs_assistant.batch.document_intelligence.structured_extraction",
+    )
+    provider = CountingFieldVerifierProvider(dispute_line_value=True)
+    excerpt = "Widget A net weight 10 kg line value 10,000 EUR"
+    base = _complete_deterministic_invoice_bundle(
+        amount_text="10,000 EUR",
+        line_value=10.0,
+        line_confidence=0.95,
+        line_excerpt=excerpt,
+    )
+    ocr_text = _complete_invoice_ocr_text(excerpt, amount_text="10,000 EUR")
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=True,
+        verification_confidence_threshold=0.82,
+    ).enrich_bundle(
+        ocr_text=ocr_text,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert provider.calls == 1
+    assert bundle.goods_candidates[0].value == 10.0
+    assert len(bundle.field_verifications) == 1
+    result = bundle.field_verifications[0].results[0]
+    assert result.field_key == "goods.line_value"
+    assert result.deterministic_value == 10.0
+    assert result.verifier_value == "10,000 EUR"
+    assert result.needs_human_review is True
+    assert any("Field verification disputed" in item for item in bundle.missing_information)
+    assert bundle.confirmation_requests[-1].field_key == "goods.line_value"
+    assert bundle.confirmation_requests[-1].proposed_value == "10,000 EUR"
+    assert not any(
+        getattr(record, "event", "") == "document_object_agent.schema_validation_failed"
+        for record in caplog.records
+    )
+    assert "10.0" not in caplog.text
+    assert "10,000" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_schema_material_verifier_runs_for_ocr_quality_warning() -> None:
+    """OCR quality warnings trigger verification even for high-confidence material rows."""
+
+    provider = CountingFieldVerifierProvider()
+    base = _complete_deterministic_invoice_bundle(
+        line_value=1200.0,
+        line_confidence=0.95,
+        line_excerpt="Widget A 1 pcs 1200.00 EUR",
+        quality_warnings=["low_ocr_confidence_on_material_page"],
+    )
+    ocr_text = _complete_invoice_ocr_text("Widget A 1 pcs 1200.00 EUR")
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=True,
+        verification_confidence_threshold=0.82,
+    ).enrich_bundle(
+        ocr_text=ocr_text,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert provider.calls == 1
+    assert any(
+        result.field_key == "goods.line_value"
+        for result in bundle.field_verifications[0].results
+    )
+
+
+@pytest.mark.asyncio
 async def test_schema_validation_reports_broken_invoice_totals() -> None:
     """Broken arithmetic should become a review issue before UI rendering."""
 
@@ -636,6 +954,165 @@ async def test_schema_validation_accepts_tax_inclusive_invoice_total() -> None:
     )
 
 
+def test_schema_agent_repair_max_attempts_defaults_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The repair attempt cap preserves the previous one-pass default."""
+
+    monkeypatch.delenv("CUSTOMS_SCHEMA_AGENT_REPAIR_MAX_ATTEMPTS", raising=False)
+
+    assert CustomsConfig().schema_agent_repair_max_attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_repair_max_attempts_zero_disables_repair() -> None:
+    """A max attempt cap of zero leaves current validation issues for review."""
+
+    provider = RepairSequenceProvider(["valid"])
+
+    extraction = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=True,
+        repair_max_attempts=0,
+    ).extract(
+        ocr_text=REPAIRABLE_INVOICE_OCR,
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+    )
+
+    assert extraction is not None
+    assert provider.repair_calls == 0
+    assert _has_issue(extraction, "Line item total does not match")
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_repair_max_attempts_one_runs_one_repair() -> None:
+    """A one-attempt cap applies one repair and surfaces remaining current issues."""
+
+    provider = RepairSequenceProvider(["invalid_currency", "valid"])
+
+    extraction = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=True,
+        repair_max_attempts=1,
+    ).extract(
+        ocr_text=REPAIRABLE_INVOICE_OCR,
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+    )
+
+    assert extraction is not None
+    assert provider.repair_calls == 1
+    assert not _has_issue(extraction, "Line item total does not match")
+    assert _has_issue(extraction, "valid currency")
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_repair_max_attempts_two_can_resolve_second_issue() -> None:
+    """A two-attempt cap sends only the current issues to the second repair."""
+
+    provider = RepairSequenceProvider(["invalid_currency", "valid"])
+
+    extraction = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=True,
+        repair_max_attempts=2,
+    ).extract(
+        ocr_text=REPAIRABLE_INVOICE_OCR,
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+    )
+
+    assert extraction is not None
+    assert provider.repair_calls == 2
+    assert extraction.validation_issues == []
+    assert "valid currency" in provider.repair_prompts[1]
+    assert "Line item total does not match" not in provider.repair_prompts[1]
+    assert "validation_issues" not in provider.repair_prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_repair_stops_early_when_issues_resolved() -> None:
+    """The repair loop stops before the cap once validation issues are gone."""
+
+    provider = RepairSequenceProvider(["valid", "broken_total"])
+
+    extraction = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=True,
+        repair_max_attempts=2,
+    ).extract(
+        ocr_text=REPAIRABLE_INVOICE_OCR,
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+    )
+
+    assert extraction is not None
+    assert provider.repair_calls == 1
+    assert extraction.validation_issues == []
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_repair_hard_cap_prevents_infinite_loop() -> None:
+    """Persistent repair failures cannot exceed the configured hard cap."""
+
+    provider = RepairSequenceProvider(["broken_total", "broken_total"])
+
+    extraction = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=True,
+        repair_max_attempts=2,
+    ).extract(
+        ocr_text=REPAIRABLE_INVOICE_OCR,
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+    )
+
+    assert extraction is not None
+    assert provider.repair_calls == 2
+    assert _has_issue(extraction, "Line item total does not match")
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_invalid_repair_json_surfaces_review_issue() -> None:
+    """Invalid repair JSON keeps the current extraction and review issue."""
+
+    provider = RepairSequenceProvider(["invalid_json"])
+    base = DocumentReconciler().reconcile_text("Invoice", filename="invoice.pdf")
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=True,
+        repair_max_attempts=1,
+    ).enrich_bundle(
+        ocr_text=REPAIRABLE_INVOICE_OCR,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert provider.repair_calls == 1
+    assert bundle.declaration_facts.reference_numbers.invoice_number is not None
+    assert bundle.declaration_facts.reference_numbers.invoice_number.value == "INV-777"
+    assert any(
+        "Line item total does not match" in item
+        for item in bundle.missing_information
+    )
+
+
+def _has_issue(extraction: SchemaExtractionResult, message_fragment: str) -> bool:
+    """Return whether a validation issue contains the expected message text."""
+
+    return any(
+        message_fragment in issue.message
+        for issue in extraction.validation_issues
+    )
+
+
 def test_schema_validation_rejects_postcode_as_tax_amount() -> None:
     """Address postcodes should not be normalized into tax amounts."""
 
@@ -668,3 +1145,385 @@ def test_schema_validation_rejects_postcode_as_tax_amount() -> None:
         fact.key == "invoice.tax_amount" and str(fact.value).startswith("85445")
         for fact in bundle.declaration_facts.alternatives
     )
+
+
+def test_schema_validation_flags_line_value_adjacent_to_kg() -> None:
+    """Line item money fields should not accept weight values as customs value."""
+
+    excerpt = "Widget A net weight 10 kg line value 10,000 EUR"
+    valid, issues = _validate_line_item(
+        SchemaLineItem(
+            description="Widget A",
+            line_value=10.0,
+            source_excerpt=excerpt,
+            confidence=0.81,
+        ),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    assert valid.line_items == []
+    issue = _single_line_money_issue(issues)
+    assert issue.severity == "review_required"
+    assert issue.line_index == 1
+    assert issue.source_excerpt == excerpt
+
+
+def test_schema_validation_flags_unit_price_adjacent_to_kg() -> None:
+    """Unit prices should also be checked for quantity/weight confusion."""
+
+    excerpt = "Description: Widget A | Unit price: 10 kg | Line value: 100 EUR"
+    valid, issues = _validate_line_item(
+        SchemaLineItem(
+            description="Widget A",
+            unit_price=10.0,
+            line_value=100.0,
+            currency="EUR",
+            source_excerpt=excerpt,
+            confidence=0.81,
+        ),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    assert valid.line_items == []
+    issue = _single_line_money_issue(issues)
+    assert issue.field_key == "goods.unit_price"
+    assert issue.line_index == 1
+
+
+def test_schema_validation_flags_line_value_adjacent_to_net_weight() -> None:
+    """A net-weight number without money evidence requires reviewer attention."""
+
+    excerpt = "Widget A net weight: 10"
+    valid, issues = _validate_line_item(
+        SchemaLineItem(
+            description="Widget A",
+            line_value=10.0,
+            source_excerpt=excerpt,
+            confidence=0.81,
+        ),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    assert valid.line_items == []
+    assert _single_line_money_issue(issues).line_index == 1
+
+
+def test_schema_validation_flags_kgs_currency_when_context_is_weight() -> None:
+    """KGS should be treated as kilograms when the row context says weight."""
+
+    excerpt = "Widget A net weight 10 KGS"
+    valid, issues = _validate_line_item(
+        SchemaLineItem(
+            description="Widget A",
+            line_value=10.0,
+            currency="KGS",
+            source_excerpt=excerpt,
+            confidence=0.81,
+        ),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    assert valid.line_items == []
+    issue = _single_line_money_issue(issues)
+    assert issue.field_key in {"goods.line_value", "goods.currency"}
+    assert issue.severity == "review_required"
+
+
+def test_schema_validation_accepts_eur_value_when_weight_is_also_present() -> None:
+    """A row with both weight and money should keep the monetary EUR amount."""
+
+    excerpt = "Widget A net weight 10 kg line value 10,000 EUR"
+    valid, issues = _validate_line_item(
+        SchemaLineItem(
+            description="Widget A",
+            quantity=10.0,
+            unit="kg",
+            line_value=10000.0,
+            currency="EUR",
+            source_excerpt=excerpt,
+            confidence=0.81,
+        ),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    assert len(valid.line_items) == 1
+    assert valid.line_items[0].line_value == 10000.0
+    assert not _line_money_issues(issues)
+
+
+def test_schema_validation_accepts_kgs_currency_with_clear_money_context() -> None:
+    """Kyrgyzstani Som remains valid when the row has clear money context."""
+
+    excerpt = "Widget A line value 10 KGS"
+    valid, issues = _validate_line_item(
+        SchemaLineItem(
+            description="Widget A",
+            line_value=10.0,
+            currency="KGS",
+            source_excerpt=excerpt,
+            confidence=0.81,
+        ),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    assert len(valid.line_items) == 1
+    assert valid.line_items[0].currency == "KGS"
+    assert not _line_money_issues(issues)
+
+
+def test_schema_validation_accepts_kgs_money_when_kgs_weight_is_also_present() -> None:
+    """A KGS weight cue should not invalidate a separate KGS money value."""
+
+    excerpt = "Description: Widget A | Gross weight: 10 KGS | Line value: 50 KGS"
+    valid, issues = _validate_line_item(
+        SchemaLineItem(
+            description="Widget A",
+            line_value=50.0,
+            currency="KGS",
+            source_excerpt=excerpt,
+            confidence=0.81,
+        ),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    assert len(valid.line_items) == 1
+    assert valid.line_items[0].line_value == 50.0
+    assert valid.line_items[0].currency == "KGS"
+    assert not _line_money_issues(issues)
+
+
+def _complete_deterministic_invoice_bundle(
+    *,
+    line_value: float,
+    line_confidence: float,
+    line_excerpt: str,
+    amount_text: str = "1200.00 EUR",
+    quality_warnings: list[str] | None = None,
+) -> DocumentBundle:
+    """Build a complete commercial-invoice bundle that should not need extraction."""
+
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                quality_warnings=quality_warnings or [],
+                quality_score=0.95,
+            )
+        ],
+        primary_goods_document="invoice.pdf",
+    )
+    facts = bundle.declaration_facts
+    facts.invoice.invoice_number = _deterministic_fact(
+        "invoice.invoice_number",
+        "INV-100",
+    )
+    facts.invoice.invoice_date = _deterministic_fact(
+        "invoice.invoice_date",
+        "2026-05-28",
+    )
+    facts.invoice.goods_value = _deterministic_fact(
+        "invoice.goods_value",
+        amount_text,
+    )
+    facts.invoice.tax_amount = _deterministic_fact(
+        "invoice.tax_amount",
+        "0.00 EUR",
+        source_excerpt="VAT amount: 0.00 EUR",
+    )
+    facts.invoice.total_amount = _deterministic_fact(
+        "invoice.total_amount",
+        amount_text,
+    )
+    facts.parties.seller = _deterministic_fact("party.seller", "Exporter Ltd")
+    facts.parties.buyer = _deterministic_fact("party.buyer", "Importer GmbH")
+    facts.currencies.transaction_currency = _deterministic_fact(
+        "currency.transaction_currency",
+        "EUR",
+    )
+    facts.incoterms.incoterm = _deterministic_fact("incoterm.code", "FCA")
+    facts.incoterms.named_place = _deterministic_fact(
+        "incoterm.named_place",
+        "Sofia",
+    )
+    facts.countries.origin_country = _deterministic_fact(
+        "country.origin_country",
+        "BG",
+    )
+    facts.alternatives.append(
+        _deterministic_fact("invoice.discount_amount", "0.00 EUR")
+    )
+    provenance = EvidenceProvenance(
+        source_document="invoice.pdf",
+        source_type="deterministic_ocr",
+        field_path="goods.line_value",
+        excerpt=line_excerpt,
+        confidence=line_confidence,
+    )
+    bundle.goods_candidates = [
+        GoodsLineCandidate(
+            description="Widget A",
+            value=line_value,
+            currency="EUR",
+            quantity=1.0,
+            unit="pcs",
+            confidence=line_confidence,
+            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+            provenance=[provenance],
+        )
+    ]
+    bundle.valuation_evidence.freight_amounts = [
+        EvidenceFact(
+            key="valuation.freight_amount",
+            value="100.00 EUR",
+            confidence=0.95,
+            material=True,
+            provenance=[
+                EvidenceProvenance(
+                    source_document="invoice.pdf",
+                    source_type="deterministic_ocr",
+                    field_path="valuation.freight_amount",
+                    excerpt="Freight 100.00 EUR",
+                    confidence=0.95,
+                )
+            ],
+        )
+    ]
+    bundle.valuation_evidence.insurance_amounts = [
+        EvidenceFact(
+            key="valuation.insurance_amount",
+            value="0.00 EUR",
+            confidence=0.95,
+            material=True,
+            provenance=[
+                EvidenceProvenance(
+                    source_document="invoice.pdf",
+                    source_type="deterministic_ocr",
+                    field_path="valuation.insurance_amount",
+                    excerpt="Insurance 0.00 EUR",
+                    confidence=0.95,
+                )
+            ],
+        )
+    ]
+    return bundle
+
+
+def _complete_invoice_ocr_text(
+    line_excerpt: str,
+    *,
+    amount_text: str = "1200.00 EUR",
+) -> str:
+    """Return OCR text containing every deterministic source excerpt."""
+
+    return f"""
+Commercial invoice
+invoice.invoice_number: INV-100
+invoice.invoice_date: 2026-05-28
+invoice.goods_value: {amount_text}
+VAT amount: 0.00 EUR
+invoice.total_amount: {amount_text}
+party.seller: Exporter Ltd
+party.buyer: Importer GmbH
+currency.transaction_currency: EUR
+incoterm.code: FCA
+incoterm.named_place: Sofia
+country.origin_country: BG
+invoice.discount_amount: 0.00 EUR
+Freight 100.00 EUR
+Insurance 0.00 EUR
+{line_excerpt}
+"""
+
+
+def _deterministic_fact(
+    key: str,
+    value: object,
+    *,
+    confidence: float = 0.95,
+    source_excerpt: str | None = None,
+) -> DeclarationFact:
+    """Build a deterministic declaration fact with source provenance."""
+
+    excerpt = source_excerpt or f"{key}: {value}"
+    return DeclarationFact(
+        key=key,
+        category=_fact_category(key),
+        value=value,
+        label=key,
+        confidence=confidence,
+        material=True,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document="invoice.pdf",
+                source_type="deterministic_ocr",
+                field_path=key,
+                excerpt=excerpt,
+                confidence=confidence,
+            )
+        ],
+    )
+
+
+def _fact_category(key: str) -> DeclarationFactCategory:
+    """Return the declaration fact category for a test field key."""
+
+    prefix = key.split(".", 1)[0]
+    return {
+        "invoice": DeclarationFactCategory.INVOICE,
+        "party": DeclarationFactCategory.PARTY,
+        "currency": DeclarationFactCategory.CURRENCY,
+        "incoterm": DeclarationFactCategory.INCOTERM,
+        "country": DeclarationFactCategory.COUNTRY,
+        "valuation": DeclarationFactCategory.INVOICE,
+    }.get(prefix, DeclarationFactCategory.GOODS)
+
+
+def _validate_line_item(
+    item: SchemaLineItem,
+    *,
+    ocr_text: str,
+) -> tuple[SchemaExtractionResult, list[SchemaValidationIssue]]:
+    """Run the schema validator for one synthetic commercial invoice row."""
+
+    agent = DocumentObjectExtractionAgent(enabled=True, repair_enabled=False)
+    return agent._validated_extraction(
+        SchemaExtractionResult(
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            line_items=[item],
+            confidence=0.81,
+        ),
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        ocr_text=ocr_text,
+        filename="invoice.pdf",
+    )
+
+
+def _line_money_issues(
+    issues: list[SchemaValidationIssue],
+) -> list[SchemaValidationIssue]:
+    """Return money-vs-weight line-item validation issues."""
+
+    return [
+        issue
+        for issue in issues
+        if (
+            issue.field_key in {"goods.line_value", "goods.unit_price", "goods.currency"}
+            and (
+                "quantity or weight" in issue.message
+                or "kilograms" in issue.message
+            )
+        )
+    ]
+
+
+def _single_line_money_issue(
+    issues: list[SchemaValidationIssue],
+) -> SchemaValidationIssue:
+    """Return the single money-vs-weight issue from a validation result."""
+
+    money_issues = _line_money_issues(issues)
+    assert len(money_issues) == 1
+    return money_issues[0]

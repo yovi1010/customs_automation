@@ -21,6 +21,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRecord,
     DocumentReviewSchema,
     DocumentType,
+    FieldVerificationBatch,
+    FieldVerificationResult,
     GoodsLineCandidate,
     ReviewFieldSpec,
     ReviewFieldType,
@@ -30,6 +32,9 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaLineItem,
     SchemaValidationIssue,
     StructuredDocumentExtraction,
+)
+from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.table_columns import (
@@ -42,6 +47,7 @@ from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import (
     ConfirmationRequest,
     CustomsMetadataValue,
+    EvidenceFact,
     EvidenceProvenance,
 )
 
@@ -135,6 +141,48 @@ _LINE_ITEM_NON_GOODS_CONTEXT_RE = re.compile(
     r")\b",
     flags=re.IGNORECASE,
 )
+_LINE_MONEY_LABEL_RE = re.compile(
+    r"\b(?:"
+    r"amount|value|line\s+value|line\s+total|total\s+price|total|"
+    r"price|unit\s+price|subtotal|sum|goods\s+value|"
+    r"betrag|wert|gesamtpreis|summe|tutar|tutar[ıi]|"
+    r"стойност|сума"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_LINE_WEIGHT_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"kg|kgs|kilogram(?:s)?|kilo(?:gram)?(?:s)?|"
+    r"mt|metric\s+ton(?:s)?|t|ton(?:ne)?(?:s)?|tons?|"
+    r"lb|lbs|pound(?:s)?|"
+    r"net\s*(?:weight|wt)?|gross\s*(?:weight|wt)?|"
+    r"weight|wt|brutto|netto|"
+    r"n\.?\s*w\.?|g\.?\s*w\.?"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_LINE_QUANTITY_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"qty|quantity|pieces?|pcs?|units?|unit|uom|"
+    r"menge|miktar|количество|брой"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_LINE_CURRENCY_TOKEN_RE = re.compile(r"[€£$¥]|лв\b|\b[A-Z]{3}\b", flags=re.IGNORECASE)
+_LINE_COMMON_CURRENCY_CODES = frozenset(
+    {
+        "EUR",
+        "USD",
+        "GBP",
+        "BGN",
+        "CHF",
+        "TRY",
+        "CAD",
+        "CNY",
+        "JPY",
+        "KGS",
+    }
+)
 _FREIGHT_AMOUNT_LABEL_RE = re.compile(
     r"\b(?:"
     r"freight|shipping|shipment|delivery|transport(?:ation)?|carriage|"
@@ -211,6 +259,29 @@ class SourceAnchorMatch:
     matched: bool
     rule: str
     excerpt: str = ""
+
+
+@dataclass(frozen=True)
+class LineAmountOccurrence:
+    """One visible source occurrence of a selected line-item amount."""
+
+    token: str
+    start: int
+    end: int
+    near_window: str
+    window: str
+    segment: str
+
+
+@dataclass(frozen=True)
+class MaterialVerificationCandidate:
+    """Internal deterministic candidate considered for material-field verification."""
+
+    value: SchemaFieldValue | SchemaLineItem
+    field_keys: tuple[str, ...]
+    low_confidence: bool
+    needs_review: bool
+    line_index: int | None = None
 
 
 class SourceAnchorMatcher:
@@ -468,6 +539,10 @@ class DocumentObjectExtractionAgent:
         llm_provider: Optional provider override for tests.
         enabled: Optional feature override. Defaults to configuration.
         repair_enabled: Optional bounded repair override. Defaults to configuration.
+        repair_max_attempts: Optional repair attempt limit. Defaults to configuration.
+        verify_material_fields: Optional verifier override. Defaults to configuration.
+        verification_confidence_threshold: Optional low-confidence verifier threshold.
+        material_field_verifier: Optional verifier service override for tests.
     """
 
     def __init__(
@@ -476,6 +551,10 @@ class DocumentObjectExtractionAgent:
         llm_provider: BaseLLMProvider | None = None,
         enabled: bool | None = None,
         repair_enabled: bool | None = None,
+        repair_max_attempts: int | None = None,
+        verify_material_fields: bool | None = None,
+        verification_confidence_threshold: float | None = None,
+        material_field_verifier: MaterialFieldVerifier | None = None,
     ) -> None:
         """Initialize the extraction agent.
 
@@ -483,12 +562,17 @@ class DocumentObjectExtractionAgent:
             llm_provider: Optional provider override for tests.
             enabled: Optional feature override. Defaults to configuration.
             repair_enabled: Optional repair override.
+            repair_max_attempts: Optional repair attempt limit.
+            verify_material_fields: Optional material verifier override.
+            verification_confidence_threshold: Optional verifier threshold.
+            material_field_verifier: Optional verifier service override.
 
         Returns:
             None.
 
         Raises:
-            None.
+            ValueError: If ``repair_max_attempts`` is outside the supported
+                0 to 3 range.
         """
 
         config = get_config()
@@ -498,8 +582,38 @@ class DocumentObjectExtractionAgent:
             if repair_enabled is None
             else repair_enabled
         )
+        configured_repair_max_attempts = (
+            config.schema_agent_repair_max_attempts
+            if repair_max_attempts is None
+            else repair_max_attempts
+        )
+        self.repair_max_attempts = self._repair_attempt_limit(
+            configured_repair_max_attempts,
+            repair_enabled=self.repair_enabled,
+        )
         self.max_chars = config.schema_agent_max_chars
+        self.verify_material_fields = (
+            config.schema_agent_verify_material_fields
+            if verify_material_fields is None
+            else verify_material_fields
+        )
+        self.verification_confidence_threshold = (
+            config.schema_agent_verification_confidence_threshold
+            if verification_confidence_threshold is None
+            else verification_confidence_threshold
+        )
         self._llm_provider = llm_provider
+        self._material_field_verifier = material_field_verifier
+
+    @staticmethod
+    def _repair_attempt_limit(value: int, *, repair_enabled: bool) -> int:
+        """Return the effective bounded repair attempt limit."""
+
+        if value < 0 or value > 3:
+            raise ValueError("repair_max_attempts must be between 0 and 3")
+        if not repair_enabled:
+            return 0
+        return value
 
     def extract_from_layout_artifact(
         self,
@@ -1235,26 +1349,460 @@ class DocumentObjectExtractionAgent:
             schema,
             document_type_override=document_type_override,
         )
-        if not self._bundle_needs_agent(schema_base, schema):
-            return schema_base
+        enriched_bundle = schema_base
+        if self._bundle_needs_agent(schema_base, schema):
+            extraction = await self.extract(
+                ocr_text=ocr_text,
+                filename=filename,
+                schema=schema,
+                base_bundle=schema_base,
+                language=language,
+            )
+            if extraction is not None:
+                enriched_bundle = self.apply_extraction(
+                    base_bundle=schema_base,
+                    extraction=extraction,
+                    filename=filename,
+                    source_type=source_type,
+                    schema=schema,
+                    ocr_text=ocr_text,
+                )
 
-        extraction = await self.extract(
+        return await self._verify_material_fields_if_needed(
             ocr_text=ocr_text,
+            candidate_bundle=schema_base,
+            output_bundle=enriched_bundle,
             filename=filename,
             schema=schema,
-            base_bundle=schema_base,
             language=language,
         )
-        if extraction is None:
-            return schema_base
-        return self.apply_extraction(
-            base_bundle=schema_base,
-            extraction=extraction,
-            filename=filename,
-            source_type=source_type,
+
+    async def _verify_material_fields_if_needed(
+        self,
+        *,
+        ocr_text: str,
+        candidate_bundle: DocumentBundle,
+        output_bundle: DocumentBundle,
+        filename: str,
+        schema: DocumentReviewSchema,
+        language: str | None,
+    ) -> DocumentBundle:
+        """Attach verifier results for suspicious deterministic material fields."""
+
+        if not self.verify_material_fields:
+            return output_bundle
+        candidates = self._material_verification_candidates(
+            candidate_bundle,
             schema=schema,
             ocr_text=ocr_text,
+            filename=filename,
         )
+        if not candidates:
+            return output_bundle
+
+        verifier = self._material_field_verifier or MaterialFieldVerifier(
+            llm_provider=self._llm_provider,
+        )
+        try:
+            batch = await verifier.verify(
+                ocr_text=ocr_text,
+                filename=filename,
+                schema=schema,
+                candidates=candidates,
+                language=language,
+            )
+        except Exception:
+            logger.warning("document_object_agent.material_field_verification_failed")
+            return output_bundle
+
+        if not batch.results and not batch.review_issues:
+            return output_bundle
+        verified_bundle = output_bundle.model_copy(deep=True)
+        self._apply_field_verification_batch(verified_bundle, batch)
+        return verified_bundle
+
+    def _material_verification_candidates(
+        self,
+        bundle: DocumentBundle,
+        *,
+        schema: DocumentReviewSchema,
+        ocr_text: str,
+        filename: str,
+    ) -> list[SchemaFieldValue | SchemaLineItem]:
+        """Return deterministic material candidates that justify verifier cost."""
+
+        candidates = self._deterministic_material_candidates(bundle, schema)
+        if not candidates:
+            return []
+
+        semantic_issues = self._deterministic_material_validation_issues(
+            candidates,
+            schema=schema,
+            ocr_text=ocr_text,
+            filename=filename,
+        )
+        ocr_quality_degraded = self._document_ocr_quality_degraded(bundle, filename)
+        selected: list[SchemaFieldValue | SchemaLineItem] = []
+        for candidate in candidates:
+            if (
+                ocr_quality_degraded
+                or candidate.low_confidence
+                or candidate.needs_review
+                or self._candidate_has_validation_issue(candidate, semantic_issues)
+            ):
+                selected.append(candidate.value)
+        return selected
+
+    def _deterministic_material_candidates(
+        self,
+        bundle: DocumentBundle,
+        schema: DocumentReviewSchema,
+    ) -> list[MaterialVerificationCandidate]:
+        """Return material schema candidates sourced from deterministic extraction."""
+
+        field_specs = {
+            field.key: field
+            for field in schema.fields
+            if field.agent_fill_allowed and (field.material or field.required)
+        }
+        candidates: list[MaterialVerificationCandidate] = []
+        for fact in bundle.declaration_facts.all_facts():
+            spec = field_specs.get(fact.key)
+            if spec is None or not self._candidate_value_present(fact.value):
+                continue
+            provenance = self._deterministic_fact_provenance(fact)
+            if fact.anchors and not provenance:
+                continue
+            source_excerpt = provenance[0].excerpt if provenance else self._bounded_candidate_text(fact.value)
+            candidates.append(
+                MaterialVerificationCandidate(
+                    value=SchemaFieldValue(
+                        key=fact.key,
+                        value=fact.value,
+                        source_excerpt=source_excerpt,
+                        confidence=fact.confidence,
+                        source_provenance=provenance,
+                    ),
+                    field_keys=(fact.key,),
+                    low_confidence=fact.confidence < self.verification_confidence_threshold,
+                    needs_review=bool(
+                        fact.requires_confirmation
+                        or fact.contradictions
+                        or fact.missing_source_warnings
+                    ),
+                )
+            )
+
+        for evidence_fact in self._deterministic_material_evidence_facts(bundle):
+            spec = field_specs.get(evidence_fact.key)
+            if spec is None or not self._candidate_value_present(evidence_fact.value):
+                continue
+            provenance = [
+                item
+                for item in evidence_fact.provenance
+                if not self._is_llm_source_type(item.source_type)
+            ]
+            if evidence_fact.provenance and not provenance:
+                continue
+            source_excerpt = (
+                provenance[0].excerpt
+                if provenance
+                else self._bounded_candidate_text(evidence_fact.value)
+            )
+            candidates.append(
+                MaterialVerificationCandidate(
+                    value=SchemaFieldValue(
+                        key=evidence_fact.key,
+                        value=evidence_fact.value,
+                        source_excerpt=source_excerpt,
+                        confidence=evidence_fact.confidence,
+                        source_provenance=provenance,
+                    ),
+                    field_keys=(evidence_fact.key,),
+                    low_confidence=evidence_fact.confidence
+                    < self.verification_confidence_threshold,
+                    needs_review=evidence_fact.requires_confirmation,
+                )
+            )
+
+        seen_lines: set[tuple[object, ...]] = set()
+        for line_index, goods_candidate in enumerate(bundle.primary_extraction_candidates(), start=1):
+            item = self._schema_line_item_from_candidate(goods_candidate)
+            if item is None:
+                continue
+            field_keys = self._verifiable_line_item_keys(item, schema)
+            if not field_keys:
+                continue
+            key = (
+                item.description,
+                item.quantity,
+                item.unit,
+                item.line_value,
+                item.currency,
+                item.origin_country,
+                item.source_excerpt,
+            )
+            if key in seen_lines:
+                continue
+            seen_lines.add(key)
+            candidates.append(
+                MaterialVerificationCandidate(
+                    value=item,
+                    field_keys=tuple(field_keys),
+                    low_confidence=goods_candidate.confidence
+                    < self.verification_confidence_threshold,
+                    needs_review=bool(
+                        goods_candidate.requires_confirmation
+                        or goods_candidate.missing_information
+                    ),
+                    line_index=line_index,
+                )
+            )
+        return candidates
+
+    def _deterministic_material_validation_issues(
+        self,
+        candidates: list[MaterialVerificationCandidate],
+        *,
+        schema: DocumentReviewSchema,
+        ocr_text: str,
+        filename: str,
+    ) -> list[SchemaValidationIssue]:
+        """Return review-required validation issues for deterministic candidates."""
+
+        extraction = SchemaExtractionResult(
+            document_type=schema.document_type,
+            role=schema.role,
+            fields=[
+                candidate.value
+                for candidate in candidates
+                if isinstance(candidate.value, SchemaFieldValue)
+                and candidate.value.key not in schema.totals_policy.compare_field_keys
+            ],
+            totals=[
+                candidate.value
+                for candidate in candidates
+                if isinstance(candidate.value, SchemaFieldValue)
+                and candidate.value.key in schema.totals_policy.compare_field_keys
+            ],
+            line_items=[
+                candidate.value
+                for candidate in candidates
+                if isinstance(candidate.value, SchemaLineItem)
+            ],
+            confidence=min(
+                [self._candidate_confidence(candidate.value) for candidate in candidates],
+                default=0.0,
+            ),
+        )
+        _valid, issues = self._validated_extraction(
+            extraction,
+            schema=schema,
+            ocr_text=ocr_text,
+            filename=filename,
+            schema_document_type=schema.document_type.value,
+            emit_warnings=False,
+        )
+        return [issue for issue in issues if issue.severity == "review_required"]
+
+    def _schema_line_item_from_candidate(
+        self,
+        candidate: GoodsLineCandidate,
+    ) -> SchemaLineItem | None:
+        """Convert a deterministic goods candidate into a schema line item."""
+
+        provenance = [
+            item
+            for item in candidate.provenance
+            if not self._is_llm_source_type(item.source_type)
+        ]
+        if candidate.provenance and not provenance:
+            return None
+        source_excerpt = (
+            provenance[0].excerpt
+            if provenance
+            else candidate.description
+        )
+        return SchemaLineItem(
+            description=candidate.description,
+            quantity=candidate.quantity,
+            unit=candidate.unit,
+            line_value=candidate.value,
+            currency=candidate.currency,
+            origin_country=candidate.origin_country,
+            source_excerpt=source_excerpt,
+            confidence=candidate.confidence,
+            source_provenance=provenance,
+        )
+
+    def _verifiable_line_item_keys(
+        self,
+        item: SchemaLineItem,
+        schema: DocumentReviewSchema,
+    ) -> list[str]:
+        """Return material/required line-item field keys present on the item."""
+
+        field_keys: list[str] = []
+        for column in schema.line_item_columns:
+            if not (column.material or (column.required and column.key != "description")):
+                continue
+            value = getattr(item, column.key, None)
+            if self._candidate_value_present(value):
+                field_keys.append(f"goods.{column.key}")
+        return field_keys
+
+    def _candidate_has_validation_issue(
+        self,
+        candidate: MaterialVerificationCandidate,
+        issues: list[SchemaValidationIssue],
+    ) -> bool:
+        """Return whether validation flagged this deterministic candidate."""
+
+        for issue in issues:
+            if issue.line_index is not None and issue.line_index == candidate.line_index:
+                return True
+            if issue.field_key in candidate.field_keys:
+                return True
+        return False
+
+    def _document_ocr_quality_degraded(
+        self,
+        bundle: DocumentBundle,
+        filename: str,
+    ) -> bool:
+        """Return whether the current document carries degraded OCR quality."""
+
+        for document in bundle.documents:
+            if filename and document.filename and document.filename != filename:
+                continue
+            if document.quality_warnings:
+                return True
+            if (
+                document.quality_score is not None
+                and document.quality_score < self.verification_confidence_threshold
+            ):
+                return True
+        return False
+
+    def _apply_field_verification_batch(
+        self,
+        bundle: DocumentBundle,
+        batch: FieldVerificationBatch,
+    ) -> None:
+        """Attach verifier results as audit data and review-required actions."""
+
+        bundle.field_verifications.append(batch.model_copy(deep=True))
+        for result in batch.results:
+            if not result.needs_human_review:
+                continue
+            message = self._field_verification_review_message(result)
+            if message not in bundle.missing_information:
+                bundle.missing_information.append(message)
+            confirmation_id = (
+                f"field-verification-{result.field_key.replace('.', '-')}-"
+                f"{len(bundle.confirmation_requests) + 1}"
+            )
+            bundle.confirmation_requests.append(
+                ConfirmationRequest(
+                    confirmation_id=confirmation_id,
+                    field_key=result.field_key,
+                    proposed_value=(
+                        result.verifier_value
+                        if result.verifier_value is not None
+                        else result.deterministic_value
+                    ),
+                    question=message,
+                    reason=result.reason
+                    or "Material field verification requires reviewer confirmation.",
+                    required=False,
+                )
+            )
+
+    @staticmethod
+    def _field_verification_review_message(result: FieldVerificationResult) -> str:
+        """Return a concise reviewer-facing verifier issue message."""
+
+        verdict = result.verdict.value.replace("_", " ")
+        base = f"Field verification {verdict} for {result.field_key}."
+        if result.verifier_value is not None and result.verifier_value != result.deterministic_value:
+            base = f"{base} Verifier value for review: {result.verifier_value}."
+        if result.reason:
+            base = f"{base} {result.reason}"
+        return base
+
+    @staticmethod
+    def _deterministic_material_evidence_facts(
+        bundle: DocumentBundle,
+    ) -> list[EvidenceFact]:
+        """Return non-declaration evidence facts that map to schema material fields."""
+
+        facts: list[EvidenceFact] = []
+        facts.extend(bundle.valuation_evidence.freight_amounts)
+        facts.extend(bundle.valuation_evidence.insurance_amounts)
+        for fact in (
+            bundle.valuation_evidence.goods_value,
+            bundle.valuation_evidence.incoterm,
+            bundle.valuation_evidence.named_place,
+            bundle.origin_evidence.claimed_origin,
+            bundle.origin_evidence.dispatch_country,
+            bundle.origin_evidence.proof_type,
+            bundle.origin_evidence.supplier_declaration,
+        ):
+            if fact is not None:
+                facts.append(fact)
+        facts.extend(bundle.origin_evidence.origin_needs_review)
+        facts.extend(bundle.origin_evidence.invalid_country_codes)
+        facts.extend(bundle.origin_evidence.bom_facts)
+        return [
+            fact
+            for fact in facts
+            if fact.material
+            and not (
+                fact.provenance
+                and all(
+                    DocumentObjectExtractionAgent._is_llm_source_type(item.source_type)
+                    for item in fact.provenance
+                )
+            )
+        ]
+
+    @staticmethod
+    def _deterministic_fact_provenance(
+        fact: DeclarationFact,
+    ) -> list[EvidenceProvenance]:
+        """Return deterministic source provenance for a declaration fact."""
+
+        return [
+            anchor.to_provenance()
+            for anchor in fact.anchors
+            if not DocumentObjectExtractionAgent._is_llm_source_type(anchor.source_type)
+        ]
+
+    @staticmethod
+    def _candidate_confidence(
+        candidate: SchemaFieldValue | SchemaLineItem,
+    ) -> float:
+        """Return a schema candidate confidence value."""
+
+        return candidate.confidence
+
+    @staticmethod
+    def _candidate_value_present(value: object) -> bool:
+        """Return whether a value is present without treating zero as empty."""
+
+        return value is not None and value != "" and value != []
+
+    @staticmethod
+    def _bounded_candidate_text(value: object) -> str:
+        """Return a short fallback source excerpt for verifier candidates."""
+
+        return " ".join(str(value or "").split())[:300]
+
+    @staticmethod
+    def _is_llm_source_type(source_type: str) -> bool:
+        """Return whether a provenance source was produced by an LLM layer."""
+
+        return "llm" in (source_type or "").casefold()
 
     async def extract(
         self,
@@ -1310,24 +1858,38 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             schema_document_type=review_schema.document_type.value,
         )
-        if issues and self.repair_enabled:
-            repaired = await self._repair_extraction(
-                provider=provider,
-                filename=filename,
-                ocr_text=ocr_text[: self.max_chars],
-                schema=review_schema,
-                extraction=extraction,
-                issues=issues,
-                language=language,
-            )
-            if repaired is not None:
-                extraction, issues = self._validated_extraction(
-                    repaired,
-                    schema=review_schema,
-                    ocr_text=ocr_text,
+        for attempt in range(1, self.repair_max_attempts + 1):
+            if not issues:
+                break
+            try:
+                repaired = await self._repair_extraction(
+                    provider=provider,
                     filename=filename,
-                    schema_document_type=review_schema.document_type.value,
+                    ocr_text=ocr_text[: self.max_chars],
+                    schema=review_schema,
+                    extraction=extraction,
+                    issues=issues,
+                    language=language,
                 )
+            except Exception as exc:
+                logger.warning(
+                    "document_object_agent.schema_repair_failed",
+                    extra={
+                        "event": "document_object_agent.schema_repair_failed",
+                        "repair_attempt": attempt,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                break
+            if repaired is None:
+                break
+            extraction, issues = self._validated_extraction(
+                repaired,
+                schema=review_schema,
+                ocr_text=ocr_text,
+                filename=filename,
+                schema_document_type=review_schema.document_type.value,
+            )
         extraction.validation_issues = issues
         self._attach_extraction_provenance(
             extraction,
@@ -1660,6 +2222,9 @@ OCR text:
         """Run one bounded repair pass for validation failures."""
 
         language_instruction = prompt_response_instruction(language)
+        previous_extraction_json = extraction.model_dump_json(
+            exclude={"validation_issues"}
+        )
         prompt = f"""
 Repair the schema extraction JSON. Use only OCR text values and fix only the listed issues.
 
@@ -1669,7 +2234,7 @@ Validation issues:
 {json.dumps([issue.model_dump(mode="json") for issue in issues], ensure_ascii=False)}
 
 Previous extraction:
-{extraction.model_dump_json()}
+{previous_extraction_json}
 
 Language instruction: {language_instruction}
 
@@ -2058,6 +2623,7 @@ OCR text:
         segment_id: str = "",
         page_range: list[int] | None = None,
         schema_document_type: str = "",
+        emit_warnings: bool = True,
     ) -> tuple[SchemaExtractionResult, list[SchemaValidationIssue]]:
         """Validate field types, source excerpts, and invoice arithmetic."""
 
@@ -2100,15 +2666,16 @@ OCR text:
         issues.extend(line_issues)
         if schema.totals_policy.mode == ReviewTotalsMode.COMMERCIAL_INVOICE:
             issues.extend(self._line_total_issues(valid, schema))
-        self._emit_schema_validation_warnings(
-            issues,
-            extraction=extraction,
-            schema=schema,
-            filename=filename,
-            segment_id=segment_id,
-            page_range=page_range or [],
-            schema_document_type=schema_document_type or schema.document_type.value,
-        )
+        if emit_warnings:
+            self._emit_schema_validation_warnings(
+                issues,
+                extraction=extraction,
+                schema=schema,
+                filename=filename,
+                segment_id=segment_id,
+                page_range=page_range or [],
+                schema_document_type=schema_document_type or schema.document_type.value,
+            )
         return valid, issues
 
     def _emit_schema_validation_warnings(
@@ -2653,6 +3220,10 @@ OCR text:
                     )
                 )
                 continue
+            semantic_issue = self._line_item_money_semantic_issue(item, line_index=index)
+            if semantic_issue is not None:
+                issues.append(semantic_issue)
+                continue
             valid.append(item)
         return valid, issues
 
@@ -2673,6 +3244,287 @@ OCR text:
             severity="review_required",
             source_excerpt=item.source_excerpt,
             line_index=line_index,
+        )
+
+    def _line_item_money_semantic_issue(
+        self,
+        item: SchemaLineItem,
+        *,
+        line_index: int,
+    ) -> SchemaValidationIssue | None:
+        """Return an issue when a line-item money field points at weight text."""
+
+        for field_key, label, raw_value in (
+            ("goods.line_value", "value", item.line_value),
+            ("goods.unit_price", "unit price", item.unit_price),
+        ):
+            if raw_value is None:
+                continue
+            amount = self._parse_decimal(str(raw_value))
+            if amount is None:
+                continue
+            if self._line_amount_looks_like_weight(
+                amount,
+                item,
+                field_key=field_key,
+            ):
+                return SchemaValidationIssue(
+                    field_key=field_key,
+                    message=(
+                        f"Line item {label} appears to be a quantity or weight, "
+                        "not a monetary amount."
+                    ),
+                    severity="review_required",
+                    source_excerpt=item.source_excerpt,
+                    line_index=line_index,
+                )
+        if self._line_currency_looks_like_weight(item):
+            return SchemaValidationIssue(
+                field_key="goods.currency",
+                message=(
+                    "Line item currency token KGS appears to describe kilograms, "
+                    "not Kyrgyzstani Som."
+                ),
+                severity="review_required",
+                source_excerpt=item.source_excerpt,
+                line_index=line_index,
+            )
+        return None
+
+    def _line_amount_looks_like_weight(
+        self,
+        amount: Decimal,
+        item: SchemaLineItem,
+        *,
+        field_key: str,
+    ) -> bool:
+        """Return whether the selected amount is supported by weight context."""
+
+        occurrences = self._line_amount_occurrences(item.source_excerpt, amount)
+        if not occurrences:
+            return False
+        if any(
+            self._line_amount_occurrence_is_money(
+                occurrence,
+                item,
+                field_key=field_key,
+            )
+            for occurrence in occurrences
+        ):
+            return False
+        if any(
+            self._line_amount_occurrence_is_weight_or_quantity(occurrence)
+            for occurrence in occurrences
+        ):
+            return True
+        return (
+            field_key == "goods.line_value"
+            and self._line_amount_equals_quantity(item, amount)
+            and self._line_source_has_quantity_or_weight_context(item.source_excerpt)
+        )
+
+    def _line_amount_occurrences(
+        self,
+        source_excerpt: str,
+        amount: Decimal,
+    ) -> list[LineAmountOccurrence]:
+        """Return visible occurrences matching a selected line-item amount."""
+
+        text = source_excerpt or ""
+        occurrences: list[LineAmountOccurrence] = []
+        for match in _AMOUNT_TOKEN_RE.finditer(text):
+            parsed = self._parse_decimal(match.group(0))
+            if parsed is None or abs(parsed - amount) > Decimal("0.005"):
+                continue
+            start, end = match.span()
+            occurrences.append(
+                LineAmountOccurrence(
+                    token=match.group(0),
+                    start=start,
+                    end=end,
+                    near_window=text[max(0, start - 12) : min(len(text), end + 12)],
+                    window=text[max(0, start - 32) : min(len(text), end + 32)],
+                    segment=self._line_source_segment(text, start, end),
+                )
+            )
+        return occurrences
+
+    @staticmethod
+    def _line_source_segment(text: str, start: int, end: int) -> str:
+        """Return the pipe/newline-delimited segment containing an amount."""
+
+        left_candidates = [text.rfind("|", 0, start), text.rfind("\n", 0, start)]
+        left = max(left_candidates)
+        right_candidates = [
+            index
+            for index in (text.find("|", end), text.find("\n", end))
+            if index != -1
+        ]
+        right = min(right_candidates) if right_candidates else len(text)
+        return text[left + 1 : right].strip()
+
+    def _line_amount_occurrence_is_money(
+        self,
+        occurrence: LineAmountOccurrence,
+        item: SchemaLineItem,
+        *,
+        field_key: str,
+    ) -> bool:
+        """Return whether an amount occurrence has monetary row context."""
+
+        role = self._line_amount_segment_role(occurrence.segment)
+        has_weight_context = self._line_amount_occurrence_is_weight_or_quantity(
+            occurrence
+        )
+        if (
+            role in {"line_value", "gross_line_value"}
+            and field_key == "goods.line_value"
+            and (
+                not has_weight_context
+                or self._line_context_has_currency_evidence(occurrence.near_window, item.currency)
+            )
+        ):
+            return True
+        if (
+            role == "unit_price"
+            and field_key == "goods.unit_price"
+            and (
+                not has_weight_context
+                or self._line_context_has_currency_evidence(occurrence.near_window, item.currency)
+            )
+        ):
+            return True
+        context = f"{occurrence.segment} {occurrence.window}"
+        if self._line_context_has_currency_evidence(occurrence.near_window, item.currency):
+            return True
+        return bool(_LINE_MONEY_LABEL_RE.search(context)) and not has_weight_context
+
+    def _line_amount_occurrence_is_weight_or_quantity(
+        self,
+        occurrence: LineAmountOccurrence,
+    ) -> bool:
+        """Return whether an amount occurrence is in a quantity/weight context."""
+
+        role = self._line_amount_segment_role(occurrence.segment)
+        if role in {"quantity", "unit"}:
+            return True
+        context = f"{occurrence.segment} {occurrence.window}"
+        return bool(
+            _LINE_WEIGHT_CONTEXT_RE.search(context)
+            or _LINE_QUANTITY_CONTEXT_RE.search(self._line_amount_segment_label(occurrence.segment))
+        )
+
+    @staticmethod
+    def _line_amount_segment_role(segment: str) -> str | None:
+        """Return a table-column role when a segment carries a label."""
+
+        label = DocumentObjectExtractionAgent._line_amount_segment_label(segment)
+        if not label:
+            return None
+        return resolve_table_column_role(label)
+
+    @staticmethod
+    def _line_amount_segment_label(segment: str) -> str:
+        """Return the label before a paired-row value segment."""
+
+        if ":" not in segment:
+            return ""
+        return segment.split(":", 1)[0].strip()
+
+    def _line_context_has_currency_evidence(
+        self,
+        context: str,
+        currency: str | None,
+    ) -> bool:
+        """Return whether context contains money evidence, not a weight unit."""
+
+        expected_currency = (currency or "").strip().upper()
+        for match in _LINE_CURRENCY_TOKEN_RE.finditer(context or ""):
+            token = self._normalize_layout_currency(match.group(0))
+            if token in {"€", "£", "$", "¥"}:
+                return True
+            if token not in _LINE_COMMON_CURRENCY_CODES:
+                continue
+            if token == "KGS" and self._context_uses_kgs_as_weight(context):
+                continue
+            if not expected_currency or token == expected_currency or token != "KGS":
+                return True
+        return False
+
+    @staticmethod
+    def _context_uses_kgs_as_weight(context: str) -> bool:
+        """Return whether KGS is more likely kilograms than currency in context."""
+
+        if not re.search(r"\bKGS\b", context or "", flags=re.IGNORECASE):
+            return False
+        if _LINE_MONEY_LABEL_RE.search(context or "") and not re.search(
+            r"\b(?:net|gross|weight|wt)\b",
+            context or "",
+            flags=re.IGNORECASE,
+        ):
+            return False
+        return bool(_LINE_WEIGHT_CONTEXT_RE.search(context or ""))
+
+    def _line_currency_looks_like_weight(self, item: SchemaLineItem) -> bool:
+        """Return whether a KGS currency token is only visible as kilograms."""
+
+        if (item.currency or "").strip().upper() != "KGS":
+            return False
+        source_excerpt = item.source_excerpt or ""
+        if not re.search(r"\bKGS\b", source_excerpt, flags=re.IGNORECASE):
+            return False
+        if self._line_selected_amount_has_kgs_money_context(item):
+            return False
+        for match in re.finditer(r"\bKGS\b", source_excerpt, flags=re.IGNORECASE):
+            window = source_excerpt[
+                max(0, match.start() - 32) : min(len(source_excerpt), match.end() + 32)
+            ]
+            if not self._context_uses_kgs_as_weight(window):
+                return False
+        return True
+
+    def _line_selected_amount_has_kgs_money_context(self, item: SchemaLineItem) -> bool:
+        """Return whether a selected amount cites KGS as currency, not weight."""
+
+        for field_key, raw_value in (
+            ("goods.line_value", item.line_value),
+            ("goods.unit_price", item.unit_price),
+        ):
+            if raw_value is None:
+                continue
+            amount = self._parse_decimal(str(raw_value))
+            if amount is None:
+                continue
+            for occurrence in self._line_amount_occurrences(item.source_excerpt, amount):
+                if not re.search(r"\bKGS\b", occurrence.near_window, flags=re.IGNORECASE):
+                    continue
+                if self._line_amount_occurrence_is_money(
+                    occurrence,
+                    item,
+                    field_key=field_key,
+                ):
+                    return True
+        return False
+
+    def _line_amount_equals_quantity(
+        self,
+        item: SchemaLineItem,
+        amount: Decimal,
+    ) -> bool:
+        """Return whether a selected money amount equals the row quantity."""
+
+        if item.quantity is None:
+            return False
+        quantity = self._parse_decimal(str(item.quantity))
+        return quantity is not None and abs(quantity - amount) <= Decimal("0.005")
+
+    @staticmethod
+    def _line_source_has_quantity_or_weight_context(source_excerpt: str) -> bool:
+        """Return whether a row contains quantity or weight cues."""
+
+        return bool(
+            _LINE_WEIGHT_CONTEXT_RE.search(source_excerpt or "")
+            or _LINE_QUANTITY_CONTEXT_RE.search(source_excerpt or "")
         )
 
     def _line_value_matches_excerpt(

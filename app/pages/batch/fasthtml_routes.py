@@ -45,6 +45,9 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
 )
+from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueueItem as PacketReviewQueueItem,
+)
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
     REGULATORY_REVIEW_FIELD_ORDER,
@@ -12194,6 +12197,263 @@ def _packet_review_summary_copy(status_token: str) -> str:
     return t("batch.packet_review_routed_copy")
 
 
+def _queue_item_status_label(status: object) -> str:
+    """Return compact reviewer-facing queue status copy."""
+
+    token = _status_token(status)
+    labels = {
+        "open": "Open",
+        "accepted": "Accepted",
+        "corrected": "Corrected",
+        "rejected": "Rejected",
+        "ignored": "Ignored",
+        "resolved": "Resolved",
+    }
+    return labels.get(token, _humanize_snake_case_display(token))
+
+
+def _queue_item_status_class(status: object) -> str:
+    """Return a validation badge class for a queue item status."""
+
+    token = _status_token(status)
+    if token in {"accepted", "corrected", "resolved"}:
+        return "pass"
+    if token in {"ignored", "rejected"}:
+        return "review"
+    return "blocked" if token == "open" else "review"
+
+
+def _queue_item_source_parts(item: PacketReviewQueueItem) -> list[str]:
+    """Return compact source document/page/field labels for a queue item."""
+
+    parts: list[str] = []
+    documents = list(item.affected_documents)
+    if not documents:
+        documents = [
+            reference.document
+            for reference in item.source_references
+            if reference.document
+        ]
+    if documents:
+        parts.append(f"Document: {documents[0]}")
+    page_ranges = [
+        reference.page_range
+        for reference in item.source_references
+        if reference.page_range
+    ]
+    if page_ranges:
+        page_label = _page_range_text(page_ranges[0])
+        if page_label:
+            parts.append(f"Pages: {page_label}")
+    if item.field_keys:
+        parts.append(f"Field: {item.field_keys[0]}")
+    return parts
+
+
+def _queue_action_form(
+    job_id: str,
+    item: PacketReviewQueueItem,
+    action: str,
+    label: str,
+    icon_class: str,
+    *,
+    extra_controls: tuple[object, ...] = (),
+    button_class: str = "btn-outline-primary",
+) -> object:
+    """Return one HTMX form for a packet review queue action."""
+
+    return Form(
+        Input(type="hidden", name="issue_id", value=item.issue_id),
+        Input(type="hidden", name="action", value=action),
+        *extra_controls,
+        Button(
+            I(cls=f"bi {icon_class} me-1", aria_hidden="true"),
+            Span(label),
+            type="submit",
+            cls=f"btn btn-sm {button_class}",
+        ),
+        hx_post=f"/batch/packet-review/{job_id}/queue-action",
+        hx_target="#packet-review-queue",
+        hx_swap="outerHTML",
+        cls="d-flex align-items-center gap-2 flex-wrap",
+    )
+
+
+def _packet_review_queue_item_card(
+    job_id: str,
+    item: PacketReviewQueueItem,
+) -> object:
+    """Render one actionable packet review queue item."""
+
+    source_parts = _queue_item_source_parts(item)
+    evidence_rows = [
+        Div(snippet, cls="vibe-validation-evidence")
+        for snippet in item.evidence_snippets[:2]
+        if snippet
+    ]
+    return Div(
+        Div(
+            Div(
+                Span(
+                    item.severity.replace("_", " "),
+                    cls=f"vibe-validation-severity {_packet_review_severity_class(_packet_issue_card_from_queue_item(item))}",
+                ),
+                Span(
+                    _queue_item_status_label(item.status),
+                    cls=f"vibe-validation-badge {_queue_item_status_class(item.status)}",
+                ),
+                cls="d-flex align-items-center gap-2 flex-wrap",
+            ),
+            Div(item.title, cls="vibe-validation-message"),
+            Div(
+                " | ".join(source_parts),
+                cls="vibe-validation-meta",
+            )
+            if source_parts
+            else None,
+            cls="vibe-validation-copy",
+        ),
+        Div(item.message, cls="vibe-packet-review-lead"),
+        *evidence_rows,
+        Div(
+            f"Suggested action: {item.suggested_action}",
+            cls="vibe-validation-meta",
+        )
+        if item.suggested_action
+        else None,
+        Div(
+            _queue_action_form(
+                job_id,
+                item,
+                "accept",
+                "Accept",
+                "bi-check-lg",
+                button_class="btn-outline-primary",
+            ),
+            _queue_action_form(
+                job_id,
+                item,
+                "reject",
+                "Reject",
+                "bi-x-lg",
+                button_class="btn-outline-secondary",
+            ),
+            _queue_action_form(
+                job_id,
+                item,
+                "resolve_issue",
+                "Resolve",
+                "bi-check-circle",
+                button_class="btn-outline-success",
+            ),
+            cls="d-flex align-items-center gap-2 flex-wrap mt-2",
+        ),
+        Div(
+            _queue_action_form(
+                job_id,
+                item,
+                "edit",
+                "Correct",
+                "bi-pencil",
+                extra_controls=(
+                    Input(
+                        type="text",
+                        name="corrected_value",
+                        placeholder="Corrected value",
+                        required=True,
+                        cls="form-control form-control-sm",
+                    ),
+                ),
+                button_class="btn-outline-primary",
+            ),
+            _queue_action_form(
+                job_id,
+                item,
+                "ignore_issue",
+                "Ignore",
+                "bi-slash-circle",
+                extra_controls=(
+                    Input(
+                        type="text",
+                        name="reason",
+                        placeholder="Reason required",
+                        required=True,
+                        minlength="3",
+                        cls="form-control form-control-sm",
+                    ),
+                ),
+                button_class="btn-outline-warning",
+            ),
+            cls="d-flex align-items-center gap-2 flex-wrap mt-2",
+        ),
+        cls="vibe-validation-issue",
+        data_packet_queue_issue_id=item.issue_id,
+        data_packet_queue_status=item.status,
+    )
+
+
+def _packet_issue_card_from_queue_item(
+    item: PacketReviewQueueItem,
+) -> PacketReviewIssueCard:
+    """Return a lightweight issue card so existing severity styling is reused."""
+
+    severity = (
+        DocumentValidationSeverity.BLOCKING
+        if item.severity == "blocking"
+        else DocumentValidationSeverity.INFO
+        if item.severity == "info"
+        else DocumentValidationSeverity.REVIEW_REQUIRED
+    )
+    first_reference = item.source_references[0] if item.source_references else None
+    return PacketReviewIssueCard(
+        issue_id=item.issue_id,
+        severity=severity,
+        field_key=item.field_keys[0] if item.field_keys else "",
+        document=(
+            item.affected_documents[0]
+            if item.affected_documents
+            else first_reference.document
+            if first_reference is not None
+            else ""
+        ),
+        page_range=list(first_reference.page_range) if first_reference else [],
+        message=item.message,
+        evidence_snippets=list(item.evidence_snippets),
+        suggested_action=item.suggested_action,
+        section=item.section,
+    )
+
+
+def PacketReviewQueuePanel(
+    job: BatchJob,
+    *,
+    error: str = "",
+) -> object:
+    """Render packet review queue item controls for a batch job."""
+
+    queue = job.packet_review_queue
+    if queue is None or not queue.items:
+        return Div(id="packet-review-queue")
+
+    return Div(
+        Div(
+            Div("Review queue actions", cls="vibe-doc-evidence-section-title"),
+            Span(
+                f"{len(queue.items)} items",
+                cls="vibe-validation-badge review",
+            ),
+            cls="vibe-validation-header vibe-packet-review-header",
+        ),
+        Div(error, cls="alert alert-warning py-2 px-3 small")
+        if error
+        else None,
+        *(_packet_review_queue_item_card(job.job_id, item) for item in queue.items),
+        id="packet-review-queue",
+        cls="vibe-doc-evidence-section vibe-packet-review-queue",
+        data_packet_review_queue_job_id=job.job_id,
+    )
+
+
 def PacketReviewSummaryPanel(job: BatchJob) -> object:
     """Render packet status and compact grouped review routing for a batch job.
 
@@ -12219,6 +12479,7 @@ def PacketReviewSummaryPanel(job: BatchJob) -> object:
                 t("batch.packet_review_not_checked_copy"),
                 cls="vibe-packet-review-lead",
             ),
+            PacketReviewQueuePanel(job),
             id="packet-review-summary",
             cls="vibe-doc-evidence-section vibe-validation-summary vibe-packet-review-summary",
             data_packet_status="not_checked",
@@ -12272,6 +12533,7 @@ def PacketReviewSummaryPanel(job: BatchJob) -> object:
             *section_panels,
             cls="flex flex-wrap items-center gap-3 py-4 vibe-packet-review-sections",
         ),
+        PacketReviewQueuePanel(job),
         _packet_review_filter_script(),
         id="packet-review-summary",
         cls="vibe-doc-evidence-section vibe-validation-summary vibe-packet-review-summary",

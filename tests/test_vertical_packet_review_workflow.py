@@ -72,6 +72,8 @@ PACKET_REVIEW_WORKBOOK_SHEETS = [
     "Validation Issues",
     "Classification Review",
     "TARIC NTM Status",
+    "Review Issues",
+    "Correction Events",
 ]
 
 PACKET_STATUS_BY_VALIDATION: dict[DocumentValidationStatus, PacketStatus] = {
@@ -376,12 +378,17 @@ def test_golden_packet_review_export_acceptance_flow() -> None:
                 "Shipment ID": "golden-review-packet",
                 "Generated At": "2026-06-27T09:30:00+00:00",
                 "Packet Status": "needs_review",
+                "Packet Readiness Status": "not_checked",
+                "Packet Readiness Reason": None,
                 "Validation Status": "review_required",
                 "Can Process": "true",
                 "Issue Count": 2,
                 "Blocking Issue Count": 0,
                 "Review Issue Count": 2,
                 "Requires Primary Invoice Confirmation": "false",
+                "Open Blocking Issue IDs": None,
+                "Open Review Issue IDs": None,
+                "Human Attention Warning": None,
                 "Export Warnings": (
                     "Synthetic vertical acceptance fixture; no live TARIC/NTM "
                     "enrichment was called."

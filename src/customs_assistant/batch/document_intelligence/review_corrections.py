@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
@@ -18,6 +20,153 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
 )
 from customs_assistant.core.models import CustomsMetadataValue
+
+
+HumanCorrectionType = Literal[
+    "accept",
+    "edit",
+    "reject",
+    "ignore_issue",
+    "resolve_issue",
+]
+MAX_CORRECTION_SOURCE_EXCERPT_CHARS = 500
+
+
+class HumanCorrectionEvent(BaseModel):
+    """Structured reviewer action retained for audit and metrics.
+
+    Args:
+        correction_id: Stable event identifier supplied by the caller.
+        packet_id: Packet or batch-level identifier when available.
+        document_id: Source document identifier when available.
+        filename: Source filename when available.
+        field_key: Stable field or issue key acted on by the reviewer.
+        old_value: Previous JSON-compatible value, if one existed.
+        new_value: Reviewer-confirmed or replacement JSON-compatible value.
+        correction_type: Reviewer action type.
+        issue_id: Linked validation/review issue identifier, when applicable.
+        source_excerpt: Bounded source snippet. Full OCR text is not stored.
+        user_id: Reviewer/session identifier when available.
+        created_at: Event creation timestamp.
+    """
+
+    correction_id: str
+    packet_id: str = ""
+    document_id: str = ""
+    filename: str = ""
+    field_key: str
+    old_value: CustomsMetadataValue = None
+    new_value: CustomsMetadataValue = None
+    correction_type: HumanCorrectionType
+    issue_id: str | None = None
+    source_excerpt: str | None = Field(
+        default=None,
+        max_length=MAX_CORRECTION_SOURCE_EXCERPT_CHARS,
+    )
+    user_id: str | None = None
+    created_at: datetime = Field(default_factory=datetime.now)
+
+    @field_validator("source_excerpt", mode="before")
+    @classmethod
+    def bound_source_excerpt(cls, value: object) -> str | None:
+        """Return a short excerpt instead of preserving full document text."""
+
+        if value is None:
+            return None
+        excerpt = str(value).strip()
+        if not excerpt:
+            return None
+        return excerpt[:MAX_CORRECTION_SOURCE_EXCERPT_CHARS].rstrip()
+
+
+class HumanCorrectionSummary(BaseModel):
+    """Deterministic aggregate counts for correction event analytics.
+
+    Args:
+        total_events: Total number of events summarized.
+        by_field_key: Event counts keyed by review field key.
+        by_correction_type: Event counts keyed by correction type.
+        by_field_key_and_correction_type: Nested field/type counts.
+    """
+
+    total_events: int = 0
+    by_field_key: dict[str, int] = Field(default_factory=dict)
+    by_correction_type: dict[str, int] = Field(default_factory=dict)
+    by_field_key_and_correction_type: dict[str, dict[str, int]] = Field(
+        default_factory=dict
+    )
+
+
+def append_human_correction_event(
+    events: Sequence[HumanCorrectionEvent | Mapping[str, object]] | None,
+    event: HumanCorrectionEvent | Mapping[str, object],
+) -> list[HumanCorrectionEvent]:
+    """Return correction events with one validated event appended.
+
+    Args:
+        events: Existing event models or serialized event mappings.
+        event: Event model or serialized mapping to append.
+
+    Returns:
+        A new list containing validated event models. The input sequence is not
+        mutated.
+    """
+
+    validated_events = [_as_human_correction_event(item) for item in events or ()]
+    return [*validated_events, _as_human_correction_event(event)]
+
+
+def summarize_human_correction_events(
+    events: Sequence[HumanCorrectionEvent | Mapping[str, object]],
+) -> HumanCorrectionSummary:
+    """Return deterministic counts by field key and correction type.
+
+    Args:
+        events: Correction event models or serialized event mappings.
+
+    Returns:
+        Summary counts suitable for metrics, export, or review-state display.
+    """
+
+    by_field_key: dict[str, int] = {}
+    by_correction_type: dict[str, int] = {}
+    by_field_key_and_correction_type: dict[str, dict[str, int]] = {}
+    total_events = 0
+
+    for raw_event in events:
+        event = _as_human_correction_event(raw_event)
+        field_key = event.field_key.strip()
+        correction_type = event.correction_type
+
+        total_events += 1
+        by_field_key[field_key] = by_field_key.get(field_key, 0) + 1
+        by_correction_type[correction_type] = (
+            by_correction_type.get(correction_type, 0) + 1
+        )
+        field_counts = by_field_key_and_correction_type.setdefault(field_key, {})
+        field_counts[correction_type] = field_counts.get(correction_type, 0) + 1
+
+    return HumanCorrectionSummary(
+        total_events=total_events,
+        by_field_key=dict(sorted(by_field_key.items())),
+        by_correction_type=dict(sorted(by_correction_type.items())),
+        by_field_key_and_correction_type={
+            field_key: dict(sorted(type_counts.items()))
+            for field_key, type_counts in sorted(
+                by_field_key_and_correction_type.items()
+            )
+        },
+    )
+
+
+def _as_human_correction_event(
+    event: HumanCorrectionEvent | Mapping[str, object],
+) -> HumanCorrectionEvent:
+    """Return a correction event model from typed or mapping input."""
+
+    if isinstance(event, HumanCorrectionEvent):
+        return event
+    return HumanCorrectionEvent.model_validate(event)
 
 
 @dataclass(frozen=True)

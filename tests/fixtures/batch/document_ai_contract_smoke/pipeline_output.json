@@ -1,0 +1,93 @@
+{
+  "packet_id": "document_ai_contract_smoke",
+  "documents": [
+    {
+      "document_id": "doc_invoice_001",
+      "filename": "synthetic_invoice.pdf",
+      "document_type": "commercial_invoice",
+      "role": "primary_goods_invoice",
+      "primary_invoice": true
+    },
+    {
+      "document_id": "doc_packing_001",
+      "filename": "synthetic_packing_list.pdf",
+      "document_type": "packing_list",
+      "role": "supporting_packing",
+      "primary_invoice": false
+    },
+    {
+      "document_id": "doc_origin_001",
+      "filename": "synthetic_origin_statement.pdf",
+      "document_type": "certificate_of_origin",
+      "role": "supporting_origin",
+      "primary_invoice": false
+    }
+  ],
+  "primary_invoice_document_id": "doc_invoice_001",
+  "fields": [
+    {
+      "field_key": "invoice.invoice_number",
+      "value": "SYN-DAI-001",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ]
+    },
+    {
+      "field_key": "invoice.total_amount",
+      "value": "1940.009",
+      "currency": "EUR",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ]
+    },
+    {
+      "field_key": "country.origin_country",
+      "value": "DE",
+      "source_document_id": "doc_origin_001",
+      "source_pages": [
+        3
+      ]
+    }
+  ],
+  "lines": [
+    {
+      "line_id": "line_001",
+      "source_line_id": "invoice-row-001",
+      "description": "Synthetic HDPE granules",
+      "taric": "3901209000",
+      "origin": "DE",
+      "customs_value": "1250.00",
+      "currency": "EUR",
+      "duty_treatment": "third_country_standard",
+      "source_document_type": "commercial_invoice",
+      "source_document_role": "primary_goods_invoice",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ],
+      "group_id": "tariff_group_3901209000_de"
+    },
+    {
+      "line_id": "line_002",
+      "source_line_id": "invoice-row-002",
+      "description": "Synthetic PP pellets",
+      "taric": "3902100000",
+      "origin": "DE",
+      "customs_value": "690.00",
+      "currency": "EUR",
+      "duty_treatment": "third_country_standard",
+      "source_document_type": "commercial_invoice",
+      "source_document_role": "primary_goods_invoice",
+      "source_document_id": "doc_invoice_001",
+      "source_pages": [
+        1
+      ],
+      "group_id": "tariff_group_3902100000_de"
+    }
+  ],
+  "issue_ids": [
+    "taric_candidate_review_required"
+  ]
+}

@@ -338,6 +338,7 @@ def test_summary_output_is_deterministic_snapshot() -> None:
         "blocking_issue_count": 2,
         "review_issue_count": 2,
         "requires_primary_invoice_confirmation": True,
+        "document_checklist": {"items": []},
         "issues": [
             {
                 "issue_id": "missing_primary_goods_invoice",
@@ -497,3 +498,56 @@ def test_build_packet_review_summary_does_not_mutate_input_report() -> None:
     assert report.model_dump(mode="json") == original_report_payload
     assert source_issue.page_range == [4, 5]
     assert source_issue.evidence_snippets == ["Origin DE", "Line origin FR"]
+
+
+def test_packet_consistency_issues_route_to_stable_sections() -> None:
+    """Prefixed consistency issues should route to stable review sections."""
+
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        issues=[
+            _issue(
+                "packet_consistency:value_mismatch:invoice_total_vs_line_sum",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="invoice.total_amount",
+            ),
+            _issue(
+                "packet_consistency:origin_mismatch:country_origin",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="country.origin_country",
+            ),
+            _issue(
+                "packet_consistency:field_mismatch:transport_route",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="transport.route_to",
+            ),
+            _issue(
+                "packet_consistency:weight_mismatch:gross_weight",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="package.gross_weight",
+            ),
+            _issue(
+                "packet_consistency:semantic_goods_conflict:description",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="packet.consistency",
+            ),
+        ],
+        review_issue_count=5,
+    )
+
+    summary = build_packet_review_summary(report)
+
+    assert [section.section for section in summary.issue_sections] == [
+        PacketReviewIssueSection.TOTALS,
+        PacketReviewIssueSection.ORIGIN,
+        PacketReviewIssueSection.TRANSPORT,
+        PacketReviewIssueSection.PACKING,
+        PacketReviewIssueSection.OTHER,
+    ]
+    assert [issue.section for issue in summary.issues] == [
+        PacketReviewIssueSection.TOTALS,
+        PacketReviewIssueSection.ORIGIN,
+        PacketReviewIssueSection.TRANSPORT,
+        PacketReviewIssueSection.PACKING,
+        PacketReviewIssueSection.OTHER,
+    ]

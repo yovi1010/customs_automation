@@ -1,0 +1,389 @@
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from customs_assistant.batch.document_intelligence import (
+    DocumentObjectExtractionAgent,
+    DocumentReconciler,
+    DocumentType,
+    FieldVerificationBatch,
+    FieldVerificationResult,
+    FieldVerificationVerdict,
+    MaterialFieldVerifier,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    SchemaExtractionResult,
+    SchemaFieldValue,
+    SchemaLineItem,
+)
+from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
+from customs_assistant.core.models import EvidenceProvenance
+
+
+def test_field_verification_result_json_round_trip() -> None:
+    result = FieldVerificationResult(
+        field_key="invoice.goods_value",
+        deterministic_value={"amount": 1250.0, "currency": "EUR"},
+        verifier_value={"amount": 1250.0, "currency": "EUR"},
+        verdict=FieldVerificationVerdict.CONFIRMED,
+        evidence_excerpt="Total goods value: EUR 1,250.00",
+        reason="Verifier matched the deterministic invoice total.",
+        confidence=0.91,
+        source_document="commercial_invoice.pdf",
+        page_range=[1, 2],
+        source_provenance=[
+            EvidenceProvenance(
+                source_document="commercial_invoice.pdf",
+                source_type="ocr",
+                field_path="invoice.goods_value",
+                excerpt="Total goods value: EUR 1,250.00",
+                page_number=1,
+                confidence=0.88,
+            )
+        ],
+    )
+
+    payload = json.loads(result.model_dump_json())
+
+    assert payload["verdict"] == "confirmed"
+    assert payload["deterministic_value"] == {"amount": 1250.0, "currency": "EUR"}
+    assert payload["source_provenance"][0]["field_path"] == "invoice.goods_value"
+
+    rehydrated = FieldVerificationResult.model_validate_json(result.model_dump_json())
+
+    assert rehydrated == result
+    assert rehydrated.verdict is FieldVerificationVerdict.CONFIRMED
+
+
+def test_field_verification_batch_json_round_trip() -> None:
+    batch = FieldVerificationBatch(
+        document_id="doc-123",
+        filename="commercial_invoice.pdf",
+        results=[
+            FieldVerificationResult(
+                field_key="invoice.invoice_number",
+                deterministic_value="INV-1001",
+                verifier_value="INV-1001",
+                verdict="confirmed",
+                confidence=1.0,
+            )
+        ],
+    )
+
+    rehydrated = FieldVerificationBatch.model_validate_json(batch.model_dump_json())
+
+    assert rehydrated == batch
+    assert rehydrated.results[0].verdict is FieldVerificationVerdict.CONFIRMED
+    assert rehydrated.review_issues == []
+
+
+@pytest.mark.parametrize("confidence", [-0.01, 1.01])
+def test_field_verification_result_rejects_invalid_confidence(confidence: float) -> None:
+    with pytest.raises(ValidationError):
+        FieldVerificationResult(
+            field_key="invoice.goods_value",
+            verdict=FieldVerificationVerdict.DISPUTED,
+            confidence=confidence,
+        )
+
+
+def test_field_verification_defaults_are_not_checked() -> None:
+    result = FieldVerificationResult(field_key="country.origin_country")
+
+    assert result.verdict is FieldVerificationVerdict.NOT_CHECKED
+    assert result.deterministic_value is None
+    assert result.verifier_value is None
+    assert result.evidence_excerpt == ""
+    assert result.reason == ""
+    assert result.confidence == 0.0
+    assert result.needs_human_review is False
+    assert result.source_document == ""
+    assert result.page_range == []
+    assert result.source_provenance == []
+
+
+def test_field_verification_verdict_vocabulary_is_stable() -> None:
+    assert [verdict.value for verdict in FieldVerificationVerdict] == [
+        "confirmed",
+        "disputed",
+        "missing",
+        "ambiguous",
+        "not_checked",
+    ]
+
+
+class ConfirmingVerifierProvider:
+    """Mock provider returning a confirmed field verification result."""
+
+    prompt: str = ""
+    system: str | None = None
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        self.prompt = prompt
+        self.system = system
+        return json.dumps(
+            {
+                "results": [
+                    {
+                        "candidate_id": "field-1-invoice.goods_value",
+                        "field_key": "invoice.goods_value",
+                        "verdict": "confirmed",
+                        "verifier_value": "1250.00 EUR",
+                        "evidence_excerpt": "Goods value 1250.00 EUR",
+                        "reason": "The OCR goods value matches the deterministic value.",
+                        "confidence": 0.94,
+                    }
+                ]
+            }
+        )
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        raise AssertionError("image calls are not used by the material field verifier")
+
+
+class DisputingLineValueProvider:
+    """Mock provider disputing a line value that is actually a weight token."""
+
+    prompt: str = ""
+    system: str | None = None
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        self.prompt = prompt
+        self.system = system
+        assert "goods.line_value" in prompt
+        assert "quantity/weight" in prompt
+        return json.dumps(
+            {
+                "results": [
+                    {
+                        "candidate_id": "line-1-goods.line_value",
+                        "field_key": "goods.line_value",
+                        "verdict": "disputed",
+                        "verifier_value": "10,000 EUR",
+                        "evidence_excerpt": "Widget A net weight 10 kg line value 10,000 EUR",
+                        "reason": "The selected 10 is adjacent to kg; the visible money value is 10,000 EUR.",
+                        "confidence": 0.88,
+                    }
+                ]
+            }
+        )
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        raise AssertionError("image calls are not used by the material field verifier")
+
+
+class InvalidJsonVerifierProvider(ConfirmingVerifierProvider):
+    """Mock provider returning invalid JSON."""
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        self.prompt = prompt
+        self.system = system
+        return "this is not json"
+
+
+class FailingVerifierProvider(ConfirmingVerifierProvider):
+    """Mock provider simulating a verifier runtime failure."""
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        raise RuntimeError("mock verifier failure")
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_mock_provider_returns_confirmed_result() -> None:
+    """A mock provider can confirm a source-backed material field."""
+
+    provider = ConfirmingVerifierProvider()
+    schema = get_review_schema(DocumentType.COMMERCIAL_INVOICE)
+    ocr_text = "Invoice INV-1\nGoods value 1250.00 EUR\nUNSENT_TAIL"
+
+    batch = await MaterialFieldVerifier(
+        llm_provider=provider,
+        max_ocr_chars=39,
+        max_excerpt_chars=80,
+    ).verify(
+        ocr_text=ocr_text,
+        filename="invoice.pdf",
+        schema=schema,
+        candidates=[
+            SchemaFieldValue(
+                key="invoice.goods_value",
+                value="1250.00 EUR",
+                source_excerpt="Goods value 1250.00 EUR",
+                confidence=0.87,
+            )
+        ],
+    )
+
+    assert "UNSENT_TAIL" not in provider.prompt
+    assert "Classify the goods" not in provider.prompt
+    assert provider.system is not None
+    assert "Do not perform tariff classification" in provider.system
+    assert len(batch.results) == 1
+    result = batch.results[0]
+    assert result.verdict is FieldVerificationVerdict.CONFIRMED
+    assert result.deterministic_value == "1250.00 EUR"
+    assert result.verifier_value == "1250.00 EUR"
+    assert result.needs_human_review is False
+    assert result.evidence_excerpt == "Goods value 1250.00 EUR"
+    assert result.source_provenance
+    assert result.source_provenance[0].excerpt == "Goods value 1250.00 EUR"
+    assert batch.review_issues == []
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_disputes_weight_value_used_as_money() -> None:
+    """A disputed goods.line_value remains review-required and non-destructive."""
+
+    provider = DisputingLineValueProvider()
+    excerpt = "Widget A net weight 10 kg line value 10,000 EUR"
+
+    batch = await MaterialFieldVerifier(llm_provider=provider).verify(
+        ocr_text=f"Commercial invoice\n{excerpt}",
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=[
+            SchemaLineItem(
+                description="Widget A",
+                line_value=10.0,
+                source_excerpt=excerpt,
+                confidence=0.81,
+            )
+        ],
+    )
+
+    assert len(batch.results) == 1
+    result = batch.results[0]
+    assert result.field_key == "goods.line_value"
+    assert result.deterministic_value == 10.0
+    assert result.verifier_value == "10,000 EUR"
+    assert result.verdict is FieldVerificationVerdict.DISPUTED
+    assert result.needs_human_review is True
+    assert result.evidence_excerpt == excerpt
+    assert batch.review_issues
+    assert batch.review_issues[0].field_key == "goods.line_value"
+    assert batch.review_issues[0].severity == "review_required"
+    assert batch.review_issues[0].source_excerpt == excerpt
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_invalid_json_marks_not_checked() -> None:
+    """Invalid verifier JSON should create review-required not_checked results."""
+
+    batch = await MaterialFieldVerifier(
+        llm_provider=InvalidJsonVerifierProvider(),
+    ).verify(
+        ocr_text="Invoice INV-1\nGoods value 1250.00 EUR",
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=[
+            SchemaFieldValue(
+                key="invoice.goods_value",
+                value="1250.00 EUR",
+                source_excerpt="Goods value 1250.00 EUR",
+                confidence=0.87,
+            )
+        ],
+    )
+
+    assert len(batch.results) == 1
+    result = batch.results[0]
+    assert result.verdict is FieldVerificationVerdict.NOT_CHECKED
+    assert result.needs_human_review is True
+    assert "invalid JSON" in result.reason
+    assert result.evidence_excerpt == "Goods value 1250.00 EUR"
+    assert batch.review_issues[0].field_key == "invoice.goods_value"
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_failure_does_not_break_deterministic_extraction() -> None:
+    """Verifier failures should not remove deterministic extraction outputs."""
+
+    excerpt = "Widget A 1 pcs 1200.00 EUR"
+    base = DocumentReconciler().reconcile_text("Invoice", filename="invoice.pdf")
+    item = SchemaLineItem(
+        description="Widget A",
+        quantity=1.0,
+        unit="pcs",
+        line_value=1200.0,
+        currency="EUR",
+        source_excerpt=excerpt,
+        confidence=0.82,
+    )
+    bundle = DocumentObjectExtractionAgent(enabled=True, repair_enabled=False).apply_extraction(
+        base_bundle=base,
+        extraction=SchemaExtractionResult(
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            line_items=[item],
+            confidence=0.82,
+        ),
+        filename="invoice.pdf",
+        source_type="deterministic_schema",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        ocr_text=f"Commercial invoice\n{excerpt}",
+    )
+
+    batch = await MaterialFieldVerifier(
+        llm_provider=FailingVerifierProvider(),
+    ).verify(
+        ocr_text=f"Commercial invoice\n{excerpt}",
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=[item],
+    )
+
+    assert bundle.goods_candidates
+    assert bundle.goods_candidates[0].description == "Widget A"
+    assert bundle.goods_candidates[0].value == 1200.0
+    assert batch.results[0].verdict is FieldVerificationVerdict.NOT_CHECKED
+    assert batch.results[0].needs_human_review is True
+    assert batch.review_issues[0].field_key == "goods.line_value"

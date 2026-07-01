@@ -491,6 +491,24 @@ class CustomsConfig(BaseModel):
         )
     )
 
+    # Optional semantic packet reviewer. This is disabled by default so packet
+    # validation remains deterministic unless an integration explicitly opts in.
+    semantic_packet_reviewer_enabled: bool = Field(
+        default_factory=lambda: _env_bool(
+            "CUSTOMS_SEMANTIC_PACKET_REVIEWER_ENABLED",
+            False,
+        )
+    )
+    semantic_packet_reviewer: ModelConfig = Field(
+        default_factory=lambda: _model_config_from_env(
+            prefix="SEMANTIC_PACKET_REVIEWER",
+            default_provider="openai",
+            default_model="gpt-5-mini",
+            temperature=0.0,
+            max_tokens=2048,
+        )
+    )
+
     # Data paths
     data_path: str = Field(
         default=os.getenv(
@@ -733,8 +751,30 @@ class CustomsConfig(BaseModel):
         default=os.getenv("CUSTOMS_SCHEMA_AGENT_REPAIR_ENABLED", "true").lower()
         == "true"
     )
+    schema_agent_repair_max_attempts: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_SCHEMA_AGENT_REPAIR_MAX_ATTEMPTS", 1),
+        ge=0,
+        le=3,
+        description="Maximum schema extraction repair attempts; 0 disables repair.",
+    )
     schema_agent_max_chars: int = Field(
         default=int(os.getenv("CUSTOMS_SCHEMA_AGENT_MAX_CHARS", "12000"))
+    )
+    schema_agent_verify_material_fields: bool = Field(
+        default_factory=lambda: _env_bool(
+            "CUSTOMS_SCHEMA_AGENT_VERIFY_MATERIAL_FIELDS",
+            True,
+        ),
+        description="Verify suspicious deterministic material fields with the schema verifier.",
+    )
+    schema_agent_verification_confidence_threshold: float = Field(
+        default_factory=lambda: _env_float(
+            "CUSTOMS_SCHEMA_AGENT_VERIFICATION_CONFIDENCE_THRESHOLD",
+            0.82,
+        ),
+        ge=0.0,
+        le=1.0,
+        description="Material deterministic field confidence below this value triggers verification.",
     )
 
     # OCR provider fallback routing. The default preserves the current Mistral

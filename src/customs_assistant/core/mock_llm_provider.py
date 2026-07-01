@@ -585,6 +585,10 @@ class MockLLMProvider(BaseLLMProvider):
         if "classify this ocr page or document" in p and "document_type" in p:
             return self._match_document_triage(prompt)
 
+        # --- Semantic packet review (batch document intelligence) ---
+        if "semantic packet" in p and "return json issues only" in p:
+            return self._match_semantic_packet_review(prompt)
+
         # --- Classification ---
         if "classify the following item" in p or (
             "taric_code" in p and "invoice" not in p
@@ -731,6 +735,60 @@ class MockLLMProvider(BaseLLMProvider):
                 "recommended_extraction_profile": "generic",
                 "needs_human_review": True,
                 "rationale": "Mock triage did not match known document signals.",
+            }
+        )
+
+    def _match_semantic_packet_review(self, prompt: str) -> str:
+        """Return deterministic semantic packet-review mock issues."""
+
+        prompt_lower = prompt.lower()
+        if (
+            "finished electric control module" not in prompt_lower
+            or "loose resistors" not in prompt_lower
+        ):
+            return json.dumps({"issues": []})
+
+        return json.dumps(
+            {
+                "issues": [
+                    {
+                        "issue_id": "semantic_goods_conflict:finished_good_vs_bom_components",
+                        "severity": "review_required",
+                        "issue_type": "semantic_goods_conflict",
+                        "field_keys": ["goods.description", "bom.components"],
+                        "affected_documents": [
+                            "synthetic_invoice.pdf",
+                            "synthetic_bill_of_materials.pdf",
+                        ],
+                        "affected_lines": ["goods-001"],
+                        "source_references": [
+                            {
+                                "source_document": "synthetic_invoice.pdf",
+                                "page_range": [1],
+                                "field_key": "goods.description",
+                                "line_id": "goods-001",
+                            },
+                            {
+                                "source_document": "synthetic_bill_of_materials.pdf",
+                                "page_range": [1],
+                                "field_key": "bom.components",
+                                "line_id": "goods-001",
+                            },
+                        ],
+                        "evidence_snippets": [
+                            "Invoice goods describe a finished electric control module.",
+                            "BOM support describes loose resistors and capacitors.",
+                        ],
+                        "explanation": (
+                            "The primary goods line appears to describe a finished good, "
+                            "while the supporting BOM evidence describes loose components."
+                        ),
+                        "suggested_action": (
+                            "Ask the reviewer to confirm whether the shipment is finished "
+                            "modules or component parts before downstream review."
+                        ),
+                    }
+                ]
             }
         )
 

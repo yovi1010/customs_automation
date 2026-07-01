@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from customs_assistant.batch.document_intelligence import (
     CountryDeclarationFacts,
     DeclarationFact,
@@ -11,13 +13,26 @@ from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentRecord,
     DocumentRole,
+    DocumentTriageDecision,
     DocumentType,
     DocumentValidationEngine,
     DocumentValidationSeverity,
     DocumentValidationStatus,
+    ExtractionProfile,
     GoodsDeclarationFacts,
     InvoiceDeclarationFacts,
+    PartyDeclarationFacts,
+    TriageDecisionAudit,
 )
+from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketConsistencyIssue,
+    PacketConsistencyIssueType,
+    PacketConsistencyReport,
+    PacketConsistencySeverity,
+    PacketConsistencySourceReference,
+    PacketConsistencyStatus,
+)
+from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
 
 
 def _record(
@@ -47,6 +62,93 @@ def _fact(
     return DeclarationFact(key=key, category=category, value=value)
 
 
+def _triage_decision(
+    *,
+    filename: str,
+    document_type: DocumentType,
+    role: DocumentRole,
+    evidence_snippets: list[str],
+    missing_signals: list[str] | None = None,
+) -> DocumentTriageDecision:
+    """Return a compact triage decision snapshot for validation tests."""
+
+    profile_by_type = {
+        DocumentType.COMMERCIAL_INVOICE: ExtractionProfile.INVOICE,
+        DocumentType.PACKING_LIST: ExtractionProfile.PACKING,
+    }
+    return DocumentTriageDecision(
+        filename=filename,
+        document_type=document_type,
+        role=role,
+        confidence=0.88,
+        page_range=[1],
+        evidence_snippets=evidence_snippets,
+        missing_signals=missing_signals or [],
+        recommended_extraction_profile=profile_by_type.get(
+            document_type,
+            ExtractionProfile.GENERIC,
+        ),
+        needs_human_review=True,
+        rationale="Synthetic triage decision for validation.",
+    )
+
+
+def _material_triage_audit(
+    *,
+    filename: str = "ci.pdf",
+    deterministic_type: DocumentType = DocumentType.COMMERCIAL_INVOICE,
+    deterministic_role: DocumentRole = DocumentRole.PRIMARY_GOODS_INVOICE,
+    llm_type: DocumentType = DocumentType.PACKING_LIST,
+    llm_role: DocumentRole = DocumentRole.SUPPORTING_PACKING,
+    final_type: DocumentType = DocumentType.COMMERCIAL_INVOICE,
+    final_role: DocumentRole = DocumentRole.PRIMARY_GOODS_INVOICE,
+    scope: list[str] | None = None,
+) -> TriageDecisionAudit:
+    """Return a material deterministic-vs-LLM triage audit."""
+
+    disagreement_scope = scope or ["family", "role", "legal_use"]
+    return TriageDecisionAudit(
+        deterministic=_triage_decision(
+            filename=filename,
+            document_type=deterministic_type,
+            role=deterministic_role,
+            evidence_snippets=["Commercial Invoice"],
+        ),
+        llm=_triage_decision(
+            filename=filename,
+            document_type=llm_type,
+            role=llm_role,
+            evidence_snippets=["Packing List"],
+        ),
+        final=_triage_decision(
+            filename=filename,
+            document_type=final_type,
+            role=final_role,
+            evidence_snippets=["Commercial Invoice"],
+            missing_signals=["legal_material_triage_disagreement"],
+        ),
+        disagreement_scope=disagreement_scope,
+        final_decision_reason="legal_material_disagreement_needs_review",
+    )
+
+
+def _valid_declaration_facts() -> DeclarationFactBundle:
+    """Return declaration facts that satisfy material invoice checks."""
+
+    return DeclarationFactBundle(
+        invoice=InvoiceDeclarationFacts(
+            invoice_number=_fact("invoice.invoice_number", DeclarationFactCategory.INVOICE, "INV-1"),
+            invoice_date=_fact("invoice.invoice_date", DeclarationFactCategory.INVOICE, "2026-06-01"),
+            goods_value=_fact("invoice.goods_value", DeclarationFactCategory.INVOICE, "100.00"),
+            total_amount=_fact("invoice.total_amount", DeclarationFactCategory.INVOICE, "100.00"),
+        ),
+        parties=PartyDeclarationFacts(
+            seller=_fact("party.seller", DeclarationFactCategory.PARTY, "Synthetic Seller"),
+            buyer=_fact("party.buyer", DeclarationFactCategory.PARTY, "Synthetic Buyer"),
+        ),
+    )
+
+
 def _valid_primary_bundle(**kwargs: object) -> DocumentBundle:
     """Return a minimally valid primary commercial-invoice bundle."""
 
@@ -62,14 +164,7 @@ def _valid_primary_bundle(**kwargs: object) -> DocumentBundle:
     )
     declaration_facts = kwargs.pop(
         "declaration_facts",
-        DeclarationFactBundle(
-            invoice=InvoiceDeclarationFacts(
-                invoice_number=_fact("invoice.invoice_number", DeclarationFactCategory.INVOICE, "INV-1"),
-                invoice_date=_fact("invoice.invoice_date", DeclarationFactCategory.INVOICE, "2026-06-01"),
-                goods_value=_fact("invoice.goods_value", DeclarationFactCategory.INVOICE, "100.00"),
-                total_amount=_fact("invoice.total_amount", DeclarationFactCategory.INVOICE, "100.00"),
-            )
-        ),
+        _valid_declaration_facts(),
     )
     return DocumentBundle(
         bundle_id="bundle-test",
@@ -158,6 +253,175 @@ def test_validation_requires_review_for_scanned_low_quality_primary() -> None:
     assert any(issue.field_key == "ocr.quality" for issue in report.issues)
 
 
+def test_validation_flags_material_invoice_vs_packing_triage_disagreement() -> None:
+    """Document type disagreements should become reviewer-visible issues."""
+
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record(
+                "ci.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[1],
+                triage_audits=[_material_triage_audit()],
+            )
+        ]
+    )
+
+    report = DocumentValidationEngine().validate(bundle)
+
+    assert report.status == DocumentValidationStatus.REVIEW_REQUIRED
+    assert report.can_process is True
+    assert report.review_issue_count == 1
+    issue = report.issues[0]
+    assert issue.issue_id == "triage_disagreement:ci.pdf"
+    assert issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED
+    assert issue.field_key == "document.triage"
+    assert issue.document == "ci.pdf"
+    assert issue.page_range == [1]
+    assert "commercial_invoice" in issue.message
+    assert "packing_list" in issue.message
+    assert issue.evidence_snippets == ["Commercial Invoice", "Packing List"]
+    assert issue.suggested_action == (
+        "Confirm the document type and role before relying on extracted fields."
+    )
+
+
+def test_validation_flags_material_role_triage_disagreement() -> None:
+    """Document role disagreements should become reviewer-visible issues."""
+
+    audit = _material_triage_audit(
+        deterministic_type=DocumentType.COMMERCIAL_INVOICE,
+        deterministic_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        llm_type=DocumentType.COMMERCIAL_INVOICE,
+        llm_role=DocumentRole.SUPPORTING_VALUATION,
+        final_type=DocumentType.COMMERCIAL_INVOICE,
+        final_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        scope=["role", "legal_use"],
+    )
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record(
+                "ci.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[1],
+                triage_audits=[audit],
+            )
+        ]
+    )
+
+    report = DocumentValidationEngine().validate(bundle)
+
+    issue = next(
+        issue
+        for issue in report.issues
+        if issue.issue_id == "triage_disagreement:ci.pdf"
+    )
+    assert report.status == DocumentValidationStatus.REVIEW_REQUIRED
+    assert "document role" in issue.message
+    assert "primary_goods_invoice" in issue.message
+    assert "supporting_valuation" in issue.message
+
+
+def test_validation_ignores_non_disagreed_triage_audit() -> None:
+    """Clean deterministic triage audit should not add review issues."""
+
+    decision = _triage_decision(
+        filename="ci.pdf",
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        evidence_snippets=["Commercial Invoice"],
+        missing_signals=[],
+    )
+    audit = TriageDecisionAudit(
+        deterministic=decision,
+        llm=None,
+        final=decision,
+        disagreement_scope=[],
+        final_decision_reason="deterministic_no_llm_needed",
+    )
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record(
+                "ci.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+                triage_audits=[audit],
+            )
+        ]
+    )
+
+    report = DocumentValidationEngine().validate(bundle)
+
+    assert report.status == DocumentValidationStatus.PASS
+    assert not any(
+        issue.issue_id.startswith("triage_disagreement:")
+        for issue in report.issues
+    )
+
+
+def test_validation_uses_record_triage_disagreement_scope_without_audit() -> None:
+    """Legacy disagreement scope on records should still surface a review issue."""
+
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record(
+                "ci.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[2],
+                triage_disagreement_scope=["role"],
+            )
+        ]
+    )
+
+    report = DocumentValidationEngine().validate(bundle)
+
+    assert report.status == DocumentValidationStatus.REVIEW_REQUIRED
+    issue = next(
+        issue
+        for issue in report.issues
+        if issue.issue_id == "triage_disagreement:ci.pdf"
+    )
+    assert issue.page_range == [2]
+    assert "document role" in issue.message
+
+
+def test_validation_keeps_blocked_aggregation_with_triage_disagreement() -> None:
+    """Triage review issues must not downgrade existing blocking issues."""
+
+    report = DocumentValidationEngine().validate(
+        DocumentBundle(
+            documents=[
+                _record(
+                    "packing.pdf",
+                    DocumentType.PACKING_LIST,
+                    DocumentRole.SUPPORTING_PACKING,
+                    page_range=[1],
+                    triage_audits=[
+                        _material_triage_audit(
+                            filename="packing.pdf",
+                            final_type=DocumentType.PACKING_LIST,
+                            final_role=DocumentRole.SUPPORTING_PACKING,
+                        )
+                    ],
+                )
+            ],
+            declaration_facts=_valid_declaration_facts(),
+        )
+    )
+
+    assert report.status == DocumentValidationStatus.BLOCKED
+    assert report.can_process is False
+    assert report.blocking_issue_count == 1
+    assert report.review_issue_count == 1
+    assert [issue.issue_id for issue in report.issues] == [
+        "missing_primary_goods_invoice",
+        "triage_disagreement:packing.pdf",
+    ]
+
+
 def test_validation_flags_invoice_total_mismatch() -> None:
     """Invoice total and goods value mismatch should create a review issue."""
 
@@ -242,3 +506,89 @@ def test_validation_flags_certificate_missing_date_signature_or_stamp() -> None:
         issue.issue_id.startswith("certificate_markers_missing:")
         for issue in report.issues
     )
+
+
+def test_validation_includes_packet_consistency_review_issues() -> None:
+    """Packet consistency issues should surface in validation reports."""
+
+    bundle = build_happy_path_golden_packet().document_bundle.model_copy(deep=True)
+    assert bundle.declaration_facts.invoice.goods_value is not None
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    bundle.declaration_facts.invoice.goods_value.value = "2000.00"
+    bundle.declaration_facts.invoice.total_amount.value = "2000.00"
+
+    report = DocumentValidationEngine().validate(bundle)
+
+    issue_ids = [issue.issue_id for issue in report.issues]
+    assert issue_ids == [
+        "packet_consistency:value_mismatch:invoice_total_vs_line_sum",
+        "packet_consistency:value_mismatch:invoice_goods_value_vs_line_sum",
+    ]
+    assert len(issue_ids) == len(set(issue_ids))
+    assert "value_mismatch:invoice_total_vs_line_sum" not in issue_ids
+    assert "invoice_total_mismatch" not in issue_ids
+    assert report.status == DocumentValidationStatus.REVIEW_REQUIRED
+    assert report.can_process is True
+    assert report.review_issue_count == 2
+    assert report.blocking_issue_count == 0
+
+    issue = report.issues[0]
+    assert issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED
+    assert issue.field_key == "invoice.total_amount"
+    assert issue.document == "synthetic_invoice.pdf"
+    assert issue.page_range == [1]
+    assert issue.message == (
+        "Invoice total does not reconcile with extracted goods line values."
+    )
+    assert issue.evidence_snippets == [
+        "invoice.total_amount=2000",
+        "goods.line_values_sum=1940",
+    ]
+    assert issue.suggested_action
+
+
+def test_validation_blocks_for_blocking_packet_consistency_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blocking packet consistency issues should block validation."""
+
+    blocking_issue = PacketConsistencyIssue(
+        issue_id="missing_document:packing_list",
+        severity=PacketConsistencySeverity.BLOCKING,
+        issue_type=PacketConsistencyIssueType.MISSING_DOCUMENT,
+        field_keys=["packet.consistency"],
+        affected_documents=["synthetic_packet"],
+        source_references=[
+            PacketConsistencySourceReference(
+                source_document="synthetic_packet",
+                field_key="packet.consistency",
+            )
+        ],
+        explanation="Packing list is missing from the reviewed packet.",
+        suggested_action="Upload or request the packing list before completing review.",
+    )
+
+    def _fake_review(_reviewer: object, _bundle: DocumentBundle) -> PacketConsistencyReport:
+        return PacketConsistencyReport(
+            status=PacketConsistencyStatus.BLOCKED,
+            issues=[blocking_issue],
+        )
+
+    monkeypatch.setattr(
+        "customs_assistant.batch.document_intelligence.validation."
+        "PacketConsistencyReviewer.review",
+        _fake_review,
+    )
+
+    report = DocumentValidationEngine().validate(
+        build_happy_path_golden_packet().document_bundle
+    )
+
+    assert report.status == DocumentValidationStatus.BLOCKED
+    assert report.can_process is False
+    assert report.blocking_issue_count == 1
+    assert report.review_issue_count == 0
+    assert [issue.issue_id for issue in report.issues] == [
+        "packet_consistency:missing_document:packing_list"
+    ]
+    assert report.issues[0].severity == DocumentValidationSeverity.BLOCKING
