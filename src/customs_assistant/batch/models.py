@@ -17,6 +17,13 @@ from customs_assistant.batch.declaration_line_grouping import DeclarationLineRev
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
+from customs_assistant.batch.document_intelligence.packet_readiness import (
+    PacketReadinessState,
+)
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    HumanCorrectionEvent,
+)
+from customs_assistant.batch.document_intelligence.review_queue import ReviewQueue
 from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.batch.origin_results import (
@@ -959,6 +966,9 @@ class BatchJob(BaseModel):
     document_bundle: DocumentBundle | None = None
     document_validation_report: DocumentValidationReport | None = None
     packet_review_summary: PacketReviewSummary | None = None
+    human_correction_events: list[HumanCorrectionEvent] = Field(default_factory=list)
+    packet_review_queue: ReviewQueue | None = None
+    packet_readiness: PacketReadinessState | None = None
     normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
     declaration_line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
     classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)

@@ -315,6 +315,48 @@ Anonymization requirements:
 - Remove raw document images, page screenshots, signatures, stamps, QR codes,
   barcodes, and bank/payment details.
 
+## Fixture Redaction Guard
+
+Committed fixture paths under `tests/fixtures/` are scanned by
+`tests/test_fixture_data_safety.py`. The guard is intentionally conservative:
+it blocks raw document-like file types (`.pdf`, `.png`, `.jpg`, `.jpeg`,
+`.tif`, `.tiff`, `.xlsx`), files with a PDF signature, overly large fixture
+files, and high-confidence sensitive text patterns such as email addresses,
+phone-like values, IBANs, SWIFT/IBAN/bank-account labels, and routing or sort
+code labels.
+
+Keep private or not-yet-redacted packets outside git. The repository ignores
+these local workspaces:
+
+```text
+tests/fixtures/private_packets/
+tests/fixtures/**/private_packets/
+tests/fixtures/**/local_private/
+tests/fixtures/**/raw_documents/
+```
+
+Use those paths only for local raw or approved-anonymization work. Do not
+force-add files from those directories. If a test needs a binary-looking asset
+or a fixture above the size threshold, add a narrow path allowlist in the guard
+test and document why the file is synthetic and safe.
+
+Before committing any packet fixture:
+
+1. Replace parties with neutral synthetic names such as `Synthetic Seller Ltd`
+   and `Synthetic Importer Ltd`.
+2. Replace addresses with fictional addresses or country-only labels.
+3. Replace invoice, transport, container, registration, declaration, and
+   payment references with synthetic IDs.
+4. Remove email addresses, phone numbers, bank details, signatures, stamps, QR
+   codes, barcodes, screenshots, and raw document images.
+5. Round, generalize, or synthesize commercial values unless they were created
+   solely for the fixture.
+6. Keep short safe snippets only when a test needs provenance; avoid pasting
+   full OCR text from real documents.
+7. Run
+   `CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/test_fixture_data_safety.py -q`
+   before handing off fixture changes.
+
 ## Golden Update Process
 
 Use this process when adding or changing a golden packet fixture:
@@ -336,6 +378,37 @@ Use this process when adding or changing a golden packet fixture:
 
 Golden expectation updates should be reviewed with the same care as product code
 because they define the behavior future tickets will protect.
+
+## Document AI Regression Command
+
+Use this CI-safe local command before merging document-packet fixture,
+diff-harness, or quality-metric changes:
+
+```bash
+python tools/run_document_ai_regression.py
+```
+
+The command defaults the pytest subprocess to `CUSTOMS_USE_MOCK_LLM=true`,
+runs the synthetic packet contract, private packet regression, quality metrics,
+and packet diff tests, and prints a concise quality report from saved packet
+outputs. It exits non-zero for synthetic fixture regressions. Private packet
+tests are skipped unless a local anonymized fixture root is explicitly supplied.
+
+To run the four local real/anonymized packet contracts, keep the raw documents
+out of git and point the command at a private root containing one
+`packet_contract.json` plus a saved pipeline-output JSON per packet:
+
+```bash
+python tools/run_document_ai_regression.py --private-fixture-root tests/fixtures/private_packets
+```
+
+Each private packet directory should include one saved output named
+`pipeline_output.json`, `actual_pipeline_output.json`,
+`saved_pipeline_output.json`, or `actual_packet_output.json`. When the private
+root is configured, private fixture regressions are part of the gate and
+failures identify the packet plus the document, field, line, or issue that
+changed. The command uses saved JSON snapshots only; it must not call live OCR,
+LLM, TARIC, NTM, or other external services.
 
 ## Manual QA Checklist For Fixture Authors
 

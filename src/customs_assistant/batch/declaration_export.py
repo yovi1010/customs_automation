@@ -308,6 +308,7 @@ class DeclarationExportAuditBundle(BaseModel):
         evidence_dossier: Evidence dossier with decisions and assumptions.
         completeness_summary: Human-readable completeness summary.
         audit_packs: Reusable audit evidence packs included in full.
+        packet_review_export: Optional packet-review export/audit DTO.
     """
 
     schema_version: str = DECLARATION_EXPORT_SCHEMA_VERSION
@@ -320,6 +321,7 @@ class DeclarationExportAuditBundle(BaseModel):
     evidence_dossier: DeclarationEvidenceDossier
     completeness_summary: str = ""
     audit_packs: tuple[AuditEvidencePack, ...] = Field(default_factory=tuple)
+    packet_review_export: DeclarationPacketReviewExport | None = None
 
 
 class BrokerHandoffManifest(BaseModel):
@@ -433,6 +435,7 @@ def build_declaration_export_package(
         if completeness_resolution is not None
         else "",
         audit_packs=tuple(context.audit_packs),
+        packet_review_export=context.packet_review_export,
     )
     audit_json = audit_bundle.model_dump_json(indent=2)
     csv_text = _csv_text(context, field_map, evidence_dossier)
@@ -1386,6 +1389,18 @@ def _write_packet_review_sheets(
     )
     ws_taric = wb.create_sheet("TARIC NTM Status")
     _write_sheet(ws_taric, _TARIC_NTM_STATUS_HEADERS, _taric_ntm_status_rows(packet_review_export))
+    ws_review_issues = wb.create_sheet("Review Issues")
+    _write_sheet(
+        ws_review_issues,
+        _REVIEW_ISSUE_HEADERS,
+        _review_issue_rows(packet_review_export),
+    )
+    ws_corrections = wb.create_sheet("Correction Events")
+    _write_sheet(
+        ws_corrections,
+        _CORRECTION_EVENT_HEADERS,
+        _correction_event_rows(packet_review_export),
+    )
 
 
 def _packet_summary_rows(
@@ -1399,6 +1414,12 @@ def _packet_summary_rows(
             "Shipment ID": packet_review_export.shipment_id,
             "Generated At": packet_review_export.generated_at.isoformat(),
             "Packet Status": _export_text(summary.status),
+            "Packet Readiness Status": packet_review_export.packet_readiness_status,
+            "Packet Readiness Reason": (
+                packet_review_export.packet_readiness.status_reason
+                if packet_review_export.packet_readiness is not None
+                else None
+            ),
             "Validation Status": _export_text(summary.validation_status),
             "Can Process": _bool_text(summary.can_process),
             "Issue Count": summary.issue_count,
@@ -1407,6 +1428,17 @@ def _packet_summary_rows(
             "Requires Primary Invoice Confirmation": _bool_text(
                 summary.requires_primary_invoice_confirmation
             ),
+            "Open Blocking Issue IDs": _join_values(
+                issue.issue_id
+                for issue in packet_review_export.open_review_issues
+                if issue.severity == "blocking"
+            ),
+            "Open Review Issue IDs": _join_values(
+                issue.issue_id
+                for issue in packet_review_export.open_review_issues
+                if issue.severity == "review_required"
+            ),
+            "Human Attention Warning": packet_review_export.human_attention_warning,
             "Export Warnings": _join_values(packet_review_export.export_warnings),
             "Audit Source": audit.source,
             "Audit Source ID": audit.source_id,
@@ -1573,6 +1605,81 @@ def _taric_ntm_status_rows(
         }
         for status in packet_review_export.taric_ntm_statuses
     ]
+
+
+def _review_issue_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    issues = [
+        *packet_review_export.open_review_issues,
+        *packet_review_export.review_issue_decisions,
+    ]
+    return [
+        {
+            "Issue ID": issue.issue_id,
+            "Source Type": issue.source_type,
+            "Severity": issue.severity,
+            "Status": issue.status,
+            "Section": issue.section,
+            "Title": issue.title,
+            "Message": issue.message,
+            "Affected Documents": _join_values(issue.affected_documents),
+            "Field Keys": _join_values(issue.field_keys),
+            "Source References": _join_values(
+                _source_reference_text(reference)
+                for reference in issue.source_references
+            ),
+            "Evidence Snippets": _join_values(issue.evidence_snippets),
+            "Suggested Action": issue.suggested_action,
+            "Decision Reason": issue.decision_reason,
+            "Human Attention Required": _bool_text(issue.human_attention_required),
+        }
+        for issue in issues
+    ]
+
+
+def _correction_event_rows(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[dict[str, str | int | None]]:
+    return [
+        {
+            "Correction ID": event.correction_id,
+            "Packet ID": event.packet_id,
+            "Document ID": event.document_id,
+            "Filename": event.filename,
+            "Field Key": event.field_key,
+            "Correction Type": event.correction_type,
+            "Issue ID": event.issue_id,
+            "Old Value": _json_value_text(event.old_value),
+            "New Value": _json_value_text(event.new_value),
+            "Source Excerpt": event.source_excerpt,
+            "User ID": event.user_id,
+            "Created At": event.created_at.isoformat(),
+        }
+        for event in packet_review_export.human_correction_events
+    ]
+
+
+def _source_reference_text(reference: object) -> str:
+    document = _export_text(_object_attr(reference, "document"))
+    field_key = _export_text(_object_attr(reference, "field_key"))
+    line_id = _export_text(_object_attr(reference, "line_id"))
+    page_range = _join_values(_object_attr(reference, "page_range") or [])
+    parts = [
+        document,
+        f"p.{page_range}" if page_range else None,
+        field_key,
+        f"line={line_id}" if line_id else None,
+    ]
+    return " ".join(part for part in parts if part)
+
+
+def _json_value_text(value: object | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, default=str)
 
 
 def _manual_override_candidate_references(overrides: list[object]) -> list[str]:
@@ -2015,12 +2122,17 @@ _PACKET_SUMMARY_HEADERS = [
     "Shipment ID",
     "Generated At",
     "Packet Status",
+    "Packet Readiness Status",
+    "Packet Readiness Reason",
     "Validation Status",
     "Can Process",
     "Issue Count",
     "Blocking Issue Count",
     "Review Issue Count",
     "Requires Primary Invoice Confirmation",
+    "Open Blocking Issue IDs",
+    "Open Review Issue IDs",
+    "Human Attention Warning",
     "Export Warnings",
     "Audit Source",
     "Audit Source ID",
@@ -2040,6 +2152,38 @@ _LINE_GROUP_HEADERS = [
     "Currency",
     "Review Required",
     "Review Reasons",
+]
+
+_REVIEW_ISSUE_HEADERS = [
+    "Issue ID",
+    "Source Type",
+    "Severity",
+    "Status",
+    "Section",
+    "Title",
+    "Message",
+    "Affected Documents",
+    "Field Keys",
+    "Source References",
+    "Evidence Snippets",
+    "Suggested Action",
+    "Decision Reason",
+    "Human Attention Required",
+]
+
+_CORRECTION_EVENT_HEADERS = [
+    "Correction ID",
+    "Packet ID",
+    "Document ID",
+    "Filename",
+    "Field Key",
+    "Correction Type",
+    "Issue ID",
+    "Old Value",
+    "New Value",
+    "Source Excerpt",
+    "User ID",
+    "Created At",
 ]
 
 _VALIDATION_ISSUE_HEADERS = [

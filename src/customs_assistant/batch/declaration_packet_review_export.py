@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence  # noqa: TC003
 from datetime import datetime  # noqa: TC003
 from enum import StrEnum
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -28,8 +28,28 @@ from customs_assistant.batch.document_intelligence.review_summary import (  # no
     PacketReviewIssueSectionSummary,
     PacketReviewSummary,
 )
+from customs_assistant.batch.document_intelligence.packet_readiness import (
+    PacketReadinessState,
+    build_packet_readiness_state,
+)
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    HumanCorrectionEvent,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueue,
+    ReviewQueueItem,
+    ReviewQueueSourceReference,
+)
+from customs_assistant.core.models import CustomsMetadataValue
+
+if TYPE_CHECKING:
+    from customs_assistant.batch.models import BatchJob
 
 DECLARATION_PACKET_REVIEW_EXPORT_SCHEMA_VERSION = "T302.declaration_packet_review_export.v1"
+UNRESOLVED_REVIEW_ISSUES_WARNING = (
+    "Unresolved packet review issues require human attention before relying on "
+    "this export for declaration preparation or filing."
+)
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
@@ -148,6 +168,92 @@ class DeclarationPacketReviewAuditCompletenessReport(BaseModel):
     incomplete_count: int = Field(default=0, ge=0)
 
 
+class DeclarationPacketReviewSourceReferenceExport(BaseModel):
+    """Export-safe source reference for one review issue.
+
+    Args:
+        document: Source document filename or stable document reference.
+        page_range: One-based source pages when known.
+        field_key: Field or fact key supported by this reference.
+        line_id: Declaration or extraction line identifier when applicable.
+    """
+
+    document: str = ""
+    page_range: list[int] = Field(default_factory=list)
+    field_key: str = ""
+    line_id: str = ""
+
+
+class DeclarationPacketReviewIssueAuditRecord(BaseModel):
+    """Review queue item as preserved in packet-review export output.
+
+    Args:
+        issue_id: Stable review issue identifier.
+        source_type: Source system that produced the issue.
+        severity: Blocking/review/info severity.
+        status: Current reviewer workflow status.
+        section: Packet review checklist section.
+        title: Short reviewer-facing title.
+        message: Reviewer-facing detail.
+        affected_documents: Source documents affected by the issue.
+        field_keys: Affected declaration or document field keys.
+        evidence_snippets: Short source-backed evidence snippets.
+        source_references: Structured source references for audit review.
+        suggested_action: Suggested human reviewer action.
+        decision_reason: Reviewer reason attached to a resolved/ignored action.
+        human_attention_required: Whether this open item needs human attention.
+    """
+
+    issue_id: str
+    source_type: str = ""
+    severity: str
+    status: str
+    section: str
+    title: str = ""
+    message: str = ""
+    affected_documents: list[str] = Field(default_factory=list)
+    field_keys: list[str] = Field(default_factory=list)
+    evidence_snippets: list[str] = Field(default_factory=list)
+    source_references: list[DeclarationPacketReviewSourceReferenceExport] = Field(
+        default_factory=list
+    )
+    suggested_action: str = ""
+    decision_reason: str = ""
+    human_attention_required: bool = False
+
+
+class DeclarationPacketReviewCorrectionEventExport(BaseModel):
+    """Human correction event as preserved in export/audit output.
+
+    Args:
+        correction_id: Stable event identifier supplied by the caller.
+        packet_id: Packet or batch-level identifier when available.
+        document_id: Source document identifier when available.
+        filename: Source filename when available.
+        field_key: Stable field or issue key acted on by the reviewer.
+        old_value: Previous JSON-compatible value, if one existed.
+        new_value: Reviewer-confirmed or replacement JSON-compatible value.
+        correction_type: Reviewer action type.
+        issue_id: Linked validation/review issue identifier, when applicable.
+        source_excerpt: Bounded source snippet. Full OCR text is not stored.
+        user_id: Reviewer/session identifier when available.
+        created_at: Event creation timestamp.
+    """
+
+    correction_id: str
+    packet_id: str = ""
+    document_id: str = ""
+    filename: str = ""
+    field_key: str
+    old_value: CustomsMetadataValue = None
+    new_value: CustomsMetadataValue = None
+    correction_type: str
+    issue_id: str | None = None
+    source_excerpt: str | None = None
+    user_id: str | None = None
+    created_at: datetime
+
+
 class DeclarationPacketReviewExport(BaseModel):
     """Stable packet-review export DTO for workbook and audit generation.
 
@@ -164,6 +270,12 @@ class DeclarationPacketReviewExport(BaseModel):
         reviewer_questions: Flattened reviewer questions from group summaries.
         manual_taric_overrides: Manual TARIC override decisions with audit fields.
         taric_ntm_statuses: Group-level TARIC/NTM enrichment statuses.
+        packet_readiness_status: Packet readiness lifecycle status or not_checked.
+        packet_readiness: Optional readiness state preserving unresolved issue IDs.
+        open_review_issues: Open blocking/review-required packet issues.
+        review_issue_decisions: Resolved/ignored packet issue decisions.
+        human_correction_events: Human correction events with old/new values.
+        human_attention_warning: Warning for unresolved review issues.
         export_warnings: Non-blocking warnings for workbook/audit consumers.
         audit_metadata: Audit metadata for export provenance.
     """
@@ -180,6 +292,12 @@ class DeclarationPacketReviewExport(BaseModel):
     reviewer_questions: list[GroupClassificationReviewQuestion] = Field(default_factory=list)
     manual_taric_overrides: list[DeclarationGroupTaricManualOverride] = Field(default_factory=list)
     taric_ntm_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(default_factory=list)
+    packet_readiness_status: str = "not_checked"
+    packet_readiness: PacketReadinessState | None = None
+    open_review_issues: list[DeclarationPacketReviewIssueAuditRecord] = Field(default_factory=list)
+    review_issue_decisions: list[DeclarationPacketReviewIssueAuditRecord] = Field(default_factory=list)
+    human_correction_events: list[DeclarationPacketReviewCorrectionEventExport] = Field(default_factory=list)
+    human_attention_warning: str | None = None
     export_warnings: list[str] = Field(default_factory=list)
     audit_metadata: DeclarationPacketReviewAuditMetadata = Field(
         default_factory=DeclarationPacketReviewAuditMetadata
@@ -204,6 +322,9 @@ def build_declaration_packet_review_export(
     group_classification_summaries: Sequence[GroupClassificationSummary] | None = None,
     manual_taric_overrides: Sequence[DeclarationGroupTaricManualOverride] | None = None,
     taric_ntm_statuses: Sequence[DeclarationGroupTaricEnrichmentStatus] | None = None,
+    review_queue: ReviewQueue | None = None,
+    packet_readiness: PacketReadinessState | None = None,
+    human_correction_events: Sequence[HumanCorrectionEvent] | None = None,
     export_warnings: Sequence[str] | None = None,
     audit_metadata: DeclarationPacketReviewAuditMetadata | None = None,
 ) -> DeclarationPacketReviewExport:
@@ -218,6 +339,10 @@ def build_declaration_packet_review_export(
         group_classification_summaries: Group classification summaries.
         manual_taric_overrides: Manual TARIC override audit records.
         taric_ntm_statuses: Group-level TARIC/NTM enrichment statuses.
+        review_queue: Issue-focused packet review queue with action statuses.
+        packet_readiness: Optional packet readiness lifecycle state. If omitted
+            and a review queue is supplied, readiness is derived from the queue.
+        human_correction_events: Human correction events to preserve for audit.
         export_warnings: Non-blocking export warnings.
         audit_metadata: Optional audit metadata; a default block is used when omitted.
 
@@ -246,6 +371,27 @@ def build_declaration_packet_review_export(
         )
     )
     packet_summary_copy = packet_summary.model_copy(deep=True)
+    correction_event_exports = _correction_event_exports(human_correction_events or [])
+    readiness = packet_readiness
+    if readiness is None and review_queue is not None:
+        readiness = build_packet_readiness_state(review_queue)
+    open_review_issues = _open_review_issue_records(
+        review_queue,
+        correction_event_exports,
+    )
+    review_issue_decisions = _review_issue_decision_records(
+        review_queue,
+        correction_event_exports,
+    )
+    human_attention_warning = (
+        UNRESOLVED_REVIEW_ISSUES_WARNING if open_review_issues else None
+    )
+    combined_export_warnings = _dedupe_text_values(
+        [
+            *(export_warnings or []),
+            human_attention_warning or "",
+        ]
+    )
 
     return DeclarationPacketReviewExport(
         job_id=job_id,
@@ -263,12 +409,69 @@ def build_declaration_packet_review_export(
         ],
         manual_taric_overrides=sorted_overrides,
         taric_ntm_statuses=sorted_statuses,
-        export_warnings=list(export_warnings or []),
+        packet_readiness_status=(
+            readiness.status.value if readiness is not None else "not_checked"
+        ),
+        packet_readiness=readiness.model_copy(deep=True) if readiness is not None else None,
+        open_review_issues=open_review_issues,
+        review_issue_decisions=review_issue_decisions,
+        human_correction_events=correction_event_exports,
+        human_attention_warning=human_attention_warning,
+        export_warnings=combined_export_warnings,
         audit_metadata=(
             audit_metadata.model_copy(deep=True)
             if audit_metadata is not None
             else DeclarationPacketReviewAuditMetadata()
         ),
+    )
+
+
+def build_declaration_packet_review_export_from_batch(
+    *,
+    batch: "BatchJob",
+    generated_at: datetime,
+    shipment_id: str | None = None,
+    group_classification_summaries: Sequence[GroupClassificationSummary] | None = None,
+    manual_taric_overrides: Sequence[DeclarationGroupTaricManualOverride] | None = None,
+    export_warnings: Sequence[str] | None = None,
+    audit_metadata: DeclarationPacketReviewAuditMetadata | None = None,
+) -> DeclarationPacketReviewExport:
+    """Build a packet-review export DTO from serialized batch job state.
+
+    Args:
+        batch: Batch job carrying packet summary, queue, readiness, and
+            correction event state.
+        generated_at: Caller-supplied timestamp for deterministic output.
+        shipment_id: Optional shipment/declaration identifier. Defaults to job ID.
+        group_classification_summaries: Optional group summaries not yet stored
+            on the batch model.
+        manual_taric_overrides: Optional manual group TARIC decisions.
+        export_warnings: Non-blocking export warnings.
+        audit_metadata: Optional audit metadata; a default block is used when omitted.
+
+    Returns:
+        Packet-review export DTO suitable for workbook and audit serialization.
+
+    Raises:
+        ValueError: If the batch has no packet review summary.
+    """
+
+    if batch.packet_review_summary is None:
+        raise ValueError("Batch packet_review_summary is required for packet export.")
+    return build_declaration_packet_review_export(
+        job_id=batch.job_id,
+        shipment_id=shipment_id or batch.job_id,
+        generated_at=generated_at,
+        packet_summary=batch.packet_review_summary,
+        line_groups=batch.declaration_line_groups,
+        group_classification_summaries=group_classification_summaries,
+        manual_taric_overrides=manual_taric_overrides,
+        taric_ntm_statuses=batch.declaration_group_taric_statuses,
+        review_queue=batch.packet_review_queue,
+        packet_readiness=batch.packet_readiness,
+        human_correction_events=batch.human_correction_events,
+        export_warnings=export_warnings,
+        audit_metadata=audit_metadata,
     )
 
 
@@ -292,6 +495,7 @@ def check_declaration_packet_review_audit_completeness(
     findings.extend(_reviewer_decision_findings(packet_review_export, group_order))
     findings.extend(_manual_override_audit_findings(packet_review_export, group_order))
     findings.extend(_taric_ntm_status_findings(packet_review_export, group_order))
+    findings.extend(_open_packet_review_issue_findings(packet_review_export))
     findings.extend(_export_warning_findings(packet_review_export))
 
     ordered_findings = sorted(findings, key=_audit_completeness_finding_sort_key)
@@ -321,6 +525,133 @@ def _copy_models(values: Sequence[_ModelT]) -> list[_ModelT]:
     """Return deep Pydantic copies so callers cannot mutate the DTO by alias."""
 
     return [value.model_copy(deep=True) for value in values]
+
+
+def _open_review_issue_records(
+    review_queue: ReviewQueue | None,
+    correction_events: Sequence[DeclarationPacketReviewCorrectionEventExport],
+) -> list[DeclarationPacketReviewIssueAuditRecord]:
+    """Return open blocking/review-required queue items for export."""
+
+    if review_queue is None:
+        return []
+    return [
+        _review_issue_record(item, correction_events)
+        for item in review_queue.items
+        if item.status == "open" and item.severity in {"blocking", "review_required"}
+    ]
+
+
+def _review_issue_decision_records(
+    review_queue: ReviewQueue | None,
+    correction_events: Sequence[DeclarationPacketReviewCorrectionEventExport],
+) -> list[DeclarationPacketReviewIssueAuditRecord]:
+    """Return resolved/ignored/acted queue items for export."""
+
+    if review_queue is None:
+        return []
+    return [
+        _review_issue_record(item, correction_events)
+        for item in review_queue.items
+        if item.status != "open"
+    ]
+
+
+def _review_issue_record(
+    item: ReviewQueueItem,
+    correction_events: Sequence[DeclarationPacketReviewCorrectionEventExport],
+) -> DeclarationPacketReviewIssueAuditRecord:
+    """Return one export-safe review issue record."""
+
+    return DeclarationPacketReviewIssueAuditRecord(
+        issue_id=item.issue_id,
+        source_type=item.source_type,
+        severity=item.severity,
+        status=item.status,
+        section=item.section.value,
+        title=item.title,
+        message=item.message,
+        affected_documents=_dedupe_text_values(item.affected_documents),
+        field_keys=_dedupe_text_values(item.field_keys),
+        evidence_snippets=_dedupe_text_values(item.evidence_snippets),
+        source_references=[
+            _source_reference_export(reference)
+            for reference in item.source_references
+        ],
+        suggested_action=item.suggested_action,
+        decision_reason=_decision_reason_for_issue(item.issue_id, correction_events),
+        human_attention_required=(
+            item.status == "open" and item.severity in {"blocking", "review_required"}
+        ),
+    )
+
+
+def _source_reference_export(
+    reference: ReviewQueueSourceReference,
+) -> DeclarationPacketReviewSourceReferenceExport:
+    """Return an export DTO copy of one queue source reference."""
+
+    return DeclarationPacketReviewSourceReferenceExport(
+        document=reference.document,
+        page_range=list(reference.page_range),
+        field_key=reference.field_key,
+        line_id=reference.line_id,
+    )
+
+
+def _correction_event_exports(
+    events: Sequence[HumanCorrectionEvent],
+) -> list[DeclarationPacketReviewCorrectionEventExport]:
+    """Return sorted correction events with old/new values preserved."""
+
+    return [
+        DeclarationPacketReviewCorrectionEventExport(
+            correction_id=event.correction_id,
+            packet_id=event.packet_id,
+            document_id=event.document_id,
+            filename=event.filename,
+            field_key=event.field_key,
+            old_value=event.old_value,
+            new_value=event.new_value,
+            correction_type=event.correction_type,
+            issue_id=event.issue_id,
+            source_excerpt=event.source_excerpt,
+            user_id=event.user_id,
+            created_at=event.created_at,
+        )
+        for event in sorted(events, key=_correction_event_sort_key)
+    ]
+
+
+def _correction_event_sort_key(event: HumanCorrectionEvent) -> tuple[str, str]:
+    return (event.created_at.isoformat(), event.correction_id)
+
+
+def _decision_reason_for_issue(
+    issue_id: str,
+    correction_events: Sequence[DeclarationPacketReviewCorrectionEventExport],
+) -> str:
+    """Return the latest exported reviewer reason for one issue."""
+
+    matching_events = [
+        event for event in correction_events if event.issue_id == issue_id
+    ]
+    for event in reversed(matching_events):
+        reason = _event_reason(event)
+        if reason:
+            return reason
+    return ""
+
+
+def _event_reason(event: DeclarationPacketReviewCorrectionEventExport) -> str:
+    """Return a reviewer reason from a correction event payload."""
+
+    new_value = event.new_value
+    if isinstance(new_value, dict):
+        reason = new_value.get("reason")
+        if reason is not None:
+            return str(reason).strip()
+    return ""
 
 
 def _audit_provenance_findings(
@@ -752,6 +1083,35 @@ def _taric_ntm_status_findings(
                     field_keys=["taric_ntm_statuses.line_enrichments"],
                 )
             )
+    return findings
+
+
+def _open_packet_review_issue_findings(
+    packet_review_export: DeclarationPacketReviewExport,
+) -> list[DeclarationPacketReviewAuditCompletenessFinding]:
+    findings: list[DeclarationPacketReviewAuditCompletenessFinding] = []
+    for issue in packet_review_export.open_review_issues:
+        blocking = issue.severity == "blocking"
+        findings.append(
+            _audit_finding(
+                finding_id=f"reviewer_decision:open_packet_issue:{issue.issue_id}",
+                severity=(
+                    DeclarationPacketReviewAuditCompletenessSeverity.INCOMPLETE
+                    if blocking
+                    else DeclarationPacketReviewAuditCompletenessSeverity.WARNING
+                ),
+                category=DeclarationPacketReviewAuditCompletenessCategory.REVIEWER_DECISION,
+                message=(
+                    "Open packet review issue remains unresolved and requires "
+                    "human attention before export reliance."
+                ),
+                export_safe_message=(
+                    "Open packet review issue requires human attention."
+                ),
+                issue_ids=[issue.issue_id],
+                field_keys=issue.field_keys,
+            )
+        )
     return findings
 
 

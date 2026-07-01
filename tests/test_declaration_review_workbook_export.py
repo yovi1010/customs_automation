@@ -54,6 +54,8 @@ PACKET_REVIEW_SHEETS = [
     "Validation Issues",
     "Classification Review",
     "TARIC NTM Status",
+    "Review Issues",
+    "Correction Events",
 ]
 
 
@@ -92,12 +94,17 @@ def test_declaration_workbook_adds_packet_review_sheets_with_details() -> None:
             "Shipment ID": "shipment-review-001",
             "Generated At": "2026-06-27T09:30:00+00:00",
             "Packet Status": "blocked",
+            "Packet Readiness Status": "not_checked",
+            "Packet Readiness Reason": None,
             "Validation Status": "blocked",
             "Can Process": "false",
             "Issue Count": 1,
             "Blocking Issue Count": 1,
             "Review Issue Count": 0,
             "Requires Primary Invoice Confirmation": "true",
+            "Open Blocking Issue IDs": None,
+            "Open Review Issue IDs": None,
+            "Human Attention Warning": None,
             "Export Warnings": "Synthetic packet has review blockers.",
             "Audit Source": "synthetic_test_fixture",
             "Audit Source ID": "packet-review-workbook",
@@ -159,6 +166,8 @@ def test_declaration_workbook_adds_packet_review_sheets_with_details() -> None:
         "MFN duty 6.5%; surveillance measure requires review.; "
         "MFN duty 6.5%; no TARIC/NTM risks."
     )
+    assert _sheet_records(workbook, "Review Issues") == []
+    assert _sheet_records(workbook, "Correction Events") == []
 
     workbook.close()
 
@@ -199,6 +208,8 @@ def test_packet_review_empty_sections_still_create_headers() -> None:
     assert workbook["Validation Issues"].max_row == 1
     assert workbook["Classification Review"].max_row == 1
     assert workbook["TARIC NTM Status"].max_row == 1
+    assert workbook["Review Issues"].max_row == 1
+    assert workbook["Correction Events"].max_row == 1
 
     workbook.close()
 

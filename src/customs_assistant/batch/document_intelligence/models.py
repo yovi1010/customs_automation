@@ -58,6 +58,47 @@ class DocumentRole(StrEnum):
     UNKNOWN = "unknown"
 
 
+class PacketDocumentChecklistStatus(StrEnum):
+    """Presence status for one expected packet document family."""
+
+    PRESENT = "present"
+    MISSING = "missing"
+    AMBIGUOUS = "ambiguous"
+    NOT_REQUIRED = "not_required"
+    NOT_CHECKED = "not_checked"
+
+
+class PacketDocumentChecklistItem(BaseModel):
+    """Checklist status for one expected customs document family.
+
+    Args:
+        key: Stable document-family key used by review and export workflows.
+        label: Reviewer-facing document-family label.
+        status: Conservative presence status for this document family.
+        document_refs: Source document names that appear to match this family.
+        issue_id: Stable issue identifier when the checklist item needs review.
+        suggested_action: Human reviewer action for missing or ambiguous items.
+    """
+
+    key: str
+    label: str
+    status: PacketDocumentChecklistStatus
+    document_refs: list[str] = Field(default_factory=list)
+    issue_id: str | None = None
+    suggested_action: str = ""
+
+
+class PacketDocumentChecklist(BaseModel):
+    """Packet-level expected document checklist.
+
+    Args:
+        items: Ordered checklist items for stable review and job-state
+            serialization.
+    """
+
+    items: list[PacketDocumentChecklistItem] = Field(default_factory=list)
+
+
 class DocumentLinkApplicability(StrEnum):
     """Whether a document can support the primary commercial invoice."""
 
@@ -477,6 +518,9 @@ class DocumentInput(BaseModel):
         page_source_summary: OCR source summary for pages in this segment.
         quality_warnings: OCR quality warnings carried from page intake.
         quality_score: Conservative OCR quality score for the segment.
+        triage_disagreement_scope: Structured deterministic-vs-LLM
+            disagreement dimensions from cached triage, when available.
+        triage_audits: Optional two-opinion audit trails from cached triage.
     """
 
     filename: str
@@ -494,6 +538,8 @@ class DocumentInput(BaseModel):
     page_source_summary: str = ""
     quality_warnings: list[str] = Field(default_factory=list)
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    triage_disagreement_scope: list[str] = Field(default_factory=list)
+    triage_audits: "list[TriageDecisionAudit]" = Field(default_factory=list)
 
 
 class DocumentTriageDecision(BaseModel):
@@ -518,6 +564,8 @@ class DocumentTriageDecision(BaseModel):
             LLM call was made.
         triage_disagreement_scope: Structured deterministic-vs-LLM disagreement
             dimensions that affected review routing.
+        triage_audit: Optional two-opinion audit trail preserving deterministic,
+            LLM, and final decisions without storing full OCR text.
     """
 
     filename: str = ""
@@ -547,6 +595,7 @@ class DocumentTriageDecision(BaseModel):
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[str] = Field(default_factory=list)
     triage_disagreement_scope: list[str] = Field(default_factory=list)
+    triage_audit: "TriageDecisionAudit | None" = None
     signal_explanation: "TriageSignalExplanation" = Field(
         default_factory=lambda: TriageSignalExplanation()
     )
@@ -566,6 +615,25 @@ class TriageSignalExplanation(BaseModel):
     primary_signals: list[str] = Field(default_factory=list)
     secondary_signals: list[str] = Field(default_factory=list)
     escalation_reason: str = ""
+
+
+class TriageDecisionAudit(BaseModel):
+    """Reviewable deterministic/LLM/final triage decision trail.
+
+    Args:
+        deterministic: Local deterministic classifier decision.
+        llm: Optional LLM second-opinion decision when fallback ran.
+        final: Final decision returned to existing triage consumers.
+        disagreement_scope: Structured dimensions where the opinions diverged.
+        final_decision_reason: Machine-readable reason the final decision was
+            selected.
+    """
+
+    deterministic: DocumentTriageDecision
+    llm: DocumentTriageDecision | None = None
+    final: DocumentTriageDecision
+    disagreement_scope: list[str] = Field(default_factory=list)
+    final_decision_reason: str = ""
 
 
 class DocumentTriageGroup(BaseModel):
@@ -588,6 +656,7 @@ class DocumentTriageGroup(BaseModel):
         input_chars_sent_to_llm: Aggregate LLM prompt character count.
         triage_disagreement_scope: Structured disagreement dimensions carried
             from grouped page-level decisions.
+        triage_audits: Page-level two-opinion audit trails included in the group.
     """
 
     filename: str = ""
@@ -618,6 +687,7 @@ class DocumentTriageGroup(BaseModel):
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[str] = Field(default_factory=list)
     triage_disagreement_scope: list[str] = Field(default_factory=list)
+    triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
     signal_explanation: TriageSignalExplanation = Field(default_factory=TriageSignalExplanation)
 
 
@@ -691,6 +761,10 @@ class DocumentRecord(BaseModel):
         page_source_summary: OCR source summary for pages in this record.
         quality_warnings: OCR quality warnings carried from page intake.
         quality_score: Conservative OCR quality score for this record.
+        triage_disagreement_scope: Structured deterministic-vs-LLM
+            disagreement dimensions carried from triage or page segments.
+        triage_audits: Optional two-opinion audit trails carried from triage or
+            page segments.
     """
 
     filename: str = ""
@@ -715,6 +789,8 @@ class DocumentRecord(BaseModel):
     page_source_summary: str = ""
     quality_warnings: list[str] = Field(default_factory=list)
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    triage_disagreement_scope: list[str] = Field(default_factory=list)
+    triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
 
 
 class DocumentPageSegment(BaseModel):
@@ -738,6 +814,10 @@ class DocumentPageSegment(BaseModel):
         page_source_summary: OCR source summary for pages in the segment.
         quality_warnings: OCR quality warnings carried from page intake.
         quality_score: Conservative OCR quality score for the segment.
+        triage_disagreement_scope: Structured deterministic-vs-LLM
+            disagreement dimensions included in this segment.
+        triage_audits: Page-level two-opinion audit trails included in the
+            segment.
     """
 
     segment_id: str
@@ -756,6 +836,8 @@ class DocumentPageSegment(BaseModel):
     page_source_summary: str = ""
     quality_warnings: list[str] = Field(default_factory=list)
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    triage_disagreement_scope: list[str] = Field(default_factory=list)
+    triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
 
 
 class GoodsLineCandidate(BaseModel):
@@ -1088,6 +1170,62 @@ class SchemaValidationIssue(BaseModel):
     severity: ReviewSeverity = "warning"
     source_excerpt: str = ""
     line_index: int | None = None
+
+
+class FieldVerificationVerdict(StrEnum):
+    """Stable verifier outcome for one material extraction field."""
+
+    CONFIRMED = "confirmed"
+    DISPUTED = "disputed"
+    MISSING = "missing"
+    AMBIGUOUS = "ambiguous"
+    NOT_CHECKED = "not_checked"
+
+
+class FieldVerificationResult(BaseModel):
+    """Verifier result for one deterministic material field.
+
+    Args:
+        field_key: Stable declaration or review field key being checked.
+        deterministic_value: Existing deterministic extraction value.
+        verifier_value: Value proposed by the verifier when different or clearer.
+        verdict: Stable verification outcome.
+        evidence_excerpt: Short source excerpt supporting the verifier outcome.
+        reason: Reviewer-facing explanation of the verifier decision.
+        confidence: Verifier confidence from 0.0 to 1.0.
+        needs_human_review: Whether the result should be routed to a reviewer.
+        source_document: Source document name or logical identifier.
+        page_range: One-based source pages consulted by the verifier.
+        source_provenance: Structured source anchors behind the verdict.
+    """
+
+    field_key: str
+    deterministic_value: CustomsMetadataValue = None
+    verifier_value: CustomsMetadataValue = None
+    verdict: FieldVerificationVerdict = FieldVerificationVerdict.NOT_CHECKED
+    evidence_excerpt: str = ""
+    reason: str = ""
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    needs_human_review: bool = False
+    source_document: str = ""
+    page_range: list[int] = Field(default_factory=list)
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+
+class FieldVerificationBatch(BaseModel):
+    """Collection of material-field verification results for one document.
+
+    Args:
+        document_id: Stable document identifier when available.
+        filename: Source filename shown to reviewers.
+        results: Verification outcomes for material fields in this document.
+        review_issues: Review-required issues derived from verifier outcomes.
+    """
+
+    document_id: str = ""
+    filename: str = ""
+    results: list[FieldVerificationResult] = Field(default_factory=list)
+    review_issues: list[SchemaValidationIssue] = Field(default_factory=list)
 
 
 class SchemaExtractionResult(BaseModel):
@@ -1738,6 +1876,7 @@ class DocumentBundle(BaseModel):
         missing_information: Shipment-level missing fields.
         conflicts: Contradictory evidence requiring review.
         confirmation_requests: Material facts requiring user confirmation.
+        field_verifications: Material field verifier batches retained for audit.
     """
 
     bundle_id: str = ""
@@ -1754,6 +1893,7 @@ class DocumentBundle(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     confirmation_requests: list[ConfirmationRequest] = Field(default_factory=list)
+    field_verifications: list[FieldVerificationBatch] = Field(default_factory=list)
 
     def fact_routing_summary(self) -> FactRoutingSummary:
         """Return safe aggregate metadata for fact routing observability.

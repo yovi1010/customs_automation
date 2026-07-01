@@ -1,0 +1,2031 @@
+"""Packet-level consistency review contracts for document intelligence."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, Field
+
+from customs_assistant.batch.document_intelligence.models import DocumentType
+from customs_assistant.core.config import get_config
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.models import EvidenceFact
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+    from customs_assistant.batch.document_intelligence.models import (
+        DeclarationFact,
+        DeclarationGoodsLine,
+        DeclarationSourceAnchor,
+        DocumentBundle,
+        DocumentRecord,
+        GoodsLineCandidate,
+    )
+    from customs_assistant.core.models import EvidenceProvenance
+
+
+logger = logging.getLogger(__name__)
+
+_SEMANTIC_PACKET_REVIEW_SYSTEM = (
+    "You review a customs document packet using only structured extracted facts.\n"
+    "Do not infer facts from raw document text.\n"
+    "Do not classify tariff codes.\n"
+    "Find contradictions, missing evidence, and suspicious mismatches.\n"
+    "Return JSON issues only."
+)
+
+
+class PacketConsistencySeverity(StrEnum):
+    """Severity vocabulary for packet consistency review issues.
+
+    Values intentionally mirror document validation severities while keeping
+    this foundation module independent from validation integration.
+    """
+
+    INFO = "info"
+    REVIEW_REQUIRED = "review_required"
+    BLOCKING = "blocking"
+
+
+class PacketConsistencyStatus(StrEnum):
+    """Overall packet consistency check status."""
+
+    NOT_CHECKED = "not_checked"
+    READY = "ready"
+    NEEDS_REVIEW = "needs_review"
+    BLOCKED = "blocked"
+
+
+class PacketConsistencyIssueStatus(StrEnum):
+    """Reviewer workflow status for one consistency issue."""
+
+    OPEN = "open"
+    ACCEPTED = "accepted"
+    CORRECTED = "corrected"
+    IGNORED = "ignored"
+    RESOLVED = "resolved"
+
+
+class PacketConsistencyIssueType(StrEnum):
+    """Stable packet consistency issue categories."""
+
+    MISSING_DOCUMENT = "missing_document"
+    FIELD_MISMATCH = "field_mismatch"
+    LINE_ITEM_MISMATCH = "line_item_mismatch"
+    ORIGIN_MISMATCH = "origin_mismatch"
+    VALUE_MISMATCH = "value_mismatch"
+    WEIGHT_MISMATCH = "weight_mismatch"
+    PARTY_MISMATCH = "party_mismatch"
+    INCOTERM_MISMATCH = "incoterm_mismatch"
+    SEMANTIC_GOODS_CONFLICT = "semantic_goods_conflict"
+    CLASSIFICATION_EVIDENCE_GAP = "classification_evidence_gap"
+    ORIGIN_PROOF_LIMITATION = "origin_proof_limitation"
+
+
+class PacketConsistencySourceReference(BaseModel):
+    """Source document location supporting a packet consistency issue.
+
+    Args:
+        source_document: Source document filename or stable document label.
+        page_range: One-based page range where evidence was found.
+        field_key: Stable field key associated with the source evidence.
+        line_id: Declaration or extraction line identifier when applicable.
+    """
+
+    source_document: str = Field(min_length=1)
+    page_range: list[int] = Field(default_factory=list)
+    field_key: str = ""
+    line_id: str = ""
+
+
+class PacketConsistencyIssue(BaseModel):
+    """One reviewable packet-level consistency issue.
+
+    Args:
+        issue_id: Stable issue identifier for audit and review workflows.
+        severity: Whether the issue blocks processing or requires review.
+        issue_type: Stable packet consistency issue category.
+        status: Reviewer workflow status for this issue.
+        field_keys: Affected declaration or document field keys.
+        affected_documents: Source documents involved in the issue.
+        affected_lines: Declaration or extracted line identifiers involved.
+        source_references: Structured source provenance for audit review.
+        evidence_snippets: Short safe excerpts or normalized facts.
+        explanation: Reviewer-facing explanation of the inconsistency.
+        suggested_action: Suggested human reviewer action.
+    """
+
+    issue_id: str = Field(min_length=1)
+    severity: PacketConsistencySeverity
+    issue_type: PacketConsistencyIssueType
+    status: PacketConsistencyIssueStatus = PacketConsistencyIssueStatus.OPEN
+    field_keys: list[str] = Field(default_factory=list)
+    affected_documents: list[str] = Field(default_factory=list)
+    affected_lines: list[str] = Field(default_factory=list)
+    source_references: list[PacketConsistencySourceReference] = Field(
+        default_factory=list
+    )
+    evidence_snippets: list[str] = Field(default_factory=list)
+    explanation: str = Field(min_length=1)
+    suggested_action: str = ""
+
+
+class PacketConsistencyReport(BaseModel):
+    """Serializable report of packet consistency review issues.
+
+    Args:
+        status: Overall consistency status. Defaults to ``not_checked`` until a
+            deterministic or semantic check produces a result.
+        issues: Reviewable packet consistency issues with provenance.
+    """
+
+    status: PacketConsistencyStatus = PacketConsistencyStatus.NOT_CHECKED
+    issues: list[PacketConsistencyIssue] = Field(default_factory=list)
+
+
+class PacketConsistencyReviewer:
+    """Run deterministic packet-level consistency checks over a document bundle."""
+
+    _VALUE_ABSOLUTE_TOLERANCE = Decimal("1.00")
+    _VALUE_RELATIVE_TOLERANCE = Decimal("0.02")
+    _WEIGHT_ABSOLUTE_TOLERANCE_KG = Decimal("0.50")
+    _WEIGHT_RELATIVE_TOLERANCE = Decimal("0.01")
+    _PARTY_CONFIDENCE_THRESHOLD = 0.75
+
+    def review(self, bundle: DocumentBundle) -> PacketConsistencyReport:
+        """Return packet consistency issues without calling external services.
+
+        Args:
+            bundle: Reconciled shipment document bundle.
+
+        Returns:
+            Deterministic packet consistency report with reviewable provenance.
+        """
+
+        observations = _collect_observations(bundle)
+        issues: list[PacketConsistencyIssue] = []
+        issues.extend(self._value_issues(bundle))
+        issues.extend(self._weight_issues(observations))
+        issues.extend(self._origin_issues(bundle, observations))
+        issues.extend(self._party_issues(observations))
+        return _report_from_issues(issues)
+
+    def _value_issues(self, bundle: DocumentBundle) -> list[PacketConsistencyIssue]:
+        """Return invoice amount reconciliation issues."""
+
+        line_total = _line_value_total(bundle)
+        if line_total is None:
+            return []
+
+        issues: list[PacketConsistencyIssue] = []
+        total_fact = bundle.declaration_facts.invoice.total_amount
+        if total_fact is not None:
+            total_amount = _decimal_from_value(total_fact.value)
+            if total_amount is not None and not _amounts_match(
+                total_amount,
+                line_total.amount,
+                self._VALUE_ABSOLUTE_TOLERANCE,
+                self._VALUE_RELATIVE_TOLERANCE,
+            ):
+                total_observations = _observations_from_declaration_fact(total_fact)
+                observations = [*total_observations, *line_total.observations]
+                issues.append(
+                    _build_issue(
+                        issue_id="value_mismatch:invoice_total_vs_line_sum",
+                        severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                        issue_type=PacketConsistencyIssueType.VALUE_MISMATCH,
+                        field_keys=["invoice.total_amount", "goods.line.value"],
+                        observations=observations,
+                        explanation=(
+                            "Invoice total does not reconcile with extracted goods line values."
+                        ),
+                        suggested_action=(
+                            "Review the commercial invoice total, taxable additions, "
+                            "and extracted goods line values before declaration preparation."
+                        ),
+                        evidence_snippets=[
+                            _amount_snippet("invoice.total_amount", total_amount),
+                            _amount_snippet("goods.line_values_sum", line_total.amount),
+                        ],
+                    )
+                )
+
+        goods_value_fact = bundle.declaration_facts.invoice.goods_value
+        if goods_value_fact is not None:
+            goods_value = _decimal_from_value(goods_value_fact.value)
+            if goods_value is not None and not _amounts_match(
+                goods_value,
+                line_total.amount,
+                self._VALUE_ABSOLUTE_TOLERANCE,
+                self._VALUE_RELATIVE_TOLERANCE,
+            ):
+                value_observations = _observations_from_declaration_fact(goods_value_fact)
+                observations = [*value_observations, *line_total.observations]
+                issues.append(
+                    _build_issue(
+                        issue_id="value_mismatch:invoice_goods_value_vs_line_sum",
+                        severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                        issue_type=PacketConsistencyIssueType.VALUE_MISMATCH,
+                        field_keys=["invoice.goods_value", "goods.line.value"],
+                        observations=observations,
+                        explanation=(
+                            "Invoice goods value does not reconcile with extracted goods line values."
+                        ),
+                        suggested_action=(
+                            "Confirm whether the goods value or individual line values "
+                            "need correction before customs valuation review."
+                        ),
+                        evidence_snippets=[
+                            _amount_snippet("invoice.goods_value", goods_value),
+                            _amount_snippet("goods.line_values_sum", line_total.amount),
+                        ],
+                    )
+                )
+        return issues
+
+    def _weight_issues(self, observations: list[_FactObservation]) -> list[PacketConsistencyIssue]:
+        """Return cross-document package mass mismatch issues."""
+
+        issues: list[PacketConsistencyIssue] = []
+        for field_key, issue_id, label in [
+            ("package.gross_weight", "weight_mismatch:gross_weight", "Gross weight"),
+            ("package.net_weight", "weight_mismatch:net_weight", "Net weight"),
+        ]:
+            field_observations = [
+                observation
+                for observation in observations
+                if _canonical_field_key(observation.field_key) == field_key
+            ]
+            by_document = _numeric_observations_by_document(field_observations)
+            if len(by_document) < 2:
+                continue
+            weights = [item.amount for item in by_document]
+            if _all_amounts_match(
+                weights,
+                self._WEIGHT_ABSOLUTE_TOLERANCE_KG,
+                self._WEIGHT_RELATIVE_TOLERANCE,
+            ):
+                continue
+            issue_observations = [item.observation for item in by_document]
+            issues.append(
+                _build_issue(
+                    issue_id=issue_id,
+                    severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                    issue_type=PacketConsistencyIssueType.WEIGHT_MISMATCH,
+                    field_keys=[field_key],
+                    observations=issue_observations,
+                    explanation=f"{label} evidence differs across packet documents.",
+                    suggested_action=(
+                        "Review invoice, packing, and transport weight evidence "
+                        "and confirm the value to use for declaration lines."
+                    ),
+                    evidence_snippets=[
+                        _amount_snippet(
+                            f"{item.observation.field_key} from {item.observation.source_document}",
+                            item.amount,
+                            unit="kg",
+                        )
+                        for item in by_document
+                    ],
+                )
+            )
+        return issues
+
+    def _origin_issues(
+        self,
+        bundle: DocumentBundle,
+        observations: list[_FactObservation],
+    ) -> list[PacketConsistencyIssue]:
+        """Return origin-country mismatch and proof-limitation issues."""
+
+        atr_document_names = _atr_document_names(bundle, observations)
+        issues = self._origin_country_mismatch_issues(
+            observations,
+            excluded_documents=atr_document_names,
+        )
+        issues.extend(
+            self._atr_origin_proof_issues(
+                bundle,
+                observations,
+                atr_document_names=atr_document_names,
+            )
+        )
+        return issues
+
+    def _origin_country_mismatch_issues(
+        self,
+        observations: list[_FactObservation],
+        *,
+        excluded_documents: set[str] | None = None,
+    ) -> list[PacketConsistencyIssue]:
+        """Return origin-country mismatch issues from product-origin sources."""
+
+        excluded_documents = excluded_documents or set()
+        origin_observations = [
+            observation
+            for observation in observations
+            if _canonical_field_key(observation.field_key) == "country.origin_country"
+            and _normalized_text_value(observation.value)
+            and observation.source_document not in excluded_documents
+        ]
+        grouped = _text_observations_by_value(origin_observations, normalizer=_normalize_country)
+        if len(grouped) <= 1:
+            return []
+
+        issue_observations = _first_observation_per_value(grouped)
+        return [
+            _build_issue(
+                issue_id="origin_mismatch:country_origin",
+                severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                issue_type=PacketConsistencyIssueType.ORIGIN_MISMATCH,
+                field_keys=sorted({observation.field_key for observation in issue_observations}),
+                observations=issue_observations,
+                explanation="Origin country evidence differs across packet facts.",
+                suggested_action=(
+                    "Review invoice, origin proof, declaration, and line-level origin "
+                    "evidence before applying origin-sensitive duty treatment."
+                ),
+                evidence_snippets=[
+                    _text_snippet(observation) for observation in issue_observations
+                ],
+            )
+        ]
+
+    def _atr_origin_proof_issues(
+        self,
+        bundle: DocumentBundle,
+        observations: list[_FactObservation],
+        *,
+        atr_document_names: set[str],
+    ) -> list[PacketConsistencyIssue]:
+        """Return A.TR origin-proof limitation issues."""
+
+        atr_observations = _atr_observations(bundle, observations, atr_document_names)
+        if not atr_observations:
+            return []
+
+        product_origin_observations = _product_origin_observations(observations)
+        if not product_origin_observations:
+            return []
+
+        independent_origin_proofs = _independent_origin_proof_observations(
+            bundle,
+            observations,
+            atr_document_names=atr_document_names,
+        )
+        non_atr_product_origin_observations = [
+            observation
+            for observation in product_origin_observations
+            if observation.source_document not in atr_document_names
+        ]
+        atr_origin_observations = _product_origin_observations(atr_observations)
+        conflict_observations = _origin_context_conflict_observations(
+            atr_origin_observations,
+            non_atr_product_origin_observations,
+        )
+
+        issues: list[PacketConsistencyIssue] = []
+        if conflict_observations:
+            issues.append(
+                _build_issue(
+                    issue_id="origin_mismatch:atr_origin_context",
+                    severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                    issue_type=PacketConsistencyIssueType.ORIGIN_MISMATCH,
+                    field_keys=["origin.claimed_origin", "country.origin_country"],
+                    observations=conflict_observations,
+                    explanation=(
+                        "A.TR movement/free-circulation context differs from invoice "
+                        "or line product-origin evidence. A.TR is not standalone "
+                        "product-origin proof, so the apparent origin mismatch needs review."
+                    ),
+                    suggested_action=(
+                        "Confirm the product origin evidence independently and reconcile "
+                        "invoice or line origin with A.TR movement/free-circulation context "
+                        "before relying on any origin claim."
+                    ),
+                    evidence_snippets=[
+                        _text_snippet(observation)
+                        for observation in conflict_observations
+                    ],
+                )
+            )
+
+        if not independent_origin_proofs and not conflict_observations:
+            issue_observations = [
+                *_representative_observations(atr_observations, limit=2),
+                *_representative_observations(product_origin_observations, limit=2),
+            ]
+            issues.append(
+                _build_issue(
+                    issue_id="origin_proof_limitation:atr_without_origin_proof",
+                    severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                    issue_type=PacketConsistencyIssueType.ORIGIN_PROOF_LIMITATION,
+                    field_keys=["origin.proof_type", "country.origin_country"],
+                    observations=issue_observations,
+                    explanation=(
+                        "Packet contains A.TR movement/free-circulation evidence but no "
+                        "independent product-origin proof. A.TR evidence can support "
+                        "movement/free-circulation review, but has limitations for "
+                        "product-origin proof."
+                    ),
+                    suggested_action=(
+                        "Confirm product origin separately with a certificate of origin, "
+                        "valid origin declaration or statement, supplier declaration, "
+                        "or other reviewable origin proof before relying on preferential "
+                        "or non-preferential origin claims."
+                    ),
+                    evidence_snippets=[
+                        *[
+                            _text_snippet(observation)
+                            for observation in issue_observations
+                        ],
+                        (
+                            "A.TR evidence is movement/free-circulation evidence; "
+                            "independent product-origin proof was not found."
+                        ),
+                    ],
+                )
+            )
+
+        return issues
+
+    def _party_issues(self, observations: list[_FactObservation]) -> list[PacketConsistencyIssue]:
+        """Return seller/buyer versus transport/declaration party mismatches."""
+
+        party_observations = [
+            observation
+            for observation in observations
+            if _canonical_field_key(observation.field_key).startswith("party.")
+            and observation.confidence >= self._PARTY_CONFIDENCE_THRESHOLD
+            and _normalized_text_value(observation.value)
+        ]
+        by_key: dict[str, list[_FactObservation]] = {}
+        for observation in party_observations:
+            by_key.setdefault(_canonical_field_key(observation.field_key), []).append(observation)
+
+        comparisons = [
+            ("party_mismatch:seller_vs_exporter", "party.seller", "party.exporter"),
+            ("party_mismatch:seller_vs_shipper", "party.seller", "party.shipper"),
+            ("party_mismatch:seller_vs_consignor", "party.seller", "party.consignor"),
+            ("party_mismatch:buyer_vs_importer", "party.buyer", "party.importer"),
+            ("party_mismatch:buyer_vs_consignee", "party.buyer", "party.consignee"),
+        ]
+        issues: list[PacketConsistencyIssue] = []
+        for issue_id, left_key, right_key in comparisons:
+            left = by_key.get(left_key, [])
+            right = by_key.get(right_key, [])
+            if not left or not right:
+                continue
+            left_value = _normalize_party(left[0].value)
+            right_value = _normalize_party(right[0].value)
+            if not left_value or not right_value or left_value == right_value:
+                continue
+            issue_observations = [left[0], right[0]]
+            issues.append(
+                _build_issue(
+                    issue_id=issue_id,
+                    severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                    issue_type=PacketConsistencyIssueType.PARTY_MISMATCH,
+                    field_keys=[left_key, right_key],
+                    observations=issue_observations,
+                    explanation=(
+                        f"{left_key.replace('party.', '').title()} and "
+                        f"{right_key.replace('party.', '').title()} evidence do not match."
+                    ),
+                    suggested_action=(
+                        "Confirm the commercial and transport parties before using "
+                        "the packet for declaration review."
+                    ),
+                    evidence_snippets=[
+                        _text_snippet(observation) for observation in issue_observations
+                    ],
+                )
+            )
+        return issues
+
+
+class SemanticPacketReviewer:
+    """Run optional LLM semantic checks over structured packet facts only."""
+
+    def __init__(
+        self,
+        *,
+        llm_provider: BaseLLMProvider | None = None,
+        enabled: bool | None = None,
+    ) -> None:
+        """Create a semantic packet reviewer.
+
+        Args:
+            llm_provider: Optional provider instance for tests or callers that
+                already resolved the configured LLM provider.
+            enabled: Optional override for the configuration feature flag.
+        """
+
+        self._llm_provider = llm_provider
+        self._enabled = enabled
+
+    async def review(
+        self,
+        *,
+        bundle: DocumentBundle,
+        language: str | None = None,
+    ) -> PacketConsistencyReport:
+        """Return semantic packet issues from structured facts.
+
+        Args:
+            bundle: Reconciled shipment document bundle.
+            language: Optional output language hint for reviewer-facing text.
+
+        Returns:
+            Packet consistency report. Disabled or failed semantic review
+            returns ``not_checked`` with no issues.
+        """
+
+        settings = get_config()
+        enabled = (
+            settings.semantic_packet_reviewer_enabled
+            if self._enabled is None
+            else self._enabled
+        )
+        if not enabled:
+            return PacketConsistencyReport()
+
+        model_config = settings.semantic_packet_reviewer
+        provider = self._llm_provider or get_llm_provider(model_config)
+        prompt = _semantic_packet_review_prompt(bundle, language=language)
+        try:
+            raw_response = await provider.generate(
+                prompt=prompt,
+                system=_SEMANTIC_PACKET_REVIEW_SYSTEM,
+                temperature=model_config.temperature,
+                max_tokens=model_config.max_tokens,
+                json_mode=True,
+            )
+        except Exception:
+            logger.warning(
+                "Semantic packet reviewer failed; semantic issues skipped."
+            )
+            return PacketConsistencyReport()
+
+        payload = _parse_semantic_packet_response(raw_response)
+        if payload is None:
+            return PacketConsistencyReport()
+
+        issues_payload = _semantic_issues_payload(payload)
+        if issues_payload is None:
+            logger.warning(
+                "Semantic packet reviewer returned JSON without an issues list; "
+                "semantic issues skipped."
+            )
+            return PacketConsistencyReport()
+
+        issues: list[PacketConsistencyIssue] = []
+        skipped_count = 0
+        for index, item in enumerate(issues_payload, 1):
+            if not isinstance(item, Mapping):
+                skipped_count += 1
+                continue
+            issue = _semantic_issue_from_payload(item, index=index)
+            if issue is None:
+                skipped_count += 1
+                continue
+            issues.append(issue)
+
+        if skipped_count:
+            logger.warning(
+                "Semantic packet reviewer skipped %s malformed issue payload(s).",
+                skipped_count,
+            )
+        return _report_from_issues(issues)
+
+
+@dataclass(frozen=True)
+class _FactObservation:
+    field_key: str
+    value: object
+    source_document: str
+    page_range: tuple[int, ...] = ()
+    excerpt: str = ""
+    confidence: float = 0.75
+    line_id: str = ""
+    material: bool = False
+
+
+@dataclass(frozen=True)
+class _NumericObservation:
+    amount: Decimal
+    observation: _FactObservation
+
+
+@dataclass(frozen=True)
+class _LineValueTotal:
+    amount: Decimal
+    observations: list[_FactObservation]
+
+
+_INDEPENDENT_PRODUCT_ORIGIN_DOCUMENT_TYPES = {
+    DocumentType.CERTIFICATE_OF_ORIGIN,
+    DocumentType.PROOF_OF_ORIGIN,
+    DocumentType.SUPPLIER_DECLARATION,
+}
+
+_INDEPENDENT_PRODUCT_ORIGIN_PROOF_MARKERS = {
+    "certificateoforigin",
+    "origincertificate",
+    "origindeclaration",
+    "proofoforigin",
+    "statementonorigin",
+    "supplierdeclaration",
+    "eur1",
+    "eurmed",
+}
+
+
+def _report_from_issues(issues: list[PacketConsistencyIssue]) -> PacketConsistencyReport:
+    """Build aggregate packet consistency status from issues."""
+
+    if any(issue.severity == PacketConsistencySeverity.BLOCKING for issue in issues):
+        status = PacketConsistencyStatus.BLOCKED
+    elif any(issue.severity == PacketConsistencySeverity.REVIEW_REQUIRED for issue in issues):
+        status = PacketConsistencyStatus.NEEDS_REVIEW
+    else:
+        status = PacketConsistencyStatus.READY
+    return PacketConsistencyReport(status=status, issues=issues)
+
+
+def _semantic_packet_review_prompt(
+    bundle: DocumentBundle,
+    *,
+    language: str | None,
+) -> str:
+    """Build the structured-facts-only semantic packet review prompt."""
+
+    payload = _semantic_structured_packet_facts(bundle, language=language)
+    payload_json = json.dumps(payload, ensure_ascii=True, sort_keys=True)
+    return (
+        f"{_SEMANTIC_PACKET_REVIEW_SYSTEM}\n\n"
+        "Task: identify review-only semantic contradictions that deterministic "
+        "packet rules may miss. Use only the structured JSON facts below. "
+        "Do not request, reconstruct, or infer from raw OCR/PDF text. "
+        "Do not classify tariff codes and do not recommend tariff codes.\n\n"
+        "Return JSON issues only with this exact shape:\n"
+        '{"issues":[{"issue_id":"semantic_goods_conflict:short_stable_id",'
+        '"severity":"review_required","issue_type":"semantic_goods_conflict",'
+        '"field_keys":["goods.description"],'
+        '"affected_documents":["invoice.pdf"],'
+        '"affected_lines":["line-1"],'
+        '"source_references":[{"source_document":"invoice.pdf",'
+        '"page_range":[1],"field_key":"goods.description","line_id":"line-1"}],'
+        '"evidence_snippets":["short structured fact only"],'
+        '"explanation":"reviewer-facing explanation",'
+        '"suggested_action":"human reviewer action"}]}\n'
+        'If there are no semantic contradictions, return {"issues":[]}.\n\n'
+        f"Structured packet facts JSON:\n{payload_json}"
+    )
+
+
+def _parse_semantic_packet_response(raw_response: str) -> object | None:
+    """Parse semantic reviewer JSON without logging sensitive payload text."""
+
+    if not isinstance(raw_response, str) or not raw_response.strip():
+        logger.warning(
+            "Semantic packet reviewer returned empty JSON; semantic issues skipped."
+        )
+        return None
+    try:
+        return json.loads(raw_response)
+    except json.JSONDecodeError:
+        logger.warning(
+            "Semantic packet reviewer returned invalid JSON; semantic issues skipped."
+        )
+        return None
+
+
+def _semantic_issues_payload(payload: object) -> list[object] | None:
+    """Return the raw issue list from a semantic reviewer JSON payload."""
+
+    if isinstance(payload, list):
+        return list(payload)
+    if not isinstance(payload, Mapping):
+        return None
+    issues = payload.get("issues")
+    return list(issues) if isinstance(issues, list) else None
+
+
+def _semantic_issue_from_payload(
+    payload: Mapping[str, object],
+    *,
+    index: int,
+) -> PacketConsistencyIssue | None:
+    """Convert one LLM issue payload into the reviewable report contract."""
+
+    issue_type = _semantic_issue_type(payload.get("issue_type") or payload.get("type"))
+    if issue_type is None:
+        return None
+    explanation = _payload_text(
+        payload.get("explanation")
+        or payload.get("message")
+        or payload.get("title")
+    )
+    if not explanation:
+        return None
+    issue_id = _payload_text(payload.get("issue_id")) or f"{issue_type.value}:{index}"
+    try:
+        return PacketConsistencyIssue(
+            issue_id=issue_id,
+            severity=_semantic_severity(payload.get("severity")),
+            issue_type=issue_type,
+            field_keys=_payload_text_list(payload.get("field_keys")),
+            affected_documents=_payload_text_list(payload.get("affected_documents")),
+            affected_lines=_payload_text_list(payload.get("affected_lines")),
+            source_references=_semantic_payload_source_references(
+                payload.get("source_references")
+            ),
+            evidence_snippets=[
+                _short_excerpt(snippet)
+                for snippet in _payload_text_list(payload.get("evidence_snippets"))
+            ],
+            explanation=explanation,
+            suggested_action=_payload_text(payload.get("suggested_action")),
+        )
+    except ValueError:
+        return None
+
+
+def _semantic_issue_type(value: object) -> PacketConsistencyIssueType | None:
+    """Return a supported packet issue type from an LLM string."""
+
+    text = _payload_text(value).strip().casefold()
+    aliases = {
+        "goods_conflict": PacketConsistencyIssueType.SEMANTIC_GOODS_CONFLICT,
+        "semantic_conflict": PacketConsistencyIssueType.SEMANTIC_GOODS_CONFLICT,
+        "semantic_goods_conflict": PacketConsistencyIssueType.SEMANTIC_GOODS_CONFLICT,
+    }
+    if text in aliases:
+        return aliases[text]
+    try:
+        return PacketConsistencyIssueType(text)
+    except ValueError:
+        return None
+
+
+def _semantic_severity(value: object) -> PacketConsistencySeverity:
+    """Return conservative severity for semantic reviewer output."""
+
+    text = _payload_text(value).strip().casefold()
+    if text in {"blocking", "blocker", "blocked"}:
+        return PacketConsistencySeverity.BLOCKING
+    if text in {"info", "informational"}:
+        return PacketConsistencySeverity.INFO
+    return PacketConsistencySeverity.REVIEW_REQUIRED
+
+
+def _semantic_payload_source_references(
+    value: object,
+) -> list[PacketConsistencySourceReference]:
+    """Return source references from LLM JSON issue payload."""
+
+    if not isinstance(value, list):
+        return []
+    references: list[PacketConsistencySourceReference] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        source_document = _payload_text(
+            item.get("source_document")
+            or item.get("document")
+            or item.get("filename")
+        )
+        if not source_document:
+            continue
+        references.append(
+            PacketConsistencySourceReference(
+                source_document=source_document,
+                page_range=_payload_int_list(
+                    item.get("page_range") or item.get("pages")
+                ),
+                field_key=_payload_text(
+                    item.get("field_key") or item.get("field_path")
+                ),
+                line_id=_payload_text(item.get("line_id")),
+            )
+        )
+    return references
+
+
+def _payload_text(value: object) -> str:
+    """Return a compact string from JSON-like payload values."""
+
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def _payload_text_list(value: object) -> list[str]:
+    """Return a compact ordered string list from JSON-like payload values."""
+
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if not isinstance(value, list):
+        text = _payload_text(value)
+        return [text] if text else []
+    return _ordered_unique(_payload_text(item) for item in value)
+
+
+def _payload_int_list(value: object) -> list[int]:
+    """Return integer list from JSON-like payload values."""
+
+    values = value if isinstance(value, list) else [value]
+    page_numbers: list[int] = []
+    for item in values:
+        try:
+            page_number = int(str(item))
+        except (TypeError, ValueError):
+            continue
+        if page_number > 0 and page_number not in page_numbers:
+            page_numbers.append(page_number)
+    return page_numbers
+
+
+def _semantic_structured_packet_facts(
+    bundle: DocumentBundle,
+    *,
+    language: str | None,
+) -> dict[str, object]:
+    """Return compact structured packet facts for semantic review."""
+
+    declaration_facts = bundle.declaration_facts
+    return _drop_empty_payload(
+        {
+            "packet_id": bundle.bundle_id,
+            "language": language or "",
+            "review_scope": (
+                "semantic packet contradictions only; no tariff code classification"
+            ),
+            "documents": [_semantic_document_payload(record) for record in bundle.documents],
+            "primary_goods_document": bundle.primary_goods_document or "",
+            "supporting_documents": list(bundle.supporting_documents),
+            "invoice": {
+                "invoice_number": _semantic_declaration_fact(
+                    declaration_facts.invoice.invoice_number
+                ),
+                "invoice_date": _semantic_declaration_fact(
+                    declaration_facts.invoice.invoice_date
+                ),
+                "goods_value": _semantic_declaration_fact(
+                    declaration_facts.invoice.goods_value
+                ),
+                "total_amount": _semantic_declaration_fact(
+                    declaration_facts.invoice.total_amount
+                ),
+                "transaction_currency": _semantic_declaration_fact(
+                    declaration_facts.currencies.transaction_currency
+                ),
+                "incoterm": _semantic_declaration_fact(
+                    declaration_facts.incoterms.incoterm
+                ),
+                "named_place": _semantic_declaration_fact(
+                    declaration_facts.incoterms.named_place
+                ),
+            },
+            "goods_lines": _semantic_goods_line_payloads(bundle),
+            "packing": {
+                "package_count": _semantic_declaration_fact(
+                    declaration_facts.packages.package_count
+                ),
+                "package_type": _semantic_declaration_fact(
+                    declaration_facts.packages.package_type
+                ),
+                "gross_weight": _semantic_declaration_fact(
+                    declaration_facts.packages.gross_weight
+                ),
+                "net_weight": _semantic_declaration_fact(
+                    declaration_facts.packages.net_weight
+                ),
+            },
+            "transport": {
+                "mode": _semantic_declaration_fact(declaration_facts.transport.mode),
+                "route_from": _semantic_declaration_fact(
+                    declaration_facts.transport.route_from
+                ),
+                "route_to": _semantic_declaration_fact(
+                    declaration_facts.transport.route_to
+                ),
+                "carrier": _semantic_declaration_fact(
+                    declaration_facts.transport.carrier
+                ),
+                "container_number": _semantic_declaration_fact(
+                    declaration_facts.transport.container_number
+                ),
+                "route_from_evidence": _semantic_evidence_fact(
+                    bundle.transport_evidence.route_from
+                ),
+                "route_to_evidence": _semantic_evidence_fact(
+                    bundle.transport_evidence.route_to
+                ),
+                "direct_transport_hints": [
+                    _semantic_evidence_fact(fact)
+                    for fact in bundle.transport_evidence.direct_transport_hints
+                ],
+            },
+            "origin": {
+                "declared_origin": _semantic_declaration_fact(
+                    declaration_facts.countries.origin_country
+                ),
+                "dispatch_country": _semantic_declaration_fact(
+                    declaration_facts.countries.dispatch_country
+                ),
+                "destination_country": _semantic_declaration_fact(
+                    declaration_facts.countries.destination_country
+                ),
+                "claimed_origin_evidence": _semantic_evidence_fact(
+                    bundle.origin_evidence.claimed_origin
+                ),
+                "dispatch_country_evidence": _semantic_evidence_fact(
+                    bundle.origin_evidence.dispatch_country
+                ),
+                "proof_type": _semantic_evidence_fact(
+                    bundle.origin_evidence.proof_type
+                ),
+                "supplier_declaration": _semantic_evidence_fact(
+                    bundle.origin_evidence.supplier_declaration
+                ),
+                "bom_facts": [
+                    _semantic_evidence_fact(fact)
+                    for fact in bundle.origin_evidence.bom_facts
+                ],
+            },
+            "valuation": {
+                "goods_value_evidence": _semantic_evidence_fact(
+                    bundle.valuation_evidence.goods_value
+                ),
+                "incoterm_evidence": _semantic_evidence_fact(
+                    bundle.valuation_evidence.incoterm
+                ),
+                "freight_amounts": [
+                    _semantic_evidence_fact(fact)
+                    for fact in bundle.valuation_evidence.freight_amounts
+                ],
+                "insurance_amounts": [
+                    _semantic_evidence_fact(fact)
+                    for fact in bundle.valuation_evidence.insurance_amounts
+                ],
+            },
+            "technical_or_bom_facts": _semantic_technical_or_bom_facts(bundle),
+            "missing_information": list(bundle.missing_information),
+            "structured_fact_observations": _semantic_observation_payloads(bundle),
+        }
+    )
+
+
+def _semantic_document_payload(record: DocumentRecord) -> dict[str, object]:
+    """Return structured document metadata for the semantic reviewer."""
+
+    return _drop_empty_payload(
+        {
+            "filename": record.filename,
+            "document_type": record.document_type.value,
+            "role": record.role.value,
+            "confidence": record.confidence,
+            "title": _short_excerpt(record.title),
+            "page_range": list(record.page_range),
+            "warnings": [_short_excerpt(warning) for warning in record.warnings],
+            "facts": [_semantic_evidence_fact(fact) for fact in record.facts],
+        }
+    )
+
+
+def _semantic_goods_line_payloads(bundle: DocumentBundle) -> list[dict[str, object]]:
+    """Return structured goods-line facts, falling back to candidates."""
+
+    lines = [
+        _semantic_goods_line_payload(line)
+        for line in bundle.declaration_facts.goods.lines
+    ]
+    if lines:
+        return lines
+    return [
+        _semantic_goods_candidate_payload(candidate, index=index)
+        for index, candidate in enumerate(bundle.primary_extraction_candidates(), 1)
+    ]
+
+
+def _semantic_goods_line_payload(line: DeclarationGoodsLine) -> dict[str, object]:
+    """Return one structured declaration goods line for semantic review."""
+
+    return _drop_empty_payload(
+        {
+            "line_id": line.line_id,
+            "description": _semantic_declaration_fact(line.description),
+            "quantity": _semantic_declaration_fact(line.quantity),
+            "unit": _semantic_declaration_fact(line.unit),
+            "value": _semantic_declaration_fact(line.value),
+            "currency": _semantic_declaration_fact(line.currency),
+            "origin_country": _semantic_declaration_fact(line.origin_country),
+            "package_count": _semantic_declaration_fact(line.package_count),
+            "source_document_type": line.source_document_type.value,
+            "confidence": line.confidence,
+            "supporting_facts": [
+                _semantic_declaration_fact(fact)
+                for fact in line.supporting_facts
+            ],
+        }
+    )
+
+
+def _semantic_goods_candidate_payload(
+    candidate: GoodsLineCandidate,
+    *,
+    index: int,
+) -> dict[str, object]:
+    """Return one structured goods candidate for semantic review."""
+
+    return _drop_empty_payload(
+        {
+            "line_id": f"candidate-{index}",
+            "description": _short_excerpt(candidate.description),
+            "quantity": candidate.quantity,
+            "unit": candidate.unit,
+            "value": candidate.value,
+            "currency": candidate.currency,
+            "origin_country": candidate.origin_country,
+            "source_document_type": candidate.source_document_type.value,
+            "confidence": candidate.confidence,
+            "source_references": [
+                _semantic_provenance_payload(
+                    provenance,
+                    line_id=f"candidate-{index}",
+                )
+                for provenance in candidate.provenance
+            ],
+            "supporting_facts": [
+                _semantic_declaration_fact(fact)
+                for fact in candidate.supporting_facts
+            ],
+        }
+    )
+
+
+def _semantic_declaration_fact(fact: DeclarationFact | None) -> dict[str, object] | None:
+    """Return a declaration fact without raw source text."""
+
+    if fact is None:
+        return None
+    line_id = _line_id_from_key(fact.key)
+    return _drop_empty_payload(
+        {
+            "key": fact.key,
+            "value": _semantic_json_value(fact.value),
+            "confidence": fact.confidence,
+            "material": fact.material,
+            "requires_confirmation": fact.requires_confirmation,
+            "source_references": [
+                _semantic_anchor_payload(anchor, line_id=line_id)
+                for anchor in fact.anchors
+            ],
+            "notes": _short_excerpt(fact.notes),
+        }
+    )
+
+
+def _semantic_evidence_fact(fact: EvidenceFact | None) -> dict[str, object] | None:
+    """Return an evidence fact without raw source text."""
+
+    if fact is None:
+        return None
+    line_id = _line_id_from_key(fact.key)
+    return _drop_empty_payload(
+        {
+            "key": fact.key,
+            "value": _semantic_json_value(fact.value),
+            "confidence": fact.confidence,
+            "material": fact.material,
+            "requires_confirmation": fact.requires_confirmation,
+            "source_references": [
+                _semantic_provenance_payload(provenance, line_id=line_id)
+                for provenance in fact.provenance
+            ],
+            "notes": _short_excerpt(fact.notes),
+        }
+    )
+
+
+def _semantic_anchor_payload(
+    anchor: DeclarationSourceAnchor,
+    *,
+    line_id: str = "",
+) -> dict[str, object]:
+    """Return a safe source reference from a declaration source anchor."""
+
+    page_range = [anchor.page_number] if anchor.page_number is not None else []
+    return _drop_empty_payload(
+        {
+            "source_document": anchor.source_document or "bundle",
+            "page_range": page_range,
+            "field_key": anchor.field_path,
+            "line_id": line_id,
+            "short_excerpt": _short_excerpt(anchor.excerpt),
+        }
+    )
+
+
+def _semantic_provenance_payload(
+    provenance: EvidenceProvenance,
+    *,
+    line_id: str = "",
+) -> dict[str, object]:
+    """Return a safe source reference from evidence provenance."""
+
+    page_range = (
+        [provenance.page_number] if provenance.page_number is not None else []
+    )
+    return _drop_empty_payload(
+        {
+            "source_document": provenance.source_document or "bundle",
+            "page_range": page_range,
+            "field_key": provenance.field_path,
+            "line_id": line_id,
+            "short_excerpt": _short_excerpt(provenance.excerpt),
+        }
+    )
+
+
+def _semantic_technical_or_bom_facts(bundle: DocumentBundle) -> list[dict[str, object]]:
+    """Return structured technical/BOM facts when they are available."""
+
+    facts: list[dict[str, object]] = []
+    for fact in bundle.origin_evidence.bom_facts:
+        payload = _semantic_evidence_fact(fact)
+        if payload:
+            facts.append(payload)
+    for line in bundle.declaration_facts.goods.lines:
+        for fact in line.supporting_facts:
+            if not _is_technical_or_bom_key(fact.key):
+                continue
+            payload = _semantic_declaration_fact(fact)
+            if payload:
+                facts.append(payload)
+    for record in bundle.documents:
+        for fact in record.facts:
+            if not _is_technical_or_bom_key(fact.key):
+                continue
+            payload = _semantic_evidence_fact(fact)
+            if payload:
+                facts.append(payload)
+    return facts
+
+
+def _semantic_observation_payloads(bundle: DocumentBundle) -> list[dict[str, object]]:
+    """Return a bounded list of normalized fact observations."""
+
+    observations = sorted(
+        _collect_observations(bundle),
+        key=lambda observation: (
+            observation.source_document,
+            observation.field_key,
+            observation.line_id,
+            observation.page_range,
+        ),
+    )
+    return [
+        _drop_empty_payload(
+            {
+                "field_key": observation.field_key,
+                "value": _semantic_json_value(observation.value),
+                "source_document": observation.source_document or "bundle",
+                "page_range": list(observation.page_range),
+                "line_id": observation.line_id,
+                "confidence": observation.confidence,
+                "short_excerpt": _short_excerpt(observation.excerpt),
+            }
+        )
+        for observation in observations[:80]
+    ]
+
+
+def _is_technical_or_bom_key(key: str) -> bool:
+    """Return whether a fact key belongs in the technical/BOM prompt section."""
+
+    normalized = key.strip().casefold()
+    signals = (
+        "bom",
+        "bill_of_materials",
+        "component",
+        "material",
+        "technical",
+        "composition",
+        "grade",
+        "specification",
+    )
+    return any(signal in normalized for signal in signals)
+
+
+def _semantic_json_value(value: object) -> object:
+    """Return a JSON-safe structured value."""
+
+    if value is None or isinstance(value, str | int | float | bool):
+        return value
+    if isinstance(value, Decimal):
+        return _format_decimal(value)
+    if isinstance(value, Mapping):
+        return _drop_empty_payload(
+            {
+                str(key): _semantic_json_value(item)
+                for key, item in value.items()
+            }
+        )
+    if isinstance(value, list | tuple):
+        return [
+            item
+            for item in (_semantic_json_value(item) for item in value)
+            if not _is_empty_payload_value(item)
+        ]
+    return str(value)
+
+
+def _drop_empty_payload(payload: Mapping[str, object]) -> dict[str, object]:
+    """Drop empty values from a JSON-like payload."""
+
+    compact: dict[str, object] = {}
+    for key, value in payload.items():
+        if isinstance(value, Mapping):
+            value = _drop_empty_payload(value)
+        elif isinstance(value, list):
+            value = [
+                _drop_empty_payload(item) if isinstance(item, Mapping) else item
+                for item in value
+            ]
+            value = [item for item in value if not _is_empty_payload_value(item)]
+        if _is_empty_payload_value(value):
+            continue
+        compact[key] = value
+    return compact
+
+
+def _is_empty_payload_value(value: object) -> bool:
+    """Return whether a JSON payload value carries no information."""
+
+    return value is None or value == "" or value == [] or value == {}
+
+
+def _collect_observations(bundle: DocumentBundle) -> list[_FactObservation]:
+    """Collect packet facts from declaration facts, records, and evidence groups."""
+
+    observations: list[_FactObservation] = []
+    for fact in bundle.declaration_facts.all_facts():
+        observations.extend(_observations_from_declaration_fact(fact))
+    for fact in bundle.declaration_facts.alternatives:
+        observations.extend(_observations_from_declaration_fact(fact))
+    for record in bundle.documents:
+        observations.extend(_observations_from_document_record(record))
+
+    evidence_facts: list[EvidenceFact | None] = [
+        bundle.valuation_evidence.goods_value,
+        bundle.origin_evidence.claimed_origin,
+        bundle.origin_evidence.dispatch_country,
+        bundle.origin_evidence.proof_type,
+        bundle.origin_evidence.supplier_declaration,
+        bundle.transport_evidence.route_from,
+        bundle.transport_evidence.route_to,
+    ]
+    evidence_facts.extend(bundle.origin_evidence.origin_needs_review)
+    evidence_facts.extend(bundle.origin_evidence.invalid_country_codes)
+    evidence_facts.extend(bundle.valuation_evidence.freight_amounts)
+    evidence_facts.extend(bundle.valuation_evidence.insurance_amounts)
+    evidence_facts.extend(bundle.transport_evidence.freight_amounts)
+    evidence_facts.extend(bundle.transport_evidence.direct_transport_hints)
+    for fact in evidence_facts:
+        if fact is not None:
+            observations.extend(_observations_from_evidence_fact(fact))
+    return _dedupe_observations(observations)
+
+
+def _atr_document_names(
+    bundle: DocumentBundle,
+    observations: list[_FactObservation],
+) -> set[str]:
+    """Return documents that provide A.TR movement/free-circulation evidence."""
+
+    names = {
+        record.filename
+        for record in bundle.documents
+        if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+        and record.filename
+    }
+    names.update(
+        observation.source_document
+        for observation in observations
+        if _canonical_field_key(observation.field_key) == "origin.proof_type"
+        and _is_atr_reference_value(observation.value)
+        and observation.source_document
+        and observation.source_document != "bundle"
+    )
+    return names
+
+
+def _atr_observations(
+    bundle: DocumentBundle,
+    observations: list[_FactObservation],
+    atr_document_names: set[str],
+) -> list[_FactObservation]:
+    """Return observations representing A.TR evidence."""
+
+    atr_observations = [
+        observation
+        for observation in observations
+        if observation.source_document in atr_document_names
+        or (
+            _canonical_field_key(observation.field_key) == "origin.proof_type"
+            and _is_atr_reference_value(observation.value)
+        )
+    ]
+    for record in bundle.documents:
+        if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            atr_observations.append(
+                _observation_from_document_metadata(
+                    record,
+                    field_key="document.type",
+                    value=record.document_type.value,
+                )
+            )
+    return _dedupe_observations(atr_observations)
+
+
+def _independent_origin_proof_observations(
+    bundle: DocumentBundle,
+    observations: list[_FactObservation],
+    *,
+    atr_document_names: set[str],
+) -> list[_FactObservation]:
+    """Return non-A.TR observations that can support product-origin proof."""
+
+    proof_documents = {
+        record.filename
+        for record in bundle.documents
+        if record.document_type in _INDEPENDENT_PRODUCT_ORIGIN_DOCUMENT_TYPES
+        and record.filename
+        and record.filename not in atr_document_names
+    }
+    proof_observations: list[_FactObservation] = []
+    for record in bundle.documents:
+        if (
+            record.document_type in _INDEPENDENT_PRODUCT_ORIGIN_DOCUMENT_TYPES
+            and record.filename not in atr_document_names
+        ):
+            proof_observations.append(
+                _observation_from_document_metadata(
+                    record,
+                    field_key="document.type",
+                    value=record.document_type.value,
+                )
+            )
+
+    for observation in observations:
+        if observation.source_document in atr_document_names:
+            continue
+        field_key = _canonical_field_key(observation.field_key)
+        if observation.source_document in proof_documents and field_key == "country.origin_country":
+            proof_observations.append(observation)
+            continue
+        if field_key == "origin.proof_type" and _is_independent_origin_proof_value(
+            observation.value
+        ):
+            proof_observations.append(observation)
+            continue
+        if field_key == "origin.supplier_declaration" and _normalized_text_value(
+            observation.value
+        ):
+            proof_observations.append(observation)
+    return _dedupe_observations(proof_observations)
+
+
+def _product_origin_observations(
+    observations: list[_FactObservation],
+) -> list[_FactObservation]:
+    """Return observations that claim or state product origin country."""
+
+    return [
+        observation
+        for observation in observations
+        if _canonical_field_key(observation.field_key) == "country.origin_country"
+        and _normalized_text_value(observation.value)
+    ]
+
+
+def _origin_context_conflict_observations(
+    atr_origin_observations: list[_FactObservation],
+    product_origin_observations: list[_FactObservation],
+) -> list[_FactObservation]:
+    """Return representative A.TR/product-origin conflict observations."""
+
+    atr_grouped = _text_observations_by_value(
+        atr_origin_observations,
+        normalizer=_normalize_country,
+    )
+    product_grouped = _text_observations_by_value(
+        product_origin_observations,
+        normalizer=_normalize_country,
+    )
+    if not atr_grouped or not product_grouped:
+        return []
+
+    atr_representatives = _first_observation_per_value(atr_grouped)
+    product_representatives = _first_observation_per_value(product_grouped)
+    for atr_observation in atr_representatives:
+        atr_value = _normalize_country(atr_observation.value)
+        for product_observation in product_representatives:
+            product_value = _normalize_country(product_observation.value)
+            if atr_value and product_value and atr_value != product_value:
+                return [atr_observation, product_observation]
+    return []
+
+
+def _representative_observations(
+    observations: list[_FactObservation],
+    *,
+    limit: int,
+) -> list[_FactObservation]:
+    """Return a deterministic small sample of observations."""
+
+    return sorted(
+        _dedupe_observations(observations),
+        key=lambda observation: (
+            observation.source_document,
+            observation.field_key,
+            observation.line_id,
+            observation.page_range,
+        ),
+    )[:limit]
+
+
+def _observation_from_document_metadata(
+    record: DocumentRecord,
+    *,
+    field_key: str,
+    value: object,
+) -> _FactObservation:
+    """Return a source observation from document-level metadata."""
+
+    provenance = record.provenance[0] if record.provenance else None
+    page_range = tuple(record.page_range)
+    if not page_range and provenance is not None and provenance.page_number is not None:
+        page_range = (provenance.page_number,)
+    return _FactObservation(
+        field_key=provenance.field_path if provenance and provenance.field_path else field_key,
+        value=value,
+        source_document=record.filename or "bundle",
+        page_range=page_range,
+        excerpt=_short_excerpt(
+            provenance.excerpt
+            if provenance and provenance.excerpt
+            else record.title or str(value)
+        ),
+        confidence=record.confidence,
+    )
+
+
+def _observations_from_declaration_fact(
+    fact: DeclarationFact,
+    *,
+    line_id: str = "",
+) -> list[_FactObservation]:
+    if not fact.anchors:
+        return [
+            _FactObservation(
+                field_key=fact.key,
+                value=fact.value,
+                source_document="bundle",
+                confidence=fact.confidence,
+                line_id=line_id or _line_id_from_key(fact.key),
+                material=fact.material,
+            )
+        ]
+
+    observations: list[_FactObservation] = []
+    for anchor in fact.anchors:
+        page_range = (anchor.page_number,) if anchor.page_number is not None else ()
+        observations.append(
+            _FactObservation(
+                field_key=anchor.field_path or fact.key,
+                value=fact.value,
+                source_document=anchor.source_document or "bundle",
+                page_range=page_range,
+                excerpt=_short_excerpt(anchor.excerpt),
+                confidence=min(fact.confidence, anchor.confidence),
+                line_id=line_id or _line_id_from_key(fact.key),
+                material=fact.material,
+            )
+        )
+    return observations
+
+
+def _observations_from_evidence_fact(
+    fact: EvidenceFact,
+    *,
+    fallback_document: str = "bundle",
+    fallback_page_range: list[int] | None = None,
+) -> list[_FactObservation]:
+    if not fact.provenance:
+        return [
+            _FactObservation(
+                field_key=fact.key,
+                value=fact.value,
+                source_document=fallback_document or "bundle",
+                page_range=tuple(fallback_page_range or []),
+                confidence=fact.confidence,
+                material=fact.material,
+            )
+        ]
+
+    observations: list[_FactObservation] = []
+    for provenance in fact.provenance:
+        observations.append(
+            _observation_from_provenance(
+                fact,
+                provenance,
+                fallback_document=fallback_document,
+                fallback_page_range=fallback_page_range,
+            )
+        )
+    return observations
+
+
+def _observation_from_provenance(
+    fact: EvidenceFact,
+    provenance: EvidenceProvenance,
+    *,
+    fallback_document: str,
+    fallback_page_range: list[int] | None,
+) -> _FactObservation:
+    page_range = (
+        (provenance.page_number,)
+        if provenance.page_number is not None
+        else tuple(fallback_page_range or [])
+    )
+    return _FactObservation(
+        field_key=provenance.field_path or fact.key,
+        value=fact.value,
+        source_document=provenance.source_document or fallback_document or "bundle",
+        page_range=page_range,
+        excerpt=_short_excerpt(provenance.excerpt),
+        confidence=min(fact.confidence, provenance.confidence),
+        line_id=_line_id_from_key(fact.key),
+        material=fact.material,
+    )
+
+
+def _observations_from_document_record(record: DocumentRecord) -> list[_FactObservation]:
+    observations: list[_FactObservation] = []
+    for fact in record.facts:
+        observations.extend(
+            _observations_from_evidence_fact(
+                fact,
+                fallback_document=record.filename or "bundle",
+                fallback_page_range=record.page_range,
+            )
+        )
+    return observations
+
+
+def _line_value_total(bundle: DocumentBundle) -> _LineValueTotal | None:
+    declaration_total = _line_value_total_from_declaration_lines(
+        bundle.declaration_facts.goods.lines
+    )
+    if declaration_total is not None:
+        return declaration_total
+    return _line_value_total_from_candidates(bundle)
+
+
+def _line_value_total_from_declaration_lines(
+    lines: list[DeclarationGoodsLine],
+) -> _LineValueTotal | None:
+    if not lines:
+        return None
+
+    amounts: list[Decimal] = []
+    observations: list[_FactObservation] = []
+    for line in lines:
+        if line.value is None:
+            return None
+        amount = _decimal_from_value(line.value.value)
+        if amount is None:
+            return None
+        amounts.append(amount)
+        observations.extend(_observations_from_declaration_fact(line.value, line_id=line.line_id))
+    if not amounts:
+        return None
+    return _LineValueTotal(amount=sum(amounts, Decimal("0")), observations=observations)
+
+
+def _line_value_total_from_candidates(bundle: DocumentBundle) -> _LineValueTotal | None:
+    candidates = bundle.primary_extraction_candidates()
+    if not candidates:
+        return None
+
+    amounts: list[Decimal] = []
+    observations: list[_FactObservation] = []
+    for index, candidate in enumerate(candidates, 1):
+        amount = _decimal_from_value(candidate.value)
+        if amount is None:
+            return None
+        amounts.append(amount)
+        if candidate.provenance:
+            fact = EvidenceFact(
+                key="goods.line.value",
+                value=str(candidate.value),
+                confidence=candidate.confidence,
+                provenance=candidate.provenance,
+                material=True,
+            )
+            candidate_observations = _observations_from_evidence_fact(fact)
+            observations.extend(
+                _FactObservation(
+                    field_key=observation.field_key,
+                    value=observation.value,
+                    source_document=observation.source_document,
+                    page_range=observation.page_range,
+                    excerpt=observation.excerpt,
+                    confidence=observation.confidence,
+                    line_id=f"candidate-{index}",
+                    material=observation.material,
+                )
+                for observation in candidate_observations
+            )
+        else:
+            observations.append(
+                _FactObservation(
+                    field_key="goods.line.value",
+                    value=str(candidate.value),
+                    source_document="bundle",
+                    confidence=candidate.confidence,
+                    line_id=f"candidate-{index}",
+                    material=True,
+                )
+            )
+    return _LineValueTotal(amount=sum(amounts, Decimal("0")), observations=observations)
+
+
+def _numeric_observations_by_document(
+    observations: list[_FactObservation],
+) -> list[_NumericObservation]:
+    by_document: dict[str, _NumericObservation] = {}
+    for observation in observations:
+        amount = _weight_kg_from_value(observation.value)
+        if amount is None:
+            continue
+        document = observation.source_document or "bundle"
+        existing = by_document.get(document)
+        if existing is None:
+            by_document[document] = _NumericObservation(amount=amount, observation=observation)
+    return [by_document[key] for key in sorted(by_document)]
+
+
+def _text_observations_by_value(
+    observations: list[_FactObservation],
+    *,
+    normalizer: Callable[[object], str],
+) -> dict[str, list[_FactObservation]]:
+    grouped: dict[str, list[_FactObservation]] = {}
+    for observation in observations:
+        normalized = normalizer(observation.value)
+        if not normalized:
+            continue
+        grouped.setdefault(normalized, []).append(observation)
+    return grouped
+
+
+def _first_observation_per_value(
+    grouped: dict[str, list[_FactObservation]]
+) -> list[_FactObservation]:
+    observations: list[_FactObservation] = []
+    for key in sorted(grouped):
+        observations.append(
+            sorted(
+                grouped[key],
+                key=lambda observation: (
+                    observation.source_document,
+                    observation.field_key,
+                    observation.line_id,
+                ),
+            )[0]
+        )
+    return observations
+
+
+def _build_issue(
+    *,
+    issue_id: str,
+    severity: PacketConsistencySeverity,
+    issue_type: PacketConsistencyIssueType,
+    field_keys: list[str],
+    observations: list[_FactObservation],
+    explanation: str,
+    suggested_action: str,
+    evidence_snippets: list[str] | None = None,
+) -> PacketConsistencyIssue:
+    unique_observations = _dedupe_observations(observations)
+    snippets = evidence_snippets or [_text_snippet(observation) for observation in unique_observations]
+    return PacketConsistencyIssue(
+        issue_id=issue_id,
+        severity=severity,
+        issue_type=issue_type,
+        field_keys=_ordered_unique(field_keys),
+        affected_documents=_affected_documents(unique_observations),
+        affected_lines=_ordered_unique(
+            observation.line_id for observation in unique_observations if observation.line_id
+        ),
+        source_references=_source_references(unique_observations),
+        evidence_snippets=_ordered_unique(_short_excerpt(snippet) for snippet in snippets if snippet),
+        explanation=explanation,
+        suggested_action=suggested_action,
+    )
+
+
+def _source_references(
+    observations: list[_FactObservation],
+) -> list[PacketConsistencySourceReference]:
+    references: list[PacketConsistencySourceReference] = []
+    seen: set[tuple[str, tuple[int, ...], str, str]] = set()
+    for observation in sorted(
+        observations,
+        key=lambda item: (
+            item.source_document,
+            item.field_key,
+            item.line_id,
+            item.page_range,
+        ),
+    ):
+        key = (
+            observation.source_document or "bundle",
+            observation.page_range,
+            observation.field_key,
+            observation.line_id,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        references.append(
+            PacketConsistencySourceReference(
+                source_document=observation.source_document or "bundle",
+                page_range=list(observation.page_range),
+                field_key=observation.field_key,
+                line_id=observation.line_id,
+            )
+        )
+    return references
+
+
+def _affected_documents(observations: list[_FactObservation]) -> list[str]:
+    documents = [observation.source_document or "bundle" for observation in observations]
+    return sorted(_ordered_unique(documents)) or ["bundle"]
+
+
+def _canonical_field_key(field_key: str) -> str:
+    normalized = field_key.strip().casefold().replace("[", ".").replace("]", "")
+    normalized = normalized.replace("..", ".")
+    aliases = {
+        "invoice.total": "invoice.total_amount",
+        "invoice.amount_total": "invoice.total_amount",
+        "invoice.goods_total": "invoice.goods_value",
+        "valuation.goods_value": "invoice.goods_value",
+        "origin.country": "country.origin_country",
+        "origin.claimed_origin": "country.origin_country",
+        "origin.origin_country": "country.origin_country",
+        "goods.origin_country": "country.origin_country",
+        "seller": "party.seller",
+        "buyer": "party.buyer",
+        "exporter": "party.exporter",
+        "importer": "party.importer",
+        "consignee": "party.consignee",
+        "consignor": "party.consignor",
+        "shipper": "party.shipper",
+    }
+    if normalized in aliases:
+        return aliases[normalized]
+    if normalized.endswith(".origin_country"):
+        return "country.origin_country"
+    if normalized in {
+        "package.gross_weight",
+        "packing.gross_weight",
+        "invoice.gross_weight",
+        "transport.gross_weight",
+        "cmr.gross_weight",
+    }:
+        return "package.gross_weight"
+    if normalized in {
+        "package.net_weight",
+        "packing.net_weight",
+        "invoice.net_weight",
+        "transport.net_weight",
+        "cmr.net_weight",
+    }:
+        return "package.net_weight"
+    return normalized
+
+
+def _decimal_from_value(value: object) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, dict):
+        for key in ("amount", "value", "total", "quantity", "weight"):
+            if key in value:
+                amount = _decimal_from_value(value[key])
+                if amount is not None:
+                    return amount
+        return None
+
+    match = re.search(r"[-+]?\d[\d\s,\.]*", str(value))
+    if match is None:
+        return None
+    number = match.group(0).replace(" ", "")
+    if "," in number and "." in number:
+        if number.rfind(",") > number.rfind("."):
+            number = number.replace(".", "").replace(",", ".")
+        else:
+            number = number.replace(",", "")
+    elif "," in number:
+        number = number.replace(",", ".")
+    try:
+        return Decimal(number)
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _weight_kg_from_value(value: object) -> Decimal | None:
+    amount = _decimal_from_value(value)
+    if amount is None:
+        return None
+    unit = _weight_unit(value)
+    if unit in {"g", "gram", "grams"}:
+        return amount / Decimal("1000")
+    if unit in {"t", "ton", "tons", "tonne", "tonnes", "mt"}:
+        return amount * Decimal("1000")
+    return amount
+
+
+def _weight_unit(value: object) -> str:
+    if isinstance(value, dict):
+        unit = value.get("unit") or value.get("uom")
+        return str(unit or "").strip().casefold()
+    text = str(value).casefold()
+    match = re.search(r"\b(kg|kgs|kilogram|kilograms|g|gram|grams|t|ton|tons|tonne|tonnes|mt)\b", text)
+    if match is None:
+        return ""
+    unit = match.group(1)
+    if unit in {"kgs", "kilogram", "kilograms"}:
+        return "kg"
+    return unit
+
+
+def _amounts_match(
+    left: Decimal,
+    right: Decimal,
+    absolute_tolerance: Decimal,
+    relative_tolerance: Decimal,
+) -> bool:
+    difference = abs(left - right)
+    tolerance = max(absolute_tolerance, max(abs(left), abs(right)) * relative_tolerance)
+    return difference <= tolerance
+
+
+def _all_amounts_match(
+    amounts: list[Decimal],
+    absolute_tolerance: Decimal,
+    relative_tolerance: Decimal,
+) -> bool:
+    if len(amounts) <= 1:
+        return True
+    baseline = amounts[0]
+    return all(
+        _amounts_match(baseline, amount, absolute_tolerance, relative_tolerance)
+        for amount in amounts[1:]
+    )
+
+
+def _normalized_text_value(value: object) -> str:
+    if isinstance(value, dict):
+        for key in ("name", "country", "code", "value", "text"):
+            if value.get(key):
+                return str(value[key]).strip()
+        return ""
+    return str(value).strip() if value not in (None, "") else ""
+
+
+def _normalize_country(value: object) -> str:
+    text = _normalized_text_value(value).casefold()
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def _is_atr_reference_value(value: object) -> bool:
+    text = _normalized_text_value(value).casefold()
+    collapsed = _proof_marker_key(text)
+    ascii_collapsed = collapsed.replace("\u015f", "s").replace("\u0131", "i")
+    return "atr" in collapsed or "dolasimbelgesi" in ascii_collapsed
+
+
+def _is_independent_origin_proof_value(value: object) -> bool:
+    marker = _proof_marker_key(_normalized_text_value(value))
+    return marker in _INDEPENDENT_PRODUCT_ORIGIN_PROOF_MARKERS
+
+
+def _proof_marker_key(value: str) -> str:
+    return "".join(character for character in value.casefold() if character.isalnum())
+
+
+def _normalize_party(value: object) -> str:
+    text = _normalized_text_value(value).casefold()
+    tokens = re.findall(r"[a-z0-9]+", text)
+    suffixes = {
+        "ag",
+        "bv",
+        "co",
+        "company",
+        "corp",
+        "corporation",
+        "eood",
+        "gmbh",
+        "inc",
+        "ltd",
+        "limited",
+        "llc",
+        "ood",
+        "plc",
+        "sa",
+        "sarl",
+    }
+    return " ".join(token for token in tokens if token not in suffixes)
+
+
+def _amount_snippet(label: str, amount: Decimal, *, unit: str = "") -> str:
+    suffix = f" {unit}" if unit else ""
+    return _short_excerpt(f"{label}={_format_decimal(amount)}{suffix}")
+
+
+def _format_decimal(amount: Decimal) -> str:
+    text = format(amount.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _text_snippet(observation: _FactObservation) -> str:
+    document = observation.source_document or "bundle"
+    value = _normalized_text_value(observation.value)
+    return _short_excerpt(f"{observation.field_key} from {document}: {value}")
+
+
+def _short_excerpt(value: str, *, limit: int = 160) -> str:
+    text = " ".join(str(value).split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
+
+
+def _line_id_from_key(field_key: str) -> str:
+    match = re.search(r"goods[.\[]([^.\]]+)", field_key)
+    return match.group(1) if match else ""
+
+
+def _dedupe_observations(observations: list[_FactObservation]) -> list[_FactObservation]:
+    deduped: list[_FactObservation] = []
+    seen: set[tuple[str, object, str, tuple[int, ...], str]] = set()
+    for observation in observations:
+        key = (
+            observation.field_key,
+            repr(observation.value),
+            observation.source_document,
+            observation.page_range,
+            observation.line_id,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(observation)
+    return deduped
+
+
+def _ordered_unique(values: Iterable[object]) -> list[str]:
+    deduped: list[str] = []
+    for value in values:
+        text = str(value)
+        if text and text not in deduped:
+            deduped.append(text)
+    return deduped

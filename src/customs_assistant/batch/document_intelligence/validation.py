@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
@@ -12,8 +13,21 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentRecord,
     DocumentRole,
+    DocumentTriageDecision,
     DocumentType,
+    PacketDocumentChecklist,
+    PacketDocumentChecklistItem,
+    PacketDocumentChecklistStatus,
+    TriageDecisionAudit,
 )
+from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketConsistencyIssue,
+    PacketConsistencyReviewer,
+    PacketConsistencySeverity,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 class DocumentValidationStatus(StrEnum):
@@ -66,6 +80,7 @@ class DocumentValidationReport(BaseModel):
         review_issue_count: Count of review-required issues.
         can_process: Whether downstream processing may continue.
         requires_primary_invoice_confirmation: Whether primary invoice review is required.
+        document_checklist: Packet-level expected document-family checklist.
     """
 
     status: DocumentValidationStatus = DocumentValidationStatus.PASS
@@ -74,11 +89,222 @@ class DocumentValidationReport(BaseModel):
     review_issue_count: int = Field(default=0, ge=0)
     can_process: bool = True
     requires_primary_invoice_confirmation: bool = False
+    document_checklist: PacketDocumentChecklist = Field(
+        default_factory=PacketDocumentChecklist
+    )
+
+
+PACKET_DOCUMENT_CHECKLIST_KEYS: tuple[str, ...] = (
+    "commercial_invoice",
+    "packing_list",
+    "transport_document",
+    "origin_proof",
+    "customs_declaration",
+    "freight_invoice",
+    "technical_sheet",
+)
+_DEFAULT_EXPECTED_DOCUMENT_KEYS = frozenset({"commercial_invoice"})
+_PACKET_DOCUMENT_CHECKLIST_LABELS: dict[str, str] = {
+    "commercial_invoice": "Commercial invoice",
+    "packing_list": "Packing list",
+    "transport_document": "Transport document",
+    "origin_proof": "Origin proof",
+    "customs_declaration": "Customs declaration",
+    "freight_invoice": "Freight invoice",
+    "technical_sheet": "Technical sheet",
+}
+_PACKET_DOCUMENT_FAMILY_TYPES: dict[str, tuple[DocumentType, ...]] = {
+    "commercial_invoice": (DocumentType.COMMERCIAL_INVOICE,),
+    "packing_list": (DocumentType.PACKING_LIST,),
+    "transport_document": (
+        DocumentType.TRANSPORT_DOCUMENT,
+        DocumentType.BILL_OF_LADING,
+        DocumentType.CMR,
+        DocumentType.AIR_WAYBILL,
+    ),
+    "origin_proof": (
+        DocumentType.PROOF_OF_ORIGIN,
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        DocumentType.SUPPLIER_DECLARATION,
+    ),
+    "customs_declaration": (
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    ),
+    "freight_invoice": (DocumentType.FREIGHT_INVOICE,),
+    "technical_sheet": (
+        DocumentType.TECHNICAL_SHEET,
+        DocumentType.BILL_OF_MATERIALS,
+    ),
+}
+_MISSING_DOCUMENT_ACTIONS: dict[str, str] = {
+    "commercial_invoice": (
+        "Upload or identify the seller-to-buyer goods commercial invoice before processing."
+    ),
+    "origin_proof": (
+        "Upload or mark the expected origin proof, or record why it is not required for this packet."
+    ),
+}
+_AMBIGUOUS_DOCUMENT_ACTIONS: dict[str, str] = {
+    "commercial_invoice": (
+        "Select the seller-to-buyer goods commercial invoice and set other invoice-like documents to supporting or ignore."
+    ),
+}
+
+
+def build_packet_document_checklist(
+    bundle: DocumentBundle,
+    *,
+    expected_document_keys: Iterable[str] | None = None,
+    not_required_document_keys: Iterable[str] | None = None,
+) -> PacketDocumentChecklist:
+    """Build a deterministic packet-level expected document checklist.
+
+    Args:
+        bundle: Reconciled shipment document bundle.
+        expected_document_keys: Optional document-family keys that are expected
+            for this packet in addition to the commercial invoice.
+        not_required_document_keys: Optional document-family keys that have
+            been explicitly determined not required for this packet.
+
+    Returns:
+        Ordered checklist with conservative present, missing, ambiguous,
+        not_required, or not_checked status values.
+    """
+
+    expected_keys = set(_DEFAULT_EXPECTED_DOCUMENT_KEYS)
+    expected_keys.update(_normalize_checklist_keys(expected_document_keys))
+    not_required_keys = _normalize_checklist_keys(not_required_document_keys)
+    not_required_keys.difference_update(expected_keys)
+
+    items: list[PacketDocumentChecklistItem] = []
+    for key in PACKET_DOCUMENT_CHECKLIST_KEYS:
+        matching_records = _document_family_records(bundle.documents, key)
+        document_refs = [_document_ref(record) for record in matching_records]
+        document_refs = [ref for ref in document_refs if ref]
+        label = _PACKET_DOCUMENT_CHECKLIST_LABELS[key]
+
+        if len(matching_records) == 1:
+            items.append(
+                PacketDocumentChecklistItem(
+                    key=key,
+                    label=label,
+                    status=PacketDocumentChecklistStatus.PRESENT,
+                    document_refs=document_refs,
+                )
+            )
+            continue
+
+        if len(matching_records) > 1:
+            items.append(
+                PacketDocumentChecklistItem(
+                    key=key,
+                    label=label,
+                    status=PacketDocumentChecklistStatus.AMBIGUOUS,
+                    document_refs=document_refs,
+                    issue_id=f"document_checklist_ambiguous:{key}",
+                    suggested_action=_AMBIGUOUS_DOCUMENT_ACTIONS.get(
+                        key,
+                        f"Confirm which document should satisfy the {label.lower()} checklist item.",
+                    ),
+                )
+            )
+            continue
+
+        if key in expected_keys:
+            items.append(
+                PacketDocumentChecklistItem(
+                    key=key,
+                    label=label,
+                    status=PacketDocumentChecklistStatus.MISSING,
+                    issue_id=f"document_checklist_missing:{key}",
+                    suggested_action=_MISSING_DOCUMENT_ACTIONS.get(
+                        key,
+                        f"Upload or mark the expected {label.lower()} for this packet.",
+                    ),
+                )
+            )
+            continue
+
+        if key in not_required_keys:
+            items.append(
+                PacketDocumentChecklistItem(
+                    key=key,
+                    label=label,
+                    status=PacketDocumentChecklistStatus.NOT_REQUIRED,
+                )
+            )
+            continue
+
+        items.append(
+            PacketDocumentChecklistItem(
+                key=key,
+                label=label,
+                status=PacketDocumentChecklistStatus.NOT_CHECKED,
+                suggested_action=(
+                    "No packet-specific expectation has been configured for this document family."
+                ),
+            )
+        )
+
+    return PacketDocumentChecklist(items=items)
+
+
+def _normalize_checklist_keys(values: Iterable[str] | None) -> set[str]:
+    """Return supported checklist keys using the canonical key vocabulary."""
+
+    if values is None:
+        return set()
+    supported = set(PACKET_DOCUMENT_CHECKLIST_KEYS)
+    return {
+        value.strip().casefold().replace("-", "_")
+        for value in values
+        if value and value.strip().casefold().replace("-", "_") in supported
+    }
+
+
+def _document_family_records(
+    records: list[DocumentRecord],
+    key: str,
+) -> list[DocumentRecord]:
+    """Return records matching one packet document checklist family."""
+
+    document_types = set(_PACKET_DOCUMENT_FAMILY_TYPES[key])
+    return sorted(
+        (
+            record
+            for record in records
+            if record.document_type in document_types
+            and record.role != DocumentRole.IGNORE
+        ),
+        key=lambda record: (
+            (record.filename or "").casefold(),
+            tuple(record.page_range),
+            record.segment_id,
+        ),
+    )
+
+
+def _document_ref(record: DocumentRecord) -> str:
+    """Return a stable reviewer-facing document reference."""
+
+    return record.filename or record.segment_id or record.title
 
 
 class DocumentValidationEngine:
     """Validate reconciled document bundles before batch extraction."""
 
+    _MATERIAL_TRIAGE_MISSING_SIGNAL = "legal_material_triage_disagreement"
+    _MATERIAL_TRIAGE_FINAL_REASON = "legal_material_disagreement_needs_review"
+    _MATERIAL_TRIAGE_FALLBACK_SCOPES = {"family", "role", "legal_use"}
+    _TRIAGE_SCOPE_LABELS = {
+        "family": "document type",
+        "role": "document role",
+        "legal_use": "legal use",
+        "extraction_profile": "extraction profile",
+    }
     _PRIMARY_DISALLOWED_TYPES = {
         DocumentType.FREIGHT_INVOICE,
         DocumentType.SERVICE_INVOICE,
@@ -99,11 +325,21 @@ class DocumentValidationEngine:
         DocumentType.INSPECTION_CERTIFICATE,
     }
 
-    def validate(self, bundle: DocumentBundle) -> DocumentValidationReport:
+    def validate(
+        self,
+        bundle: DocumentBundle,
+        *,
+        expected_document_keys: Iterable[str] | None = None,
+        not_required_document_keys: Iterable[str] | None = None,
+    ) -> DocumentValidationReport:
         """Validate a document bundle.
 
         Args:
             bundle: Reconciled shipment document bundle.
+            expected_document_keys: Optional document-family keys that are
+                expected for this packet.
+            not_required_document_keys: Optional document-family keys that have
+                been determined not required for this packet.
 
         Returns:
             Typed validation report.
@@ -112,15 +348,22 @@ class DocumentValidationEngine:
             None.
         """
 
+        document_checklist = build_packet_document_checklist(
+            bundle,
+            expected_document_keys=expected_document_keys,
+            not_required_document_keys=not_required_document_keys,
+        )
         issues: list[DocumentValidationIssue] = []
         issues.extend(self._primary_invoice_issues(bundle))
+        issues.extend(self._triage_disagreement_issues(bundle.documents))
         issues.extend(self._ocr_quality_issues(bundle.documents))
         issues.extend(self._bundle_conflict_issues(bundle))
         issues.extend(self._invoice_fact_issues(bundle))
         issues.extend(self._totals_reconciliation_issues(bundle))
         issues.extend(self._origin_consistency_issues(bundle))
         issues.extend(self._certificate_completeness_issues(bundle.documents))
-        return self._report_from_issues(issues)
+        issues.extend(self._packet_consistency_issues(bundle))
+        return self._report_from_issues(issues, document_checklist=document_checklist)
 
     def _primary_invoice_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Return issues for primary goods invoice selection."""
@@ -179,6 +422,157 @@ class DocumentValidationEngine:
                     )
                 )
         return issues
+
+    def _triage_disagreement_issues(self, records: list[DocumentRecord]) -> list[DocumentValidationIssue]:
+        """Return review issues for material triage disagreements."""
+
+        issues: list[DocumentValidationIssue] = []
+        for index, record in enumerate(records, 1):
+            material_audits = [
+                audit
+                for audit in record.triage_audits
+                if self._is_material_triage_audit(audit)
+            ]
+            if material_audits:
+                scope = self._dedupe_strings(
+                    [
+                        disagreement
+                        for audit in material_audits
+                        for disagreement in audit.disagreement_scope
+                    ],
+                    limit=5,
+                )
+            elif record.triage_audits:
+                continue
+            else:
+                scope = self._material_fallback_scope(record.triage_disagreement_scope)
+
+            if not scope:
+                continue
+
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id=self._triage_disagreement_issue_id(record, index),
+                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    field_key="document.triage",
+                    document=record.filename,
+                    page_range=list(record.page_range),
+                    message=self._triage_disagreement_message(
+                        scope=scope,
+                        material_audits=material_audits,
+                    ),
+                    evidence_snippets=self._triage_disagreement_evidence(
+                        record,
+                        material_audits,
+                    ),
+                    suggested_action=(
+                        "Confirm the document type and role before relying on extracted fields."
+                    ),
+                )
+            )
+        return issues
+
+    def _is_material_triage_audit(self, audit: TriageDecisionAudit) -> bool:
+        """Return whether a triage audit should become a review issue."""
+
+        if audit.llm is None or not audit.disagreement_scope:
+            return False
+        return (
+            self._MATERIAL_TRIAGE_FINAL_REASON in audit.final_decision_reason
+            or self._MATERIAL_TRIAGE_MISSING_SIGNAL in audit.final.missing_signals
+        )
+
+    def _material_fallback_scope(self, scope: list[str]) -> list[str]:
+        """Return material legacy disagreement dimensions."""
+
+        return [
+            value
+            for value in self._dedupe_strings(scope, limit=5)
+            if value in self._MATERIAL_TRIAGE_FALLBACK_SCOPES
+        ]
+
+    def _triage_disagreement_issue_id(
+        self,
+        record: DocumentRecord,
+        index: int,
+    ) -> str:
+        """Return a stable issue ID for one triage disagreement."""
+
+        source_id = record.filename or record.segment_id or f"document-{index}"
+        return f"triage_disagreement:{source_id}"
+
+    def _triage_disagreement_message(
+        self,
+        *,
+        scope: list[str],
+        material_audits: list[TriageDecisionAudit],
+    ) -> str:
+        """Return a reviewer-facing triage disagreement message."""
+
+        scope_text = self._triage_scope_text(scope)
+        comparisons = [
+            (
+                f"{self._triage_decision_label(audit.deterministic)} vs "
+                f"{self._triage_decision_label(audit.llm)}"
+            )
+            for audit in material_audits[:2]
+            if audit.llm is not None
+        ]
+        if comparisons:
+            return (
+                "Document triage needs review before extraction because automated "
+                f"triage passes disagree on {scope_text}: {'; '.join(comparisons)}."
+            )
+        return (
+            "Document triage needs review before extraction because stored triage "
+            f"metadata shows disagreement on {scope_text}."
+        )
+
+    def _triage_disagreement_evidence(
+        self,
+        record: DocumentRecord,
+        material_audits: list[TriageDecisionAudit],
+    ) -> list[str]:
+        """Return bounded evidence snippets for a triage disagreement issue."""
+
+        snippets: list[str] = []
+        for audit in material_audits:
+            snippets.extend(audit.deterministic.evidence_snippets)
+            if audit.llm is not None:
+                snippets.extend(audit.llm.evidence_snippets)
+            snippets.extend(audit.final.evidence_snippets)
+        if not snippets:
+            snippets.extend(
+                provenance.excerpt
+                for provenance in record.provenance
+                if provenance.excerpt
+            )
+        if not snippets and record.title:
+            snippets.append(record.title)
+        return self._dedupe_strings(snippets, limit=5)
+
+    def _triage_scope_text(self, scope: list[str]) -> str:
+        """Return a compact human-readable scope label."""
+
+        labels = [
+            self._TRIAGE_SCOPE_LABELS.get(value, value.replace("_", " "))
+            for value in scope
+        ]
+        if not labels:
+            return "document type or role"
+        if len(labels) == 1:
+            return labels[0]
+        if len(labels) == 2:
+            return f"{labels[0]} and {labels[1]}"
+        return f"{', '.join(labels[:-1])}, and {labels[-1]}"
+
+    @staticmethod
+    def _triage_decision_label(decision: DocumentTriageDecision | None) -> str:
+        """Return type and role label for a triage decision."""
+
+        if decision is None:
+            return "no LLM decision"
+        return f"{decision.document_type.value} / {decision.role.value}"
 
     def _ocr_quality_issues(self, records: list[DocumentRecord]) -> list[DocumentValidationIssue]:
         """Return OCR quality review issues."""
@@ -359,7 +753,61 @@ class DocumentValidationEngine:
                 )
         return issues
 
-    def _report_from_issues(self, issues: list[DocumentValidationIssue]) -> DocumentValidationReport:
+    def _packet_consistency_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
+        """Return packet consistency issues mapped into validation issues."""
+
+        consistency_report = PacketConsistencyReviewer().review(bundle)
+        return [
+            self._packet_consistency_issue_to_validation_issue(issue)
+            for issue in consistency_report.issues
+        ]
+
+    def _packet_consistency_issue_to_validation_issue(
+        self,
+        issue: PacketConsistencyIssue,
+    ) -> DocumentValidationIssue:
+        """Map a packet consistency issue into the validation report contract."""
+
+        source_reference = issue.source_references[0] if issue.source_references else None
+        document = (
+            issue.affected_documents[0]
+            if issue.affected_documents
+            else source_reference.source_document
+            if source_reference is not None
+            else ""
+        )
+        field_key = (
+            issue.field_keys[0]
+            if issue.field_keys
+            else source_reference.field_key
+            if source_reference is not None and source_reference.field_key
+            else "packet.consistency"
+        )
+        return DocumentValidationIssue(
+            issue_id=f"packet_consistency:{issue.issue_id}",
+            severity=self._packet_consistency_severity(issue.severity),
+            field_key=field_key,
+            document=document,
+            page_range=list(source_reference.page_range) if source_reference else [],
+            message=issue.explanation,
+            evidence_snippets=list(issue.evidence_snippets),
+            suggested_action=issue.suggested_action,
+        )
+
+    def _packet_consistency_severity(
+        self,
+        severity: PacketConsistencySeverity,
+    ) -> DocumentValidationSeverity:
+        """Return validation severity equivalent to packet consistency severity."""
+
+        return DocumentValidationSeverity(severity.value)
+
+    def _report_from_issues(
+        self,
+        issues: list[DocumentValidationIssue],
+        *,
+        document_checklist: PacketDocumentChecklist | None = None,
+    ) -> DocumentValidationReport:
         """Build aggregate report fields from issues."""
 
         blocking = sum(1 for issue in issues if issue.severity is DocumentValidationSeverity.BLOCKING)
@@ -381,6 +829,7 @@ class DocumentValidationEngine:
                 or issue.issue_id.startswith("invalid_primary_type:")
                 for issue in issues
             ),
+            document_checklist=document_checklist or PacketDocumentChecklist(),
         )
 
     def _decimal_from_fact(self, fact: DeclarationFact | None) -> Decimal | None:
@@ -408,3 +857,24 @@ class DocumentValidationEngine:
                     return str(value[key]).strip().casefold()
             return ""
         return str(value).strip().casefold()
+
+    @staticmethod
+    def _dedupe_strings(
+        values: list[str],
+        *,
+        limit: int,
+        max_len: int = 240,
+    ) -> list[str]:
+        """Return normalized, deduplicated strings in source order."""
+
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            cleaned = " ".join(str(value or "").split())[:max_len]
+            key = cleaned.casefold()
+            if cleaned and key not in seen:
+                deduped.append(cleaned)
+                seen.add(key)
+            if len(deduped) >= limit:
+                break
+        return deduped

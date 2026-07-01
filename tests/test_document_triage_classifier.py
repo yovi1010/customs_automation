@@ -15,6 +15,12 @@ from customs_assistant.batch.document_intelligence import (
     DocumentTriageResult,
     DocumentType,
     ExtractionProfile,
+    TriageDecisionAudit,
+    TriageSignalExplanation,
+)
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
+    document_inputs_from_page_segments,
 )
 from customs_assistant.core.config import CustomsConfig, get_config, reset_config, set_config
 
@@ -97,6 +103,87 @@ BG_CMR_TEXT = """
 """
 
 
+def _triage_decision(
+    *,
+    document_type: DocumentType = DocumentType.COMMERCIAL_INVOICE,
+    confidence: float = 0.92,
+    needs_human_review: bool = False,
+    escalation_reason: str = "",
+) -> DocumentTriageDecision:
+    """Build a compact deterministic triage decision for fallback-gate tests."""
+
+    return DocumentTriageDecision(
+        filename="fixture.pdf",
+        document_type=document_type,
+        role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        confidence=confidence,
+        evidence_snippets=["Commercial Invoice"],
+        recommended_extraction_profile=ExtractionProfile.INVOICE,
+        needs_human_review=needs_human_review,
+        signal_explanation=TriageSignalExplanation(escalation_reason=escalation_reason),
+    )
+
+
+def test_should_use_llm_escalates_low_confidence_known_type_without_reason() -> None:
+    """Low-confidence known deterministic types should still get LLM fallback."""
+
+    classifier = DocumentTriageClassifier(confidence_threshold=0.93)
+
+    assert (
+        classifier._should_use_llm(
+            "Commercial Invoice",
+            _triage_decision(confidence=0.92),
+        )
+        is True
+    )
+
+
+def test_should_use_llm_skips_high_confidence_known_type_without_reason() -> None:
+    """High-confidence clean deterministic types should not spend an LLM call."""
+
+    classifier = DocumentTriageClassifier(confidence_threshold=0.93)
+
+    assert (
+        classifier._should_use_llm(
+            "Commercial Invoice",
+            _triage_decision(confidence=0.94),
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    "document_type",
+    [DocumentType.UNKNOWN, DocumentType.OTHER],
+)
+def test_should_use_llm_keeps_unknown_and_other_escalation(document_type: DocumentType) -> None:
+    """UNKNOWN and OTHER deterministic outcomes remain LLM fallback candidates."""
+
+    classifier = DocumentTriageClassifier(confidence_threshold=0.93)
+
+    assert (
+        classifier._should_use_llm(
+            "Unclear customs document",
+            _triage_decision(document_type=document_type, confidence=0.94),
+        )
+        is True
+    )
+
+
+def test_should_use_llm_escalates_review_flagged_decision() -> None:
+    """Human-review deterministic flags should allow the LLM second opinion."""
+
+    classifier = DocumentTriageClassifier(confidence_threshold=0.93)
+
+    assert (
+        classifier._should_use_llm(
+            "Commercial Invoice",
+            _triage_decision(confidence=0.94, needs_human_review=True),
+        )
+        is True
+    )
+
+
 @pytest.mark.asyncio
 async def test_triage_uses_deterministic_result_for_clear_invoice() -> None:
     """Clear commercial invoice signals should not spend an LLM call."""
@@ -116,6 +203,88 @@ async def test_triage_uses_deterministic_result_for_clear_invoice() -> None:
     assert decision.recommended_extraction_profile == ExtractionProfile.INVOICE
     assert decision.needs_human_review is False
     provider.generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_triage_deterministic_only_audit_shape() -> None:
+    """Deterministic-only triage should preserve deterministic and final opinions."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock()
+    classifier = DocumentTriageClassifier(provider=provider)
+
+    decision = await classifier.classify_document(
+        COMMERCIAL_INVOICE_TEXT,
+        filename="invoice.pdf",
+        page_number=1,
+    )
+
+    audit = decision.triage_audit
+    assert isinstance(audit, TriageDecisionAudit)
+    assert audit.deterministic.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert audit.deterministic.source == "deterministic"
+    assert audit.llm is None
+    assert audit.final.document_type == decision.document_type
+    assert audit.final.role == decision.role
+    assert audit.disagreement_scope == []
+    assert audit.final_decision_reason == "deterministic_no_llm_needed"
+    assert audit.deterministic.triage_audit is None
+    assert audit.final.triage_audit is None
+    assert COMMERCIAL_INVOICE_TEXT.strip() not in audit.model_dump_json()
+    provider.generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_triage_low_confidence_known_type_calls_llm_fallback() -> None:
+    """Low-confidence known deterministic triage should call injected LLM fallback."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "commercial_invoice",
+                "role": "primary_goods_invoice",
+                "confidence": 0.99,
+                "evidence_snippets": ["Commercial Invoice"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "invoice",
+                "needs_human_review": False,
+                "rationale": "Invoice signals confirm the deterministic type.",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider, confidence_threshold=0.99)
+
+    decision = await classifier.classify_document(
+        COMMERCIAL_INVOICE_TEXT,
+        filename="low_confidence_invoice.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.input_chars_sent_to_llm > 0
+    provider.generate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_triage_llm_failure_returns_deterministic_review_decision() -> None:
+    """LLM fallback failures should preserve deterministic triage for review."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(side_effect=RuntimeError("provider down"))
+    classifier = DocumentTriageClassifier(provider=provider, confidence_threshold=0.99)
+
+    decision = await classifier.classify_document(
+        COMMERCIAL_INVOICE_TEXT,
+        filename="low_confidence_invoice.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.source == "deterministic"
+    assert decision.needs_human_review is True
+    assert "llm_fallback_failed" in decision.missing_signals
+    provider.generate.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -159,6 +328,111 @@ async def test_triage_llm_fallback_classifies_ambiguous_document() -> None:
     assert len(decision.prompt_sha) == 12
     assert decision.taric_version
     provider.generate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_triage_llm_fallback_audit_shape_and_round_trip() -> None:
+    """LLM fallback audit should preserve both opinions and survive JSON state."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "bill_of_lading",
+                "role": "supporting_transport",
+                "confidence": 0.91,
+                "evidence_snippets": ["Cargo movement document"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "transport",
+                "needs_human_review": False,
+                "rationale": "Transport route and port signals identify a B/L.",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider)
+
+    decision = await classifier.classify_document(
+        "Cargo movement document\nCarrier reference CM-334\nConsignee details attached",
+        filename="cargo.pdf",
+        page_number=2,
+    )
+
+    audit = decision.triage_audit
+    assert isinstance(audit, TriageDecisionAudit)
+    assert audit.deterministic.document_type == DocumentType.UNKNOWN
+    assert audit.llm is not None
+    assert audit.llm.document_type == DocumentType.BILL_OF_LADING
+    assert audit.final.document_type == decision.document_type
+    assert audit.final.role == decision.role
+    assert audit.final_decision_reason == "llm_confidence_ge_deterministic"
+    assert {"family", "role"} & set(audit.disagreement_scope)
+    assert audit.llm.triage_audit is None
+    assert audit.final.triage_audit is None
+
+    restored = DocumentTriageDecision.model_validate_json(decision.model_dump_json())
+    assert restored.triage_audit is not None
+    assert restored.triage_audit.llm is not None
+    assert restored.triage_audit.llm.document_type == DocumentType.BILL_OF_LADING
+    assert restored.triage_audit.final_decision_reason == "llm_confidence_ge_deterministic"
+    provider.generate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_triage_page_group_and_segment_audits_do_not_duplicate_full_text() -> None:
+    """Stored page/group/segment audits should carry decisions, not full OCR text."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    result = await classifier.classify_pages(
+        [COMMERCIAL_INVOICE_TEXT],
+        filename="invoice_bundle.pdf",
+    )
+
+    page_audit = result.page_decisions[0].triage_audit
+    assert isinstance(page_audit, TriageDecisionAudit)
+    assert result.groups[0].triage_audits == [page_audit]
+
+    segments = build_document_page_segments(
+        file_id=42,
+        filename="invoice_bundle.pdf",
+        full_text=COMMERCIAL_INVOICE_TEXT,
+        page_texts=[COMMERCIAL_INVOICE_TEXT],
+        triage_result=result,
+    )
+
+    assert segments[0].triage_audits == [page_audit]
+    inputs = document_inputs_from_page_segments(segments)
+    assert inputs[0].triage_audits == [page_audit]
+    assert COMMERCIAL_INVOICE_TEXT.strip() not in page_audit.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_page_context_adjustment_refreshes_audit_final_decision() -> None:
+    """Context-adjusted page decisions should keep audit.final in sync."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    result = await classifier.classify_pages(
+        [
+            "Inspection Certificate\nCertificate 3.1 EN 10204\nMaterial analysis",
+            COMMERCIAL_INVOICE_TEXT,
+        ],
+        filename="supporting_invoice_bundle.pdf",
+    )
+
+    adjusted_invoice = result.page_decisions[1]
+    audit = adjusted_invoice.triage_audit
+    assert isinstance(audit, TriageDecisionAudit)
+    assert adjusted_invoice.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert adjusted_invoice.role == DocumentRole.SUPPORTING_VALUATION
+    assert adjusted_invoice.needs_human_review is True
+    assert adjusted_invoice.source.endswith("page_context")
+    assert audit.final.document_type == adjusted_invoice.document_type
+    assert audit.final.role == adjusted_invoice.role
+    assert audit.final.needs_human_review == adjusted_invoice.needs_human_review
+    assert audit.final.source == adjusted_invoice.source
+    assert "page_context_supporting_invoice" in audit.final_decision_reason
+    assert audit.final.triage_audit is None
 
 
 @pytest.mark.asyncio

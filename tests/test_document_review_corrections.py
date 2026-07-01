@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
     DeclarationFactBundle,
@@ -17,9 +19,15 @@ from customs_assistant.batch.document_intelligence import (
     ValuationEvidence,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
+    MAX_CORRECTION_SOURCE_EXCERPT_CHARS,
+    HumanCorrectionEvent,
+    HumanCorrectionType,
     ReviewFieldCorrection,
+    append_human_correction_event,
     apply_review_corrections,
+    summarize_human_correction_events,
 )
+from customs_assistant.batch.models import BatchJob
 
 
 def _record() -> DocumentRecord:
@@ -90,6 +98,159 @@ def _correction(field_key: str, value: object) -> ReviewFieldCorrection:
         source_document="synthetic_invoice.pdf",
         page_range=[1],
     )
+
+
+def _event(
+    correction_id: str,
+    field_key: str,
+    correction_type: HumanCorrectionType,
+    *,
+    issue_id: str | None = None,
+) -> HumanCorrectionEvent:
+    """Return a synthetic human correction event."""
+
+    return HumanCorrectionEvent(
+        correction_id=correction_id,
+        packet_id="packet-1",
+        document_id="doc-1",
+        filename="synthetic_invoice.pdf",
+        field_key=field_key,
+        old_value={"amount": "1200.00", "currency": "EUR"},
+        new_value={"amount": "1250.00", "currency": "EUR"},
+        correction_type=correction_type,
+        issue_id=issue_id,
+        source_excerpt="Invoice total 1250.00 EUR",
+        user_id="reviewer@example.test",
+        created_at=datetime(2026, 6, 30, 12, 0, 0),
+    )
+
+
+def test_human_correction_event_json_round_trip_and_batch_attachment() -> None:
+    """Correction events should serialize and attach to batch job state."""
+
+    event = _event(
+        "correction-1",
+        "invoice.goods_value",
+        "edit",
+        issue_id="missing.invoice.goods_value",
+    )
+
+    restored = HumanCorrectionEvent.model_validate_json(event.model_dump_json())
+
+    assert restored == event
+    assert restored.old_value == {"amount": "1200.00", "currency": "EUR"}
+    assert restored.new_value == {"amount": "1250.00", "currency": "EUR"}
+    assert restored.issue_id == "missing.invoice.goods_value"
+
+    job = BatchJob(job_id="job-1", human_correction_events=[restored])
+    job_payload = job.model_dump(mode="json")
+    restored_job = BatchJob.model_validate(job_payload)
+
+    assert job_payload["human_correction_events"][0]["issue_id"] == (
+        "missing.invoice.goods_value"
+    )
+    assert restored_job.human_correction_events == [restored]
+
+
+def test_human_correction_event_accept_edit_reject_ignore_resolve_types() -> None:
+    """All first-pass reviewer event types should validate."""
+
+    correction_types: list[HumanCorrectionType] = [
+        "accept",
+        "edit",
+        "reject",
+        "ignore_issue",
+        "resolve_issue",
+    ]
+
+    events: list[HumanCorrectionEvent] = []
+    for index, correction_type in enumerate(correction_types, start=1):
+        events = append_human_correction_event(
+            events,
+            {
+                "correction_id": f"correction-{index}",
+                "packet_id": "packet-1",
+                "filename": "synthetic_invoice.pdf",
+                "field_key": "invoice.invoice_number",
+                "old_value": "INV-OLD",
+                "new_value": "INV-NEW",
+                "correction_type": correction_type,
+                "issue_id": f"issue-{index}",
+                "created_at": "2026-06-30T12:00:00",
+            },
+        )
+
+    assert [event.correction_type for event in events] == correction_types
+    assert [event.issue_id for event in events] == [
+        "issue-1",
+        "issue-2",
+        "issue-3",
+        "issue-4",
+        "issue-5",
+    ]
+
+
+def test_human_correction_event_bounds_source_excerpt() -> None:
+    """Full OCR text should not be retained as a correction source excerpt."""
+
+    full_ocr_text = "OCR page text. " * 200
+
+    event = HumanCorrectionEvent(
+        correction_id="correction-long-excerpt",
+        packet_id="packet-1",
+        filename="synthetic_invoice.pdf",
+        field_key="invoice.goods_value",
+        correction_type="edit",
+        source_excerpt=full_ocr_text,
+    )
+
+    assert event.source_excerpt is not None
+    assert len(event.source_excerpt) <= MAX_CORRECTION_SOURCE_EXCERPT_CHARS
+    assert event.source_excerpt != full_ocr_text
+
+
+def test_summarize_human_correction_events_counts_by_field_and_type() -> None:
+    """Correction summaries should expose deterministic field/type counts."""
+
+    events = [
+        _event("correction-1", "invoice.goods_value", "accept"),
+        _event("correction-2", "invoice.goods_value", "edit"),
+        _event("correction-3", "invoice.goods_value", "edit"),
+        _event("correction-4", "country.origin_country", "reject"),
+        _event(
+            "correction-5",
+            "packet.issue",
+            "ignore_issue",
+            issue_id="warning.packet.review",
+        ),
+        _event(
+            "correction-6",
+            "packet.issue",
+            "resolve_issue",
+            issue_id="warning.packet.review",
+        ),
+    ]
+
+    summary = summarize_human_correction_events(events)
+
+    assert summary.total_events == 6
+    assert summary.by_field_key == {
+        "country.origin_country": 1,
+        "invoice.goods_value": 3,
+        "packet.issue": 2,
+    }
+    assert summary.by_correction_type == {
+        "accept": 1,
+        "edit": 2,
+        "ignore_issue": 1,
+        "reject": 1,
+        "resolve_issue": 1,
+    }
+    assert summary.by_field_key_and_correction_type == {
+        "country.origin_country": {"reject": 1},
+        "invoice.goods_value": {"accept": 1, "edit": 2},
+        "packet.issue": {"ignore_issue": 1, "resolve_issue": 1},
+    }
 
 
 def test_supported_corrections_update_canonical_bundle_facts() -> None:

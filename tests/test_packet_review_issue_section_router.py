@@ -94,6 +94,10 @@ def _issue(
             PacketReviewIssueSection.CERTIFICATES,
         ),
         (
+            _issue("triage_disagreement:synthetic_invoice.pdf", "document.triage"),
+            PacketReviewIssueSection.OTHER,
+        ),
+        (
             _issue("bundle_conflict:synthetic", "unmapped.synthetic_field"),
             PacketReviewIssueSection.OTHER,
         ),
@@ -158,3 +162,25 @@ def test_packet_review_summary_exposes_routed_issue_sections() -> None:
         PacketReviewIssueSection.TOTALS,
     ]
     assert [section.issue_count for section in summary.issue_sections] == [1, 1]
+
+
+def test_packet_review_summary_keeps_triage_disagreement_in_stable_section() -> None:
+    """Triage disagreement issues should keep deterministic review routing."""
+
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        issues=[
+            _issue(
+                "triage_disagreement:synthetic_invoice.pdf",
+                "document.triage",
+            )
+        ],
+        review_issue_count=1,
+    )
+
+    summary = build_packet_review_summary(report)
+
+    assert summary.issue_sections[0].section == PacketReviewIssueSection.OTHER
+    assert summary.issue_sections[0].issues[0].issue_id == (
+        "triage_disagreement:synthetic_invoice.pdf"
+    )

@@ -75,6 +75,26 @@ origin-treaty-quality-report.json
 htmlcov/
 .tox/
 
+# Local/private customs packet fixtures
+tests/fixtures/private_packets/
+tests/fixtures/**/private_packets/
+tests/fixtures/**/local_private/
+tests/fixtures/**/raw_documents/
+tests/fixtures/**/*.pdf
+tests/fixtures/**/*.PDF
+tests/fixtures/**/*.png
+tests/fixtures/**/*.PNG
+tests/fixtures/**/*.jpg
+tests/fixtures/**/*.JPG
+tests/fixtures/**/*.jpeg
+tests/fixtures/**/*.JPEG
+tests/fixtures/**/*.tif
+tests/fixtures/**/*.TIF
+tests/fixtures/**/*.tiff
+tests/fixtures/**/*.TIFF
+tests/fixtures/**/*.xlsx
+tests/fixtures/**/*.XLSX
+
 # Jupyter Notebooks
 .ipynb_checkpoints/
 *.ipynb
@@ -105,3 +125,6 @@ temp/
 verification/ux_captures/
 verification/ux_review_bundles/
 .gstack/
+
+# Local/private customs packet fixtures; never commit raw customer documents.
+tests/fixtures/private_packets/

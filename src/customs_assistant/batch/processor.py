@@ -27,6 +27,12 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
+from customs_assistant.batch.document_intelligence.packet_readiness import (
+    build_packet_readiness_state,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    build_review_queue,
+)
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
 )
@@ -447,6 +453,13 @@ class BatchProcessor:
             job.packet_review_summary = build_packet_review_summary(
                 invoice.document_validation_report
             )
+            job.packet_review_queue = build_review_queue(
+                invoice.document_validation_report
+            )
+            job.packet_readiness = build_packet_readiness_state(
+                job.packet_review_queue,
+                required_documents_present=invoice.document_validation_report.can_process,
+            )
 
         with self._lock:
             self.jobs[job_id] = job
@@ -556,10 +569,17 @@ class BatchProcessor:
                 )
             if validation_report is not None:
                 packet_review_summary = build_packet_review_summary(validation_report)
+                packet_review_queue = build_review_queue(validation_report)
+                packet_readiness = build_packet_readiness_state(
+                    packet_review_queue,
+                    required_documents_present=validation_report.can_process,
+                )
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
                     job.document_validation_report = validation_report
                     job.packet_review_summary = packet_review_summary
+                    job.packet_review_queue = packet_review_queue
+                    job.packet_readiness = packet_readiness
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                 if (
@@ -589,6 +609,15 @@ class BatchProcessor:
                         job.document_validation_report = invoice.document_validation_report
                         job.packet_review_summary = build_packet_review_summary(
                             invoice.document_validation_report
+                        )
+                        job.packet_review_queue = build_review_queue(
+                            invoice.document_validation_report
+                        )
+                        job.packet_readiness = build_packet_readiness_state(
+                            job.packet_review_queue,
+                            required_documents_present=(
+                                invoice.document_validation_report.can_process
+                            ),
                         )
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context

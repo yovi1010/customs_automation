@@ -19,6 +19,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageResult,
     DocumentType,
     ExtractionProfile,
+    TriageDecisionAudit,
     TriageSignalExplanation,
     document_evidence_uses,
     document_legal_function,
@@ -464,7 +465,18 @@ class DocumentTriageClassifier:
                     decision=deterministic,
                     source_type=source_type,
                 )
-            return deterministic
+            final_decision_reason = (
+                "llm_fallback_disabled"
+                if not self.llm_fallback_enabled
+                else "deterministic_no_llm_needed"
+            )
+            return self._with_triage_audit(
+                deterministic,
+                deterministic=deterministic,
+                llm_decision=None,
+                disagreement_scope=[],
+                final_decision_reason=final_decision_reason,
+            )
 
         self._emit_triage_event(
             "document_triage_llm_escalation",
@@ -488,7 +500,7 @@ class DocumentTriageClassifier:
             text_truncated = len(text) > max_chars
             if text_truncated and "text_truncated_for_llm" not in missing:
                 missing.append("text_truncated_for_llm")
-            return deterministic.model_copy(
+            final_decision = deterministic.model_copy(
                 update={
                     "missing_signals": missing,
                     "needs_human_review": True,
@@ -498,6 +510,13 @@ class DocumentTriageClassifier:
                     "rationale": deterministic.rationale
                     or "Deterministic classification used after LLM fallback failed.",
                 }
+            )
+            return self._with_triage_audit(
+                final_decision,
+                deterministic=deterministic,
+                llm_decision=None,
+                disagreement_scope=[],
+                final_decision_reason="llm_fallback_failed",
             )
 
         disagreement = (
@@ -555,7 +574,66 @@ class DocumentTriageClassifier:
                 page_number=page_number,
                 segment_id=segment_id,
             )
-        return final_decision
+        return self._with_triage_audit(
+            final_decision,
+            deterministic=deterministic,
+            llm_decision=llm_decision,
+            disagreement_scope=disagreement_scope,
+            final_decision_reason=final_decision_reason,
+        )
+
+    @staticmethod
+    def _audit_decision_snapshot(decision: DocumentTriageDecision) -> DocumentTriageDecision:
+        """Return a decision snapshot with nested audit state stripped."""
+
+        return decision.model_copy(update={"triage_audit": None}, deep=True)
+
+    def _with_triage_audit(
+        self,
+        final_decision: DocumentTriageDecision,
+        *,
+        deterministic: DocumentTriageDecision,
+        llm_decision: DocumentTriageDecision | None,
+        disagreement_scope: list[str],
+        final_decision_reason: str,
+    ) -> DocumentTriageDecision:
+        """Attach a compact deterministic/LLM/final audit to a final decision."""
+
+        audit = TriageDecisionAudit(
+            deterministic=self._audit_decision_snapshot(deterministic),
+            llm=(
+                self._audit_decision_snapshot(llm_decision)
+                if llm_decision is not None
+                else None
+            ),
+            final=self._audit_decision_snapshot(final_decision),
+            disagreement_scope=list(disagreement_scope),
+            final_decision_reason=final_decision_reason,
+        )
+        return final_decision.model_copy(update={"triage_audit": audit})
+
+    def _with_refreshed_audit_final(
+        self,
+        final_decision: DocumentTriageDecision,
+        *,
+        final_decision_reason: str,
+    ) -> DocumentTriageDecision:
+        """Refresh an existing audit after context-only final decision changes."""
+
+        audit = final_decision.triage_audit
+        if audit is None:
+            return final_decision
+
+        refreshed_audit = audit.model_copy(
+            update={
+                "final": self._audit_decision_snapshot(final_decision),
+                "final_decision_reason": self._append_source(
+                    audit.final_decision_reason,
+                    final_decision_reason,
+                ),
+            }
+        )
+        return final_decision.model_copy(update={"triage_audit": refreshed_audit})
 
     def _resolve_material_disagreement(
         self,
@@ -1052,7 +1130,7 @@ class DocumentTriageClassifier:
             ],
             limit=8,
         )
-        return decision.model_copy(
+        adjusted = decision.model_copy(
             update={
                 "role": DocumentRole.SUPPORTING_VALUATION,
                 "needs_human_review": True,
@@ -1064,6 +1142,10 @@ class DocumentTriageClassifier:
                 )[:500],
                 "source": self._append_source(decision.source, "page_context"),
             }
+        )
+        return self._with_refreshed_audit_final(
+            adjusted,
+            final_decision_reason="page_context_supporting_invoice",
         )
 
     def _bill_of_lading_context_decision(
@@ -1115,7 +1197,7 @@ class DocumentTriageClassifier:
             decision.confidence,
             max(0.0, self.confidence_threshold - 0.01),
         )
-        return decision.model_copy(
+        adjusted = decision.model_copy(
             update={
                 "document_type": DocumentType.BILL_OF_LADING,
                 "role": DocumentRole.SUPPORTING_TRANSPORT,
@@ -1130,6 +1212,10 @@ class DocumentTriageClassifier:
                 )[:500],
                 "source": self._append_source(decision.source, "page_context"),
             }
+        )
+        return self._with_refreshed_audit_final(
+            adjusted,
+            final_decision_reason="page_context_bill_of_lading",
         )
 
     def _deterministic_decision(
@@ -1583,7 +1669,9 @@ class DocumentTriageClassifier:
             return True
         explanation = decision.signal_explanation
         if decision.confidence < self.confidence_threshold:
-            return bool(explanation.escalation_reason)
+            return True
+        if decision.needs_human_review:
+            return True
         return bool(explanation.escalation_reason)
 
     def _has_conflicting_family_signals(self, text: str) -> bool:
@@ -1867,6 +1955,7 @@ class DocumentTriageClassifier:
                         language_confidence=decision.language_confidence,
                         applied_language_packs=list(decision.applied_language_packs),
                         triage_disagreement_scope=list(decision.triage_disagreement_scope),
+                        triage_audits=[decision.triage_audit] if decision.triage_audit else [],
                         signal_explanation=decision.signal_explanation,
                     )
                 )
@@ -1913,6 +2002,8 @@ class DocumentTriageClassifier:
                 [*current.triage_disagreement_scope, *decision.triage_disagreement_scope],
                 limit=5,
             )
+            if decision.triage_audit:
+                current.triage_audits.append(decision.triage_audit)
             current.language_confidence = max(
                 current.language_confidence,
                 decision.language_confidence,

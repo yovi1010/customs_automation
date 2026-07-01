@@ -54,6 +54,9 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
+from customs_assistant.batch.document_intelligence.packet_readiness import (
+    PacketReadinessStatus,
+)
 from customs_assistant.batch.document_intelligence.review_summary import PacketReviewStatus
 from customs_assistant.batch.models import (
     BatchJob,
@@ -429,6 +432,8 @@ async def test_document_bundle_job_stores_ready_packet_review_summary() -> None:
     assert job.packet_review_summary.can_process is True
     assert job.packet_review_summary.issue_count == 0
     assert job.packet_review_summary.issues == []
+    assert job.packet_readiness is not None
+    assert job.packet_readiness.status == PacketReadinessStatus.READY_FOR_DECLARATION
 
 
 @pytest.mark.asyncio
@@ -466,6 +471,11 @@ async def test_document_bundle_review_required_validation_stores_summary_and_pro
     assert job.packet_review_summary.can_process is True
     assert job.packet_review_summary.review_issue_count == 1
     assert [issue.issue_id for issue in job.packet_review_summary.issues] == [
+        "missing_fact:invoice.invoice_number"
+    ]
+    assert job.packet_readiness is not None
+    assert job.packet_readiness.status == PacketReadinessStatus.NEEDS_REVIEW
+    assert job.packet_readiness.open_review_issue_ids == [
         "missing_fact:invoice.invoice_number"
     ]
 
@@ -512,6 +522,11 @@ async def test_document_bundle_blocked_validation_stores_summary_before_error() 
     assert [issue.issue_id for issue in job.packet_review_summary.issues] == [
         "missing_primary_goods_invoice"
     ]
+    assert job.packet_readiness is not None
+    assert job.packet_readiness.status == PacketReadinessStatus.BLOCKED
+    assert job.packet_readiness.open_blocking_issue_ids == [
+        "missing_primary_goods_invoice"
+    ]
 
 
 @pytest.mark.asyncio
@@ -556,6 +571,17 @@ async def test_document_bundle_packet_review_summary_is_returned_in_job_snapshot
     assert serialized["packet_review_summary"]["issues"][0]["issue_id"] == (
         "invoice_total_mismatch"
     )
+    assert snapshot.packet_review_queue is not None
+    assert snapshot.packet_review_queue.review_required_count == 1
+    assert serialized["packet_review_queue"]["items"][0]["issue_id"] == (
+        "invoice_total_mismatch"
+    )
+    assert snapshot.packet_readiness is not None
+    assert snapshot.packet_readiness.status == PacketReadinessStatus.NEEDS_REVIEW
+    assert serialized["packet_readiness"]["status"] == "needs_review"
+    assert serialized["packet_readiness"]["open_review_issue_ids"] == [
+        "invoice_total_mismatch"
+    ]
 
 
 @pytest.mark.asyncio
