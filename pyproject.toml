@@ -32,6 +32,7 @@ dependencies = [
     "mistralai>=1.0.0,<2.0.0",
     "lingua-language-detector>=2.0",
     "defusedxml",
+    "lxml>=5.0",
     "python-magic>=0.4.27; platform_system != 'Windows'",
     "python-magic-bin>=0.4.4; platform_system == 'Windows'",
     "python-fasthtml>=0.12.39,<0.13",
@@ -57,6 +58,9 @@ customs_assistant = [
     "data/**/*.db",
     "data/**/*.json",
     "data/**/*.jsonl",
+    "misv/schemas/**/*.md",
+    "misv/schemas/**/*.sha256",
+    "misv/schemas/**/*.xsd",
 ]
 
 [tool.pytest.ini_options]

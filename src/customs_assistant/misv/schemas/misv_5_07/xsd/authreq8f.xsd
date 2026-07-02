@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema version="37.70" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:include schemaLocation="types.xsd"/>
+  <xs:include schemaLocation="complex_types.xsd"/>
+  <!-- Authorization request 8f -->
+  <xs:complexType name="AUTHREQ8FType">
+    <xs:sequence>
+      <xs:element maxOccurs="99" name="GOODSOWNER">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Name" type="an..70"/>
+            <xs:element name="StreetAndNumber" type="an..70"/>
+            <xs:element name="Country" type="a2"/>
+            <xs:element name="Postcode" type="an..9"/>
+            <xs:element name="City" type="an..35"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element minOccurs="0" name="FIRSTPLACE">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Country" type="a2"/>
+            <xs:element name="GoodsLocationType" type="a1"/>
+            <xs:element name="GoodLocationQualifierCode" type="a1"/>
+            <xs:element minOccurs="0" name="GoodsLocationID" type="an..35"/>
+            <xs:element minOccurs="0" name="GoodsLocationIDCode" type="n..3"/>
+            <xs:element minOccurs="0" name="StreetAndNumber" type="an..70"/>
+            <xs:element minOccurs="0" name="Postcode" type="an..9"/>
+            <xs:element minOccurs="0" name="City" type="an..35"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element maxOccurs="999" name="PLACE">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Country" type="a2"/>
+            <xs:element name="GoodsLocationType" type="a1"/>
+            <xs:element name="GoodLocationQualifierCode" type="a1"/>
+            <xs:element minOccurs="0" name="GoodsLocationID" type="an..35"/>
+            <xs:element minOccurs="0" name="GoodsLocationIDCode" type="n..3"/>
+            <xs:element minOccurs="0" name="Name" type="an..70"/>
+            <xs:element minOccurs="0" name="StreetAndNumber" type="an..70"/>
+            <xs:element minOccurs="0" name="Postcode" type="an..9"/>
+            <xs:element minOccurs="0" name="City" type="an..35"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element maxOccurs="999" name="DISCHARGEOFFICE" type="CustOfficeType"/>
+      <xs:element name="SUPERVISINGOFFICE" type="CustOfficeType"/>
+      <xs:element minOccurs="0" name="PERIODOFDISCHARGE">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Deadline" type="n..2"/>
+            <xs:element name="Flag" type="Flag"/>
+            <xs:element minOccurs="0" name="Description" type="an..512"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element minOccurs="0" name="BILLOFDISCHARGE">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element minOccurs="0" name="Deadline" type="n..2"/>
+            <xs:element name="Flag" type="Flag"/>
+            <xs:element minOccurs="0" name="Description" type="an..512"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element maxOccurs="999" minOccurs="0" name="RATEOFYIELD">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Description" type="an..512"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element maxOccurs="999" minOccurs="0" name="PROCESSEDPRODUCTS">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="CommodityCode" type="an8"/>
+            <xs:element name="descriptionOfGoods" type="an..512"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element maxOccurs="999" name="GOODSIDENTIFICATION">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="GoodsIdentCode" type="n1"/>
+            <xs:element minOccurs="0" name="Description" type="an..512"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element maxOccurs="999" name="ECONOMICCONDITIONS">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Code" type="n..2"/>
+            <xs:element name="Description" type="an..512"/>
+            <xs:element minOccurs="0" name="PlannedActivities" type="an..512"/>
+            <xs:element minOccurs="0" name="AddInfoText" type="an..512"/>
+            <xs:element minOccurs="0" name="CalculationOfDuty" type="Flag"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+</xs:schema>

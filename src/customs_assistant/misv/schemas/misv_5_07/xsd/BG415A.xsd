@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+	<xs:include schemaLocation="cusdec.xsd" />
+    <xs:include schemaLocation="authreq8f.xsd" />
+	<xs:import namespace="http://www.w3.org/2000/09/xmldsig#" schemaLocation="xmldsig-core-schema.xsd" />
+	<xs:element name="BG415A">
+		<xs:complexType>
+			<xs:sequence>
+				<xs:group ref="MESSAGE_BG" />
+				
+				<xs:element name="DECHEA">
+					<xs:complexType>
+						<xs:sequence>
+							<xs:element name="DeclarationCode" type="an..3">
+								<xs:annotation>
+									<xs:documentation>Код на декларацията, съгласно UCC Annex B. Например H1, H2, G3, I1, и т.н.</xs:documentation>
+								</xs:annotation>
+							</xs:element>
+							<xs:element name="Lrn" type="an..22">
+							    <xs:annotation>
+				                    <xs:documentation>Уникален номер за всяка подавана декларация. Попълва се от търговеца съгласно дефинираната структура в техническата спецификация за търговците</xs:documentation>
+				                </xs:annotation>
+				            </xs:element>
+							<xs:element name="DeclarationType" type="an..5">
+								<xs:annotation>
+				                    <xs:documentation>Вписва се един от следните кодове-  EX, IM, EU, CO</xs:documentation>
+				                </xs:annotation>
+				            </xs:element>
+							<xs:element name="AddDeclarationType" type="a1">
+								<xs:annotation>
+				                    <xs:documentation>Вписва се един от следните кодове -  A, B, C, D, E, E, F, X Y, Z</xs:documentation>
+				                </xs:annotation>
+				            </xs:element>
+							<xs:element name="TotalAmountInvoiced" type="n..16.2" minOccurs="0">
+								<xs:annotation>
+				                    <xs:documentation>Вписва се фактурираната цена за всички декларирани стоки в декларацията, изразена във валутната единица, обявена в ЕД 4/10 „Валута на фактурата“.</xs:documentation>
+				                </xs:annotation>
+				            </xs:element>
+							<xs:element name="InvoiceCurrency" type="a3">
+								<xs:annotation>
+				                    <xs:documentation>Тази информация се използва във връзка с ЕД 4/11 „Обща фактурирана сума“ и ЕД 4/14 „Цена на стоката/сума“, когато това е необходимо за изчисляване на вносните мита. За валутата се използва трибуквеният код на валутата по ISO 4217.</xs:documentation>
+				                </xs:annotation>
+				            </xs:element>
+							<xs:element name="TotalGrossMassKg" type="n..16.6">
+							    <xs:annotation>
+							    	<xs:documentation>Брутната маса е теглото на стоките, включително опаковката, но без оборудването на превозвача за декларацията. Когато брутна маса, по-голяма от 1 kg, включва част от единица (kg), тя може да бъде закръглена по следния начин: — от 0,001 до 0,499: закръглява се надолу до най-близкия kg, — от 0,5 до 0,999: закръглява се нагоре до най-близкия kg. Брутна маса, по-малка от 1 kg, се вписва като „0“, последвана от десетична запетая и до 6 знака след нея, като се отстраняват всички „0“ в края на количеството (напр. опаковка от 123 грама се вписва като 0,123, опаковка от 3 грама и 40 милиграма — като 0,00304, опаковка от 654 милиграма — като 0,000654). Вписва се брутната маса, изразена в килограми, на стоките, описани в съответната стокова позиция. Когато теглото на палетите е включено в транспортните документи, то също се включва при изчисляването на брутната маса, с изключение на следните случаи: а) палетата заема отделна стокова позиция в митническата декларация; б) ставката на митото за въпросната стокова позиция се основава на брутното тегло и/или тарифната квота за въпросната стокова позиция се управлява в мерна единица „брутно тегло“.</xs:documentation>
+				                </xs:annotation>
+				            </xs:element>
+							<xs:element name="TotalNumberOfItems" type="n..5">
+								 <xs:annotation>
+									 <xs:documentation>Общ брой стоки:Въвежда се общият брой стоки в МД.</xs:documentation>
+								 </xs:annotation>
+							</xs:element>
+							<xs:element name="TotalPackages" type="n..8" minOccurs="0">
+							    <xs:annotation>
+				                    <xs:documentation>Въвежда се с цифри общият брой опаковки, които съставляват въпросната пратка.</xs:documentation>
+				                </xs:annotation>
+				            </xs:element>
+							<xs:element name="CompensatingProduct" type="n1" minOccurs="0">
+								<xs:annotation>
+									<xs:documentation>Компенсаторен продукт:Флаг за наличие на компенсаторен продукт. 0-не, 1 - да. Използва се само за приключване на АУ.</xs:documentation>
+								</xs:annotation>
+							</xs:element>
+						</xs:sequence>
+					</xs:complexType>
+				</xs:element>
+
+				<!-- import customs declaration -->
+				<xs:group ref="CUSDEC" />
+
+				<!-- import authorization request 8f -->
+				<xs:element name="AUTHORIZATIONREQUEST8F" minOccurs="0" type="AUTHREQ8FType" />
+
+				<!-- digital signature -->
+				<xs:element ref="ds:Signature" minOccurs="0"/>
+			</xs:sequence>
+		</xs:complexType>
+	</xs:element>
+</xs:schema>
