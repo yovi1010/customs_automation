@@ -152,6 +152,7 @@ _AMBIGUOUS_DOCUMENT_ACTIONS: dict[str, str] = {
         "Select the seller-to-buyer goods commercial invoice and set other invoice-like documents to supporting or ignore."
     ),
 }
+_CHECKLIST_ISSUE_FIELD_KEY = "document.checklist"
 
 
 def build_packet_document_checklist(
@@ -362,8 +363,52 @@ class DocumentValidationEngine:
         issues.extend(self._totals_reconciliation_issues(bundle))
         issues.extend(self._origin_consistency_issues(bundle))
         issues.extend(self._certificate_completeness_issues(bundle.documents))
+        if expected_document_keys is not None:
+            issues.extend(self._document_checklist_issues(document_checklist))
         issues.extend(self._packet_consistency_issues(bundle))
         return self._report_from_issues(issues, document_checklist=document_checklist)
+
+    def _document_checklist_issues(
+        self,
+        checklist: PacketDocumentChecklist,
+    ) -> list[DocumentValidationIssue]:
+        """Return validation issues for missing or ambiguous expected documents."""
+
+        issues: list[DocumentValidationIssue] = []
+        for item in checklist.items:
+            if not item.issue_id:
+                continue
+            if item.status == PacketDocumentChecklistStatus.MISSING:
+                issues.append(
+                    DocumentValidationIssue(
+                        issue_id=item.issue_id,
+                        severity=(
+                            DocumentValidationSeverity.BLOCKING
+                            if item.key == "commercial_invoice"
+                            else DocumentValidationSeverity.REVIEW_REQUIRED
+                        ),
+                        field_key=_CHECKLIST_ISSUE_FIELD_KEY,
+                        message=f"{item.label} is missing from the packet.",
+                        evidence_snippets=[f"Expected document: {item.label}"],
+                        suggested_action=item.suggested_action,
+                    )
+                )
+                continue
+            if item.status == PacketDocumentChecklistStatus.AMBIGUOUS:
+                issues.append(
+                    DocumentValidationIssue(
+                        issue_id=item.issue_id,
+                        severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                        field_key=_CHECKLIST_ISSUE_FIELD_KEY,
+                        message=(
+                            f"{item.label} has multiple possible packet documents "
+                            "and needs confirmation."
+                        ),
+                        evidence_snippets=list(item.document_refs),
+                        suggested_action=item.suggested_action,
+                    )
+                )
+        return issues
 
     def _primary_invoice_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Return issues for primary goods invoice selection."""
