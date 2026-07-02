@@ -10,10 +10,13 @@ from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
     DocumentReviewSchema,
+    DocumentRole,
+    DocumentType,
     FieldVerificationBatch,
     FieldVerificationResult,
     FieldVerificationVerdict,
     ReviewFieldSpec,
+    ReviewFieldType,
     ReviewLineItemColumnSpec,
     SchemaFieldValue,
     SchemaLineItem,
@@ -62,6 +65,14 @@ _VERDICT_ALIASES = {
     "unclear": FieldVerificationVerdict.AMBIGUOUS,
     "not_checked": FieldVerificationVerdict.NOT_CHECKED,
     "not checked": FieldVerificationVerdict.NOT_CHECKED,
+}
+_HIGH_IMPACT_LINE_COLUMN_SPECS: dict[str, tuple[str, ReviewFieldType]] = {
+    "line_value": ("Value", ReviewFieldType.MONEY),
+    "unit_price": ("Unit price", ReviewFieldType.MONEY),
+    "currency": ("Currency", ReviewFieldType.CURRENCY),
+    "quantity": ("Quantity", ReviewFieldType.QUANTITY),
+    "unit": ("Unit", ReviewFieldType.TEXT),
+    "origin_country": ("Origin country", ReviewFieldType.COUNTRY),
 }
 
 
@@ -207,6 +218,7 @@ class MaterialFieldVerifier:
                 self._line_item_candidates(
                     candidate,
                     column_specs=column_specs,
+                    always_verify_high_impact=self._schema_always_verifies_high_impact(schema),
                     line_index=index,
                 )
             )
@@ -238,14 +250,35 @@ class MaterialFieldVerifier:
         item: SchemaLineItem,
         *,
         column_specs: dict[str, ReviewLineItemColumnSpec],
+        always_verify_high_impact: bool,
         line_index: int,
     ) -> list[_VerificationCandidate]:
         """Return reviewable line-item candidates from material columns."""
 
         candidates: list[_VerificationCandidate] = []
-        for key, spec in column_specs.items():
-            if not self._line_column_should_be_verified(spec):
+        ordered_keys: list[str] = []
+        if always_verify_high_impact:
+            for key in _HIGH_IMPACT_LINE_COLUMN_SPECS:
+                ordered_keys.append(key)
+        for key in column_specs:
+            if key not in ordered_keys:
+                ordered_keys.append(key)
+        for key in ordered_keys:
+            spec = column_specs.get(key)
+            high_impact_spec = _HIGH_IMPACT_LINE_COLUMN_SPECS.get(key)
+            if spec is None and high_impact_spec is None:
                 continue
+            if spec is None:
+                label, field_type = high_impact_spec
+            else:
+                if not self._line_column_should_be_verified(
+                    spec,
+                    key=key,
+                    always_verify_high_impact=always_verify_high_impact,
+                ):
+                    continue
+                label = spec.label
+                field_type = spec.field_type
             value = getattr(item, key, None)
             if value in (None, "", []):
                 continue
@@ -255,8 +288,8 @@ class MaterialFieldVerifier:
                 _VerificationCandidate(
                     candidate_id=f"line-{line_index}-{field_key}",
                     field_key=field_key,
-                    label=spec.label,
-                    field_type=spec.field_type.value,
+                    label=label,
+                    field_type=field_type.value,
                     deterministic_value=value,
                     source_excerpt=self._bounded_text(item.source_excerpt),
                     source_provenance=list(item.source_provenance),
@@ -267,9 +300,25 @@ class MaterialFieldVerifier:
         return candidates
 
     @staticmethod
-    def _line_column_should_be_verified(spec: ReviewLineItemColumnSpec) -> bool:
+    def _schema_always_verifies_high_impact(schema: DocumentReviewSchema) -> bool:
+        """Return whether a schema should expand high-impact line candidates."""
+
+        return (
+            schema.document_type == DocumentType.COMMERCIAL_INVOICE
+            and schema.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        )
+
+    @staticmethod
+    def _line_column_should_be_verified(
+        spec: ReviewLineItemColumnSpec,
+        *,
+        key: str,
+        always_verify_high_impact: bool,
+    ) -> bool:
         """Return whether a line-item column is material enough to verify."""
 
+        if always_verify_high_impact and key in _HIGH_IMPACT_LINE_COLUMN_SPECS:
+            return True
         if spec.material:
             return True
         return spec.required and spec.key != "description"
@@ -436,7 +485,7 @@ Bounded OCR text:
 
     @staticmethod
     def _candidate_for_result(
-        raw_result: "Mapping[str, object]",
+        raw_result: Mapping[str, object],
         *,
         by_candidate_id: dict[str, _VerificationCandidate],
         unmatched: list[_VerificationCandidate],
@@ -456,7 +505,7 @@ Bounded OCR text:
 
     def _result_from_raw(
         self,
-        raw_result: "Mapping[str, object]",
+        raw_result: Mapping[str, object],
         *,
         candidate: _VerificationCandidate,
         filename: str,
@@ -602,7 +651,7 @@ Bounded OCR text:
 
     @staticmethod
     def _needs_human_review(
-        raw_result: "Mapping[str, object]",
+        raw_result: Mapping[str, object],
         verdict: FieldVerificationVerdict,
     ) -> bool:
         """Return whether the verifier outcome should be reviewed by a human."""

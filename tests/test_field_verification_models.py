@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from pydantic import ValidationError
@@ -205,6 +206,58 @@ class DisputingLineValueProvider:
         raise AssertionError("image calls are not used by the material field verifier")
 
 
+class ConfirmAllVerifierProvider:
+    """Mock provider confirming every candidate passed to the verifier."""
+
+    prompt: str = ""
+    system: str | None = None
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        assert json_mode is True
+        self.prompt = prompt
+        self.system = system
+        candidate_ids = re.findall(r'"candidate_id": "([^"]+)"', prompt)
+        field_keys = re.findall(r'"field_key": "([^"]+)"', prompt)
+        return json.dumps(
+            {
+                "results": [
+                    {
+                        "candidate_id": candidate_id,
+                        "field_key": field_key,
+                        "verdict": "confirmed",
+                        "verifier_value": None,
+                        "evidence_excerpt": "22.500 KG 0,9200 EUR 20.700,00 EUR",
+                        "reason": "The OCR supports the deterministic value.",
+                        "confidence": 0.93,
+                    }
+                    for candidate_id, field_key in zip(
+                        candidate_ids,
+                        field_keys,
+                        strict=True,
+                    )
+                ]
+            }
+        )
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        raise AssertionError("image calls are not used by the material field verifier")
+
+
 class InvalidJsonVerifierProvider(ConfirmingVerifierProvider):
     """Mock provider returning invalid JSON."""
 
@@ -313,6 +366,41 @@ async def test_material_field_verifier_disputes_weight_value_used_as_money() -> 
     assert batch.review_issues[0].field_key == "goods.line_value"
     assert batch.review_issues[0].severity == "review_required"
     assert batch.review_issues[0].source_excerpt == excerpt
+
+
+@pytest.mark.asyncio
+async def test_material_field_verifier_confirms_high_impact_line_item_values() -> None:
+    """High-impact line-item fields should be verifier candidates when present."""
+
+    provider = ConfirmAllVerifierProvider()
+    excerpt = "22.500 KG 0,9200 EUR 20.700,00 EUR"
+
+    batch = await MaterialFieldVerifier(llm_provider=provider).verify(
+        ocr_text=f"Commercial invoice\n{excerpt}",
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        candidates=[
+            SchemaLineItem(
+                description="Synthetic goods",
+                quantity=22500.0,
+                unit="KG",
+                unit_price=0.92,
+                line_value=20700.0,
+                currency="EUR",
+                source_excerpt=excerpt,
+                confidence=0.97,
+            )
+        ],
+    )
+
+    field_keys = [result.field_key for result in batch.results]
+    assert "goods.line_value" in field_keys
+    assert "goods.unit_price" in field_keys
+    assert "goods.currency" in field_keys
+    assert "goods.quantity" in field_keys
+    assert "goods.unit" in field_keys
+    assert all(result.verdict is FieldVerificationVerdict.CONFIRMED for result in batch.results)
+    assert batch.review_issues == []
 
 
 @pytest.mark.asyncio
