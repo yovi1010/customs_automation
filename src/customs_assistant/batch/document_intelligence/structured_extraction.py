@@ -340,12 +340,14 @@ class SourceAnchorMatcher:
 
         if spec.field_type == ReviewFieldType.INCOTERM:
             return self._match_incoterm_field(value)
+        if spec.field_type == ReviewFieldType.MONEY and spec.key == "valuation.freight_amount":
+            return self._match_freight_amount_field(value)
         direct = self._match_excerpt(value.source_excerpt)
         if direct.matched:
             return direct
         match spec.field_type:
             case ReviewFieldType.MONEY:
-                return self._match_money_field(value, spec=spec, schema=schema)
+                return self._match_money_field(value)
             case _:
                 return SourceAnchorMatch(False, "source_anchor_missing")
 
@@ -417,9 +419,6 @@ class SourceAnchorMatcher:
     def _match_money_field(
         self,
         value: SchemaFieldValue,
-        *,
-        spec: ReviewFieldSpec,
-        schema: DocumentReviewSchema,
     ) -> SourceAnchorMatch:
         """Return whether a money value is visible in a valid OCR context."""
 
@@ -432,20 +431,39 @@ class SourceAnchorMatcher:
                 continue
             if currency and currency not in row.upper():
                 continue
-            if spec.key == "valuation.freight_amount" and not self._row_has_freight_context(row, schema):
-                continue
             return SourceAnchorMatch(True, "source_anchor_token_match", row)
         return SourceAnchorMatch(False, "source_anchor_missing")
 
-    @staticmethod
-    def _row_has_freight_context(row: str, schema: DocumentReviewSchema) -> bool:
-        """Return whether a row is safe freight source context."""
+    def _match_freight_amount_field(
+        self,
+        value: SchemaFieldValue,
+    ) -> SourceAnchorMatch:
+        """Return whether a freight amount has nearby freight-label context."""
 
-        if _FREIGHT_AMOUNT_LABEL_RE.search(row):
-            return True
-        return schema.document_type == DocumentType.FREIGHT_INVOICE and bool(
-            _TOTAL_AMOUNT_LABEL_RE.search(row)
+        amount = self._parse_decimal(str(value.value))
+        if amount is None:
+            return SourceAnchorMatch(False, "source_anchor_missing")
+        currency = self._currency_from_text(str(value.value)) or self._currency_from_text(
+            value.source_excerpt
         )
+        for index, row in enumerate(self.rows):
+            if not self._row_has_amount(row, amount):
+                continue
+            if currency and currency not in row.upper():
+                continue
+            if _FREIGHT_AMOUNT_LABEL_RE.search(row):
+                return SourceAnchorMatch(True, "source_anchor_token_match", row)
+            window = self._nearby_row_window(index)
+            if _FREIGHT_AMOUNT_LABEL_RE.search(window):
+                return SourceAnchorMatch(True, "freight_label_amount_window", window)
+        return SourceAnchorMatch(False, "source_anchor_missing")
+
+    def _nearby_row_window(self, index: int, *, radius: int = 2) -> str:
+        """Return a compact nearby source window around a row index."""
+
+        start = max(index - radius, 0)
+        end = min(index + radius + 1, len(self.rows))
+        return "\n".join(self.rows[start:end])
 
     @classmethod
     def _row_has_amount(cls, row: str, amount: Decimal) -> bool:
@@ -1940,6 +1958,11 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             schema_document_type=review_schema.document_type.value,
         )
+        source_anchor_repair_signature = self._source_anchor_repair_signature(
+            extraction,
+            issues,
+            schema=review_schema,
+        )
         for attempt in range(1, self.repair_max_attempts + 1):
             if not issues:
                 break
@@ -1972,6 +1995,17 @@ class DocumentObjectExtractionAgent:
                 filename=filename,
                 schema_document_type=review_schema.document_type.value,
             )
+            next_source_anchor_signature = self._source_anchor_repair_signature(
+                extraction,
+                issues,
+                schema=review_schema,
+            )
+            if (
+                source_anchor_repair_signature
+                and source_anchor_repair_signature == next_source_anchor_signature
+            ):
+                break
+            source_anchor_repair_signature = next_source_anchor_signature
         extraction.validation_issues = issues
         self._attach_extraction_provenance(
             extraction,
@@ -2333,6 +2367,49 @@ OCR text:
             json_mode=True,
         )
         return self._parse_response(raw, schema=schema)
+
+    def _source_anchor_repair_signature(
+        self,
+        extraction: SchemaExtractionResult,
+        issues: list[SchemaValidationIssue],
+        *,
+        schema: DocumentReviewSchema,
+    ) -> tuple[tuple[str, str, str], ...] | None:
+        """Return a stable signature for unresolved source-anchor repairs."""
+
+        entries: list[tuple[str, str, str]] = []
+        for issue in issues:
+            spec = schema.field_by_key(issue.field_key)
+            if self._schema_validation_rule(issue, spec) != "source_anchor_missing":
+                continue
+            raw_value, source_excerpt = self._source_anchor_issue_candidate(
+                extraction,
+                issue.field_key,
+            )
+            entries.append(
+                (
+                    issue.field_key,
+                    " ".join(str(raw_value or "").split()),
+                    self._excerpt_hash(source_excerpt or issue.source_excerpt),
+                )
+            )
+        return tuple(sorted(entries)) if entries else None
+
+    @staticmethod
+    def _source_anchor_issue_candidate(
+        extraction: SchemaExtractionResult,
+        field_key: str,
+    ) -> tuple[CustomsMetadataValue, str]:
+        """Return the candidate value and excerpt for a source-anchor issue."""
+
+        for value in [
+            *extraction.fields,
+            *extraction.totals,
+            *extraction.alternatives,
+        ]:
+            if value.key == field_key:
+                return value.value, value.source_excerpt
+        return None, ""
 
     def _parse_response(
         self,
@@ -3072,7 +3149,7 @@ OCR text:
                     )
                 )
                 continue
-            money_issue = self._money_context_issue(value, spec, schema)
+            money_issue = self._money_context_issue(value, spec)
             if money_issue is not None:
                 issues.append(money_issue)
                 continue
@@ -3130,7 +3207,6 @@ OCR text:
         self,
         value: SchemaFieldValue,
         spec: ReviewFieldSpec,
-        schema: DocumentReviewSchema,
     ) -> SchemaValidationIssue | None:
         """Return a semantic validation issue for unsafe money candidates."""
 
@@ -3146,10 +3222,6 @@ OCR text:
         if spec.key == "valuation.freight_amount":
             source_excerpt = value.source_excerpt or ""
             if _FREIGHT_AMOUNT_LABEL_RE.search(source_excerpt):
-                return None
-            if schema.document_type == DocumentType.FREIGHT_INVOICE and _TOTAL_AMOUNT_LABEL_RE.search(
-                source_excerpt
-            ):
                 return None
             return SchemaValidationIssue(
                 field_key=value.key,
