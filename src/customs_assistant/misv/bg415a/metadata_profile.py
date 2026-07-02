@@ -382,6 +382,8 @@ def _source_references(data: Mapping[str, object]) -> tuple[str, ...]:
 _DEFAULT_MISSING_METADATA_FIELD_KEYS: Final = (
     "message_header.sender",
     "declaration_metadata.lodging_office_code",
+    "party_metadata.declarant_tin",
+    "party_metadata.importer_tin",
 )
 
 _MISSING_METADATA_ISSUES: Final[dict[str, dict[str, str]]] = {
@@ -401,6 +403,24 @@ _MISSING_METADATA_ISSUES: Final[dict[str, dict[str, str]]] = {
         "message": "Required BG415A lodging office metadata was not supplied.",
         "suggested_reviewer_action": (
             "Provide a synthetic eight-character lodging office code for mapper tests."
+        ),
+    },
+    "party_metadata.declarant_tin": {
+        "issue_id": "bg415a_metadata_missing_declarant_tin",
+        "code": "BG415A_METADATA_MISSING_DECLARANT_TIN",
+        "xml_path": "BG415A/CUSDEC/DECLARANT/TIN",
+        "message": "Required BG415A declarant party metadata was not supplied.",
+        "suggested_reviewer_action": (
+            "Provide declarant party TIN, EORI, or name metadata before draft XML generation."
+        ),
+    },
+    "party_metadata.importer_tin": {
+        "issue_id": "bg415a_metadata_missing_importer_tin",
+        "code": "BG415A_METADATA_MISSING_IMPORTER_TIN",
+        "xml_path": "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN",
+        "message": "Required BG415A importer party metadata was not supplied.",
+        "suggested_reviewer_action": (
+            "Provide importer party TIN, EORI, or name metadata before draft XML generation."
         ),
     },
 }

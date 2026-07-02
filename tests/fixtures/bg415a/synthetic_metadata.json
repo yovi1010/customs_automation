@@ -55,7 +55,9 @@
       "expected_fixture": "expected_readiness_blocked.json",
       "missing_field_keys": [
         "message_header.sender",
-        "declaration_metadata.lodging_office_code"
+        "declaration_metadata.lodging_office_code",
+        "party_metadata.declarant_tin",
+        "party_metadata.importer_tin"
       ]
     }
   ],

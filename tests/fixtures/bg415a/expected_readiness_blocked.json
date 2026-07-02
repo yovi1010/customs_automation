@@ -34,6 +34,24 @@
       "xml_path": "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode",
       "document_refs": [],
       "suggested_reviewer_action": "Provide a synthetic eight-character lodging office code for mapper tests."
+    },
+    {
+      "issue_id": "bg415a_metadata_missing_declarant_tin",
+      "severity": "blocking",
+      "status": "blocked",
+      "field_key": "party_metadata.declarant_tin",
+      "xml_path": "BG415A/CUSDEC/DECLARANT/TIN",
+      "document_refs": [],
+      "suggested_reviewer_action": "Provide declarant party TIN, EORI, or name metadata before draft XML generation."
+    },
+    {
+      "issue_id": "bg415a_metadata_missing_importer_tin",
+      "severity": "blocking",
+      "status": "blocked",
+      "field_key": "party_metadata.importer_tin",
+      "xml_path": "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN",
+      "document_refs": [],
+      "suggested_reviewer_action": "Provide importer party TIN, EORI, or name metadata before draft XML generation."
     }
   ],
   "not_checked": {

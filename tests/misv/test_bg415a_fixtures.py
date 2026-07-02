@@ -92,6 +92,8 @@ def test_bg415a_synthetic_metadata_fixture_loads() -> None:
     assert [issue["issue_id"] for issue in blocked_issues] == [
         "bg415a_metadata_missing_sender",
         "bg415a_metadata_missing_lodging_office",
+        "bg415a_metadata_missing_declarant_tin",
+        "bg415a_metadata_missing_importer_tin",
     ]
     assert ready_or_review["scenario_id"] == "bg415a_complete_metadata_ready_or_review"
     assert ready_readiness["draft_xml_generation_status"] == "ready"

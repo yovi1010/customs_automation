@@ -151,6 +151,8 @@ def test_bg415a_export_blocked_when_declaration_metadata_missing() -> None:
     assert {
         "BG415A/Sender",
         "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode",
+        "BG415A/CUSDEC/DECLARANT/TIN",
+        "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN",
     }.issubset(blocked_paths)
 
     result = build_bg415a_draft_export(
@@ -173,6 +175,45 @@ def test_bg415a_export_blocked_when_declaration_metadata_missing() -> None:
     assert result.audit_metadata.can_submit is False
     assert result.audit_metadata.not_submitted_to_misv is True
     assert result.errors
+
+
+def test_bg415a_export_blocked_when_procedure_metadata_missing() -> None:
+    """Missing BATCH procedure context must block goods-item XML generation."""
+
+    batch = _load_fixture("synthetic_batch.json")
+    metadata = _load_fixture("synthetic_metadata.json")
+    lines = _synthetic_lines(batch)
+    mapping_context = _synthetic_context(batch).model_copy(
+        update={"procedure_by_line": {}}
+    )
+
+    readiness_check = check_bg415a_draft_export_readiness(
+        batch_id=BATCH_ID,
+        lines=lines,
+        metadata_profile_data=metadata,
+        mapping_context=mapping_context,
+        generated_at=GENERATED_AT,
+    )
+    blocked_paths = {issue.field_path for issue in readiness_check.readiness.blocking_issues}
+
+    assert readiness_check.readiness.status == Bg415AReadinessStatus.BLOCKED
+    assert readiness_check.readiness.can_generate_xml is False
+    assert "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure" in blocked_paths
+
+    result = build_bg415a_draft_export(
+        batch_id=BATCH_ID,
+        lines=lines,
+        metadata_profile_data=metadata,
+        mapping_context=mapping_context,
+        acknowledge_review=True,
+        generated_at=GENERATED_AT,
+    )
+
+    assert result.status == Bg415AExportStatus.BLOCKED
+    assert result.status_code == 409
+    assert result.xml_bytes is None
+    assert result.filename is None
+    assert result.xsd_validation is None
 
 
 def test_bg415a_export_needs_review_acknowledgement_end_to_end() -> None:
