@@ -467,6 +467,7 @@ _COMMERCIAL_LINE_COLUMNS = [
     *_CLASSIFICATION_LINE_COLUMNS,
     _column("quantity", "Qty", ReviewFieldType.QUANTITY, form_suffix="_quantity"),
     _column("unit", "Unit", form_suffix="_unit"),
+    _column("unit_price", "Unit price", ReviewFieldType.MONEY, form_suffix="_unit_price"),
     _column("origin_country", "Origin country", ReviewFieldType.COUNTRY, form_suffix="_origin_country"),
     _column("line_value", "Value", ReviewFieldType.MONEY, required=True, form_suffix="_value"),
 ]

@@ -35,6 +35,7 @@ from customs_assistant.batch.document_intelligence.validation import DocumentVal
 from customs_assistant.core.config import CustomsConfig, reset_config, set_config
 from customs_assistant.core.mock_llm_provider import MockLLMProvider
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
+from customs_assistant.observability.document_ai import PACKET_CONSISTENCY_REVIEW_COMPLETED
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
 
 
@@ -252,6 +253,60 @@ async def test_packet_consistency_workflow_merges_deterministic_and_semantic_iss
 
 
 @pytest.mark.asyncio
+async def test_packet_consistency_workflow_emits_final_merged_semantic_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enabled semantic workflow emits a final semantic-inclusive count event."""
+
+    emitted: list[dict[str, object]] = []
+
+    def fake_emit_event(event_name: str, **kwargs: object) -> None:
+        emitted.append({"event_name": event_name, **kwargs})
+
+    monkeypatch.setattr(
+        "customs_assistant.observability.document_ai.emit_event",
+        fake_emit_event,
+    )
+    bundle = _semantic_conflict_bundle()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "origin.claimed_origin",
+            DeclarationFactCategory.COUNTRY,
+            "TR",
+            "synthetic_certificate_of_origin.pdf",
+        )
+    )
+    reviewer = _SemanticReviewerSpy(
+        PacketConsistencyReport(
+            status=PacketConsistencyStatus.NEEDS_REVIEW,
+            issues=[_semantic_goods_conflict_issue()],
+        )
+    )
+    set_config(CustomsConfig(semantic_packet_reviewer_enabled=True))
+    try:
+        report = await review_packet_consistency(bundle, semantic_reviewer=reviewer)
+    finally:
+        reset_config()
+
+    assert len(report.issues) == 2
+    consistency_events = [
+        event
+        for event in emitted
+        if event["event_name"] == PACKET_CONSISTENCY_REVIEW_COMPLETED
+    ]
+    assert len(consistency_events) == 2
+    final_metadata = consistency_events[-1]["metadata"]
+    assert final_metadata["review_stage"] == "merged"
+    assert final_metadata["semantic_enabled"] is True
+    assert final_metadata["semantic_issue_count"] == 1
+    assert final_metadata["issue_count"] == 2
+    assert final_metadata["review_issue_count"] == 2
+    assert final_metadata["issue_type_counts"] == (
+        "origin_mismatch=1,semantic_goods_conflict=1"
+    )
+
+
+@pytest.mark.asyncio
 async def test_semantic_packet_issue_flows_to_validation_and_review_queue() -> None:
     """Merged semantic issues enter validation and packet review queue paths."""
 
@@ -388,7 +443,12 @@ async def test_semantic_packet_reviewer_prompt_uses_structured_facts_only() -> N
     bundle = _semantic_conflict_bundle()
     raw_full_ocr_text = (
         "RAW_FULL_OCR_TEXT_BEGIN "
-        + ("private invoice wording and table content " * 30)
+        + (
+            "Acme Imports Ltd invoice INV-2026-000123 "
+            "123 Main Street Sofia IBAN DE89370400440532013000 "
+            "50000 EUR private invoice wording and table content "
+            * 20
+        )
         + " RAW_FULL_OCR_TEXT_END"
     )
     line = bundle.declaration_facts.goods.lines[0]
@@ -408,7 +468,13 @@ async def test_semantic_packet_reviewer_prompt_uses_structured_facts_only() -> N
     assert "Finished electric control module" in prompt
     assert "Loose resistors and capacitors" in prompt
     assert raw_full_ocr_text not in prompt
+    assert "RAW_FULL_OCR_TEXT_BEGIN" not in prompt
     assert "RAW_FULL_OCR_TEXT_END" not in prompt
+    assert "Acme Imports" not in prompt
+    assert "INV-2026-000123" not in prompt
+    assert "Main Street" not in prompt
+    assert "DE89370400440532013000" not in prompt
+    assert "50000 EUR" not in prompt
 
 
 def test_packet_consistency_reviewer_matching_packet_has_no_issues() -> None:

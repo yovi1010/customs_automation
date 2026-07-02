@@ -763,6 +763,7 @@ async def test_schema_material_verifier_checks_high_confidence_commercial_invoic
     assert '"field_key": "currency.transaction_currency"' in provider.prompts[0]
     assert '"field_key": "country.origin_country"' in provider.prompts[0]
     assert '"field_key": "goods.line_value"' in provider.prompts[0]
+    assert '"field_key": "goods.unit_price"' in provider.prompts[0]
     assert '"field_key": "goods.quantity"' in provider.prompts[0]
     assert '"field_key": "goods.unit"' in provider.prompts[0]
     assert '"field_key": "goods.currency"' in provider.prompts[0]
@@ -1380,6 +1381,7 @@ def _complete_deterministic_invoice_bundle(
     line_confidence: float,
     line_excerpt: str,
     amount_text: str = "1200.00 EUR",
+    unit_price: float | None = 1200.0,
     quality_warnings: list[str] | None = None,
 ) -> DocumentBundle:
     """Build a complete commercial-invoice bundle that should not need extraction."""
@@ -1451,6 +1453,7 @@ def _complete_deterministic_invoice_bundle(
             currency="EUR",
             quantity=1.0,
             unit="pcs",
+            unit_price=unit_price,
             confidence=line_confidence,
             source_document_type=DocumentType.COMMERCIAL_INVOICE,
             provenance=[provenance],

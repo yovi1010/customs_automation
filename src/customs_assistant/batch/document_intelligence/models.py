@@ -849,6 +849,7 @@ class GoodsLineCandidate(BaseModel):
         currency: Currency for value.
         quantity: Quantity when present.
         unit: Quantity unit.
+        unit_price: Unit price shown on the source row, when present.
         origin_country: Origin or dispatch country if explicitly evidenced.
         source_document_type: Document type where the line was found.
         confidence: Extraction confidence.
@@ -865,6 +866,7 @@ class GoodsLineCandidate(BaseModel):
     currency: str = ""
     quantity: float | None = None
     unit: str | None = None
+    unit_price: float | None = None
     origin_country: str | None = None
     source_document_type: DocumentType = DocumentType.UNKNOWN
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)

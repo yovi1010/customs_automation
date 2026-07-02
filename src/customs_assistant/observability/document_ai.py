@@ -166,11 +166,13 @@ def field_verification_metadata(
 def emit_packet_consistency_review_completed(
     report: object,
     *,
+    extra_metadata: Mapping[str, object] | None = None,
     context: TelemetryContext | None = None,
 ) -> TelemetryEvent | None:
     """Emit scalar packet consistency review counts."""
 
     metadata = packet_consistency_metadata(report)
+    metadata.update(_safe_extra_metadata(extra_metadata))
     status = (
         TelemetryStatus.BLOCKED
         if metadata.get("packet_status") == "blocked"

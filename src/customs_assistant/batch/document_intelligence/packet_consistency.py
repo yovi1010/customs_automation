@@ -541,7 +541,16 @@ async def review_packet_consistency(
         return deterministic_report
     reviewer = semantic_reviewer or SemanticPacketReviewer()
     semantic_report = await reviewer.review(bundle=bundle, language=language)
-    return merge_packet_consistency_reports(deterministic_report, semantic_report)
+    merged_report = merge_packet_consistency_reports(deterministic_report, semantic_report)
+    emit_packet_consistency_review_completed(
+        merged_report,
+        extra_metadata={
+            "review_stage": "merged",
+            "semantic_enabled": True,
+            "semantic_issue_count": len(semantic_report.issues),
+        },
+    )
+    return merged_report
 
 
 def merge_packet_consistency_reports(
@@ -1205,7 +1214,7 @@ def _semantic_anchor_payload(
     *,
     line_id: str = "",
 ) -> dict[str, object]:
-    """Return a safe source reference from a declaration source anchor."""
+    """Return a structured source reference without raw OCR/source text."""
 
     page_range = [anchor.page_number] if anchor.page_number is not None else []
     return _drop_empty_payload(
@@ -1214,7 +1223,6 @@ def _semantic_anchor_payload(
             "page_range": page_range,
             "field_key": anchor.field_path,
             "line_id": line_id,
-            "short_excerpt": _short_excerpt(anchor.excerpt),
         }
     )
 
@@ -1224,7 +1232,7 @@ def _semantic_provenance_payload(
     *,
     line_id: str = "",
 ) -> dict[str, object]:
-    """Return a safe source reference from evidence provenance."""
+    """Return a structured source reference without raw OCR/source text."""
 
     page_range = (
         [provenance.page_number] if provenance.page_number is not None else []
@@ -1235,7 +1243,6 @@ def _semantic_provenance_payload(
             "page_range": page_range,
             "field_key": provenance.field_path,
             "line_id": line_id,
-            "short_excerpt": _short_excerpt(provenance.excerpt),
         }
     )
 
@@ -1286,7 +1293,6 @@ def _semantic_observation_payloads(bundle: DocumentBundle) -> list[dict[str, obj
                 "page_range": list(observation.page_range),
                 "line_id": observation.line_id,
                 "confidence": observation.confidence,
-                "short_excerpt": _short_excerpt(observation.excerpt),
             }
         )
         for observation in observations[:80]
