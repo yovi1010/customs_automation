@@ -36,6 +36,12 @@ explicitly approve and implement them.
 Current decision for BGXML-00: raw MISV XSD, workbook, DOCX, WSDL, and release
 note files from the source archive are not approved for commit yet.
 
+BGXML-01 update: the project owner has approved committing only the BG415A XSD
+dependency subset required to compile `BG415A.xsd` from MISV 5.07 for local
+unsigned draft validation. The workbook, DOCX specifications, WSDL, release
+notes, source archive, generated XML samples, and any customer data remain out
+of scope for git.
+
 Redistribution and private-repository storage rights are treated as uncertain
 until explicitly approved by the project owner or other appropriate reviewer.
 Until then, store only checksums, generated metadata, and documentation in git.

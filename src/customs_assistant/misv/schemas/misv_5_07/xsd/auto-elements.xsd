@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" version="37.70">
+  <xs:include schemaLocation="complex_types.xsd" />
+
+    <!-- Auto details -->
+    <xs:element name="AUTODETAIL" type="AutoDetailType"/>
+    <xs:complexType name="AutoDetailType">
+        <xs:sequence>
+            <xs:element name="AutoName"    type="an..50" minOccurs="0" />
+            <xs:element name="AutoBrand"   type="an..20" minOccurs="0" />
+            <xs:element name="AutoMod"     type="an..20" minOccurs="0" />
+            <xs:element name="AutoType"    type="an..10" minOccurs="0" />
+            <xs:element name="AutoRegDate" type="DateType" minOccurs="0" />
+            <xs:element name="AutoNumPas"  type="n..2"   minOccurs="0" />
+            <xs:element name="AutoLoadCap" type="n..5"   minOccurs="0" />
+            <xs:element name="AutoCol"     type="an..30" minOccurs="0" />
+            <xs:element name="AutoWorCap"  type="n..5"   minOccurs="0" />
+            <xs:element name="AutoPow"     type="n..5"   minOccurs="0" />
+            <xs:element name="AutoTypPow"  type="a5"     minOccurs="0">
+                <xs:annotation>
+                    <xs:documentation>Стандарт (KWDIN, KWSAE, HPDIN, HPSAE)</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="AutoEngNum"  type="an..20" minOccurs="0" />
+            <xs:element name="AutoChasNum" type="an..30" minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+</xs:schema>
+

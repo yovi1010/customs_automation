@@ -1,0 +1,804 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" version="37.70">
+  <xs:include schemaLocation="types.xsd" />
+  <xs:include schemaLocation="common-elements.xsd" />
+
+  <!-- MESSAGE Content for BG IEs -->
+  <xs:group name="MESSAGE_BG">
+    <xs:sequence>
+      <xs:element name="Sender" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message sender" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="SenderCode" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Sender identification code qualifier" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Recipient" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message recipient" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="RecipientCode" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Recipient identification code qualifier" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="preparationDateAndTime" type="DateTimeTType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Date and time of preparation" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="IntConRef" type="an..14">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Interchange control reference" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TestIndicator" type="n1" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Test indicator" />
+            <rule name="TR9085" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="MessageId" type="an..14">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message identification" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="MessageType" type="an..6">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message type" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:group>
+
+  <xs:group name="MESSAGE_DEBT">
+    <xs:sequence>
+      <xs:element name="Sender" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message sender" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="SenderCode" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Sender identification code qualifier" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Recipient" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message recipient" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="RecipientCode" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Recipient identification code qualifier" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="DatePreparation" type="LongDateType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Date of preparation" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TimePreparation" type="TimeType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Time of preparation" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="IntConRef" type="an..14">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Interchange control reference" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TestIndicator" type="n1" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Test indicator" />
+            <rule name="TR9085" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="MessageId" type="an..14">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message identification" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="MessageType" type="an..6">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Message type" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:group>
+
+  <!-- Address type -->
+  <xs:complexType name="AddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="City" type="an..35">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - city" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Country" type="a2">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - country code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="StreetAndNumber" type="an..70">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - street and number" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Postcode" type="an..17" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - post code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Goods Location GNSS -->
+  <xs:complexType name="GoodsLocationGNSSType">
+    <xs:sequence>
+      <xs:element name="latitude" type="an..17" />
+      <xs:element name="longitude" type="an..17"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Goods Location address -->
+  <xs:complexType name="GoodsLocationAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Goods location address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="City" type="an..35" >
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - city" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Country" type="a2">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - country code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="StreetAndNumber" type="an..70" >
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - street and number" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Postcode" type="an..17" >
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - post code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Goods Location address -->
+  <xs:complexType name="GoodsLocationAddressOptionalType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Goods location address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="City" type="an..35" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - city" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Country" type="a2" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - country code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="StreetAndNumber" type="an..70" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - street and number" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Postcode" type="an..17" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Address - post code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Goods Location Postcode address -->
+  <xs:complexType name="GoodsLocationPostcodeAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Goods location Postcode address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="postcode" type="an..17" >
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Postcode address - postcode" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="houseNumber" type="an..35">
+      <xs:annotation>
+        <xs:documentation>
+          <description value="Postcode address - House Number" />
+        </xs:documentation>
+      </xs:annotation>
+      </xs:element>
+      <xs:element name="country" type="a2">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Postcode address - Country" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader type name and TIN -->
+  <xs:complexType name="TraderType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="Name" type="an..70" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Name of trader" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TIN" type="EORIType" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader type name and required TIN -->
+  <xs:complexType name="TraderNameAndReqTinType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="Name" type="an..70" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Name of trader" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TIN" type="EORIType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader type name and required TIN -->
+  <xs:complexType name="TraderReqNameAndTinType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="Name" type="an..70">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Name of trader" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TIN" type="EORIType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader type name and TIN with mandatory values -->
+  <xs:complexType name="TraderMType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="Name" type="an..70">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Name of trader" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TIN" type="EORIType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Bulstat" type="an..14" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Bulstat number of trader" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Egn" type="an10" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EGN/LNC of physical person" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader With optional TIN for DT001 values -->
+  <xs:complexType name="TraderOTinType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="Name" type="an..70" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Name of trader" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="TIN" type="EORIType"  minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Bulstat" type="an..14" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Bulstat number of trader" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="Egn" type="an5..15" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EGN/LNC or passport number of physical person" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="VAT" type="vatNumber" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="VAT number" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader type name and TIN -->
+  <xs:complexType name="TraderWithAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader data with address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderType">
+        <xs:sequence>
+          <xs:element name="ADDRESS" type="AddressType"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="TraderTin">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="TIN" type="EORIType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="TraderTinWithContactPerson">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="TIN" type="EORIType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element ref="ContactPerson" minOccurs="0" />
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader type name and TIN -->
+  <xs:complexType name="TraderWithOptionalAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader data with address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderType">
+        <xs:sequence>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader type name and TIN -->
+  <xs:complexType name="TraderWithOptionalAddressAndContactPersonType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader data with address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderType">
+        <xs:sequence>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+          <xs:element name="ContactPerson" type="ContactPersonType" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader type name and TIN -->
+  <xs:complexType name="TraderMWithOptionalAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader data with address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderMType">
+        <xs:sequence>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader type name and TIN -->
+  <xs:complexType name="TraderReqWithOptionalAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader data with address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderReqNameAndTinType">
+        <xs:sequence>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader status and address type -->
+  <xs:complexType name="TraderMWithOptionalStatusAndAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields with status and address" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderMType">
+        <xs:sequence>
+          <xs:element name="StatusCode" type="n1">
+            <xs:annotation>
+              <xs:documentation>
+                <description value="Status Code" />
+              </xs:documentation>
+            </xs:annotation>
+          </xs:element>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader status and address type -->
+  <xs:complexType name="TraderWithStatusAndAddressType">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields with status and address" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderType">
+        <xs:sequence>
+          <xs:element name="StatusCode" type="n1">
+            <xs:annotation>
+              <xs:documentation>
+                <description value="Status Code" />
+              </xs:documentation>
+            </xs:annotation>
+          </xs:element>
+          <xs:element name="ADDRESS" type="AddressType"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader status -->
+  <xs:complexType name="TraderWithStatus">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields with status and address" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="TIN" type="EORIType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="StatusCode" type="n1">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Status Code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader status and Contact person-->
+  <xs:complexType name="TraderWithStatusAndContactPerson">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields with status and address" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="TIN" type="EORIType">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="EORI number of status" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="StatusCode" type="n1">
+        <xs:annotation>
+          <xs:documentation>
+            <description value="Status Code" />
+          </xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element ref="ContactPerson" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Trader status and address type -->
+  <xs:complexType name="DebtTrader">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader fields with status and address" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderType">
+        <xs:sequence>
+          <xs:element name="StatusCode" type="n1">
+            <xs:annotation>
+              <xs:documentation>
+                <description value="Status Code" />
+              </xs:documentation>
+            </xs:annotation>
+          </xs:element>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader with optional Address and CP  -->
+  <xs:complexType name="TraderWithOptionalAddressAndContactPerson">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader data with address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderType">
+        <xs:sequence>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+          <xs:element ref="ContactPerson" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <!-- Trader with required TIN and optional Address and CP  -->
+  <xs:complexType name="TraderWithReqTinOptionalAddressAndContactPerson">
+    <xs:annotation>
+      <xs:documentation>
+        <description value="Trader data with address fields" />
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="TraderNameAndReqTinType">
+        <xs:sequence>
+          <xs:element name="ADDRESS" type="AddressType" minOccurs="0"/>
+          <xs:element ref="ContactPerson" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="GoodsLocationType">
+    <xs:sequence>
+      <xs:element name="typeOfLocation" type="a1"/>
+      <xs:element name="qualifierOfIdentification" type="a1"/>
+      <xs:element name="UNLOCODE" type="an..17" minOccurs="0"/>
+      <xs:element name="customsOffice" type="an8" minOccurs="0"/>
+      <xs:element name="identificationNumber" type="an..17" minOccurs="0"/>
+      <xs:element name="authorisationNumber" type="an..35" minOccurs="0"/>
+      <xs:element name="additionalIdentifier" type="an..4" minOccurs="0"/>
+      <xs:element name="GNSS" type="GoodsLocationGNSSType" minOccurs="0"/>
+      <xs:element name="ADDRESS" type="GoodsLocationAddressType" minOccurs="0"/>
+      <xs:element name="PostcodeAddress" type="GoodsLocationPostcodeAddressType" minOccurs="0"/>
+    </xs:sequence>
+
+  </xs:complexType>
+
+  <xs:complexType name="GoodsLocationOptionalType">
+    <xs:sequence>
+      <xs:element name="typeOfLocation" type="a1"/>
+      <xs:element name="qualifierOfIdentification" type="a1" minOccurs="0"/>
+      <xs:element name="UNLOCODE" type="an..17" minOccurs="0"/>
+      <xs:element name="customsOffice" type="an8" minOccurs="0"/>
+      <xs:element name="identificationNumber" type="an..17" minOccurs="0"/>
+      <xs:element name="authorisationNumber" type="an..35" minOccurs="0"/>
+      <xs:element name="additionalIdentifier" type="an..4" minOccurs="0"/>
+      <xs:element name="GNSS" type="GoodsLocationGNSSType" minOccurs="0"/>
+      <xs:element name="ADDRESS" type="GoodsLocationAddressOptionalType" minOccurs="0"/>
+      <xs:element name="PostcodeAddress" type="GoodsLocationPostcodeAddressType" minOccurs="0"/>
+    </xs:sequence>
+
+  </xs:complexType>
+
+  <xs:complexType name="CustOfficeType">
+    <xs:sequence>
+      <xs:element name="CustOfficeCode" type="an8" />
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="TINType">
+    <xs:sequence>
+      <xs:element name="TIN"  type="EORIType"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:simpleType name="MRNType">
+    <xs:annotation>
+      <xs:documentation>MRN (format: an..21), (alias: DocNumHEA5Type)</xs:documentation>
+    </xs:annotation>
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[0-9]{2}[A-Z]{2}[A-Z0-9]{13}[0-9]" />
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="MRN18Type">
+    <xs:annotation>
+      <xs:documentation>MRN 18 characters format</xs:documentation>
+    </xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:maxLength value="18" />
+      <xs:pattern value=".{18}" />
+    </xs:restriction>
+  </xs:simpleType>
+
+</xs:schema>
+
