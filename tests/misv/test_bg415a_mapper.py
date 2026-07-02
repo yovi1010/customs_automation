@@ -63,6 +63,51 @@ def test_bg415a_mapper_splits_commodity_code() -> None:
     assert commodity.candidate_taric_code == "7318159500"
 
 
+def test_bg415a_mapper_maps_thousands_separated_decimals() -> None:
+    """Comma thousands separators must not corrupt invoice or mass decimals."""
+
+    lines = _synthetic_lines()
+    lines[0] = lines[0].model_copy(
+        update={
+            "value": "1,850.00",
+            "gross_mass": "1,250.000",
+        }
+    )
+
+    result = map_batch_to_bg415a_draft_declaration(
+        metadata_profile=_metadata_profile(),
+        lines=[lines[0]],
+        context=_synthetic_context(),
+    )
+
+    assert result.declaration is not None
+    item = result.declaration.goods_shipment.goods_items[0]
+    assert item.invoice_line.value == Decimal("1850.00")
+    assert item.measures.gross_mass_kg == Decimal("1250.000")
+    assert result.declaration.dechea.total_amount_invoiced == Decimal("1850.00")
+    assert result.declaration.dechea.total_gross_mass_kg == Decimal("1250.000")
+
+
+def test_bg415a_mapper_blocks_ambiguous_comma_decimal_values() -> None:
+    """Ambiguous comma-only numbers should block instead of being misread."""
+
+    lines = _synthetic_lines()
+    lines[0] = lines[0].model_copy(update={"value": "1,850"})
+
+    result = map_batch_to_bg415a_draft_declaration(
+        metadata_profile=_metadata_profile(),
+        lines=[lines[0]],
+        context=_synthetic_context(),
+    )
+
+    assert result.declaration is None
+    assert any(
+        issue.field_key == "line.value"
+        and issue.line_id == "syn-line-001"
+        for issue in result.blocking_issues
+    )
+
+
 def test_bg415a_mapper_preserves_source_line_ids() -> None:
     """Goods items carry normalized line IDs and original source-line provenance."""
 
