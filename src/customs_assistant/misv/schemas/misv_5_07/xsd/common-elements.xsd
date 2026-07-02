@@ -1,0 +1,617 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" version="37.70">
+  <xs:include schemaLocation="complex_types.xsd" />
+
+    <!-- Deferred payment Type -->
+    <xs:element name="DEFERREDPAYMENT" type="DeferredPaymentType"/>
+    <xs:complexType name="DeferredPaymentType">
+        <xs:sequence>
+            <xs:element name="DeferredPaymentRefNum" type="an..35">
+                <xs:annotation>
+                    <xs:documentation>Deferred payment - reference number</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Border Transport means -->
+    <xs:element name="BORTRANSMEANS" type="BorTransMeansType" />
+    <xs:complexType name="BorTransMeansType">
+        <xs:sequence>
+            <xs:element name="NatOfMeansOfTransCrosBorder" type="a2" minOccurs="0">
+                <xs:annotation>
+                    <xs:documentation>Като се използва съответният код на Съюза, се вписва националността на активното транспортно средство, което преминава външната граница на Съюза. В случаите на комбиниран транспорт или когато се използват няколко транспортни средства, активно транспортно средство е това, което задвижва цялата група. Например, при камион, намиращ се на борда на морско плавателно средство, активното транспортно средство се явява корабът. При влекач и ремарке активното транспортно средство се явява влекачът. Да не се използва в случай на пощенски пратки или превоз с фиксирани транспортни съоръжения или железопътен транспорт.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="ModeOfTransAtBorder" type="n1" minOccurs="0">
+                <xs:annotation>
+                    <xs:documentation>Като се използва съответният код на Съюза, се вписва видът транспорт, който отговаря на активното транспортно средство, с което стоките са влезли в митническата територия на Съюза.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+
+  <!-- Warehouse type and element -->
+  <xs:element name="WAREHOUSE" type="WarehouseType"/>
+  <xs:complexType name="WarehouseType">
+    <xs:sequence>
+      <xs:element name="WarehouseID"   type="an..35"/>
+      <xs:element name="WarehouseType" type="a1"/>
+    </xs:sequence>
+  </xs:complexType>
+
+
+  <!-- UCR type and element -->
+  <xs:element name="UCR" type="UCRType"/>
+  <xs:complexType name="UCRType">
+    <xs:sequence>
+        <xs:element name="UCRRefNo" type="an..35"/>
+    </xs:sequence>
+  </xs:complexType>
+
+    <!-- PRODUCED DOCUMENTS -->
+    <xs:complexType name="SupportingDocEadType">
+        <xs:sequence>
+            <xs:element name="referenceNumber"                      type="an..70" />
+            <xs:element name="type"                                 type="an4" />
+            <xs:element name="issuingAuthorityName"   minOccurs="0" type="an..70" />
+            <xs:element name="dateOfValidity"         minOccurs="0" type="DateType" />
+            <xs:element name="documentLineItemNumber" minOccurs="0" type="n..5" />
+            <xs:element name="attachmentUID"          minOccurs="0" type="an..254" />
+        </xs:sequence>
+    </xs:complexType>
+
+
+
+  <!-- Declarant type and element -->
+  <xs:element name="DECLARANT" type="DeclarantType" />
+  <xs:complexType name="DeclarantType">
+    <xs:sequence>
+      <xs:element name="TIN" type="EORIType"/>
+      <xs:element ref="ContactPerson" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+    <!-- Contact person type and element -->
+    <xs:element name="ContactPerson" type="ContactPersonType" />
+    <xs:complexType name="ContactPersonType">
+        <xs:sequence>
+            <xs:element name="name" type="an..70"/>
+            <xs:element name="phoneNumber" type="an..35"/>
+            <xs:element name="eMailAddress" type="an..256"/>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Person providing a guarantee type and element -->
+    <xs:element name="PersonProvidingAGuarantee" type="PersonProvidingAGuaranteeType" />
+    <xs:complexType name="PersonProvidingAGuaranteeType">
+        <xs:sequence>
+            <xs:element name="TIN" type="EORIType"/>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Person paying the customs duty type and element -->
+    <xs:element name="PersonPayingCustomsDuty" type="PersonPayingCustomsDutyType" />
+    <xs:complexType name="PersonPayingCustomsDutyType">
+        <xs:sequence>
+            <xs:element name="TIN" type="EORIType"/>
+        </xs:sequence>
+    </xs:complexType>
+
+  <!-- Authorization holder type and element -->
+  <xs:element name="Authorisation" type="AuthHolderType" />
+  <xs:complexType name="AuthHolderType">
+    <xs:sequence>
+        <xs:element name="type" type="an..4" minOccurs="0">
+            <xs:annotation>
+                <xs:documentation>Holder of the authorisation type code</xs:documentation>
+            </xs:annotation>
+        </xs:element>
+        <xs:element name="referenceNumber" type="an..35">
+            <xs:annotation>
+                <xs:documentation>Въвежда се референтният номер на всички разрешения, необходими за декларацията и уведомлението.
+                    В случаите, в които деклараторът или вносителят за декларациите за внос е титуляр на валидно решение ОТИ и/или ОИП,
+                    обхващащо включените в декларацията стоки, деклараторът вписва референтния номер на решението ОТИ и/или ОИП.</xs:documentation>
+            </xs:annotation>
+        </xs:element>
+        <xs:element name="holderOfTheAuthorisation" type="an..17" minOccurs="0">
+            <xs:annotation>
+                <xs:documentation>Като се използва съответният код на Съюза, се посочват видът на разрешението и EORI номерът на титуляря на разрешението по член 1, параграф 18.</xs:documentation>
+            </xs:annotation>
+        </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Additional supply chain actor type and element -->
+  <xs:element name="ADDSUPPLYCHAINACTOR" type="AddSupplyChainActorType" />
+  <xs:complexType name="AddSupplyChainActorType">
+    <xs:annotation>
+      <xs:documentation>Уникален идентификационен номер, определен за даден икономически оператор от трета държава в рамките на програма за търговско партньорство, разработена в съответствие с Рамката от стандарти за сигурност и улесняване наглобалната търговия на Световната митническа организация, която програма е призната от Европейския съюз. Идентификаторът на съответната страна се предхожда от кода за функцията на оператора, който определя ролята му във веригата за доставки. Предоставя се по желание на търговеца/не се изисква от МО.</xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="ActorID" type="an..17">
+        <xs:annotation>
+          <xs:documentation>Additional supply chain actor(s) identification no.</xs:documentation>
+        </xs:annotation>
+      </xs:element>
+      <xs:element name="ActorRoleCode" type="a..3">
+        <xs:annotation>
+          <xs:documentation>Additional supply chain actor(s) role code.</xs:documentation>
+        </xs:annotation>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- SUPPORTING DOCUMENTS -->
+  <xs:element name="SupportingDocument" type="SupportingDocGoodType" />
+  <xs:complexType name="SupportingDocGoodType">
+      <xs:sequence>
+        <xs:element name="referenceNumber"                             type="an..70" />
+        <xs:element name="type"                                        type="an4" />
+        <xs:element name="issuingAuthorityName"          minOccurs="0" type="an..70" />
+        <xs:element name="measurementUnitAndQualifier"   minOccurs="0" type="an..4" />
+        <xs:element name="quantity"                      minOccurs="0" type="n..16.6" />
+        <xs:element name="dateOfValidity"                minOccurs="0" type="DateType" />
+        <xs:element name="currency"                      minOccurs="0" type="a3" />
+        <xs:element name="documentLineItemNumber"        minOccurs="0" type="n..5" />
+        <xs:element name="amount"                        minOccurs="0" type="n..16.2" />
+        <xs:element name="attachmentUID"                 minOccurs="0" type="an..254" />
+      </xs:sequence>
+  </xs:complexType>
+
+    <!-- TRANSPORT DOCUMENTS -->
+    <xs:element name="TransportDocument" type="TransportDocType" />
+    <xs:complexType name="TransportDocType">
+        <xs:sequence>
+            <xs:element name="type"                type="an4" />
+            <xs:element name="referenceNumber"     type="an..70" />
+            <xs:element name="attachmentUID"       type="an..254" minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- ADDITIONAL REFERENCE -->
+    <xs:element name="AdditionalReference" type="AdditionalRefType" />
+    <xs:complexType name="AdditionalRefType">
+        <xs:sequence>
+            <xs:element name="type"                type="an4" />
+            <xs:element name="referenceNumber"     type="an..70"  minOccurs="0" />
+            <xs:element name="attachmentUID"       type="an..254" minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+  <!-- additional info type and element -->
+  <xs:element name="AdditionalInformation" type="AdditionalInfoType" />
+  <xs:complexType name="AdditionalInfoType">
+    <xs:sequence>
+      <xs:element name="type"         type="an5" />
+      <xs:element name="text" minOccurs="0" type="an..512" />
+    </xs:sequence>
+  </xs:complexType>
+
+    <!-- Arrival Transport Means -->
+    <xs:element name="ARRIVALTRANSPORTMEANS" type="ArrivalTransportMeans" />
+    <xs:complexType name="ArrivalTransportMeans">
+        <xs:sequence>
+            <xs:element name="IdeOfMeaOfTraAtArrival" type="an..35" >
+                <xs:annotation>
+                    <xs:documentation>Вписват се идентификационните данни на транспортното средство, на което стоките пряко са натоварени в момента на представяне в митническото учреждение, където се изпълняват формалностите при получаване. Ако се използват влекач и ремарке с различни регистрационни номера, се вписват регистрационните номера и на влекача, и на ремаркето. Да не се използва в случай на пощенски пратки или превоз с фиксирани транспортни съоръжения.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="IdeOfMeaOfTraAtArrivalCode" type="n2" >
+                <xs:annotation>
+                    <xs:documentation>Identity of means of transport on arrival - type of id code</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Government procedure type and element -->
+  <xs:element name="Procedure" type="GovernmentProcedureType" />
+  <xs:complexType name="GovernmentProcedureType">
+    <xs:sequence>
+      <xs:element name="requestedProcedure" type="an2" />
+      <xs:element name="previousProcedure"  type="an2" />
+      <xs:element ref="AdditionalProcedure" maxOccurs="99" />
+    </xs:sequence>
+  </xs:complexType>
+
+    <xs:element name="AdditionalProcedure" type="AddProcedureType" />
+    <xs:complexType name="AddProcedureType">
+        <xs:sequence>
+            <xs:element name="additionalProcedure" type="an3" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Transport Equipment -->
+  <xs:element name="TRANSPORTEQUIPMENT" type="TransportEquipmentType" />
+  <xs:complexType name="TransportEquipmentType">
+      <xs:sequence>
+        <xs:element name="ContainerType" type="an1" minOccurs="0" />
+        <xs:element name="ContainerID" type="an..17" minOccurs="0">
+          <xs:annotation>
+            <xs:documentation>Обозначения (букви и/или цифри), които идентифицират транспортния контейнер. При видове транспорт, различни от въздушния, контейнер е специален съд с форма на кутия за превоз на товари, усилен и с възможност за поставяне едно върху друго, както и позволяващ хоризонтално или вертикално пренасяне. При въздушния транспорт контейнер е специален съд с форма на кутия за превоз на товари, усилен и позволяващ хоризонтално или вертикално пренасяне. В контекста на този елемент от данните, сменяеми каросерии и полуремаркета, използвани за шосеен и железопътен транспорт, се считат за контейнери. Ако е приложимо, за контейнери, обхванати от стандарта ISO 6346, наред с идентификационния номер на контейнера се предоставя и идентификаторът (префикс), даден от Международното бюро по контейнерите и интермодалния транспорт (BIC). За сменяеми каросерии и полуремаркета се използва кодът на интермодалните товарни единици ILU, въведен от Европейския стандарт EN 13044.</xs:documentation>
+          </xs:annotation>
+        </xs:element>
+          <xs:element name="GoodsReference" minOccurs="0" maxOccurs="9999" >
+          <xs:complexType>
+              <xs:sequence>
+                  <xs:element name="declarationGoodsItemNumber" type="n..5" />
+              </xs:sequence>
+          </xs:complexType>
+          </xs:element>
+      </xs:sequence>
+  </xs:complexType>
+
+    <!--    PreviousDocument-->
+    <xs:complexType name="PrevDocumentExtType"  >
+        <xs:sequence>
+            <xs:element name="referenceNumber"  type="an..70" />
+            <xs:element name="type"             type="an4" />
+            <xs:element name="typeOfPackages"   type="an2"  minOccurs="0" />
+            <xs:element name="numberOfPackages" type="n..8" minOccurs="0" />
+            <xs:element name="goodsItemIdentifier" type="n..5"/>
+            <xs:element name="measurementUnitAndQualifier" type="an..4"    minOccurs="0" />
+            <xs:element name="quantity"         type="n..16.6"  minOccurs="0" />
+            <xs:element name="attachmentUID"    type="an..254"  minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+  <xs:complexType name="PrevDocTypeGoodsOptional" >
+        <xs:sequence>
+            <xs:element name="referenceNumber"              type="an..70" />
+            <xs:element name="type"                         type="an4" />
+            <xs:element name="typeOfPackages"               type="an2"  minOccurs="0" />
+            <xs:element name="numberOfPackages"             type="n..8" minOccurs="0" />
+            <xs:element name="goodsItemIdentifier"          type="n..5" minOccurs="0"/>
+            <xs:element name="measurementUnitAndQualifier"  type="an..4"    minOccurs="0" />
+            <xs:element name="quantity"                     type="n..16.6"  minOccurs="0" />
+            <xs:element name="attachmentUID"                type="an..254"  minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:complexType name="PrevDocumentType" >
+        <xs:sequence>
+            <xs:element name="referenceNumber"  type="an..70" />
+            <xs:element name="type"             type="an4" />
+            <xs:element name="attachmentUID"    type="an..254" minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Packaging -->
+    <xs:element name="PACKAGING" type="PackagingType" />
+    <xs:complexType name="PackagingType">
+        <xs:sequence>
+            <xs:element name="ShippingMarks"    type="an..512" minOccurs="0"/>
+            <xs:element name="NumberOfPackages" type="n..8" minOccurs="0" />
+            <xs:element name="TypeOfPackages"   type="an..2" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:complexType name="PackagingTypeOptionalFields">
+        <xs:sequence>
+            <xs:element name="ShippingMarks"    type="an..512" minOccurs="0"/>
+            <xs:element name="NumberOfPackages" type="n..8" minOccurs="0"/>
+            <xs:element name="TypeOfPackages"   type="an..2" minOccurs="0"/>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Valuation adjustment -->
+    <xs:element name="VALUATIONADJUSTMENT" type="ValuationAdjustmentType" />
+    <xs:complexType name="ValuationAdjustmentType">
+        <xs:sequence>
+            <xs:element name="ValuationIndicator" type="an4" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Commodity code - taric codes, national codes -->
+    <xs:element name="CLASSIFICATION" type="ClassificationType" />
+    <xs:complexType name="ClassificationType">
+        <xs:sequence>
+            <xs:element name="CUSCode"      minOccurs="0"   type="an8"  />
+            <xs:element name="CommodityCode"                type="an8" />
+            <xs:element name="taricCode"                    type="an2"  />
+
+            <xs:element name="ADDTARICCODE" minOccurs="0"   maxOccurs="99">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="TaricAddCode" type="an4" />
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+
+            <xs:element name="ADDCOMMODITYCODE" minOccurs="0" maxOccurs="99">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="NationalCode" type="an..4" />
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Commodity code - taric codes, national codes -->
+    <xs:element name="CommodityCode" type="CommodityCodeType" />
+    <xs:complexType name="CommodityCodeType">
+        <xs:sequence>
+            <xs:element name="harmonizedSystemSubheadingCode"  type="an6" />
+            <xs:element name="combinedNomenclatureCode"        type="an2" />
+            <xs:element name="taricCode"                       type="an2"  />
+
+            <xs:element name="ADDTARICCODE" minOccurs="0" maxOccurs="99">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="TaricAddCode" type="an4" />
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+
+            <xs:element name="ADDCOMMODITYCODE" minOccurs="0" maxOccurs="99">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="NationalCode" type="an..4" />
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Commodity code - BG493 -->
+    <xs:complexType name="CommodityCodeType04">
+        <xs:sequence>
+            <xs:element name="harmonizedSystemSubheadingCode"  type="an6" />
+            <xs:element name="combinedNomenclatureCode"        type="an2" />
+            <xs:element name="taricCode"                       type="an2"  />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Duty Tax Fee -->
+    <xs:element name="DUTYTAXFEE" type="DutyTaxFeeType"/>
+    <xs:complexType name="DutyTaxFeeType">
+        <xs:sequence>
+            <xs:element name="Preference"   type="n3" minOccurs="0" />
+            <xs:element name="QuotaOrderNo" type="an6"  minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Goods measure -->
+    <xs:element name="GOODSMEASURE" type="GoodsMeasureType"/>
+    <xs:complexType name="GoodsMeasureType">
+        <xs:sequence>
+            <xs:element name="GrossMassKg"          type="n..16.6"          />
+            <xs:element name="NetMassKg"          type="n..16.6"   minOccurs="0" />
+            <xs:element name="SupplementaryUnits"     type="n..16.6"  minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:element name="INVOICELINE" type="InvoiceLineType" />
+    <xs:complexType name="InvoiceLineType">
+        <xs:sequence>
+            <xs:element name="ItemPrice" type="n..16.2" />
+            <xs:element name="InvDest"   type="n1" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:complexType name="InvoiceLineOptionalPrice">
+        <xs:sequence>
+            <xs:element name="ItemPrice" type="n..16.2" minOccurs="0"/>
+            <xs:element name="InvDest"   type="n1" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Destination country -->
+    <xs:element name="DESTINATION" type="DestinationType" />
+    <xs:complexType name="DestinationType">
+        <xs:sequence>
+            <xs:element name="DestinationCountryCode" type="a2" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Domestic Duty Tax Party -->
+    <xs:element name="DOMESTICDUTYTAXPARTY" type="DomesticDutyTaxParty" />
+    <xs:complexType name="DomesticDutyTaxParty">
+        <xs:sequence>
+            <xs:element name="AddFiscalReferencesVAT"      type="an..17" />
+            <xs:element name="AddFiscalReferencesRoleCode" type="an3" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Export country (country of dispatch) -->
+    <xs:element name="EXPORTCOUNTRY" type="ExportCountryType"/>
+    <xs:complexType name="ExportCountryType">
+        <xs:sequence>
+            <xs:element name="CountryOfDispatch" type="a2" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Origin -->
+    <xs:element name="ORIGIN" type="OriginType" />
+    <xs:complexType name="OriginType">
+        <xs:sequence>
+            <xs:element name="CountryOfOrigin"     minOccurs="0" type="a2" />
+            <xs:element name="CountryOfPrefOrigin" minOccurs="0" type="an..4" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Extra supplementary codes -->
+    <xs:element name="EXTRASUPPLEMENTARYCODES" type="ExtraSupplementaryCodesType"/>
+    <xs:complexType name="ExtraSupplementaryCodesType">
+        <xs:sequence>
+            <xs:element name="SupplementaryCodeType" type="an..4" />
+            <xs:element name="SupplementaryQuantity" type="n..16.6" />
+        </xs:sequence>
+    </xs:complexType>
+
+<!--    Customs Valuation-->
+    <xs:element name="CUSTOMSVALUATION" type="CustomsValuationType" />
+    <xs:complexType name="CustomsValuationType">
+        <xs:sequence>
+            <xs:element name="ValuationMethod" type="n1" />
+            <xs:element ref="AdditionsAndDeductions" minOccurs="0" maxOccurs="99">
+                <xs:annotation>
+                    <xs:documentation>За всеки вид добавания или приспадания за дадена стокова позиция, да се въведе съответният код, последван от съответната стойност в национална валута, която все още не е била добавена във или приспадната от цената на стоката.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+<!--    Charge Deductions-->
+    <xs:element name="AdditionsAndDeductions" type="AdditionsAndDeductionsType" />
+    <xs:complexType name="AdditionsAndDeductionsType">
+        <xs:sequence>
+            <xs:element name="code" type="a2">
+                <xs:annotation>
+                    <xs:documentation>Additions and deductions code</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="amount" type="n..16.2">
+                <xs:annotation>
+                    <xs:documentation>Additions and deductions amount</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <!-- Trade Terms -->
+    <xs:element name="DeliveryTerms" type="DeliveryTermsType" />
+    <xs:complexType name="DeliveryTermsType">
+        <xs:sequence>
+            <xs:element name="incotermCode" type="a3" />
+            <xs:element name="UNLOCODE"     type="an..17"  minOccurs="0" />
+            <xs:element name="country"      type="a2"      minOccurs="0" />
+            <xs:element name="location"     type="an..35"  minOccurs="0" />
+            <xs:element name="text"         type="an..512" minOccurs="0" />
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:element name="Guarantee" type="GuaranteeType" />
+    <xs:complexType name="GuaranteeType">
+        <xs:sequence>
+            <xs:element name="guaranteeType"       type="an1" />
+            <xs:element name="GuaranteeReference" minOccurs="0" maxOccurs="99">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="GRN"                      type="an..24"    minOccurs="0" />
+                        <xs:element name="accessCode"               type="an..4"     minOccurs="0" />
+                        <xs:element name="currencyCode"             type="a3"        minOccurs="0" />
+                        <xs:element name="amountToBeCovered"        type="n..16.2"   minOccurs="0" />
+                        <xs:element name="otherGuaranteeReference"  type="an..35"    minOccurs="0" />
+                        <xs:element name="CustomsOfficeOfGuarantee" minOccurs="0" >
+                            <xs:complexType>
+                                <xs:sequence>
+                                    <xs:element name="referenceNumber" type="an8" minOccurs="0"/>
+                                </xs:sequence>
+                            </xs:complexType>
+                        </xs:element>
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:element name="PlaceOfLoading" type="PlaceOfLoadingType" />
+    <xs:complexType name="PlaceOfLoadingType">
+        <xs:annotation>
+            <xs:documentation>
+                <usedBy>Used by 1 messages: BG415W</usedBy>
+            </xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:element name="UNLOCODE" minOccurs="0" type="an..17">
+                <xs:annotation>
+                    <xs:documentation>
+                        <description value="UN LOCODE" />
+                        <codeList code="CL244" type="business" name="UnlocodeExtended" />
+                        <format value="an..17" />
+                        <optionality value="O" />
+                    </xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="country" minOccurs="0" type="an2">
+                <xs:annotation>
+                    <xs:documentation>
+                        <description value="Country" />
+                        <codeList code="CL008" type="business" name="CountryCodesFullList" />
+                        <format value="a2" />
+                        <optionality value="D" />
+                        <xsdBaseType value="CountryCodeType" />
+                    </xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="location" minOccurs="0" type="an..35">
+                <xs:annotation>
+                    <xs:documentation>
+                        <description value="Location" />
+                        <format value="an..35" />
+                        <optionality value="D" />
+                        <xsdBaseType value="Alphanumeric_Max35" />
+                    </xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:element name="PlaceOfUnloading" type="PlaceOfUnLoadingType" />
+    <xs:complexType name="PlaceOfUnLoadingType">
+        <xs:annotation>
+            <xs:documentation>
+                <usedBy>Used by 1 messages: BG415W</usedBy>
+            </xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:element name="UNLOCODE" minOccurs="0" type="an..17">
+                <xs:annotation>
+                    <xs:documentation>
+                        <description value="UN LOCODE" />
+                        <codeList code="CL244" type="business" name="UnlocodeExtended" />
+                        <format value="an..17" />
+                        <optionality value="O" />
+                    </xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="country" minOccurs="0" type="an2">
+                <xs:annotation>
+                    <xs:documentation>
+                        <description value="Country" />
+                        <codeList code="CL008" type="business" name="CountryCodesFullList" />
+                        <format value="a2" />
+                        <optionality value="D" />
+                        <xsdBaseType value="CountryCodeType" />
+                    </xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="location" minOccurs="0" type="an..35">
+                <xs:annotation>
+                    <xs:documentation>
+                        <description value="Location" />
+                        <format value="an..35" />
+                        <optionality value="D" />
+                        <xsdBaseType value="Alphanumeric_Max35" />
+                    </xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:element name="Receptacle" type="ReceptacleType"/>
+    <xs:complexType name="ReceptacleType">
+        <xs:annotation>
+            <xs:documentation>
+                <usedBy>Used by 1 messages: BG415W</usedBy>
+            </xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:element name="receptacleID" type="an..35">
+                <xs:annotation>
+                    <xs:documentation>
+                        <description value="Receptacle identification number"/>
+                        <format value="an..35" />
+                        <optionality value="R" />
+                    </xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+    </xs:complexType>
+
+</xs:schema>
+

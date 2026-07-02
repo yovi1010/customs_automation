@@ -1,0 +1,1 @@
+"""Packaged MISV schema resources."""
