@@ -984,7 +984,12 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     route_source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
         encoding="utf-8"
     )
-    assert "scrollIntoView" not in route_source
+    ocr_panel_source = route_source.split("def OcrVerificationPanel(", 1)[1].split(
+        "\ndef _file_record_value",
+        1,
+    )[0]
+    assert "scrollIntoView" not in ocr_panel_source
+    assert "scrollPacketDetailIntoView" in route_source
 
 
 def test_ocr_optional_summary_uses_prominent_additional_data_bar() -> None:

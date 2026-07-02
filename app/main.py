@@ -172,7 +172,9 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
+    ReviewFieldCorrection,
     append_human_correction_event,
+    apply_review_corrections,
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
     apply_review_queue_action,
@@ -4788,17 +4790,23 @@ async def post(request, job_id: str, session=None):
     action = _form_text(form, "action") or ""
     if action not in {"accept", "edit", "reject", "ignore_issue", "resolve_issue"}:
         return PlainTextResponse("Unsupported review queue action.", status_code=400)
+    correction_id = _batch_action_id("packet-review")
+    reviewer_id = _reviewer_identity(session)
+    corrected_value = _form_text(form, "corrected_value")
+    field_key = _form_text(form, "field_key") or ""
+    row_index = _packet_review_queue_row_index(form, job)
+    source_label = _form_text(form, "source_label") or ""
 
     try:
         updated_queue, event = apply_review_queue_action(
             job.packet_review_queue,
             issue_id=issue_id,
             action=action,
-            correction_id=_batch_action_id("packet-review"),
+            correction_id=correction_id,
             packet_id=job.job_id,
-            corrected_value=_form_text(form, "corrected_value"),
+            corrected_value=corrected_value,
             reason=_form_text(form, "reason") or "",
-            user_id=_reviewer_identity(session),
+            user_id=reviewer_id,
         )
     except ValueError as exc:
         return Response(
@@ -4808,6 +4816,22 @@ async def post(request, job_id: str, session=None):
         )
 
     job.packet_review_queue = updated_queue
+    if action == "edit" and field_key:
+        _apply_packet_review_bundle_correction(
+            job,
+            field_key=field_key,
+            corrected_value=corrected_value,
+            correction_id=correction_id,
+            reviewer_id=reviewer_id,
+            source_document=source_label,
+        )
+        if row_index is not None:
+            _mark_packet_conflicts_resolved(job.items[row_index], {field_key})
+            _apply_packet_review_row_value(
+                job.items[row_index],
+                field_key=field_key,
+                corrected_value=corrected_value,
+            )
     job.human_correction_events = append_human_correction_event(
         job.human_correction_events,
         event,
@@ -5063,6 +5087,105 @@ def _mark_packet_conflicts_resolved(
             existing.append(key)
             seen.add(key.lower())
     item.packet_conflict_resolved_fields = existing
+
+
+def _packet_review_queue_row_index(form: object, job: BatchJob) -> int | None:
+    """Return a bounded row index submitted by the packet queue UI."""
+
+    raw_index = _form_text(form, "row_idx")
+    if raw_index is None:
+        return None
+    try:
+        index = int(raw_index)
+    except ValueError:
+        return None
+    if 0 <= index < len(job.items):
+        return index
+    return None
+
+
+def _apply_packet_review_row_value(
+    item: ProcessedLineItem,
+    *,
+    field_key: str,
+    corrected_value: str | None,
+) -> None:
+    """Apply supported packet queue values to the existing review row model."""
+
+    field = (field_key or "").strip().casefold()
+    value = _clean_optional_text(corrected_value)
+    if not field or value is None:
+        return
+
+    if field in {
+        "invoice.total_amount",
+        "invoice.goods_value",
+        "valuation.invoice_value",
+        "commercial_invoice_value",
+        "line.invoice_value",
+        "goods.line_value",
+        "goods.line.value",
+    }:
+        parsed_value = _parse_optional_float(value)
+        if parsed_value is not None:
+            item.invoice_value = parsed_value
+            _recalculate_override_dependencies(item)
+        return
+
+    if field in {"valuation.duty_amount", "duty_amount", "duty_amount_override"}:
+        parsed_duty = _parse_optional_float(value)
+        if parsed_duty is not None:
+            item.duty_amount_override = parsed_duty
+            item.duty_amount = parsed_duty
+        return
+
+    if field in {
+        "country.origin_country",
+        "goods.origin_country",
+        "origin.origin_country",
+    }:
+        item.origin_country = _normalize_iso2(value) or value
+        return
+
+    if field in {
+        "taric_code",
+        "classification.taric_code",
+        "goods.document_hs_code",
+        "document_hs_code",
+    }:
+        digits = re.sub(r"\D", "", value)
+        item.taric_code = digits[:10] if len(digits) >= 8 else value
+
+
+def _apply_packet_review_bundle_correction(
+    job: BatchJob,
+    *,
+    field_key: str,
+    corrected_value: str | None,
+    correction_id: str,
+    reviewer_id: str,
+    source_document: str = "",
+) -> None:
+    """Apply supported packet-level corrections to the document bundle."""
+
+    if job.document_bundle is None or not field_key or corrected_value is None:
+        return
+    result = apply_review_corrections(
+        job.document_bundle,
+        [
+            ReviewFieldCorrection(
+                field_key=field_key,
+                corrected_value=corrected_value,
+                reviewer_id=reviewer_id,
+                source_document=source_document,
+                correction_id=correction_id,
+            )
+        ],
+    )
+    if not result.applied_corrections:
+        return
+    job.document_bundle = result.updated_bundle
+    job.document_validation_report = result.validation_report
 
 
 def _normalize_iso2(value: str | None) -> str | None:

@@ -396,10 +396,25 @@ def test_packet_review_queue_renders_conflicts_as_guided_triage_cards(
     assert "Транспортен документ (freight_forward.pdf, стр. 1)" in response.text
     assert "Кликнете за преглед в детайли" in response.text
     assert "openBatchPacketQueueItem" in response.text
+    assert "scrollIntoView" in response.text
+    assert "activeRowId" in response.text
     assert 'data-packet-queue-row-idx="0"' in response.text
     assert 'data-packet-queue-field="invoice.goods_value"' in response.text
     assert 'data-packet-queue-section="totals"' in response.text
+    assert 'data-packet-queue-status-badge="true"' in response.text
+    assert "ЗА РЕШАВАНЕ" in response.text
     assert "syncPacketQueueItems" in response.text
+    assert 'hx-post="/batch/packet-review/packet-triage-cards/queue-action"' in response.text
+    assert 'data-packet-queue-action-form="true"' in response.text
+    assert 'data-packet-queue-choice-button="true"' in response.text
+    assert "vibe-packet-triage-radio" in response.text
+    assert "border-slate-200" in response.text
+    assert "hover:border-blue-300" in response.text
+    assert "✏️ Въведи ръчно" in response.text
+    assert "Коригирана стойност" in response.text
+    assert ">Запиши<" in response.text
+    assert "✓ Стойността е обновена" in response.text
+    assert "1 действие" in response.text
     assert "conflicting declaration values" not in response.text
     assert "Page 1: low contrast" not in response.text
     assert "ocr.quality" not in response.text
@@ -408,16 +423,69 @@ def test_packet_review_queue_renders_conflicts_as_guided_triage_cards(
     assert ">Reject<" not in response.text
     assert ">Resolve<" not in response.text
     assert ">Correct<" not in response.text
-    assert "Коригирана стойност" not in response.text
-    assert "Потвърди ръчно" not in response.text
     assert "Reason required" not in response.text
     assert ">Ignore<" not in response.text
+
+
+def test_packet_review_queue_manual_override_prefills_primary_invoice_value(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Manual override should start from the primary commercial invoice value."""
+
+    client, batch_processor = packet_review_client
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="value_disagreement:invoice.invoice_number",
+                source_type="validation",
+                severity="review_required",
+                section=PacketReviewIssueSection.INVOICE_FACTS,
+                title="Bundle Conflict 12",
+                message=(
+                    "value_disagreement: conflicting declaration values were extracted for "
+                    "invoice.invoice_number: commercial_invoice.pdf#pages=1: CI-TR-24-064-2; "
+                    "e_faktura.pdf#pages=1: MUH2024000000408."
+                ),
+                affected_documents=["commercial_invoice.pdf", "e_faktura.pdf"],
+                field_keys=["invoice.invoice_number"],
+                evidence_snippets=["CI-TR-24-064-2", "MUH2024000000408"],
+            )
+        ],
+        review_required_count=1,
+    )
+    job = BatchJob(
+        job_id="packet-manual-primary",
+        status=JobStatus.COMPLETE,
+        total_items=1,
+        processed_items=1,
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                description="PVC INOVYN 267RD",
+                taric_code="3904100015",
+                invoice_value=20700.0,
+                currency="EUR",
+                origin_country="BE",
+                status=ItemStatus.SUCCESS,
+            )
+        ],
+        packet_review_queue=queue,
+    )
+    _store_job(batch_processor, job)
+
+    response = client.get("/batch/packet-review/packet-manual-primary")
+
+    assert response.status_code == 200
+    assert "Разминаване: Номер на фактура" in response.text
+    assert "Фактура (commercial_invoice.pdf, стр. 1)" in response.text
+    assert 'value="CI-TR-24-064-2"' in response.text
+    assert "✏️ Въведи ръчно" in response.text
 
 
 def test_packet_review_queue_card_targets_single_batch_row(
     packet_review_client: tuple[TestClient, object],
 ) -> None:
-    """Queue cards should open the item detail panel instead of resolving inline."""
+    """Queue cards should keep detail navigation while offering inline resolution."""
 
     client, batch_processor = packet_review_client
     queue = ReviewQueue(
@@ -469,8 +537,9 @@ def test_packet_review_queue_card_targets_single_batch_row(
     assert 'window.openBatchPacketQueueItem("packet-card-target", 0, "valuation", "invoice.tax_amount")' in response.text
     assert 'data-packet-queue-row-idx="0"' in response.text
     assert 'data-packet-queue-field="invoice.tax_amount"' in response.text
+    assert 'hx-post="/batch/packet-review/packet-card-target/queue-action"' in response.text
     assert "valuation_addition" not in response.text
-    assert "Потвърди ръчно" not in response.text
+    assert "Запиши" in response.text
 
 
 def test_item_override_persists_resolved_packet_conflict_field(

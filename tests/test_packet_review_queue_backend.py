@@ -25,7 +25,7 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.models import BatchJob
+from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
 
 
 def _validation_issue(
@@ -398,6 +398,67 @@ def test_review_queue_action_route_edit_updates_status_and_event(
     assert 'id="packet-review-queue"' in response.text
     assert 'data-packet-queue-status="corrected"' not in response.text
     assert "Synthetic source evidence." not in response.text
+
+
+def test_review_queue_action_route_edit_updates_target_row_payload(
+    packet_review_action_client: tuple[TestClient, object],
+) -> None:
+    """Inline queue choices should update supported row fields and audit state."""
+
+    client, batch_processor = packet_review_action_client
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.REVIEW_REQUIRED,
+        issues=[
+            _validation_issue(
+                "value_disagreement:invoice.goods_value",
+                DocumentValidationSeverity.REVIEW_REQUIRED,
+                field_key="invoice.goods_value",
+                message=(
+                    "value_disagreement: conflicting declaration values were extracted for "
+                    "invoice.goods_value: commercial_invoice.pdf#pages=1: 1250.00 EUR; "
+                    "packing_list.pdf#pages=1: 18 KGS."
+                ),
+                evidence_snippets=["1250.00 EUR", "18 KGS"],
+            )
+        ],
+        review_issue_count=1,
+    )
+    job = BatchJob(
+        job_id="queue-edit-row",
+        packet_review_queue=build_review_queue(report),
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                description="PVC INOVYN 267RD",
+                invoice_value=100.0,
+                currency="EUR",
+                status=ItemStatus.SUCCESS,
+            )
+        ],
+    )
+    _store_job(batch_processor, job)
+
+    response = client.post(
+        "/batch/packet-review/queue-edit-row/queue-action",
+        data={
+            "issue_id": "value_disagreement:invoice.goods_value",
+            "action": "edit",
+            "corrected_value": "1250.00",
+            "row_idx": "0",
+            "field_key": "invoice.goods_value",
+            "source_label": "Фактура (commercial_invoice.pdf, стр. 1)",
+        },
+    )
+
+    assert response.status_code == 200
+    assert job.packet_review_queue is not None
+    assert job.packet_review_queue.items[0].status == "corrected"
+    assert job.items[0].invoice_value == 1250.0
+    assert job.items[0].customs_value == 1250.0
+    assert job.items[0].packet_conflict_resolved_fields == ["invoice.goods_value"]
+    assert len(job.human_correction_events) == 1
+    assert job.human_correction_events[0].new_value == "1250.00"
+    assert "✓ Стойността е обновена" not in response.text
 
 
 def test_review_queue_action_route_reject_updates_status_and_event(

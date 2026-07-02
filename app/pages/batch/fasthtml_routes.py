@@ -12247,11 +12247,12 @@ def _packet_review_section_panel(
 def _packet_review_filter_script() -> object:
     """Return the packet-summary pill filtering script for the review grid."""
 
-    return Script(
-        """
+    script = """
 (function() {
     if (window.__batchPacketIssueFilterScriptBound) return;
     window.__batchPacketIssueFilterScriptBound = true;
+    const packetQueueValueUpdatedMessage = __PACKET_QUEUE_VALUE_UPDATED__;
+    const packetQueueResolvedLabel = __PACKET_QUEUE_RESOLVED_LABEL__;
 
     function setPillState(button, active) {
         if (!button) return;
@@ -12274,6 +12275,14 @@ def _packet_review_filter_script() -> object:
     }
     window.syncBatchPacketIssuePills = syncPacketIssuePills;
 
+    function packetQueueCountText(counter, count) {
+        const singular = counter.getAttribute('data-packet-queue-count-singular') || '';
+        const plural = counter.getAttribute('data-packet-queue-count-plural') || '';
+        const fallback = counter.getAttribute('data-packet-queue-count-unit') || 'items';
+        const unit = count === 1 && singular ? singular : (plural || fallback);
+        return count + ' ' + unit;
+    }
+
     function syncPacketQueueItems() {
         const activeSection = window.__batchPacketIssueFilter || '';
         let visibleCount = 0;
@@ -12287,8 +12296,7 @@ def _packet_review_filter_script() -> object:
             empty.classList.toggle('d-none', visibleCount !== 0);
         });
         document.querySelectorAll('[data-packet-queue-count]').forEach(function(counter) {
-            const unit = counter.getAttribute('data-packet-queue-count-unit') || 'items';
-            counter.textContent = visibleCount + ' ' + unit;
+            counter.textContent = packetQueueCountText(counter, visibleCount);
         });
     }
     window.syncBatchPacketQueueItems = syncPacketQueueItems;
@@ -12347,10 +12355,53 @@ def _packet_review_filter_script() -> object:
         }, 1800);
     }
 
+    function scrollPacketDetailIntoView() {
+        const target = document.getElementById('detail-panel-container');
+        if (!target || typeof target.scrollIntoView !== 'function') return;
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function showPacketQueueToast(message) {
+        const text = String(message || '').trim();
+        if (!text) return;
+        let toast = document.querySelector('[data-packet-queue-toast]');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.className = 'vibe-packet-queue-toast';
+            toast.setAttribute('data-packet-queue-toast', 'true');
+            toast.setAttribute('role', 'status');
+            document.body.appendChild(toast);
+        }
+        toast.textContent = text;
+        toast.classList.add('is-visible');
+        window.clearTimeout(window.__packetQueueToastTimer);
+        window.__packetQueueToastTimer = window.setTimeout(function() {
+            toast.classList.remove('is-visible');
+        }, 2200);
+    }
+
+    function markPacketQueueFormPending(form) {
+        if (!form) return;
+        const card = form.closest('[data-packet-queue-card]');
+        const button = form.querySelector('[data-packet-queue-choice-button], [data-packet-queue-manual-save]');
+        if (button) {
+            button.classList.add('is-selected');
+            button.setAttribute('aria-pressed', 'true');
+        }
+        if (!card) return;
+        card.classList.add('is-resolved');
+        const badge = card.querySelector('[data-packet-queue-status-badge]');
+        if (badge) {
+            badge.textContent = packetQueueResolvedLabel;
+            badge.className = 'vibe-validation-badge pass bg-green-100 text-green-800';
+        }
+    }
+
     window.openBatchPacketQueueItem = function(jobId, rowIndex, activeTab, fieldKey) {
         const index = Number(rowIndex);
         if (!Number.isFinite(index) || index < 0) return;
         window.lastSelectedRowIdx = index;
+        window.activeRowId = String(index);
         const gridApi = window.reviewGridApi;
         if (gridApi) {
             const rowNode = typeof gridApi.getRowNode === 'function'
@@ -12376,7 +12427,24 @@ def _packet_review_filter_script() -> object:
             '/batch/item/' + encodeURIComponent(jobId) + '/' + index + '/detail?active_tab=' + encodeURIComponent(tab),
             { target: '#detail-panel-container', swap: 'outerHTML' }
         );
+        scrollPacketDetailIntoView();
     };
+
+    document.body.addEventListener('submit', function(event) {
+        const form = event.target && event.target.closest
+            ? event.target.closest('[data-packet-queue-action-form]')
+            : null;
+        if (!form) return;
+        markPacketQueueFormPending(form);
+    });
+
+    document.body.addEventListener('htmx:afterRequest', function(event) {
+        const form = event.detail && event.detail.elt && event.detail.elt.closest
+            ? event.detail.elt.closest('[data-packet-queue-action-form]')
+            : null;
+        if (!form || !(event.detail && event.detail.successful)) return;
+        showPacketQueueToast(packetQueueValueUpdatedMessage);
+    });
 
     document.body.addEventListener('htmx:afterSwap', function(event) {
         syncPacketQueueItems();
@@ -12385,6 +12453,7 @@ def _packet_review_filter_script() -> object:
             && event.detail.target
             && event.detail.target.id === 'detail-panel-container'
         ) {
+            scrollPacketDetailIntoView();
             focusPacketQueueField(window.__pendingPacketQueueFocusField || '');
             window.__pendingPacketQueueFocusField = '';
         }
@@ -12393,7 +12462,14 @@ def _packet_review_filter_script() -> object:
     syncPacketIssuePills();
 })();
 """
+    script = script.replace(
+        "__PACKET_QUEUE_VALUE_UPDATED__",
+        json.dumps(t("batch.packet_queue_value_updated"), ensure_ascii=False),
+    ).replace(
+        "__PACKET_QUEUE_RESOLVED_LABEL__",
+        json.dumps(_queue_item_status_label("resolved"), ensure_ascii=False),
     )
+    return Script(script)
 
 
 def _packet_review_status_label(status_token: str) -> str:
@@ -12424,18 +12500,18 @@ def _queue_item_status_label(status: object) -> str:
     token = _status_token(status)
     if get_lang() == "bg":
         labels = {
-            "open": "Отворено",
-            "accepted": "Прието",
-            "corrected": "Коригирано",
+            "open": "ЗА РЕШАВАНЕ",
+            "accepted": "РЕШЕНО",
+            "corrected": "РЕШЕНО",
             "rejected": "Отхвърлено",
             "ignored": "Игнорирано",
-            "resolved": "Разрешено",
+            "resolved": "РЕШЕНО",
         }
         return labels.get(token, _humanize_snake_case_display(token))
     labels = {
-        "open": "Open",
-        "accepted": "Accepted",
-        "corrected": "Corrected",
+        "open": "To resolve",
+        "accepted": "Resolved",
+        "corrected": "Resolved",
         "rejected": "Rejected",
         "ignored": "Ignored",
         "resolved": "Resolved",
@@ -12742,13 +12818,161 @@ def _packet_queue_target_field(item: PacketReviewQueueItem) -> str:
     return item.field_keys[0] if item.field_keys else ""
 
 
-def _packet_queue_choice_context(choice: PacketConflictChoice) -> object:
-    """Render source/value context inside a clickable triage card."""
+def _packet_queue_count_label(count: int) -> str:
+    """Return a localized queue item count with correct plural form."""
 
+    singular = t("batch.packet_queue_item_singular")
+    plural = t("batch.packet_queue_item_plural")
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def _packet_queue_primary_choice_value(
+    choices: Sequence[PacketConflictChoice],
+) -> str:
+    """Return the best prefill value for a manual packet queue correction."""
+
+    primary_markers = (
+        "commercial_invoice",
+        "commercial invoice",
+        "primary",
+        "търговска фактура",
+    )
+    for choice in choices:
+        source = choice.source.casefold()
+        if any(marker in source for marker in primary_markers):
+            return choice.control_value or choice.value
+    return choices[0].control_value or choices[0].value if choices else ""
+
+
+def _packet_queue_action_inputs(
+    item: PacketReviewQueueItem,
+    *,
+    target_index: int,
+    target_field: str,
+    action: str,
+    corrected_value: str = "",
+    source_label: str = "",
+    include_corrected_value: bool = True,
+) -> list[object]:
+    """Return hidden inputs shared by packet queue action forms."""
+
+    controls = [
+        Input(type="hidden", name="issue_id", value=item.issue_id),
+        Input(type="hidden", name="action", value=action),
+        Input(type="hidden", name="row_idx", value=str(target_index) if target_index >= 0 else ""),
+        Input(type="hidden", name="field_key", value=target_field),
+        Input(type="hidden", name="source_label", value=source_label),
+    ]
+    if include_corrected_value:
+        controls.insert(2, Input(type="hidden", name="corrected_value", value=corrected_value))
+    return controls
+
+
+def _packet_queue_choice_context(
+    job: BatchJob,
+    item: PacketReviewQueueItem,
+    choice: PacketConflictChoice,
+    *,
+    target_index: int,
+    target_field: str,
+) -> object:
+    """Render one source/value choice as an audited packet queue action."""
+
+    return Form(
+        Button(
+            Span("", cls="vibe-packet-triage-radio", aria_hidden="true"),
+            Span(choice.source, cls="vibe-packet-triage-source-label"),
+            Span(choice.value, cls="vibe-packet-triage-source-value"),
+            type="submit",
+            cls=(
+                "vibe-packet-triage-source w-full text-left p-3 mb-2 border "
+                "border-slate-200 rounded-md bg-white hover:bg-slate-50 "
+                "hover:border-blue-300 transition-colors flex items-start gap-3 "
+                "cursor-pointer group"
+            ),
+            aria_pressed="false",
+            data_packet_queue_choice_button="true",
+            data_packet_queue_choice_value=choice.control_value,
+        ),
+        *_packet_queue_action_inputs(
+            item,
+            target_index=target_index,
+            target_field=target_field,
+            action="edit",
+            corrected_value=choice.control_value,
+            source_label=choice.source,
+        ),
+        hx_post=f"/batch/packet-review/{job.job_id}/queue-action",
+        hx_target="#packet-review-queue",
+        hx_swap="outerHTML",
+        cls="vibe-packet-triage-choice-form",
+        data_packet_queue_action_form="true",
+        onclick="event.stopPropagation();",
+    )
+
+
+def _packet_queue_manual_override(
+    job: BatchJob,
+    item: PacketReviewQueueItem,
+    choices: Sequence[PacketConflictChoice],
+    *,
+    target_index: int,
+    target_field: str,
+) -> object | None:
+    """Render the manual override editor for compliance-safe corrections."""
+
+    if not choices:
+        return None
+    prefill_value = _packet_queue_primary_choice_value(choices)
     return Div(
-        Span(choice.source, cls="vibe-packet-triage-source-label"),
-        Span(choice.value, cls="vibe-packet-triage-source-value"),
-        cls="vibe-packet-triage-source",
+        Button(
+            t("batch.packet_queue_manual_label"),
+            type="button",
+            cls="vibe-packet-triage-manual-toggle text-slate-600 hover:text-blue-600",
+            onclick=(
+                "event.stopPropagation();"
+                "const wrap=this.closest('[data-packet-queue-manual]');"
+                "if(!wrap)return;"
+                "this.hidden=true;"
+                "const form=wrap.querySelector('[data-packet-queue-manual-form]');"
+                "if(form){form.classList.remove('d-none');"
+                "const input=form.querySelector('input[name=corrected_value]');"
+                "if(input){input.focus();input.select();}}"
+            ),
+            data_packet_queue_manual_toggle="true",
+        ),
+        Form(
+            Input(
+                type="text",
+                name="corrected_value",
+                value=prefill_value,
+                placeholder=t("batch.packet_queue_manual_placeholder"),
+                cls="form-control vibe-packet-triage-manual-input",
+            ),
+            Button(
+                t("batch.packet_queue_manual_confirm"),
+                type="submit",
+                cls="vibe-packet-triage-manual-save",
+                data_packet_queue_manual_save="true",
+            ),
+            *_packet_queue_action_inputs(
+                item,
+                target_index=target_index,
+                target_field=target_field,
+                action="edit",
+                source_label=t("batch.packet_queue_manual_source"),
+                include_corrected_value=False,
+            ),
+            hx_post=f"/batch/packet-review/{job.job_id}/queue-action",
+            hx_target="#packet-review-queue",
+            hx_swap="outerHTML",
+            cls="vibe-packet-triage-manual-form d-none",
+            data_packet_queue_action_form="true",
+            data_packet_queue_manual_form="true",
+            onclick="event.stopPropagation();",
+        ),
+        cls="vibe-packet-triage-manual",
+        data_packet_queue_manual="true",
     )
 
 
@@ -12763,7 +12987,29 @@ def _packet_review_queue_item_card(
     target_index = _packet_queue_target_index(job, item)
     target_tab = _packet_queue_target_tab(item)
     target_field = _packet_queue_target_field(item)
-    return Button(
+    detail_call = (
+        "window.openBatchPacketQueueItem && "
+        f"window.openBatchPacketQueueItem({json.dumps(job.job_id)}, "
+        f"{target_index}, {json.dumps(target_tab)}, {json.dumps(target_field)})"
+    )
+    detail_onclick = detail_call if target_index >= 0 else None
+    detail_keydown = (
+        "if(event.key==='Enter'||event.key===' '){event.preventDefault();"
+        f"{detail_call};}}"
+        if target_index >= 0
+        else None
+    )
+    choice_nodes = [
+        _packet_queue_choice_context(
+            job,
+            item,
+            choice,
+            target_index=target_index,
+            target_field=target_field,
+        )
+        for choice in choices[:4]
+    ]
+    return Div(
         Div(
             Div(
                 Span(
@@ -12773,6 +13019,7 @@ def _packet_review_queue_item_card(
                 Span(
                     _queue_item_status_label(item.status),
                     cls=f"vibe-validation-badge {_queue_item_status_class(item.status)}",
+                    data_packet_queue_status_badge="true",
                 ),
                 cls="vibe-packet-triage-meta-row",
             ),
@@ -12781,25 +13028,30 @@ def _packet_review_queue_item_card(
             cls="vibe-packet-triage-header",
         ),
         Div(
-            *(_packet_queue_choice_context(choice) for choice in choices[:4]),
+            *choice_nodes,
             cls="vibe-packet-triage-sources",
         )
         if choices
         else None,
-        Div(
+        _packet_queue_manual_override(
+            job,
+            item,
+            choices,
+            target_index=target_index,
+            target_field=target_field,
+        ),
+        Button(
             Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
             Span(t("batch.packet_queue_open_detail"), cls="vibe-packet-triage-cta-text"),
+            type="button",
             cls="vibe-packet-triage-cta",
+            onclick=f"event.stopPropagation();{detail_call}" if target_index >= 0 else "event.stopPropagation();",
         ),
-        type="button",
         cls="vibe-packet-triage-card",
-        onclick=(
-            "window.openBatchPacketQueueItem && "
-            f"window.openBatchPacketQueueItem({json.dumps(job.job_id)}, "
-            f"{target_index}, {json.dumps(target_tab)}, {json.dumps(target_field)})"
-        )
-        if target_index >= 0
-        else None,
+        role="button" if target_index >= 0 else None,
+        tabindex="0" if target_index >= 0 else None,
+        onclick=detail_onclick,
+        onkeydown=detail_keydown,
         data_packet_queue_card="true",
         data_packet_queue_issue_id=item.issue_id,
         data_packet_queue_status=item.status,
@@ -12865,10 +13117,12 @@ def PacketReviewQueuePanel(
         Div(
             Div(t("batch.packet_queue_title"), cls="vibe-doc-evidence-section-title"),
             Span(
-                f"{len(visible_items)} {t('batch.packet_queue_items_suffix')}",
+                _packet_queue_count_label(len(visible_items)),
                 cls="vibe-validation-badge review",
                 data_packet_queue_count="true",
                 data_packet_queue_count_unit=t("batch.packet_queue_items_suffix"),
+                data_packet_queue_count_singular=t("batch.packet_queue_item_singular"),
+                data_packet_queue_count_plural=t("batch.packet_queue_item_plural"),
             ),
             cls="vibe-validation-header vibe-packet-review-header",
         ),
@@ -12913,6 +13167,7 @@ def PacketReviewSummaryPanel(job: BatchJob) -> object:
                 cls="vibe-packet-review-lead",
             ),
             PacketReviewQueuePanel(job),
+            _packet_review_filter_script(),
             id="packet-review-summary",
             cls="vibe-doc-evidence-section vibe-validation-summary vibe-packet-review-summary",
             data_packet_status="not_checked",
