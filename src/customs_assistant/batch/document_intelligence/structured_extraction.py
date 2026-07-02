@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 """Schema-aware constrained LLM extraction for OCR verification objects."""
 
 from __future__ import annotations
@@ -12,6 +13,9 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
+from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MaterialFieldVerifier,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactCategory,
@@ -33,14 +37,12 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaValidationIssue,
     StructuredDocumentExtraction,
 )
-from customs_assistant.batch.document_intelligence.material_field_verifier import (
-    MaterialFieldVerifier,
-)
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.table_columns import (
     resolve_table_column_role,
 )
 from customs_assistant.core.config import get_config, get_valuation_config
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
@@ -238,7 +240,8 @@ def _normalize_amount_token(token: str) -> str:
         return compact.replace(",", "")
     if "," in compact:
         fraction = compact.rsplit(",", 1)[-1]
-        if len(fraction) == 2:
+        whole = compact.rsplit(",", 1)[0].lstrip("+-")
+        if len(fraction) in {2, 4} or whole == "0":
             return compact.replace(".", "").replace(",", ".")
         return compact.replace(",", "")
     if "." in compact:
@@ -801,6 +804,9 @@ class DocumentObjectExtractionAgent:
             return None
         currency = self._currency_from_layout_text(f"{unit_price_text} {line_value_text}")
         document_hs_code = self._layout_document_hs_code(by_column, roles)
+        origin_country = self._layout_origin_country(
+            self._layout_first_cell_text(by_column, roles, "origin")
+        )
         excerpt = self._layout_row_excerpt(
             description=description,
             quantity_text=quantity_text,
@@ -819,6 +825,7 @@ class DocumentObjectExtractionAgent:
             unit_price=unit_price,
             line_value=line_value,
             currency=currency,
+            origin_country=origin_country,
             document_hs_code=document_hs_code,
             source_excerpt=excerpt,
             confidence=confidence,
@@ -1078,9 +1085,30 @@ class DocumentObjectExtractionAgent:
             )
 
         for line in lines:
-            invoice_number = self._label_tail(line, ("invoice no", "invoice number", "invoice #", "invoice nr"))
+            invoice_number = self._label_tail(
+                line,
+                (
+                    "invoice no",
+                    "invoice number",
+                    "invoice #",
+                    "invoice nr",
+                    "fatura no",
+                    "fatura numarası",
+                    "fatura numarasi",
+                ),
+            )
             append_field("invoice.invoice_number", invoice_number, line, 0.93)
-            invoice_date = self._label_tail(line, ("invoice date", "date of invoice"))
+            invoice_date = self._label_tail(
+                line,
+                (
+                    "invoice date",
+                    "date of invoice",
+                    "fatura tarihi",
+                    "fatura tarih",
+                    "düzenleme tarihi",
+                    "duzenleme tarihi",
+                ),
+            )
             append_field("invoice.invoice_date", invoice_date, line, 0.93)
             seller = self._label_tail(line, ("seller", "shipper-exporter", "shipper exporter", "exporter"))
             append_field("party.seller", seller, line, 0.9)
@@ -1094,9 +1122,52 @@ class DocumentObjectExtractionAgent:
                 code, place = incoterm
                 append_field("incoterm.code", code, line, 0.9)
                 append_field("incoterm.named_place", place, line, 0.88)
-            if re.search(r"\bgoods\s+value\b", line, flags=re.IGNORECASE):
+            origin_country = self._layout_origin_country(
+                self._label_tail(
+                    line,
+                    (
+                        "country of origin",
+                        "origin country",
+                        "origin",
+                        "menşe ülkesi",
+                        "mense ulkesi",
+                        "menşe",
+                        "mense",
+                    ),
+                )
+            )
+            append_field("country.origin_country", origin_country, line, 0.88)
+            goods_value = self._label_tail(
+                line,
+                (
+                    "goods value",
+                    "invoice value",
+                    "mal / hizmet toplam tutarı",
+                    "mal / hizmet toplam tutari",
+                    "mal hizmet toplam tutarı",
+                    "mal hizmet toplam tutari",
+                ),
+            )
+            if goods_value is not None or re.search(r"\bgoods\s+value\b", line, flags=re.IGNORECASE):
                 append_field("invoice.goods_value", self._money_text_from_layout(line), line, 0.9)
-            if re.search(r"\binvoice\s+total\b|\bgrand\s+total\b", line, flags=re.IGNORECASE):
+            total_amount = self._label_tail(
+                line,
+                (
+                    "invoice total",
+                    "grand total",
+                    "amount due",
+                    "ödenecek tutarı",
+                    "odenecek tutari",
+                    "ödenecek tutar",
+                    "odenecek tutar",
+                    "vergiler dahil toplam tutarı",
+                    "vergiler dahil toplam tutari",
+                ),
+            )
+            if total_amount is not None or (
+                goods_value is None
+                and re.search(r"\binvoice\s+total\b|\bgrand\s+total\b", line, flags=re.IGNORECASE)
+            ):
                 append_field("invoice.total_amount", self._money_text_from_layout(line), line, 0.9)
 
         if not any(value.key == "currency.transaction_currency" for value in fields):
@@ -1137,6 +1208,33 @@ class DocumentObjectExtractionAgent:
             )
             if match:
                 return re.sub(r"\s+", " ", match.group("value")).strip(" ,.;:-") or None
+        return None
+
+    @staticmethod
+    def _layout_origin_country(value: str | None) -> str | None:
+        """Return a normalized ISO country code from a layout origin value."""
+
+        text = re.sub(r"\s+", " ", value or "").strip(" |,.;:-")
+        if not text:
+            return None
+        text = re.split(r"\s*[:;|]\s*", text, maxsplit=1)[0].strip(" |,.;:-")
+        text = re.split(
+            r"\b(?:fatura|invoice|d[öo]viz|teslim|gt[iı]p|kdv|senaryo|"
+            r"istisna|toplam|[öo]denecek)\b",
+            text,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip(" |,.;:-")
+        if not text:
+            return None
+        normalized = normalize_country_code(text)
+        if normalized:
+            return normalized
+        words = text.split()
+        for end in range(min(len(words), 4), 0, -1):
+            normalized = normalize_country_code(" ".join(words[:end]))
+            if normalized:
+                return normalized
         return None
 
     @staticmethod

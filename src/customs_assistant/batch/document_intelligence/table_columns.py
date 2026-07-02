@@ -117,6 +117,8 @@ _HS_CODE_ALIASES = frozenset(
         "customs code",
         "gtip",
         "gtip ihracat",
+        "gümrük tarife istatistik pozisyonu",
+        "gumruk tarife istatistik pozisyonu",
     }
 )
 _ORIGIN_ALIASES = frozenset(
