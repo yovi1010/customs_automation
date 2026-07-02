@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator
 
+from customs_assistant.observability.document_ai import count_summary
 from customs_assistant.observability.logger import emit_event
 from customs_assistant.observability.models import (
     TelemetryContext,
@@ -315,6 +317,10 @@ def _normalize_document_type_values(values: tuple[str, ...]) -> tuple[str, ...]:
         if text and text not in normalized:
             normalized.append(text)
     return tuple(normalized)
+
+
+def _document_type_count_summary(values: tuple[str, ...]) -> str:
+    return count_summary(_document_type_label(value) for value in values)
 
 
 def _normalize_field_key_values(values: tuple[str, ...]) -> tuple[str, ...]:
@@ -627,6 +633,11 @@ def build_broker_workflow_event(
         Broker workflow event.
     """
 
+    safe_metadata = dict(metadata or {})
+    document_type_counts = _document_type_count_summary(document_types)
+    if document_type_counts:
+        safe_metadata["document_type_counts"] = document_type_counts
+
     return BrokerWorkflowEvent(
         event_name=event_name,
         context=TelemetryContext(job_id=job_id, session_id=session_id),
@@ -649,7 +660,7 @@ def build_broker_workflow_event(
         time_to_summary_seconds=time_to_summary_seconds,
         time_to_export_seconds=time_to_export_seconds,
         taric_override_fields=taric_override_fields,
-        metadata=metadata or {},
+        metadata=safe_metadata,
     )
 
 
@@ -952,6 +963,10 @@ def emit_broker_workflow_event(event: BrokerWorkflowEvent) -> None:
 
     metadata = json.loads(event.model_dump_json())
     metadata.pop("context", None)
+    nested_metadata = metadata.pop("metadata", {})
+    metadata.update(_broker_scalar_metadata(event))
+    if isinstance(nested_metadata, Mapping):
+        metadata.update(nested_metadata)
     emit_event(
         event.event_name.value,
         context=event.context,
@@ -959,3 +974,11 @@ def emit_broker_workflow_event(event: BrokerWorkflowEvent) -> None:
         status=TelemetryStatus.SUCCESS,
         metadata=metadata,
     )
+
+
+def _broker_scalar_metadata(event: BrokerWorkflowEvent) -> dict[str, TelemetryValue]:
+    metadata: dict[str, TelemetryValue] = {}
+    document_type_counts = _document_type_count_summary(event.document_types)
+    if document_type_counts:
+        metadata["document_type_counts"] = document_type_counts
+    return metadata

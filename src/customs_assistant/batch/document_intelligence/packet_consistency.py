@@ -17,6 +17,9 @@ from customs_assistant.batch.document_intelligence.models import DocumentType
 from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.models import EvidenceFact
+from customs_assistant.observability.document_ai import (
+    emit_packet_consistency_review_completed,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -176,7 +179,9 @@ class PacketConsistencyReviewer:
         issues.extend(self._weight_issues(observations))
         issues.extend(self._origin_issues(bundle, observations))
         issues.extend(self._party_issues(observations))
-        return _report_from_issues(issues)
+        report = _report_from_issues(issues)
+        emit_packet_consistency_review_completed(report)
+        return report
 
     def _value_issues(self, bundle: DocumentBundle) -> list[PacketConsistencyIssue]:
         """Return invoice amount reconciliation issues."""
