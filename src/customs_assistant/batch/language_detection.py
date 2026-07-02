@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 """Language detection helpers for batch document intake."""
 
 from __future__ import annotations
@@ -46,6 +47,9 @@ if HAS_LINGUA:
         Language.HUNGARIAN: "hu",
         Language.GREEK: "el",
     }
+    turkish_language = getattr(Language, "TURKISH", None)
+    if turkish_language is not None:
+        _LINGUA_TO_CODE[turkish_language] = "tr"
 
 
 class LanguageScore(BaseModel):
@@ -245,11 +249,14 @@ def _heuristic_scores(text: str) -> list[LanguageScore]:
     }
     cyrillic = len(re.findall(r"[\u0400-\u04FF]", text))
     greek = len(re.findall(r"[\u0370-\u03FF]", text))
+    turkish_specific = len(re.findall(r"[ğĞıİşŞ]", text))
     if cyrillic:
         raw_counts["bg"] += min(4.0, cyrillic / 24.0)
         raw_counts["ru"] += min(4.0, cyrillic / 24.0)
     if greek:
         raw_counts["el"] += min(8.0, greek / 12.0)
+    if turkish_specific:
+        raw_counts["tr"] += min(5.0, turkish_specific / 3.0)
 
     unique_markers: dict[SupportedLanguageCode, tuple[str, ...]] = {
         "bg": ("фактура", "купувач", "продавач", "получател", "обща сума", "товарителница"),
@@ -266,6 +273,21 @@ def _heuristic_scores(text: str) -> list[LanguageScore]:
         "cs": ("faktura", "kupující", "prodávající", "dopravce"),
         "hu": ("számla", "vevő", "eladó", "fuvarozó"),
         "el": ("τιμολόγιο", "αγοραστής", "πωλητής", "μεταφορέας"),
+        "tr": (
+            "e-fatura",
+            "fatura tarihi",
+            "malzeme",
+            "hizmet",
+            "tutarı",
+            "tutari",
+            "miktar",
+            "birim fiyat",
+            "gtip",
+            "menşe",
+            "mense",
+            "teslim şartı",
+            "teslim sarti",
+        ),
     }
     for code, markers in unique_markers.items():
         raw_counts[code] += sum(1.0 for marker in markers if marker in lowered)
