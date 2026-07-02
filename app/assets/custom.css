@@ -11248,7 +11248,7 @@ button.vibe-approve-selected-btn {
 .vibe-packet-triage-radio {
     align-self: start !important;
     border: 2px solid #CBD5E1 !important;
-    border-radius: 999px !important;
+    border-radius: 50% !important;
     display: inline-flex !important;
     height: 14px !important;
     margin-top: 2px !important;
@@ -11264,7 +11264,7 @@ button.vibe-approve-selected-btn {
 
 .vibe-packet-triage-source.is-selected .vibe-packet-triage-radio::after {
     background: #2563EB !important;
-    border-radius: 999px !important;
+    border-radius: 50% !important;
     content: "" !important;
     height: 6px !important;
     left: 2px !important;
