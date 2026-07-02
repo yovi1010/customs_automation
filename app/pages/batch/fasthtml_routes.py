@@ -628,6 +628,19 @@ def _localized_valuation_review_text(value: object) -> str:
         "no related-party relationship was identified.": t(
             "batch.valuation_note_no_related_party"
         ),
+        "transport to eu border": t("batch.valuation_adjustment_transport_to_border"),
+        "insurance to eu border": t("batch.valuation_adjustment_insurance_to_border"),
+        "loading and handling charges": t("batch.valuation_adjustment_loading_handling"),
+        "commissions": t("batch.valuation_adjustment_commissions"),
+        "brokerage fees": t("batch.valuation_adjustment_brokerage"),
+        "packaging costs": t("batch.valuation_adjustment_packaging"),
+        "resale proceeds accruing to seller": t("batch.valuation_adjustment_resale_proceeds"),
+        "intra-eu transport": t("batch.valuation_adjustment_intra_eu_transport"),
+        "installation or assembly after import": t("batch.valuation_adjustment_installation_after_import"),
+        "interest charges": t("batch.valuation_adjustment_interest"),
+        "buying commissions": t("batch.valuation_adjustment_buying_commissions"),
+        "eu duties and taxes": t("batch.valuation_adjustment_eu_duties_taxes"),
+        "transport after eu entry": t("batch.valuation_adjustment_transport_after_eu_entry"),
         "assists, tooling, materials, or design work": t("batch.valuation_adjustment_assists"),
         "royalties and licence fees": t("batch.valuation_adjustment_royalties"),
         "not needed when method a is selected.": t("batch.valuation_fallback_not_needed_method_a"),
@@ -740,11 +753,11 @@ def _valuation_source_badge(item: dict[str, object]) -> object:
 
     state = _valuation_adjustment_source_state(item)
     label = {
-        "document_extracted": "Document-extracted",
-        "fallback_estimate": "Fallback estimate",
-        "reviewer_override": "Reviewer override",
-        "missing": "Missing",
-        "not_applicable": "Not applicable",
+        "document_extracted": t("batch.valuation_source_document_extracted"),
+        "fallback_estimate": t("batch.valuation_source_fallback_estimate"),
+        "reviewer_override": t("batch.valuation_source_reviewer_override"),
+        "missing": t("batch.review_status_missing"),
+        "not_applicable": t("batch.review_status_not_applicable"),
     }.get(state, state.replace("_", " ").title())
     return Span(
         label,
@@ -817,7 +830,6 @@ def _render_valuation_adjustment_row(
             ),
             Span(
                 I(cls="bi bi-info-circle"),
-                tooltip,
                 cls="vibe-valuation-estimate-info",
                 title=tooltip,
                 aria_label=tooltip,
@@ -11931,6 +11943,88 @@ _PACKET_SECTION_ITEM_KEYWORDS = {
     ),
 }
 
+_PACKET_REVIEW_FIELD_LABELS_BG = {
+    "document.checklist": "Документ в пакета",
+    "document.triage": "Тип документ",
+    "invoice.invoice_number": "Номер на фактура",
+    "invoice.invoice_date": "Дата на фактура",
+    "invoice.goods_value": "Стойност на стоките",
+    "invoice.tax_amount": "ДДС / Данъци",
+    "invoice.discount_amount": "Отстъпка",
+    "invoice.total_amount": "Обща сума по фактура",
+    "goods.description": "Описание на стоката",
+    "goods.line_value": "Стойност на ред",
+    "goods.line.value": "Стойност на ред",
+    "party.buyer": "Купувач",
+    "party.seller": "Продавач",
+    "party.exporter": "Износител",
+    "party.consignee": "Получател",
+    "currency.transaction_currency": "Валута",
+    "currency.freight_currency": "Валута",
+    "incoterm.code": "Incoterm",
+    "incoterm.named_place": "Място по Incoterm",
+    "country.origin_country": "Държава на произход",
+    "country.destination_country": "Държава на местоназначение",
+    "country.dispatch_country": "Държава на изпращане",
+    "country.manufacturer_country": "Държава на производство",
+    "origin.claimed_origin": "Деклариран произход",
+    "origin.proof_type": "Доказателство за произход",
+    "reference.invoice_number": "Референция към фактура",
+    "reference.transport_reference": "Транспортна референция",
+    "transport.container_number": "Контейнер",
+    "package.gross_weight": "Бруто тегло",
+    "package.net_weight": "Нетно тегло",
+    "package.package_count": "Брой опаковки",
+    "valuation.freight_amount": "Транспортни разходи",
+    "valuation.insurance_amount": "Застраховка",
+    "valuation.customs_value": "Митническа стойност",
+}
+
+_PACKET_REVIEW_FIELD_LABELS_EN = {
+    "document.checklist": "Packet document",
+    "document.triage": "Document type",
+    "invoice.invoice_number": "Invoice number",
+    "invoice.invoice_date": "Invoice date",
+    "invoice.goods_value": "Goods value",
+    "invoice.tax_amount": "VAT / taxes",
+    "invoice.discount_amount": "Discount",
+    "invoice.total_amount": "Invoice total",
+    "goods.description": "Goods description",
+    "goods.line_value": "Line value",
+    "goods.line.value": "Line value",
+    "party.buyer": "Buyer",
+    "party.seller": "Seller",
+    "party.exporter": "Exporter",
+    "party.consignee": "Consignee",
+    "currency.transaction_currency": "Currency",
+    "currency.freight_currency": "Currency",
+    "incoterm.code": "Incoterm",
+    "incoterm.named_place": "Incoterm named place",
+    "country.origin_country": "Country of origin",
+    "country.destination_country": "Destination country",
+    "country.dispatch_country": "Dispatch country",
+    "country.manufacturer_country": "Manufacturing country",
+    "origin.claimed_origin": "Claimed origin",
+    "origin.proof_type": "Origin proof",
+    "reference.invoice_number": "Invoice reference",
+    "reference.transport_reference": "Transport reference",
+    "transport.container_number": "Container",
+    "package.gross_weight": "Gross weight",
+    "package.net_weight": "Net weight",
+    "package.package_count": "Package count",
+    "valuation.freight_amount": "Freight amount",
+    "valuation.insurance_amount": "Insurance amount",
+    "valuation.customs_value": "Customs value",
+}
+
+_PACKET_QUEUE_RESOLVED_STATUSES = {
+    "accepted",
+    "corrected",
+    "rejected",
+    "ignored",
+    "resolved",
+}
+
 
 def _packet_review_issue_is_ocr_noise(issue: PacketReviewIssueCard) -> bool:
     """Return whether a packet issue is redundant OCR noise for Step 3."""
@@ -11946,6 +12040,38 @@ def _packet_review_issue_is_ocr_noise(issue: PacketReviewIssueCard) -> bool:
         issue.suggested_action,
         *issue.evidence_snippets,
     ]
+    raw_haystack = " ".join(str(value or "") for value in values).casefold()
+    normalized_haystack = raw_haystack.replace("_", " ")
+    return any(
+        marker in raw_haystack
+        or marker.replace("_", " ") in normalized_haystack
+        for marker in _RESULT_REVIEW_OCR_NOISE_MARKERS
+    )
+
+
+def _packet_review_queue_item_is_ocr_noise(item: PacketReviewQueueItem) -> bool:
+    """Return whether a queue item duplicates the OCR quality review step."""
+
+    values: list[object] = [
+        item.issue_id,
+        item.source_type,
+        item.severity,
+        _status_token(item.section),
+        item.title,
+        item.message,
+        item.suggested_action,
+        *item.affected_documents,
+        *item.field_keys,
+        *item.evidence_snippets,
+    ]
+    for reference in item.source_references:
+        values.extend(
+            [
+                reference.document,
+                reference.field_key,
+                reference.line_id,
+            ]
+        )
     raw_haystack = " ".join(str(value or "") for value in values).casefold()
     normalized_haystack = raw_haystack.replace("_", " ")
     return any(
@@ -12144,8 +12270,28 @@ def _packet_review_filter_script() -> object:
         document.querySelectorAll('[data-packet-filter-section]').forEach(function(button) {
             setPillState(button, button.getAttribute('data-packet-filter-section') === activeSection);
         });
+        syncPacketQueueItems();
     }
     window.syncBatchPacketIssuePills = syncPacketIssuePills;
+
+    function syncPacketQueueItems() {
+        const activeSection = window.__batchPacketIssueFilter || '';
+        let visibleCount = 0;
+        document.querySelectorAll('[data-packet-queue-card]').forEach(function(card) {
+            const cardSection = card.getAttribute('data-packet-queue-section') || '';
+            const visible = !activeSection || cardSection === activeSection;
+            card.hidden = !visible;
+            if (visible) visibleCount += 1;
+        });
+        document.querySelectorAll('[data-packet-queue-empty]').forEach(function(empty) {
+            empty.classList.toggle('d-none', visibleCount !== 0);
+        });
+        document.querySelectorAll('[data-packet-queue-count]').forEach(function(counter) {
+            const unit = counter.getAttribute('data-packet-queue-count-unit') || 'items';
+            counter.textContent = visibleCount + ' ' + unit;
+        });
+    }
+    window.syncBatchPacketQueueItems = syncPacketQueueItems;
 
     window.toggleBatchPacketIssueFilter = function(section) {
         const nextSection = window.__batchPacketIssueFilter === section ? '' : section;
@@ -12168,6 +12314,81 @@ def _packet_review_filter_script() -> object:
             : [];
         return sections.indexOf(activeSection) >= 0;
     };
+
+    function cssEscape(value) {
+        if (window.CSS && typeof window.CSS.escape === 'function') {
+            return window.CSS.escape(value);
+        }
+        return String(value || '').replace(/"/g, '\\"');
+    }
+
+    function focusPacketQueueField(fieldKey) {
+        const field = String(fieldKey || '').trim();
+        if (!field) return;
+        const root = document.getElementById('detail-panel-container');
+        if (!root) return;
+        const escaped = cssEscape(field);
+        const selector = [
+            '[data-packet-conflict-field="' + escaped + '"]',
+            '[data-packet-conflict-field-key="' + escaped + '"]',
+            '[name="' + escaped + '"]'
+        ].join(',');
+        const target = root.querySelector(selector);
+        if (!target) return;
+        const rootRect = root.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const nextTop = root.scrollTop + targetRect.top - rootRect.top - 80;
+        if (typeof root.scrollTo === 'function') {
+            root.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+        }
+        target.classList.add('is-packet-triage-focus');
+        window.setTimeout(function() {
+            target.classList.remove('is-packet-triage-focus');
+        }, 1800);
+    }
+
+    window.openBatchPacketQueueItem = function(jobId, rowIndex, activeTab, fieldKey) {
+        const index = Number(rowIndex);
+        if (!Number.isFinite(index) || index < 0) return;
+        window.lastSelectedRowIdx = index;
+        const gridApi = window.reviewGridApi;
+        if (gridApi) {
+            const rowNode = typeof gridApi.getRowNode === 'function'
+                ? gridApi.getRowNode(String(index))
+                : null;
+            if (rowNode && typeof rowNode.setSelected === 'function') {
+                rowNode.setSelected(true);
+            }
+            if (typeof gridApi.ensureIndexVisible === 'function') {
+                gridApi.ensureIndexVisible(index, 'middle');
+            }
+            if (typeof window.refreshBatchReviewActiveRow === 'function') {
+                window.refreshBatchReviewActiveRow(gridApi);
+            }
+        }
+        if (!window.htmx || typeof window.htmx.ajax !== 'function') return;
+        const tab = ['classification', 'origin', 'valuation'].indexOf(activeTab) >= 0
+            ? activeTab
+            : 'classification';
+        window.__pendingPacketQueueFocusField = String(fieldKey || '');
+        window.htmx.ajax(
+            'GET',
+            '/batch/item/' + encodeURIComponent(jobId) + '/' + index + '/detail?active_tab=' + encodeURIComponent(tab),
+            { target: '#detail-panel-container', swap: 'outerHTML' }
+        );
+    };
+
+    document.body.addEventListener('htmx:afterSwap', function(event) {
+        syncPacketQueueItems();
+        if (
+            event.detail
+            && event.detail.target
+            && event.detail.target.id === 'detail-panel-container'
+        ) {
+            focusPacketQueueField(window.__pendingPacketQueueFocusField || '');
+            window.__pendingPacketQueueFocusField = '';
+        }
+    });
 
     syncPacketIssuePills();
 })();
@@ -12201,6 +12422,16 @@ def _queue_item_status_label(status: object) -> str:
     """Return compact reviewer-facing queue status copy."""
 
     token = _status_token(status)
+    if get_lang() == "bg":
+        labels = {
+            "open": "Отворено",
+            "accepted": "Прието",
+            "corrected": "Коригирано",
+            "rejected": "Отхвърлено",
+            "ignored": "Игнорирано",
+            "resolved": "Разрешено",
+        }
+        return labels.get(token, _humanize_snake_case_display(token))
     labels = {
         "open": "Open",
         "accepted": "Accepted",
@@ -12223,172 +12454,358 @@ def _queue_item_status_class(status: object) -> str:
     return "blocked" if token == "open" else "review"
 
 
-def _queue_item_source_parts(item: PacketReviewQueueItem) -> list[str]:
-    """Return compact source document/page/field labels for a queue item."""
+def _packet_review_field_label(field_key: str) -> str:
+    """Return a localized reviewer-facing label for a packet field key."""
 
-    parts: list[str] = []
-    documents = list(item.affected_documents)
-    if not documents:
-        documents = [
-            reference.document
-            for reference in item.source_references
-            if reference.document
-        ]
-    if documents:
-        parts.append(f"Document: {documents[0]}")
-    page_ranges = [
-        reference.page_range
-        for reference in item.source_references
-        if reference.page_range
-    ]
-    if page_ranges:
-        page_label = _page_range_text(page_ranges[0])
-        if page_label:
-            parts.append(f"Pages: {page_label}")
+    normalized = field_key.strip().casefold()
+    if not normalized:
+        return t("batch.packet_queue_field_fallback")
+    labels = (
+        _PACKET_REVIEW_FIELD_LABELS_BG
+        if get_lang() == "bg"
+        else _PACKET_REVIEW_FIELD_LABELS_EN
+    )
+    if normalized in labels:
+        return labels[normalized]
+    display_key = normalized.rsplit(".", 1)[-1]
+    return _humanize_snake_case_display(display_key) or normalized
+
+
+def _packet_queue_item_field_label(item: PacketReviewQueueItem) -> str:
+    """Return the primary field label for one queue item."""
+
     if item.field_keys:
-        parts.append(f"Field: {item.field_keys[0]}")
-    return parts
+        return _packet_review_field_label(item.field_keys[0])
+    if item.source_type == "document_checklist":
+        return _packet_review_checklist_label(item)
+    return t("batch.packet_queue_field_fallback")
 
 
-def _queue_action_form(
-    job_id: str,
+def _packet_review_checklist_label(item: PacketReviewQueueItem) -> str:
+    """Return a human document label for checklist-derived queue items."""
+
+    haystack = " ".join(
+        [item.issue_id, item.title, item.message, *item.affected_documents]
+    ).casefold()
+    bg = get_lang() == "bg"
+    if "freight" in haystack or "transport" in haystack or "a_tr" in haystack:
+        return "Транспортна фактура" if bg else "Freight invoice"
+    if "packing" in haystack:
+        return "Опаковъчен лист" if bg else "Packing list"
+    if "origin" in haystack or "certificate" in haystack or "atr" in haystack:
+        return "Доказателство за произход" if bg else "Origin proof"
+    if "commercial_invoice" in haystack or "commercial invoice" in haystack:
+        return "Търговска фактура" if bg else "Commercial invoice"
+    return "Документ в пакета" if bg else "Packet document"
+
+
+def _packet_queue_source_document(source: str) -> str:
+    """Return a document filename/source without page-anchor noise."""
+
+    text = _review_value_text(source)
+    text = re.sub(r"#pages?=[^;,\s]+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" |")
+    return text
+
+
+def _packet_queue_source_pages(
+    source: str,
+    page_range: Sequence[int] | None = None,
+) -> str:
+    """Return the best source page label for a choice."""
+
+    match = re.search(r"#pages?=([0-9,\-\s]+)", source, flags=re.IGNORECASE)
+    if match:
+        return re.sub(r"\s+", "", match.group(1))
+    return _page_range_text(list(page_range or []))
+
+
+def _packet_queue_source_kind(source: str) -> str:
+    """Return a short localized source kind inferred from a filename."""
+
+    haystack = source.casefold()
+    bg = get_lang() == "bg"
+    if "freight" in haystack or "transport" in haystack or "a_tr" in haystack:
+        return "Транспортен документ" if bg else "Transport document"
+    if "packing" in haystack or "pack" in haystack:
+        return "Опаковъчен лист" if bg else "Packing list"
+    if "certificate" in haystack or "origin" in haystack or "atr" in haystack:
+        return "Сертификат" if bg else "Certificate"
+    if "invoice" in haystack or "faktura" in haystack or "factura" in haystack:
+        return "Фактура" if bg else "Invoice"
+    return "Документ" if bg else "Document"
+
+
+def _packet_queue_source_label(
+    source: str,
+    page_range: Sequence[int] | None = None,
+) -> str:
+    """Return a clean source label with document type and optional page."""
+
+    document = _packet_queue_source_document(source)
+    pages = _packet_queue_source_pages(source, page_range)
+    kind = _packet_queue_source_kind(document or source)
+    if not document:
+        return kind
+    page_text = (
+        f", стр. {pages}" if pages and get_lang() == "bg" else f", p. {pages}" if pages else ""
+    )
+    return f"{kind} ({document}{page_text})"
+
+
+def _packet_queue_source_from_choice(choice: PacketConflictChoice) -> str:
+    """Return a clean source label for a parsed conflict choice."""
+
+    return _packet_queue_source_label(choice.source)
+
+
+def _packet_queue_is_conflict_item(item: PacketReviewQueueItem) -> bool:
+    """Return whether a queue item should use conflict wording."""
+
+    haystack = " ".join([item.issue_id, item.message]).casefold()
+    return "value_disagreement" in haystack or "missing_data_disagreement" in haystack
+
+
+def _packet_queue_document_choices(
     item: PacketReviewQueueItem,
-    action: str,
-    label: str,
-    icon_class: str,
-    *,
-    extra_controls: tuple[object, ...] = (),
-    button_class: str = "btn-outline-primary",
-) -> object:
-    """Return one HTMX form for a packet review queue action."""
+) -> tuple[PacketConflictChoice, ...]:
+    """Return selectable document choices for checklist/triage queue items."""
 
-    return Form(
-        Input(type="hidden", name="issue_id", value=item.issue_id),
-        Input(type="hidden", name="action", value=action),
-        *extra_controls,
-        Button(
-            I(cls=f"bi {icon_class} me-1", aria_hidden="true"),
-            Span(label),
-            type="submit",
-            cls=f"btn btn-sm {button_class}",
-        ),
-        hx_post=f"/batch/packet-review/{job_id}/queue-action",
-        hx_target="#packet-review-queue",
-        hx_swap="outerHTML",
-        cls="d-flex align-items-center gap-2 flex-wrap",
+    choices: list[PacketConflictChoice] = []
+    seen: set[str] = set()
+
+    def add(source: str, page_range: Sequence[int] | None = None) -> None:
+        source_text = _review_value_text(source)
+        if not source_text:
+            return
+        key = f"{source_text}|{_page_range_text(list(page_range or []))}"
+        if key in seen:
+            return
+        seen.add(key)
+        choices.append(
+            PacketConflictChoice(
+                value=_packet_queue_source_document(source_text),
+                source=_packet_queue_source_label(source_text, page_range),
+                control_value=_packet_queue_source_document(source_text),
+            )
+        )
+
+    for reference in item.source_references:
+        add(reference.document, reference.page_range)
+    for document in item.affected_documents:
+        add(document)
+    for snippet in item.evidence_snippets:
+        if _FILENAME_TOKEN_RE.search(snippet):
+            add(snippet)
+
+    return tuple(choice for choice in choices if choice.value)
+
+
+def _packet_queue_evidence_choices(
+    item: PacketReviewQueueItem,
+) -> tuple[PacketConflictChoice, ...]:
+    """Return concise evidence choices when an item has a proposed value."""
+
+    choices: list[PacketConflictChoice] = []
+    seen: set[str] = set()
+    source = item.affected_documents[0] if item.affected_documents else ""
+    if not source and item.source_references:
+        source = item.source_references[0].document
+    source_label = _packet_queue_source_label(source) if source else t("batch.document_source")
+    for snippet in item.evidence_snippets[:4]:
+        value = _review_value_text(snippet)
+        if not value or value in seen or len(value) > 120:
+            continue
+        if _packet_review_queue_item_is_ocr_noise(
+            item.model_copy(update={"evidence_snippets": [value]})
+        ):
+            continue
+        seen.add(value)
+        choices.append(
+            PacketConflictChoice(
+                value=value,
+                source=source_label,
+                control_value=value,
+            )
+        )
+    return tuple(choices)
+
+
+def _packet_queue_item_choices(
+    item: PacketReviewQueueItem,
+) -> tuple[PacketConflictChoice, ...]:
+    """Return the source-backed choices for one triage card."""
+
+    issue = _packet_issue_card_from_queue_item(item)
+    parsed_choices = _packet_conflict_choices(issue, control_name="")
+    if _packet_queue_is_conflict_item(item) and parsed_choices:
+        return tuple(
+            PacketConflictChoice(
+                value=choice.value,
+                source=_packet_queue_source_from_choice(choice),
+                control_value=choice.value,
+            )
+            for choice in parsed_choices
+        )
+
+    document_choices = _packet_queue_document_choices(item)
+    if len(document_choices) >= 2 or item.source_type == "document_checklist":
+        return document_choices
+
+    if parsed_choices:
+        return tuple(
+            PacketConflictChoice(
+                value=choice.value,
+                source=_packet_queue_source_from_choice(choice),
+                control_value=choice.value,
+            )
+            for choice in parsed_choices
+        )
+    return _packet_queue_evidence_choices(item)
+
+
+def _packet_queue_item_title(item: PacketReviewQueueItem) -> str:
+    """Return the card title without leaking backend identifiers."""
+
+    field_label = _packet_queue_item_field_label(item)
+    if _packet_queue_is_conflict_item(item):
+        return t("batch.packet_queue_conflict_title").format(field=field_label)
+    if item.source_type == "document_checklist":
+        return t("batch.packet_queue_document_title").format(
+            field=_packet_review_checklist_label(item)
+        )
+    if _status_token(item.section) == PacketReviewIssueSection.MISSING_INFORMATION.value:
+        return t("batch.packet_queue_missing_title").format(field=field_label)
+    return t("batch.packet_queue_review_title").format(field=field_label)
+
+
+def _packet_queue_item_body(item: PacketReviewQueueItem) -> str:
+    """Return concise guidance for a triage card."""
+
+    if _packet_queue_is_conflict_item(item):
+        return t("batch.packet_queue_conflict_body")
+    if item.source_type == "document_checklist":
+        return t("batch.packet_queue_document_body")
+    return t("batch.packet_queue_review_body")
+
+
+def _packet_queue_target_index(job: BatchJob, item: PacketReviewQueueItem) -> int:
+    """Return the review-table row index most likely related to a queue item."""
+
+    line_tokens = [reference.line_id for reference in item.source_references]
+    line_tokens.extend(_string_list(item.issue_id))
+    for token in line_tokens:
+        text = _review_value_text(token).casefold()
+        if not text:
+            continue
+        match = re.search(r"(?:line|item|row|idx)[-_:\s]*(\d+)", text)
+        if not match and text.isdigit():
+            match = re.match(r"(\d+)", text)
+        if not match:
+            continue
+        number = int(match.group(1))
+        for index, line_item in enumerate(job.items):
+            if getattr(line_item, "line_number", None) == number:
+                return index
+        if 0 <= number < len(job.items):
+            return number
+        if 1 <= number <= len(job.items):
+            return number - 1
+    if len(job.items) == 1:
+        return 0
+    return 0 if job.items else -1
+
+
+def _packet_queue_target_tab(item: PacketReviewQueueItem) -> str:
+    """Return the detail-panel tab that should open for a queue item."""
+
+    section = _status_token(item.section)
+    fields = " ".join(item.field_keys).casefold()
+    if section in {PacketReviewIssueSection.TOTALS.value, PacketReviewIssueSection.VALUATION.value}:
+        return "valuation"
+    if any(fields.startswith(prefix) for prefix in ("invoice.", "currency.", "incoterm.", "valuation.")):
+        return "valuation"
+    if section in {
+        PacketReviewIssueSection.ORIGIN.value,
+        PacketReviewIssueSection.CERTIFICATES.value,
+        PacketReviewIssueSection.PARTIES.value,
+    }:
+        return "origin"
+    if any(fields.startswith(prefix) for prefix in ("origin.", "country.", "party.")):
+        return "origin"
+    return "classification"
+
+
+def _packet_queue_target_field(item: PacketReviewQueueItem) -> str:
+    """Return the primary field key for detail-panel focus."""
+
+    return item.field_keys[0] if item.field_keys else ""
+
+
+def _packet_queue_choice_context(choice: PacketConflictChoice) -> object:
+    """Render source/value context inside a clickable triage card."""
+
+    return Div(
+        Span(choice.source, cls="vibe-packet-triage-source-label"),
+        Span(choice.value, cls="vibe-packet-triage-source-value"),
+        cls="vibe-packet-triage-source",
     )
 
 
 def _packet_review_queue_item_card(
-    job_id: str,
+    job: BatchJob,
     item: PacketReviewQueueItem,
 ) -> object:
     """Render one actionable packet review queue item."""
 
-    source_parts = _queue_item_source_parts(item)
-    evidence_rows = [
-        Div(snippet, cls="vibe-validation-evidence")
-        for snippet in item.evidence_snippets[:2]
-        if snippet
-    ]
-    return Div(
+    choices = _packet_queue_item_choices(item)
+    section_token = _status_token(item.section)
+    target_index = _packet_queue_target_index(job, item)
+    target_tab = _packet_queue_target_tab(item)
+    target_field = _packet_queue_target_field(item)
+    return Button(
         Div(
             Div(
                 Span(
-                    item.severity.replace("_", " "),
-                    cls=f"vibe-validation-severity {_packet_review_severity_class(_packet_issue_card_from_queue_item(item))}",
+                    _packet_review_section_label(item.section),
+                    cls="vibe-packet-triage-section",
                 ),
                 Span(
                     _queue_item_status_label(item.status),
                     cls=f"vibe-validation-badge {_queue_item_status_class(item.status)}",
                 ),
-                cls="d-flex align-items-center gap-2 flex-wrap",
+                cls="vibe-packet-triage-meta-row",
             ),
-            Div(item.title, cls="vibe-validation-message"),
-            Div(
-                " | ".join(source_parts),
-                cls="vibe-validation-meta",
-            )
-            if source_parts
-            else None,
-            cls="vibe-validation-copy",
+            Div(_packet_queue_item_title(item), cls="vibe-packet-triage-title"),
+            Div(_packet_queue_item_body(item), cls="vibe-packet-triage-copy"),
+            cls="vibe-packet-triage-header",
         ),
-        Div(item.message, cls="vibe-packet-review-lead"),
-        *evidence_rows,
         Div(
-            f"Suggested action: {item.suggested_action}",
-            cls="vibe-validation-meta",
+            *(_packet_queue_choice_context(choice) for choice in choices[:4]),
+            cls="vibe-packet-triage-sources",
         )
-        if item.suggested_action
+        if choices
         else None,
         Div(
-            _queue_action_form(
-                job_id,
-                item,
-                "accept",
-                "Accept",
-                "bi-check-lg",
-                button_class="btn-outline-primary",
-            ),
-            _queue_action_form(
-                job_id,
-                item,
-                "reject",
-                "Reject",
-                "bi-x-lg",
-                button_class="btn-outline-secondary",
-            ),
-            _queue_action_form(
-                job_id,
-                item,
-                "resolve_issue",
-                "Resolve",
-                "bi-check-circle",
-                button_class="btn-outline-success",
-            ),
-            cls="d-flex align-items-center gap-2 flex-wrap mt-2",
+            Span("→", aria_hidden="true", cls="vibe-packet-triage-cta-arrow"),
+            Span(t("batch.packet_queue_open_detail"), cls="vibe-packet-triage-cta-text"),
+            cls="vibe-packet-triage-cta",
         ),
-        Div(
-            _queue_action_form(
-                job_id,
-                item,
-                "edit",
-                "Correct",
-                "bi-pencil",
-                extra_controls=(
-                    Input(
-                        type="text",
-                        name="corrected_value",
-                        placeholder="Corrected value",
-                        required=True,
-                        cls="form-control form-control-sm",
-                    ),
-                ),
-                button_class="btn-outline-primary",
-            ),
-            _queue_action_form(
-                job_id,
-                item,
-                "ignore_issue",
-                "Ignore",
-                "bi-slash-circle",
-                extra_controls=(
-                    Input(
-                        type="text",
-                        name="reason",
-                        placeholder="Reason required",
-                        required=True,
-                        minlength="3",
-                        cls="form-control form-control-sm",
-                    ),
-                ),
-                button_class="btn-outline-warning",
-            ),
-            cls="d-flex align-items-center gap-2 flex-wrap mt-2",
-        ),
-        cls="vibe-validation-issue",
+        type="button",
+        cls="vibe-packet-triage-card",
+        onclick=(
+            "window.openBatchPacketQueueItem && "
+            f"window.openBatchPacketQueueItem({json.dumps(job.job_id)}, "
+            f"{target_index}, {json.dumps(target_tab)}, {json.dumps(target_field)})"
+        )
+        if target_index >= 0
+        else None,
+        data_packet_queue_card="true",
         data_packet_queue_issue_id=item.issue_id,
         data_packet_queue_status=item.status,
+        data_packet_queue_section=section_token,
+        data_packet_queue_row_idx=str(target_index) if target_index >= 0 else "",
+        data_packet_queue_field=target_field,
     )
 
 
@@ -12435,19 +12852,35 @@ def PacketReviewQueuePanel(
     if queue is None or not queue.items:
         return Div(id="packet-review-queue")
 
+    visible_items = [
+        item
+        for item in queue.items
+        if _status_token(item.status) not in _PACKET_QUEUE_RESOLVED_STATUSES
+        and not _packet_review_queue_item_is_ocr_noise(item)
+    ]
+    if not visible_items and not error:
+        return Div(id="packet-review-queue")
+
     return Div(
         Div(
-            Div("Review queue actions", cls="vibe-doc-evidence-section-title"),
+            Div(t("batch.packet_queue_title"), cls="vibe-doc-evidence-section-title"),
             Span(
-                f"{len(queue.items)} items",
+                f"{len(visible_items)} {t('batch.packet_queue_items_suffix')}",
                 cls="vibe-validation-badge review",
+                data_packet_queue_count="true",
+                data_packet_queue_count_unit=t("batch.packet_queue_items_suffix"),
             ),
             cls="vibe-validation-header vibe-packet-review-header",
         ),
         Div(error, cls="alert alert-warning py-2 px-3 small")
         if error
         else None,
-        *(_packet_review_queue_item_card(job.job_id, item) for item in queue.items),
+        *(_packet_review_queue_item_card(job, item) for item in visible_items),
+        Div(
+            t("batch.packet_queue_filter_empty"),
+            cls="vibe-doc-evidence-empty vibe-packet-queue-filter-empty d-none",
+            data_packet_queue_empty="true",
+        ),
         id="packet-review-queue",
         cls="vibe-doc-evidence-section vibe-packet-review-queue",
         data_packet_review_queue_job_id=job.job_id,

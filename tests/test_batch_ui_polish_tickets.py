@@ -2108,6 +2108,7 @@ def test_value_tab_makes_adjustments_editable_with_source_badges_and_fallback_he
     )
 
     panel_html = to_xml(ItemDetailPanel("valuation-adjustments", 0, item, active_tab="valuation"))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
     assert "vibe-valuation-adjustment-row" in panel_html
     assert 'name="valuation_addition_transport_to_border"' in panel_html
@@ -2122,6 +2123,17 @@ def test_value_tab_makes_adjustments_editable_with_source_badges_and_fallback_he
     assert "20,700.00 EUR × 0.3% = 62.10 EUR" in panel_html
     assert "replace it with the actual insurance cost" in panel_html
     assert "vibe-valuation-estimate-info" in panel_html
+    assert re.search(
+        r'class="vibe-valuation-estimate-info"[^>]*title="[^"]*No insurance amount was found',
+        panel_html,
+    )
+    assert "</i>No insurance amount was found" not in panel_html
+    row_rule = _css_rule(css, ".vibe-valuation-adjustment-row")
+    name_rule = _css_rule(css, ".vibe-valuation-adjustment-name")
+    assert "display: flex !important;" in row_rule
+    assert "flex-wrap: nowrap !important;" in row_rule
+    assert "overflow: hidden !important;" in row_rule
+    assert "min-width: 112px !important;" in name_rule
     assert "vibe-batch-action-approve" in panel_html
     approve_match = re.search(
         r'<button[^>]*id="approve-item-valuation-adjustments-0"[^>]*>',
@@ -2129,6 +2141,86 @@ def test_value_tab_makes_adjustments_editable_with_source_badges_and_fallback_he
     )
     assert approve_match is not None
     assert "disabled" in approve_match.group(0)
+
+
+def test_value_adjustment_labels_and_badges_localize_in_bulgarian() -> None:
+    """Valuation adjustment rows should not leak English labels or badge text in BG."""
+
+    set_lang("bg")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="3904100090",
+        origin_country="BE",
+        invoice_value=20700.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="high",
+        valuation_cascade_review={
+            "selected_method_code": "A",
+            "selected_method": "Transaction Value",
+            "additions": [
+                {
+                    "key": "transport_to_border",
+                    "label": "Transport to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "status": "missing",
+                    "source": "missing",
+                    "amount": 0,
+                    "currency": "EUR",
+                },
+                {
+                    "key": "insurance",
+                    "label": "Insurance to EU border",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "status": "needs_review",
+                    "source": "fallback_estimate",
+                    "source_state": "fallback_estimate",
+                    "amount": "62.10",
+                    "currency": "EUR",
+                },
+                {
+                    "key": "brokerage",
+                    "label": "Brokerage fees",
+                    "category": "addition",
+                    "article": "UCC Article 71",
+                    "status": "not_applicable",
+                    "source": "not_applicable",
+                    "amount": 0,
+                    "currency": "EUR",
+                },
+            ],
+            "deductions": [
+                {
+                    "key": "buying_commissions",
+                    "label": "Buying commissions",
+                    "category": "deduction",
+                    "article": "UCC Article 72",
+                    "status": "not_applicable",
+                    "source": "not_applicable",
+                    "amount": 0,
+                    "currency": "EUR",
+                }
+            ],
+        },
+    )
+
+    panel_html = to_xml(ItemDetailPanel("valuation-bg-adjustments", 0, item, active_tab="valuation"))
+
+    assert "Транспорт до границата на ЕС" in panel_html
+    assert "Застраховка до границата на ЕС" in panel_html
+    assert "Брокерски такси" in panel_html
+    assert "Комисиони за покупка" in panel_html
+    assert "Липсва" in panel_html
+    assert "Неприложимо" in panel_html
+    assert "Прогнозна оценка" in panel_html
+    assert "Transport to EU border" not in panel_html
+    assert "Insurance to EU border" not in panel_html
+    assert "Brokerage fees" not in panel_html
+    assert ">Missing<" not in panel_html
+    assert ">Not applicable<" not in panel_html
 
 
 def test_valuation_adjustment_override_preserves_estimate_audit_and_recalculates() -> None:

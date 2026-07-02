@@ -364,10 +364,9 @@ def test_review_queue_action_route_accept_updates_status_and_event(
     assert event.issue_id == "missing_fact:invoice.invoice_number"
     assert event.filename == "synthetic_invoice.pdf"
     assert event.source_excerpt == "Synthetic source evidence."
-    assert 'data-packet-queue-status="accepted"' in response.text
-    assert "synthetic_invoice.pdf" in response.text
-    assert "Pages: 1" in response.text
-    assert "Synthetic source evidence." in response.text
+    assert 'id="packet-review-queue"' in response.text
+    assert 'data-packet-queue-status="accepted"' not in response.text
+    assert "Synthetic source evidence." not in response.text
 
 
 def test_review_queue_action_route_edit_updates_status_and_event(
@@ -396,9 +395,9 @@ def test_review_queue_action_route_edit_updates_status_and_event(
     assert event.correction_type == "edit"
     assert event.new_value == "INV-106"
     assert event.field_key == "invoice.invoice_number"
-    assert 'data-packet-queue-status="corrected"' in response.text
-    assert "synthetic_invoice.pdf" in response.text
-    assert "Synthetic source evidence." in response.text
+    assert 'id="packet-review-queue"' in response.text
+    assert 'data-packet-queue-status="corrected"' not in response.text
+    assert "Synthetic source evidence." not in response.text
 
 
 def test_review_queue_action_route_reject_updates_status_and_event(
@@ -428,9 +427,9 @@ def test_review_queue_action_route_reject_updates_status_and_event(
     assert event.issue_id == "missing_fact:invoice.invoice_number"
     assert event.filename == "synthetic_invoice.pdf"
     assert event.source_excerpt == "Synthetic source evidence."
-    assert 'data-packet-queue-status="rejected"' in response.text
-    assert "synthetic_invoice.pdf" in response.text
-    assert "Synthetic source evidence." in response.text
+    assert 'id="packet-review-queue"' in response.text
+    assert 'data-packet-queue-status="rejected"' not in response.text
+    assert "Synthetic source evidence." not in response.text
 
 
 def test_review_queue_action_route_resolve_updates_status_and_event(
@@ -460,9 +459,9 @@ def test_review_queue_action_route_resolve_updates_status_and_event(
     assert event.issue_id == "missing_fact:invoice.invoice_number"
     assert event.filename == "synthetic_invoice.pdf"
     assert event.source_excerpt == "Synthetic source evidence."
-    assert 'data-packet-queue-status="resolved"' in response.text
-    assert "synthetic_invoice.pdf" in response.text
-    assert "Synthetic source evidence." in response.text
+    assert 'id="packet-review-queue"' in response.text
+    assert 'data-packet-queue-status="resolved"' not in response.text
+    assert "Synthetic source evidence." not in response.text
 
 
 def test_review_queue_action_route_ignore_with_reason_updates_status_and_event(
@@ -493,9 +492,9 @@ def test_review_queue_action_route_ignore_with_reason_updates_status_and_event(
         "reason": "Checked against the invoice packet.",
         "status": "ignored",
     }
-    assert 'data-packet-queue-status="ignored"' in response.text
-    assert "synthetic_invoice.pdf" in response.text
-    assert "Synthetic source evidence." in response.text
+    assert 'id="packet-review-queue"' in response.text
+    assert 'data-packet-queue-status="ignored"' not in response.text
+    assert "Synthetic source evidence." not in response.text
 
 
 def test_review_queue_action_route_ignore_without_reason_fails_validation(
@@ -518,8 +517,6 @@ def test_review_queue_action_route_ignore_without_reason_fails_validation(
     assert response.status_code == 400
     assert "requires a short reason" in response.text
     assert "synthetic_invoice.pdf" in response.text
-    assert "Pages: 1" in response.text
-    assert "Synthetic source evidence." in response.text
     assert job.packet_review_queue is not None
     assert job.packet_review_queue.items[0].status == "open"
     assert job.human_correction_events == []

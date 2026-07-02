@@ -21,6 +21,11 @@ from customs_assistant.batch.document_intelligence import (
     PacketReviewStatus,
     PacketReviewSummary,
 )
+from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueue,
+    ReviewQueueItem,
+    ReviewQueueSourceReference,
+)
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 
 
@@ -297,6 +302,175 @@ def test_packet_review_partial_prunes_approved_ocr_noise_from_step3(
     assert "low contrast" not in response.text
     assert "low text density" not in response.text
     assert "mistral_ocr" not in response.text
+
+
+def test_packet_review_queue_renders_conflicts_as_guided_triage_cards(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Open queue conflicts should render as localized source choices."""
+
+    client, batch_processor = packet_review_client
+    issue = _issue(
+        "value_disagreement:invoice.goods_value",
+        PacketReviewIssueSection.TOTALS,
+        severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+        field_key="invoice.goods_value",
+        message=(
+            "value_disagreement: conflicting declaration values were extracted for "
+            "invoice.goods_value: e_faktura.pdf#pages=1: 20.700,00 EUR; "
+            "freight_forward.pdf#pages=1: 1250.00 EUR. Selected commercial_invoice "
+            "evidence for invoice.goods_value."
+        ),
+        suggested_action="Review conflicting source documents and confirm the correct value.",
+    )
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id=issue.issue_id,
+                source_type="validation",
+                severity="review_required",
+                section=PacketReviewIssueSection.TOTALS,
+                title="Bundle Conflict 10",
+                message=issue.message,
+                affected_documents=["e_faktura.pdf", "freight_forward.pdf"],
+                field_keys=["invoice.goods_value"],
+                evidence_snippets=["20.700,00 EUR", "1250.00 EUR"],
+                source_references=[
+                    ReviewQueueSourceReference(
+                        document="e_faktura.pdf",
+                        page_range=[1],
+                        field_key="invoice.goods_value",
+                    ),
+                    ReviewQueueSourceReference(
+                        document="freight_forward.pdf",
+                        page_range=[1],
+                        field_key="invoice.goods_value",
+                    ),
+                ],
+                suggested_action=issue.suggested_action,
+            ),
+            ReviewQueueItem(
+                issue_id="ocr_quality:e_faktura.pdf:1",
+                source_type="ocr_quality",
+                severity="review_required",
+                section=PacketReviewIssueSection.OCR_QUALITY,
+                title="OCR quality review",
+                message="Page 1: low contrast",
+                field_keys=["ocr.quality"],
+                evidence_snippets=["mistral_ocr", "low text density"],
+            ),
+        ],
+        review_required_count=2,
+    )
+    job = BatchJob(
+        job_id="packet-triage-cards",
+        status=JobStatus.COMPLETE,
+        total_items=1,
+        processed_items=1,
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                description="PVC INOVYN 267RD",
+                taric_code="3904100015",
+                invoice_value=20700.0,
+                duty_amount=0.0,
+                currency="EUR",
+                origin_country="BE",
+                status=ItemStatus.SUCCESS,
+                classification_confidence="high",
+            )
+        ],
+        packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, [issue]),
+        packet_review_queue=queue,
+    )
+    _store_job(batch_processor, job)
+
+    response = client.get("/batch/packet-review/packet-triage-cards")
+
+    assert response.status_code == 200
+    assert "Разминаване: Стойност на стоките" in response.text
+    assert "Открити са различни стойности" in response.text
+    assert "20.700,00 EUR" in response.text
+    assert "1250.00 EUR" in response.text
+    assert "Фактура (e_faktura.pdf, стр. 1)" in response.text
+    assert "Транспортен документ (freight_forward.pdf, стр. 1)" in response.text
+    assert "Кликнете за преглед в детайли" in response.text
+    assert "openBatchPacketQueueItem" in response.text
+    assert 'data-packet-queue-row-idx="0"' in response.text
+    assert 'data-packet-queue-field="invoice.goods_value"' in response.text
+    assert 'data-packet-queue-section="totals"' in response.text
+    assert "syncPacketQueueItems" in response.text
+    assert "conflicting declaration values" not in response.text
+    assert "Page 1: low contrast" not in response.text
+    assert "ocr.quality" not in response.text
+    assert "mistral_ocr" not in response.text
+    assert ">Accept<" not in response.text
+    assert ">Reject<" not in response.text
+    assert ">Resolve<" not in response.text
+    assert ">Correct<" not in response.text
+    assert "Коригирана стойност" not in response.text
+    assert "Потвърди ръчно" not in response.text
+    assert "Reason required" not in response.text
+    assert ">Ignore<" not in response.text
+
+
+def test_packet_review_queue_card_targets_single_batch_row(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Queue cards should open the item detail panel instead of resolving inline."""
+
+    client, batch_processor = packet_review_client
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="value_disagreement:invoice.tax_amount",
+                source_type="validation",
+                severity="review_required",
+                section=PacketReviewIssueSection.TOTALS,
+                title="Bundle Conflict 11",
+                message=(
+                    "value_disagreement: conflicting declaration values were extracted for "
+                    "invoice.tax_amount: e_faktura.pdf#pages=1: 0,00 EUR; "
+                    "freight_forward.pdf#pages=1: 114 EUR."
+                ),
+                affected_documents=["e_faktura.pdf", "freight_forward.pdf"],
+                field_keys=["invoice.tax_amount"],
+                evidence_snippets=["0,00 EUR", "114 EUR"],
+            )
+        ],
+        review_required_count=1,
+    )
+    job = BatchJob(
+        job_id="packet-card-target",
+        status=JobStatus.COMPLETE,
+        total_items=1,
+        processed_items=1,
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                description="PVC INOVYN 267RD",
+                taric_code="3904100015",
+                invoice_value=20700.0,
+                duty_amount=0.0,
+                currency="EUR",
+                origin_country="BE",
+                status=ItemStatus.SUCCESS,
+                classification_confidence="high",
+            )
+        ],
+        packet_review_queue=queue,
+    )
+    _store_job(batch_processor, job)
+
+    response = client.get("/batch/packet-review/packet-card-target")
+
+    assert response.status_code == 200
+    assert "114 EUR" in response.text
+    assert 'window.openBatchPacketQueueItem("packet-card-target", 0, "valuation", "invoice.tax_amount")' in response.text
+    assert 'data-packet-queue-row-idx="0"' in response.text
+    assert 'data-packet-queue-field="invoice.tax_amount"' in response.text
+    assert "valuation_addition" not in response.text
+    assert "Потвърди ръчно" not in response.text
 
 
 def test_item_override_persists_resolved_packet_conflict_field(
