@@ -24,6 +24,7 @@ def test_bg415a_complete_synthetic_declaration_model_validates() -> None:
 
     assert declaration.schema_profile.profile == BG415A_STANDARD_IMPORT_DRAFT
     assert declaration.schema_profile.misv_schema_version == MISV_SCHEMA_VERSION
+    assert declaration.schema_profile.not_for_submission is True
     assert declaration.message_header.message_type == "BG415A"
     assert declaration.dechea.lrn == "SYN-BG415A-LRN-001"
     assert declaration.parties.declarant.tin == "BG-TIN-DECL-001"
@@ -56,6 +57,15 @@ def test_bg415a_model_requires_at_least_one_goods_item() -> None:
         Bg415ADraftDeclaration.model_validate(payload)
 
 
+def test_bg415a_model_requires_not_for_submission_true() -> None:
+    payload = _synthetic_declaration_payload()
+    schema_profile = _require_dict(payload["schema_profile"])
+    schema_profile["not_for_submission"] = False
+
+    with pytest.raises(ValidationError, match="not_for_submission"):
+        Bg415ADraftDeclaration.model_validate(payload)
+
+
 def test_bg415a_model_uses_decimal_for_amounts_and_masses() -> None:
     declaration = Bg415ADraftDeclaration.model_validate(_synthetic_declaration_payload())
     first_item = declaration.goods_shipment.goods_items[0]
@@ -67,6 +77,25 @@ def test_bg415a_model_uses_decimal_for_amounts_and_masses() -> None:
     assert isinstance(first_item.invoice_line.value, Decimal)
     assert first_item.invoice_line.value == Decimal("1850.00")
     assert first_item.measures.gross_mass_kg == Decimal("1250.000")
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        ("DECHEA", "total_amount_invoiced"),
+        ("DECHEA", "total_gross_mass_kg"),
+        ("goods_shipment", "goods_items", 0, "measures", "gross_mass_kg"),
+        ("goods_shipment", "goods_items", 0, "measures", "net_mass_kg"),
+        ("goods_shipment", "goods_items", 0, "invoice_line", "value"),
+        ("goods_shipment", "goods_items", 0, "invoice_line", "quantity"),
+    ),
+)
+def test_bg415a_model_rejects_float_decimal_inputs(path: tuple[str | int, ...]) -> None:
+    payload = _synthetic_declaration_payload()
+    _set_nested(payload, path, 1.25)
+
+    with pytest.raises(ValidationError, match="float values"):
+        Bg415ADraftDeclaration.model_validate(payload)
 
 
 def test_bg415a_model_serializes_to_stable_json() -> None:
@@ -100,6 +129,57 @@ def test_bg415a_model_rejects_required_placeholders(
 
     with pytest.raises(ValidationError, match="placeholder"):
         Bg415ADraftDeclaration.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        ("message_header", "sender"),
+        ("DECHEA", "lrn"),
+        ("goods_shipment", "goods_items", 0, "description"),
+        ("goods_shipment", "goods_items", 0, "packages", 0, "type_of_packages"),
+    ),
+)
+def test_bg415a_model_rejects_required_blank_strings(path: tuple[str | int, ...]) -> None:
+    payload = _synthetic_declaration_payload()
+    _set_nested(payload, path, "   ")
+
+    with pytest.raises(ValidationError, match="blank"):
+        Bg415ADraftDeclaration.model_validate(payload)
+
+
+def test_bg415a_model_normalizes_optional_blank_strings() -> None:
+    payload = _synthetic_declaration_payload()
+    _set_nested(payload, ("message_header", "test_indicator"), " ")
+    _set_nested(payload, ("parties", "declarant", "address"), " ")
+    _set_nested(
+        payload,
+        ("goods_shipment", "goods_items", 0, "commodity", "candidate_tariff_code"),
+        " ",
+    )
+    _set_nested(
+        payload,
+        ("goods_shipment", "goods_items", 0, "packages", 0, "shipping_marks"),
+        " ",
+    )
+    _set_nested(payload, ("goods_shipment", "transport", "reference"), " ")
+    payload["source_references"] = (
+        "fixture:bg415a_synthetic_standard_import_h1",
+        "",
+        "fixture:bg415a_synthetic_standard_import_h1",
+        "   ",
+    )
+
+    declaration = Bg415ADraftDeclaration.model_validate(payload)
+    first_item = declaration.goods_shipment.goods_items[0]
+
+    assert declaration.message_header.test_indicator is None
+    assert declaration.parties.declarant.address is None
+    assert first_item.commodity.candidate_tariff_code is None
+    assert first_item.packages[0].shipping_marks is None
+    assert declaration.goods_shipment.transport is not None
+    assert declaration.goods_shipment.transport.reference is None
+    assert declaration.source_references == ("fixture:bg415a_synthetic_standard_import_h1",)
 
 
 def _synthetic_declaration_payload() -> dict[str, Any]:

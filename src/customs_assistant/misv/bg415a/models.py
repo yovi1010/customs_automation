@@ -93,7 +93,7 @@ class Bg415ASchemaProfile(Bg415ABaseModel):
     catalog_id: str = BG415A_FIELD_CATALOG_ID
     mode: Literal["local_draft_only"] = "local_draft_only"
     submission_status: Literal["not_submittable"] = "not_submittable"
-    not_for_submission: bool = True
+    not_for_submission: Literal[True] = True
     source_references: tuple[str, ...] = Field(default_factory=tuple)
 
     @field_validator(
