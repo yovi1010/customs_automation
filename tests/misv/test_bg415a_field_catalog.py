@@ -66,10 +66,17 @@ def test_bg415a_field_catalog_marks_message_header_required() -> None:
 def test_bg415a_field_catalog_distinguishes_xsd_and_workbook_optionality() -> None:
     catalog = get_bg415a_field_catalog()
 
+    for entry in catalog:
+        if entry.optionality == "R":
+            assert entry.multiplicity is not None, entry.xml_path
+
     invoice_currency = _by_path(catalog, "BG415A/DECHEA/InvoiceCurrency")
     assert invoice_currency.xsd_required is True
     assert invoice_currency.workbook_required is True
     assert invoice_currency.workbook_dependent is False
+
+    declaration_code = _by_path(catalog, "BG415A/DECHEA/DeclarationCode")
+    assert declaration_code.multiplicity == "1x"
 
     total_amount = _by_path(catalog, "BG415A/DECHEA/TotalAmountInvoiced")
     assert total_amount.xsd_required is False
@@ -89,6 +96,27 @@ def test_bg415a_field_catalog_distinguishes_xsd_and_workbook_optionality() -> No
     assert signature.draft_status == "out_of_scope"
     assert signature.workbook_source is not None
     assert signature.workbook_source.row == 362
+
+
+def test_bg415a_field_catalog_documents_xsd_group_source_exceptions() -> None:
+    catalog = get_bg415a_field_catalog()
+
+    cusdec = _by_path(catalog, "BG415A/CUSDEC")
+    assert cusdec.kind == "xsd_group"
+    assert cusdec.workbook_source is None
+    assert cusdec.note is not None
+    assert "imported XSD group from cusdec.xsd" in cusdec.note
+
+    consignment_transport_document = _by_path(
+        catalog,
+        "BG415A/CUSDEC/GOODSSHIPMENT/CONSIGNMENT/TransportDocument",
+    )
+    assert consignment_transport_document.kind == "xsd_group"
+    assert consignment_transport_document.format_type is None
+    assert consignment_transport_document.xsd_source is not None
+    assert consignment_transport_document.xsd_source.file == "cusdec.xsd"
+    assert consignment_transport_document.workbook_source is not None
+    assert consignment_transport_document.workbook_source.row == 103
 
 
 def test_bg415a_field_catalog_includes_rule_sources() -> None:
@@ -139,7 +167,7 @@ def test_bg415a_field_catalog_snapshot_is_stable() -> None:
 
     assert len(catalog) == 63
     assert hashlib.sha256(payload.encode("utf-8")).hexdigest() == (
-        "9a6744dad71d2208777ef12313bba3c0ecc3fea7a178942179f01deb160c9cbc"
+        "b66c23d2c5d3a9b3c52202dfe2382335f1073e6c59ce36ef8fffb7fa31aad584"
     )
 
 

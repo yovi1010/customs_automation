@@ -239,7 +239,6 @@ BG415A_FIELD_CATALOG: Final[tuple[Bg415AFieldCatalogEntry, ...]] = (
         "BG415A/DECHEA/DeclarationCode",
         "Declaration code",
         optionality="R",
-        multiplicity=None,
         format_type="an..3",
         eu_data_element="11 01 000 000",
         code_list="NL0001",
@@ -352,6 +351,7 @@ BG415A_FIELD_CATALOG: Final[tuple[Bg415AFieldCatalogEntry, ...]] = (
         xsd_source=_xsd("BG415A.xsd", 69, 'xs:group ref="CUSDEC"'),
         workbook_row=None,
         xsd_required=True,
+        note="CUSDEC is an imported XSD group from cusdec.xsd and has no direct BG415A workbook row.",
     ),
     _entry(
         "BG415A/CUSDEC/DECLARANT",
@@ -385,6 +385,7 @@ BG415A_FIELD_CATALOG: Final[tuple[Bg415AFieldCatalogEntry, ...]] = (
     _entry(
         "BG415A/CUSDEC/GOODSSHIPMENT/CONSIGNMENT/TransportDocument",
         "Transport Document",
+        kind="xsd_group",
         optionality="O",
         multiplicity="99x",
         xsd_source=_xsd("cusdec.xsd", 47, 'xs:element ref="TransportDocument"'),
