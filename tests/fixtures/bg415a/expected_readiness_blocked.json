@@ -1,0 +1,45 @@
+{
+  "fixture_id": "bg415a_synthetic_missing_metadata_expected_blocked",
+  "fixture_kind": "synthetic",
+  "contains_customer_data": false,
+  "not_for_submission": true,
+  "warning": "Synthetic BG415A blocked readiness expectation only; not for submission and not legal advice.",
+  "message": {
+    "message_type": "BG415A",
+    "schema_version": "MISV 5.07",
+    "profile": "BG415A_STANDARD_IMPORT_DRAFT"
+  },
+  "scenario_id": "bg415a_missing_metadata_blocked",
+  "readiness": {
+    "status": "blocked",
+    "can_generate_draft_xml": false,
+    "can_submit": false,
+    "reason": "Required synthetic BG415A draft metadata is missing."
+  },
+  "issues": [
+    {
+      "issue_id": "bg415a_metadata_missing_sender",
+      "severity": "blocking",
+      "status": "blocked",
+      "field_key": "message_header.sender",
+      "xml_path": "BG415A/Sender",
+      "document_refs": [],
+      "suggested_reviewer_action": "Provide synthetic sender metadata before draft XML generation."
+    },
+    {
+      "issue_id": "bg415a_metadata_missing_lodging_office",
+      "severity": "blocking",
+      "status": "blocked",
+      "field_key": "declaration_metadata.lodging_office_code",
+      "xml_path": "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode",
+      "document_refs": [],
+      "suggested_reviewer_action": "Provide a synthetic eight-character lodging office code for mapper tests."
+    }
+  ],
+  "not_checked": {
+    "schema_validation": "not_checked",
+    "taric_enrichment": "not_checked",
+    "ntm_enrichment": "not_checked",
+    "live_submission": "not_checked"
+  }
+}

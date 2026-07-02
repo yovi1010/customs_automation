@@ -1,0 +1,80 @@
+{
+  "fixture_id": "bg415a_synthetic_metadata_complete",
+  "fixture_kind": "synthetic",
+  "contains_customer_data": false,
+  "not_for_submission": true,
+  "warning": "Synthetic BG415A MISV 5.07 metadata fixture only; not for submission and not legal advice.",
+  "message": {
+    "message_type": "BG415A",
+    "schema_version": "MISV 5.07",
+    "profile": "BG415A_STANDARD_IMPORT_DRAFT",
+    "declaration_profile": "standard_import_h1_draft",
+    "mode": "local_draft_only",
+    "submission_status": "not_submittable"
+  },
+  "catalog": {
+    "catalog_id": "BG415A-MISV-5.07-draft-field-catalog",
+    "schema_profile": "MISV 5.07",
+    "root_element": "BG415A"
+  },
+  "message_header": {
+    "sender": "SYN-BG415A-SENDER",
+    "sender_code": "SYN",
+    "recipient": "SYN-BG415A-RECIPIENT",
+    "recipient_code": "SYN",
+    "preparation_date_and_time": "2026-06-20T09:30:00",
+    "interchange_control_reference": "SYN-ICR-001",
+    "message_id": "SYN-MSG-001",
+    "message_type": "BG415A",
+    "test_indicator": "1"
+  },
+  "declaration_metadata": {
+    "declaration_code": "IM",
+    "lrn": "SYN-BG415A-LRN-001",
+    "declaration_type": "H1",
+    "additional_declaration_type": "A",
+    "lodging_office_code": "BG005800",
+    "invoice_currency": "EUR",
+    "standard_import_note": "Synthetic H1 standard import draft profile for tests."
+  },
+  "party_metadata": {
+    "declarant_tin": "BG-TIN-DECL-001",
+    "importer_tin": "BG-TIN-IMPR-001",
+    "exporter_tin": "RS-TIN-EXPR-001"
+  },
+  "draft_scope": {
+    "xml_signature": "out_of_scope",
+    "authorization_request_8f": "deferred",
+    "taric_enrichment": "not_checked",
+    "ntm_enrichment": "not_checked",
+    "live_submission": "not_allowed"
+  },
+  "negative_readiness_scenarios": [
+    {
+      "scenario_id": "bg415a_missing_metadata_blocked",
+      "expected_fixture": "expected_readiness_blocked.json",
+      "missing_field_keys": [
+        "message_header.sender",
+        "declaration_metadata.lodging_office_code"
+      ]
+    }
+  ],
+  "field_mapping_hints": [
+    {
+      "source_key": "message_header.sender",
+      "xml_path": "BG415A/Sender"
+    },
+    {
+      "source_key": "declaration_metadata.lrn",
+      "xml_path": "BG415A/DECHEA/Lrn"
+    },
+    {
+      "source_key": "declaration_metadata.lodging_office_code",
+      "xml_path": "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode"
+    },
+    {
+      "source_key": "goods_shipment.goods_items[].commodity.candidate_tariff_code",
+      "xml_path": "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Commodity/CommodityCode"
+    }
+  ]
+}
