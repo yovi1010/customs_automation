@@ -27,7 +27,11 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencySourceReference,
     PacketConsistencyStatus,
     SemanticPacketReviewer,
+    merge_packet_consistency_reports,
+    review_packet_consistency,
 )
+from customs_assistant.batch.document_intelligence.review_queue import build_review_queue
+from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
 from customs_assistant.core.config import CustomsConfig, reset_config, set_config
 from customs_assistant.core.mock_llm_provider import MockLLMProvider
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
@@ -125,6 +129,164 @@ def test_packet_consistency_issue_type_vocabulary_covers_foundation_cases() -> N
         "classification_evidence_gap",
         "origin_proof_limitation",
     }
+
+
+def test_merge_packet_consistency_reports_dedupes_semantic_issue_ids() -> None:
+    """Merged reports preserve deterministic issues and skip duplicate semantic IDs."""
+
+    deterministic = PacketConsistencyReport(
+        status=PacketConsistencyStatus.NEEDS_REVIEW,
+        issues=[
+            PacketConsistencyIssue(
+                issue_id="origin_mismatch:country_origin",
+                severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+                issue_type=PacketConsistencyIssueType.ORIGIN_MISMATCH,
+                field_keys=["country.origin_country"],
+                affected_documents=["synthetic_invoice.pdf"],
+                evidence_snippets=["Invoice origin DE"],
+                explanation="Origin differs.",
+                suggested_action="Review origin evidence.",
+            )
+        ],
+    )
+    semantic = PacketConsistencyReport(
+        status=PacketConsistencyStatus.NEEDS_REVIEW,
+        issues=[
+            _semantic_goods_conflict_issue(),
+            _semantic_goods_conflict_issue(),
+        ],
+    )
+
+    merged = merge_packet_consistency_reports(deterministic, semantic)
+
+    assert merged.status == PacketConsistencyStatus.NEEDS_REVIEW
+    assert [issue.issue_id for issue in merged.issues] == [
+        "origin_mismatch:country_origin",
+        "semantic_goods_conflict:finished_good_vs_bom_components",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_packet_consistency_workflow_semantic_disabled_by_default() -> None:
+    """Default workflow runs deterministic review without calling semantic review."""
+
+    bundle = _happy_bundle_copy()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "origin.claimed_origin",
+            DeclarationFactCategory.COUNTRY,
+            "TR",
+            "synthetic_certificate_of_origin.pdf",
+        )
+    )
+    reviewer = _SemanticReviewerSpy(PacketConsistencyReport())
+    set_config(CustomsConfig(semantic_packet_reviewer_enabled=False))
+    try:
+        report = await review_packet_consistency(
+            bundle,
+            semantic_reviewer=reviewer,
+        )
+    finally:
+        reset_config()
+
+    assert reviewer.called is False
+    assert [issue.issue_id for issue in report.issues] == [
+        "origin_mismatch:country_origin"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_packet_consistency_workflow_calls_enabled_semantic_reviewer() -> None:
+    """Enabled workflow appends semantic review issues to deterministic results."""
+
+    reviewer = _SemanticReviewerSpy(
+        PacketConsistencyReport(
+            status=PacketConsistencyStatus.NEEDS_REVIEW,
+            issues=[_semantic_goods_conflict_issue()],
+        )
+    )
+    set_config(CustomsConfig(semantic_packet_reviewer_enabled=True))
+    try:
+        report = await review_packet_consistency(
+            _semantic_conflict_bundle(),
+            semantic_reviewer=reviewer,
+        )
+    finally:
+        reset_config()
+
+    assert reviewer.called is True
+    assert [issue.issue_id for issue in report.issues] == [
+        "semantic_goods_conflict:finished_good_vs_bom_components"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_packet_consistency_workflow_merges_deterministic_and_semantic_issues() -> None:
+    """Deterministic origin mismatch and semantic goods conflict both surface."""
+
+    bundle = _semantic_conflict_bundle()
+    bundle.declaration_facts.alternatives.append(
+        _fact(
+            "origin.claimed_origin",
+            DeclarationFactCategory.COUNTRY,
+            "TR",
+            "synthetic_certificate_of_origin.pdf",
+        )
+    )
+    reviewer = _SemanticReviewerSpy(
+        PacketConsistencyReport(
+            status=PacketConsistencyStatus.NEEDS_REVIEW,
+            issues=[_semantic_goods_conflict_issue()],
+        )
+    )
+    set_config(CustomsConfig(semantic_packet_reviewer_enabled=True))
+    try:
+        report = await review_packet_consistency(bundle, semantic_reviewer=reviewer)
+    finally:
+        reset_config()
+
+    assert [issue.issue_id for issue in report.issues] == [
+        "origin_mismatch:country_origin",
+        "semantic_goods_conflict:finished_good_vs_bom_components",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_semantic_packet_issue_flows_to_validation_and_review_queue() -> None:
+    """Merged semantic issues enter validation and packet review queue paths."""
+
+    reviewer = _SemanticReviewerSpy(
+        PacketConsistencyReport(
+            status=PacketConsistencyStatus.NEEDS_REVIEW,
+            issues=[_semantic_goods_conflict_issue()],
+        )
+    )
+    set_config(CustomsConfig(semantic_packet_reviewer_enabled=True))
+    try:
+        bundle = _semantic_conflict_bundle()
+        consistency_report = await review_packet_consistency(
+            bundle,
+            semantic_reviewer=reviewer,
+        )
+    finally:
+        reset_config()
+
+    validation_report = DocumentValidationEngine().validate(
+        bundle,
+        packet_consistency_report=consistency_report,
+    )
+    queue = build_review_queue(validation_report)
+
+    assert "packet_consistency:semantic_goods_conflict:finished_good_vs_bom_components" in [
+        issue.issue_id for issue in validation_report.issues
+    ]
+    assert queue.items[0].issue_id == (
+        "packet_consistency:semantic_goods_conflict:finished_good_vs_bom_components"
+    )
+    assert queue.items[0].source_type == "packet_consistency"
+    assert queue.items[0].suggested_action == (
+        "Confirm whether the shipment is finished goods or components."
+    )
 
 
 @pytest.mark.asyncio
@@ -510,6 +672,25 @@ class _RecordingProvider:
         return self.response
 
 
+class _SemanticReviewerSpy:
+    """Semantic reviewer test double for workflow wiring tests."""
+
+    def __init__(self, report: PacketConsistencyReport) -> None:
+        self.report = report
+        self.called = False
+
+    async def review(
+        self,
+        *,
+        bundle: DocumentBundle,
+        language: str | None = None,
+    ) -> PacketConsistencyReport:
+        """Return the configured semantic report and record the call."""
+
+        self.called = True
+        return self.report
+
+
 def _semantic_conflict_response() -> str:
     """Return a synthetic semantic goods conflict JSON payload."""
 
@@ -542,6 +723,35 @@ def _semantic_conflict_response() -> str:
                 }
             ]
         }
+    )
+
+
+def _semantic_goods_conflict_issue() -> PacketConsistencyIssue:
+    """Return a reusable semantic goods conflict issue."""
+
+    return PacketConsistencyIssue(
+        issue_id="semantic_goods_conflict:finished_good_vs_bom_components",
+        severity=PacketConsistencySeverity.REVIEW_REQUIRED,
+        issue_type=PacketConsistencyIssueType.SEMANTIC_GOODS_CONFLICT,
+        field_keys=["goods.description", "bom.components"],
+        affected_documents=[
+            "synthetic_invoice.pdf",
+            "synthetic_bill_of_materials.pdf",
+        ],
+        affected_lines=["goods-001"],
+        source_references=[
+            PacketConsistencySourceReference(
+                source_document="synthetic_invoice.pdf",
+                page_range=[1],
+                field_key="goods.description",
+                line_id="goods-001",
+            )
+        ],
+        evidence_snippets=[
+            "Invoice goods describe a finished electric control module."
+        ],
+        explanation="Finished good conflicts with component-level BOM support.",
+        suggested_action="Confirm whether the shipment is finished goods or components.",
     )
 
 
