@@ -183,6 +183,7 @@ class PacketConsistencyReviewer:
         emit_packet_consistency_review_completed(report)
         return report
 
+
     def _value_issues(self, bundle: DocumentBundle) -> list[PacketConsistencyIssue]:
         """Return invoice amount reconciliation issues."""
 
@@ -517,6 +518,65 @@ class PacketConsistencyReviewer:
         return issues
 
 
+async def review_packet_consistency(
+    bundle: DocumentBundle,
+    *,
+    language: str | None = None,
+    semantic_reviewer: SemanticPacketReviewer | None = None,
+) -> PacketConsistencyReport:
+    """Run deterministic packet consistency and optional semantic review.
+
+    Args:
+        bundle: Reconciled shipment document bundle.
+        language: Optional output language hint for semantic issue text.
+        semantic_reviewer: Optional semantic reviewer override for tests.
+
+    Returns:
+        Merged packet consistency report. Semantic review is skipped unless
+        ``CUSTOMS_SEMANTIC_PACKET_REVIEWER_ENABLED`` is true.
+    """
+
+    deterministic_report = PacketConsistencyReviewer().review(bundle)
+    if not get_config().semantic_packet_reviewer_enabled:
+        return deterministic_report
+    reviewer = semantic_reviewer or SemanticPacketReviewer()
+    semantic_report = await reviewer.review(bundle=bundle, language=language)
+    return merge_packet_consistency_reports(deterministic_report, semantic_report)
+
+
+def merge_packet_consistency_reports(
+    *reports: PacketConsistencyReport | None,
+) -> PacketConsistencyReport:
+    """Merge packet consistency reports with deterministic ordering.
+
+    Args:
+        reports: Reports ordered by precedence. Earlier issues are preserved
+            when later reports contain duplicate issue keys.
+
+    Returns:
+        A merged packet consistency report with duplicate issues removed by
+        stable issue ID, or by issue type plus affected fields/documents.
+    """
+
+    issues: list[PacketConsistencyIssue] = []
+    seen: set[tuple[str, ...]] = set()
+    all_not_checked = True
+    for report in reports:
+        if report is None:
+            continue
+        if report.status != PacketConsistencyStatus.NOT_CHECKED:
+            all_not_checked = False
+        for issue in report.issues:
+            key = _packet_consistency_issue_key(issue)
+            if key in seen:
+                continue
+            seen.add(key)
+            issues.append(issue)
+    if not issues and all_not_checked:
+        return PacketConsistencyReport()
+    return _report_from_issues(issues)
+
+
 class SemanticPacketReviewer:
     """Run optional LLM semantic checks over structured packet facts only."""
 
@@ -652,6 +712,19 @@ _INDEPENDENT_PRODUCT_ORIGIN_PROOF_MARKERS = {
     "eur1",
     "eurmed",
 }
+
+
+def _packet_consistency_issue_key(issue: PacketConsistencyIssue) -> tuple[str, ...]:
+    """Return a stable de-duplication key for one consistency issue."""
+
+    if issue.issue_id:
+        return ("issue_id", issue.issue_id)
+    return (
+        "derived",
+        issue.issue_type.value,
+        *sorted(issue.field_keys),
+        *sorted(issue.affected_documents),
+    )
 
 
 def _report_from_issues(issues: list[PacketConsistencyIssue]) -> PacketConsistencyReport:

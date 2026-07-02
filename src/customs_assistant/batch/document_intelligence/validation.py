@@ -22,6 +22,7 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyIssue,
+    PacketConsistencyReport,
     PacketConsistencyReviewer,
     PacketConsistencySeverity,
 )
@@ -332,6 +333,7 @@ class DocumentValidationEngine:
         *,
         expected_document_keys: Iterable[str] | None = None,
         not_required_document_keys: Iterable[str] | None = None,
+        packet_consistency_report: PacketConsistencyReport | None = None,
     ) -> DocumentValidationReport:
         """Validate a document bundle.
 
@@ -341,6 +343,8 @@ class DocumentValidationEngine:
                 expected for this packet.
             not_required_document_keys: Optional document-family keys that have
                 been determined not required for this packet.
+            packet_consistency_report: Optional precomputed deterministic or
+                merged packet consistency report.
 
         Returns:
             Typed validation report.
@@ -365,7 +369,12 @@ class DocumentValidationEngine:
         issues.extend(self._certificate_completeness_issues(bundle.documents))
         if expected_document_keys is not None:
             issues.extend(self._document_checklist_issues(document_checklist))
-        issues.extend(self._packet_consistency_issues(bundle))
+        issues.extend(
+            self._packet_consistency_issues(
+                bundle,
+                packet_consistency_report=packet_consistency_report,
+            )
+        )
         return self._report_from_issues(issues, document_checklist=document_checklist)
 
     def _document_checklist_issues(
@@ -798,10 +807,17 @@ class DocumentValidationEngine:
                 )
         return issues
 
-    def _packet_consistency_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
+    def _packet_consistency_issues(
+        self,
+        bundle: DocumentBundle,
+        *,
+        packet_consistency_report: PacketConsistencyReport | None = None,
+    ) -> list[DocumentValidationIssue]:
         """Return packet consistency issues mapped into validation issues."""
 
-        consistency_report = PacketConsistencyReviewer().review(bundle)
+        consistency_report = packet_consistency_report or PacketConsistencyReviewer().review(
+            bundle
+        )
         return [
             self._packet_consistency_issue_to_validation_issue(issue)
             for issue in consistency_report.issues

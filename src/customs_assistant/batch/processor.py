@@ -21,6 +21,9 @@ from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginRuleProvider,
 )
+from customs_assistant.batch.document_intelligence.packet_consistency import (
+    review_packet_consistency,
+)
 from customs_assistant.batch.document_intelligence.packet_profile import (
     infer_expected_document_keys,
 )
@@ -636,9 +639,14 @@ class BatchProcessor:
                     invoice.document_bundle,
                     workflow=job.trade_direction or "import",
                 )
+                packet_consistency_report = await review_packet_consistency(
+                    invoice.document_bundle,
+                    language=language,
+                )
                 validation_report = DocumentValidationEngine().validate(
                     invoice.document_bundle,
                     expected_document_keys=expected_document_keys,
+                    packet_consistency_report=packet_consistency_report,
                 )
             if validation_report is not None:
                 packet_review_summary = build_packet_review_summary(validation_report)
