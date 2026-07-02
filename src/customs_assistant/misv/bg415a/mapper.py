@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date  # noqa: TC003 - Pydantic resolves annotations at runtime.
@@ -57,7 +56,28 @@ if TYPE_CHECKING:
         NormalizedDeclarationLine,
     )
 
-_DECIMAL_TEXT_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
+_APOSTROPHE_GROUP_SEPARATOR = "\u2019"
+_NUMERIC_SEPARATORS = frozenset({".", ",", "'", _APOSTROPHE_GROUP_SEPARATOR})
+_DECIMAL_CONTEXT_TOKENS = frozenset(
+    {
+        "BGN",
+        "CT",
+        "CTN",
+        "EUR",
+        "GBP",
+        "KG",
+        "KGM",
+        "KGS",
+        "LB",
+        "LBS",
+        "PK",
+        "PCE",
+        "PC",
+        "PCS",
+        "USD",
+    }
+)
+_DECIMAL_CONTEXT_SYMBOLS = frozenset({"\u20ac", "$", "\u00a3"})
 
 
 class Bg415AMapperBaseModel(BaseModel):
@@ -779,13 +799,117 @@ def _decimal_value(value: object | None) -> Decimal | None:
     text = str(value).strip()
     if not text:
         return None
-    match = _DECIMAL_TEXT_RE.search(text.replace(" ", ""))
-    if match is None:
+    numeric_text = _decimal_numeric_text(text)
+    if numeric_text is None:
+        return None
+    normalized = _normalize_decimal_text(numeric_text)
+    if normalized is None:
         return None
     try:
-        return Decimal(match.group(0).replace(",", "."))
+        return Decimal(normalized)
     except InvalidOperation:
         return None
+
+
+def _decimal_numeric_text(value: str) -> str | None:
+    text = value.replace("\u00a0", " ").replace("\u202f", " ").strip()
+    if not text:
+        return None
+    tokens = text.split()
+    if len(tokens) == 1:
+        token = tokens[0]
+        return token if _numeric_fragment(token) else None
+    if _context_token(tokens[0]) and all(_numeric_fragment(token) for token in tokens[1:]):
+        return "".join(tokens[1:])
+    if _context_token(tokens[-1]) and all(_numeric_fragment(token) for token in tokens[:-1]):
+        return "".join(tokens[:-1])
+    if all(_numeric_fragment(token) for token in tokens):
+        return "".join(tokens)
+    return None
+
+
+def _normalize_decimal_text(value: str) -> str | None:
+    text = value.replace("'", "").replace(_APOSTROPHE_GROUP_SEPARATOR, "").strip()
+    if not text:
+        return None
+    sign = ""
+    if text[0] in {"+", "-"}:
+        sign = text[0]
+        text = text[1:]
+    if not text or any(character not in "0123456789.," for character in text):
+        return None
+    if text.isdigit():
+        return f"{sign}{text}"
+
+    dots = text.count(".")
+    commas = text.count(",")
+    if dots and commas:
+        return _normalize_mixed_decimal_separators(text, sign)
+    if dots:
+        return _normalize_single_separator_decimal(text, sign, ".")
+    if commas:
+        return _normalize_single_separator_decimal(text, sign, ",")
+    return None
+
+
+def _normalize_mixed_decimal_separators(value: str, sign: str) -> str | None:
+    dot_index = value.rfind(".")
+    comma_index = value.rfind(",")
+    decimal_separator = "." if dot_index > comma_index else ","
+    grouping_separator = "," if decimal_separator == "." else "."
+    integer_part, fractional_part = value.rsplit(decimal_separator, 1)
+    if not fractional_part.isdigit():
+        return None
+    if not _valid_grouped_integer(integer_part, grouping_separator):
+        return None
+    return f"{sign}{integer_part.replace(grouping_separator, '')}.{fractional_part}"
+
+
+def _normalize_single_separator_decimal(value: str, sign: str, separator: str) -> str | None:
+    separator_count = value.count(separator)
+    if separator_count > 1:
+        if not _valid_grouped_integer(value, separator):
+            return None
+        return f"{sign}{value.replace(separator, '')}"
+
+    integer_part, fractional_part = value.split(separator, 1)
+    if not integer_part.isdigit() or not fractional_part.isdigit():
+        return None
+    if separator == "," and len(fractional_part) == 3 and len(integer_part) <= 3:
+        return None
+    return f"{sign}{integer_part}.{fractional_part}"
+
+
+def _valid_grouped_integer(value: str, separator: str) -> bool:
+    groups = value.split(separator)
+    if len(groups) <= 1:
+        return value.isdigit()
+    first, *rest = groups
+    return (
+        first.isdigit()
+        and 1 <= len(first) <= 3
+        and all(group.isdigit() and len(group) == 3 for group in rest)
+    )
+
+
+def _numeric_fragment(value: str) -> bool:
+    text = value.strip()
+    if not text:
+        return False
+    sign_count = text.count("+") + text.count("-")
+    if sign_count > 1:
+        return False
+    if sign_count == 1 and text[0] not in {"+", "-"}:
+        return False
+    return any(character.isdigit() for character in text) and all(
+        character.isdigit() or character in _NUMERIC_SEPARATORS or character in {"+", "-"}
+        for character in text
+    )
+
+
+def _context_token(value: str) -> bool:
+    text = value.strip().strip(":").upper()
+    return text in _DECIMAL_CONTEXT_TOKENS or text in _DECIMAL_CONTEXT_SYMBOLS
 
 
 def _origin_document_refs(references: Sequence[DeclarationDocumentReference]) -> tuple[str, ...]:
