@@ -226,9 +226,14 @@ from customs_assistant.observability import (
     BrokerWorkflowEventName,
     BrokerWorkflowStep,
     build_batch_review_feedback_event,
+    build_broker_packet_summary_ready_event,
     build_broker_workflow_event,
     build_operations_snapshot,
     emit_broker_workflow_event,
+)
+from customs_assistant.observability.document_ai import (
+    document_packet_metadata,
+    validation_report_metadata,
 )
 from customs_assistant.valuation.models import ProvisionalValuation
 
@@ -3848,6 +3853,7 @@ def _emit_first_draft_analytics(job: BatchJob, session_id: str | None) -> None:
             metadata={"item_count": len(job.items), "job_status": job.status.value},
         )
     )
+    _emit_packet_summary_analytics(job, session_id, elapsed_seconds)
     missing_fields = _missing_fields_for_job(job)
     if missing_fields:
         _emit_broker_event(
@@ -3858,6 +3864,77 @@ def _emit_first_draft_analytics(job: BatchJob, session_id: str | None) -> None:
                 missing_fields=missing_fields,
             )
         )
+
+
+def _emit_packet_summary_analytics(
+    job: BatchJob,
+    session_id: str | None,
+    elapsed_seconds: float,
+) -> None:
+    """Emit scalar packet-review summary analytics for broker workflows."""
+
+    if job.packet_review_queue is None and job.packet_review_summary is None:
+        return
+    queue = job.packet_review_queue
+    summary = job.packet_review_summary
+    issue_count = (
+        len(queue.items) if queue is not None else getattr(summary, "issue_count", 0)
+    )
+    blocking_count = (
+        queue.blocking_count
+        if queue is not None
+        else getattr(summary, "blocking_issue_count", 0)
+    )
+    review_count = (
+        queue.review_required_count
+        if queue is not None
+        else getattr(summary, "review_issue_count", 0)
+    )
+    document_count = (
+        len(job.document_bundle.documents) if job.document_bundle is not None else 0
+    )
+    _emit_broker_event(
+        build_broker_packet_summary_ready_event(
+            job_id=job.job_id,
+            session_id=session_id,
+            packet_status=_broker_packet_status(job),
+            document_count=document_count,
+            issue_count=issue_count,
+            blocking_issue_count=blocking_count,
+            review_issue_count=review_count,
+            normalized_line_count=(
+                len(job.normalized_declaration_lines) or len(job.items)
+            ),
+            line_group_count=len(job.declaration_line_groups),
+            time_to_summary_seconds=elapsed_seconds,
+            metadata=_broker_packet_summary_metadata(job),
+        )
+    )
+
+
+def _broker_packet_summary_metadata(job: BatchJob) -> dict[str, object]:
+    """Return safe scalar packet-summary metadata for broker analytics."""
+
+    metadata: dict[str, object] = {}
+    metadata.update(document_packet_metadata(job.document_bundle))
+    metadata.update(validation_report_metadata(job.document_validation_report))
+    return metadata
+
+
+def _broker_packet_status(job: BatchJob) -> str:
+    """Return the broker analytics packet status vocabulary for a job."""
+
+    if job.packet_readiness is not None:
+        status = job.packet_readiness.status.value
+    elif job.packet_review_summary is not None:
+        status = job.packet_review_summary.status.value
+    else:
+        return "not_checked"
+    if status in {"blocked", "needs_review"}:
+        return status
+    if status in {"ready", "ready_for_declaration", "approved", "exported"}:
+        return "ready"
+    return "not_checked"
 
 
 def _emit_manual_correction_analytics(

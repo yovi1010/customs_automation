@@ -23,6 +23,11 @@ from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import CustomsMetadataValue, EvidenceProvenance
+from customs_assistant.observability.document_ai import (
+    emit_material_field_verification_completed,
+    emit_material_field_verification_review_required,
+    emit_material_field_verification_started,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -135,8 +140,19 @@ class MaterialFieldVerifier:
             schema=schema,
             filename=filename,
         )
+        document_type = schema.document_type.value
+        emit_material_field_verification_started(
+            document_type=document_type,
+            candidate_count=len(verifier_candidates),
+        )
         if not verifier_candidates:
-            return FieldVerificationBatch(filename=filename)
+            batch = FieldVerificationBatch(filename=filename)
+            self._emit_verification_completed(
+                batch,
+                document_type=document_type,
+                candidate_count=0,
+            )
+            return batch
 
         bounded_ocr = (ocr_text or "")[: self.max_ocr_chars]
         provider = self._llm_provider or get_llm_provider()
@@ -158,24 +174,62 @@ class MaterialFieldVerifier:
             )
         except Exception:
             logger.warning("material_field_verifier.provider_failed")
-            return self._not_checked_batch(
+            batch = self._not_checked_batch(
                 verifier_candidates,
                 filename=filename,
                 reason="Field verifier failed before returning a reviewable result.",
             )
+            self._emit_verification_completed(
+                batch,
+                document_type=document_type,
+                candidate_count=len(verifier_candidates),
+            )
+            return batch
 
         payload = self._parse_payload(raw)
         if payload is None:
-            return self._not_checked_batch(
+            batch = self._not_checked_batch(
                 verifier_candidates,
                 filename=filename,
                 reason="Field verifier returned invalid JSON.",
             )
-        return self._batch_from_payload(
+            self._emit_verification_completed(
+                batch,
+                document_type=document_type,
+                candidate_count=len(verifier_candidates),
+            )
+            return batch
+        batch = self._batch_from_payload(
             payload,
             candidates=verifier_candidates,
             filename=filename,
             ocr_text=bounded_ocr,
+        )
+        self._emit_verification_completed(
+            batch,
+            document_type=document_type,
+            candidate_count=len(verifier_candidates),
+        )
+        return batch
+
+    @staticmethod
+    def _emit_verification_completed(
+        batch: FieldVerificationBatch,
+        *,
+        document_type: str,
+        candidate_count: int,
+    ) -> None:
+        """Emit count-only verifier completion and review-required events."""
+
+        emit_material_field_verification_completed(
+            batch=batch,
+            document_type=document_type,
+            candidate_count=candidate_count,
+        )
+        emit_material_field_verification_review_required(
+            batch=batch,
+            document_type=document_type,
+            candidate_count=candidate_count,
         )
 
     def _verification_candidates(
@@ -436,7 +490,7 @@ Bounded OCR text:
 
     @staticmethod
     def _candidate_for_result(
-        raw_result: "Mapping[str, object]",
+        raw_result: Mapping[str, object],
         *,
         by_candidate_id: dict[str, _VerificationCandidate],
         unmatched: list[_VerificationCandidate],
@@ -456,7 +510,7 @@ Bounded OCR text:
 
     def _result_from_raw(
         self,
-        raw_result: "Mapping[str, object]",
+        raw_result: Mapping[str, object],
         *,
         candidate: _VerificationCandidate,
         filename: str,
@@ -602,7 +656,7 @@ Bounded OCR text:
 
     @staticmethod
     def _needs_human_review(
-        raw_result: "Mapping[str, object]",
+        raw_result: Mapping[str, object],
         verdict: FieldVerificationVerdict,
     ) -> bool:
         """Return whether the verifier outcome should be reviewed by a human."""

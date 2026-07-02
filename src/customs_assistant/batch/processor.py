@@ -17,24 +17,26 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationDocumentCodeExpansionProvider,
     TaricDocumentCodeExpansionProvider,
 )
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginRuleProvider,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.document_intelligence.packet_readiness import (
+    PacketReadinessState,
+    build_packet_readiness_state,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueue,
+    build_review_queue,
+)
+from customs_assistant.batch.document_intelligence.review_summary import (
+    build_packet_review_summary,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
-)
-from customs_assistant.batch.document_intelligence.packet_readiness import (
-    build_packet_readiness_state,
-)
-from customs_assistant.batch.document_intelligence.review_queue import (
-    build_review_queue,
-)
-from customs_assistant.batch.document_intelligence.review_summary import (
-    build_packet_review_summary,
 )
 from customs_assistant.batch.models import (
     BatchJob,
@@ -52,6 +54,12 @@ from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.session import CustomsAssistant
+from customs_assistant.observability.document_ai import (
+    document_packet_metadata,
+    emit_packet_readiness_resolved,
+    emit_packet_review_queue_built,
+    validation_report_metadata,
+)
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationProvider,
 )
@@ -238,6 +246,60 @@ def _blocking_validation_message(report: DocumentValidationReport) -> str:
     if message:
         return f"Primary invoice required: {message}"
     return "Batch processing requires one confirmed primary goods commercial invoice."
+
+
+def _packet_review_observability_metadata(
+    *,
+    document_bundle: object | None,
+    validation_report: DocumentValidationReport | None,
+) -> dict[str, object]:
+    """Return safe scalar metadata for packet review observability."""
+
+    metadata: dict[str, object] = {}
+    metadata.update(document_packet_metadata(document_bundle))
+    metadata.update(validation_report_metadata(validation_report))
+    return metadata
+
+
+def _build_observed_packet_review_queue(
+    validation_report: DocumentValidationReport,
+    *,
+    document_bundle: object | None,
+) -> ReviewQueue:
+    """Build a packet review queue and emit safe scalar counts."""
+
+    queue = build_review_queue(validation_report)
+    emit_packet_review_queue_built(
+        queue,
+        extra_metadata=_packet_review_observability_metadata(
+            document_bundle=document_bundle,
+            validation_report=validation_report,
+        ),
+    )
+    return queue
+
+
+def _build_observed_packet_readiness(
+    review_queue: ReviewQueue,
+    *,
+    required_documents_present: bool,
+    document_bundle: object | None,
+    validation_report: DocumentValidationReport | None,
+) -> PacketReadinessState:
+    """Build packet readiness and emit safe scalar status counts."""
+
+    readiness = build_packet_readiness_state(
+        review_queue,
+        required_documents_present=required_documents_present,
+    )
+    emit_packet_readiness_resolved(
+        readiness,
+        extra_metadata=_packet_review_observability_metadata(
+            document_bundle=document_bundle,
+            validation_report=validation_report,
+        ),
+    )
+    return readiness
 
 
 def _decision_pipeline_evidence_counts(
@@ -453,12 +515,15 @@ class BatchProcessor:
             job.packet_review_summary = build_packet_review_summary(
                 invoice.document_validation_report
             )
-            job.packet_review_queue = build_review_queue(
-                invoice.document_validation_report
+            job.packet_review_queue = _build_observed_packet_review_queue(
+                invoice.document_validation_report,
+                document_bundle=invoice.document_bundle,
             )
-            job.packet_readiness = build_packet_readiness_state(
+            job.packet_readiness = _build_observed_packet_readiness(
                 job.packet_review_queue,
                 required_documents_present=invoice.document_validation_report.can_process,
+                document_bundle=invoice.document_bundle,
+                validation_report=invoice.document_validation_report,
             )
 
         with self._lock:
@@ -569,10 +634,15 @@ class BatchProcessor:
                 )
             if validation_report is not None:
                 packet_review_summary = build_packet_review_summary(validation_report)
-                packet_review_queue = build_review_queue(validation_report)
-                packet_readiness = build_packet_readiness_state(
+                packet_review_queue = _build_observed_packet_review_queue(
+                    validation_report,
+                    document_bundle=invoice.document_bundle,
+                )
+                packet_readiness = _build_observed_packet_readiness(
                     packet_review_queue,
                     required_documents_present=validation_report.can_process,
+                    document_bundle=invoice.document_bundle,
+                    validation_report=validation_report,
                 )
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
@@ -610,14 +680,17 @@ class BatchProcessor:
                         job.packet_review_summary = build_packet_review_summary(
                             invoice.document_validation_report
                         )
-                        job.packet_review_queue = build_review_queue(
-                            invoice.document_validation_report
+                        job.packet_review_queue = _build_observed_packet_review_queue(
+                            invoice.document_validation_report,
+                            document_bundle=invoice.document_bundle,
                         )
-                        job.packet_readiness = build_packet_readiness_state(
+                        job.packet_readiness = _build_observed_packet_readiness(
                             job.packet_review_queue,
                             required_documents_present=(
                                 invoice.document_validation_report.can_process
                             ),
+                            document_bundle=invoice.document_bundle,
+                            validation_report=invoice.document_validation_report,
                         )
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
