@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 # Add project root and src to sys.path to ensure imports work correctly
@@ -4995,7 +4996,7 @@ def get(job_id: str):
 
 
 @rt("/batch/export/{job_id}/xml")
-def get(job_id: str):
+def get(request, job_id: str):
     from customs_assistant.core.config import get_config
 
     if not getattr(get_config(), "feature_xml_export", False):
@@ -5004,11 +5005,103 @@ def get(job_id: str):
             media_type="text/plain",
             status_code=404,
         )
-    return PlainTextResponse(
-        content="<results>Not yet implemented</results>",
-        media_type="application/xml",
-        headers={"Content-Disposition": f'attachment; filename="results_{job_id}.xml"'},
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+
+    result = _bg415a_export_result_for_job(
+        job,
+        acknowledge_review=_request_query_bool(request, "acknowledge_review"),
     )
+    if result.xml_bytes is None:
+        return Response(
+            content=result.audit_metadata.model_dump_json(indent=2),
+            media_type="application/json",
+            status_code=result.status_code,
+        )
+
+    return Response(
+        content=result.xml_bytes,
+        media_type=result.content_type or "application/xml",
+        headers={
+            "Content-Disposition": f'attachment; filename="{result.filename}"',
+            "X-BG415A-Draft-Only": "true",
+        },
+    )
+
+
+@rt("/batch/export/{job_id}/xml/readiness")
+def get(job_id: str):
+    """Return BG415A draft XML readiness JSON without generating XML bytes."""
+
+    from customs_assistant.core.config import get_config
+
+    if not getattr(get_config(), "feature_xml_export", False):
+        return PlainTextResponse(
+            content="XML export is not available in this build. Planned for Q3 2026.",
+            media_type="text/plain",
+            status_code=404,
+        )
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+
+    readiness_check = _bg415a_export_readiness_for_job(job)
+    status_code = 200 if readiness_check.readiness.can_generate_xml else 409
+    return Response(
+        content=readiness_check.audit_metadata.model_dump_json(indent=2),
+        media_type="application/json",
+        status_code=status_code,
+    )
+
+
+def _bg415a_export_readiness_for_job(job: BatchJob):
+    """Build BG415A readiness JSON from the current in-memory batch job."""
+
+    from customs_assistant.misv.bg415a.export_service import (
+        check_bg415a_draft_export_readiness,
+    )
+
+    return check_bg415a_draft_export_readiness(
+        batch_id=job.job_id,
+        lines=_packet_review_declaration_lines(job),
+        metadata_profile_data=_bg415a_metadata_profile_payload_for_job(job),
+        mapping_context=_bg415a_mapping_context_for_job(job),
+    )
+
+
+def _bg415a_export_result_for_job(job: BatchJob, *, acknowledge_review: bool):
+    """Build a guarded BG415A draft XML export from the current batch job."""
+
+    from customs_assistant.misv.bg415a.export_service import build_bg415a_draft_export
+
+    return build_bg415a_draft_export(
+        batch_id=job.job_id,
+        lines=_packet_review_declaration_lines(job),
+        metadata_profile_data=_bg415a_metadata_profile_payload_for_job(job),
+        mapping_context=_bg415a_mapping_context_for_job(job),
+        acknowledge_review=acknowledge_review,
+    )
+
+
+def _bg415a_metadata_profile_payload_for_job(_job: BatchJob) -> Mapping[str, object] | None:
+    """Return persisted BG415A metadata for a job when a later workflow supplies it."""
+
+    return None
+
+
+def _bg415a_mapping_context_for_job(_job: BatchJob):
+    """Return supplemental BG415A mapper context when a later workflow supplies it."""
+
+    return None
+
+
+def _request_query_bool(request, key: str) -> bool:
+    """Return a boolean query parameter using the app's reviewer form semantics."""
+
+    return _parse_review_bool(request.query_params.get(key)) is True
 
 
 @rt("/batch/item/clear-detail")
