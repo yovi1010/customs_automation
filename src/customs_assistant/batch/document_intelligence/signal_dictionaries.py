@@ -609,7 +609,6 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
             "nakliye bedeli",
             "taşıma bedeli",
             "tasima bedeli",
-            "karayolu",
         ),
         route_signals=(
             "teslim şartı",
@@ -618,6 +617,7 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
             "teslim / bedel odeme yeri",
             "gönderim şekli",
             "gonderim sekli",
+            "karayolu",
             "yükleme yeri",
             "yukleme yeri",
             "varış yeri",
