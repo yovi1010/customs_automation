@@ -1,0 +1,255 @@
+{
+  "fixture_id": "bg415a_synthetic_standard_import_h1",
+  "fixture_kind": "synthetic",
+  "contains_customer_data": false,
+  "not_for_submission": true,
+  "warning": "Synthetic BG415A MISV 5.07 draft fixture only; not for submission and not legal advice.",
+  "message": {
+    "message_type": "BG415A",
+    "schema_version": "MISV 5.07",
+    "profile": "BG415A_STANDARD_IMPORT_DRAFT",
+    "declaration_profile": "standard_import_h1_draft",
+    "mode": "local_draft_only",
+    "submission_status": "not_submittable",
+    "test_indicator": "1"
+  },
+  "batch": {
+    "batch_id": "syn-bg415a-batch-001",
+    "trade_flow": "import",
+    "goods_shipment_count": 1,
+    "goods_item_count": 2,
+    "currency": "EUR"
+  },
+  "declaration_header": {
+    "declaration_code": "IM",
+    "declaration_type": "H1",
+    "additional_declaration_type": "A",
+    "lrn": "SYN-BG415A-LRN-001",
+    "total_amount_invoiced": "3350.00",
+    "invoice_currency": "EUR",
+    "total_gross_mass_kg": "2250.000",
+    "total_net_mass_kg": "2150.000",
+    "total_number_of_items": 2,
+    "total_packages": 90
+  },
+  "parties": {
+    "declarant": {
+      "name": "Synthetic Declarant Ltd",
+      "country": "BG",
+      "tin": "BG-TIN-DECL-001",
+      "eori": "BG-EORI-DECL-001"
+    },
+    "importer": {
+      "name": "Synthetic Importer Ltd",
+      "country": "BG",
+      "tin": "BG-TIN-IMPR-001",
+      "eori": "BG-EORI-IMPR-001"
+    },
+    "exporter": {
+      "name": "Synthetic Exporter Ltd",
+      "country": "RS",
+      "tin": "RS-TIN-EXPR-001",
+      "eori": "RS-EORI-EXPR-001"
+    }
+  },
+  "lodging_office": {
+    "code": "BG005800",
+    "country": "BG",
+    "format_note": "Synthetic eight-character lodging office code for draft mapper tests."
+  },
+  "delivery_terms": {
+    "incoterm": "DAP",
+    "place": "Synthetic Sofia Test Place",
+    "country": "BG"
+  },
+  "documents": [
+    {
+      "document_id": "doc_invoice_001",
+      "document_type": "commercial_invoice",
+      "primary_invoice": true,
+      "reference": "SYN-INV-BG415A-001",
+      "date": "2026-06-15",
+      "page_range": [1, 2],
+      "currency": "EUR",
+      "document_role": "invoice_value_and_goods_lines"
+    },
+    {
+      "document_id": "doc_packing_001",
+      "document_type": "packing_list",
+      "primary_invoice": false,
+      "reference": "SYN-PL-BG415A-001",
+      "date": "2026-06-15",
+      "page_range": [3],
+      "document_role": "package_and_weight_support"
+    },
+    {
+      "document_id": "doc_transport_001",
+      "document_type": "transport_document",
+      "primary_invoice": false,
+      "reference": "SYN-CMR-BG415A-001",
+      "date": "2026-06-16",
+      "page_range": [4],
+      "document_role": "transport_reference_and_delivery_terms"
+    }
+  ],
+  "goods_shipment": {
+    "shipment_id": "syn-bg415a-shipment-001",
+    "previous_documents": [
+      {
+        "type": "N355",
+        "reference": "SYN-PREV-001",
+        "document_id": "doc_invoice_001"
+      }
+    ],
+    "supporting_documents": [
+      {
+        "type": "N380",
+        "reference": "SYN-INV-BG415A-001",
+        "document_id": "doc_invoice_001"
+      },
+      {
+        "type": "N271",
+        "reference": "SYN-PL-BG415A-001",
+        "document_id": "doc_packing_001"
+      },
+      {
+        "type": "N730",
+        "reference": "SYN-CMR-BG415A-001",
+        "document_id": "doc_transport_001"
+      }
+    ],
+    "goods_items": [
+      {
+        "goods_item_no": 1,
+        "line_id": "syn-line-001",
+        "description": "Synthetic stainless steel fastener kit for machine assembly",
+        "commodity": {
+          "candidate_tariff_code": "7318159500",
+          "candidate_taric_code": "7318159500",
+          "harmonized_system_subheading_code": "731815",
+          "combined_nomenclature_code": "95",
+          "taric_code": "00"
+        },
+        "measures": {
+          "gross_mass_kg": "1250.000",
+          "net_mass_kg": "1200.000"
+        },
+        "packages": [
+          {
+            "count": 50,
+            "type": "BX",
+            "marks": "SYN-MARK-001"
+          }
+        ],
+        "invoice_line": {
+          "line_number": "1",
+          "value": "1850.00",
+          "currency": "EUR",
+          "quantity": "100",
+          "quantity_unit": "PK"
+        },
+        "origin": {
+          "country": "RS",
+          "claim_type": "non_preferential",
+          "evidence_document_refs": ["doc_invoice_001"]
+        },
+        "procedure": {
+          "requested": "40",
+          "previous": "00",
+          "additional": ["000"]
+        },
+        "document_references": [
+          {
+            "document_id": "doc_invoice_001",
+            "field_keys": ["description", "invoice_line.value", "origin.country"]
+          },
+          {
+            "document_id": "doc_packing_001",
+            "field_keys": ["packages.count", "measures.gross_mass_kg", "measures.net_mass_kg"]
+          },
+          {
+            "document_id": "doc_transport_001",
+            "field_keys": ["transport.reference", "delivery_terms.incoterm"]
+          }
+        ],
+        "grouping": {
+          "expected_group_id": "bg415a-group-7318159500-rs",
+          "group_key_inputs": {
+            "normalized_description": "synthetic stainless steel fastener kit",
+            "candidate_tariff_code": "7318159500",
+            "origin_country": "RS"
+          }
+        }
+      },
+      {
+        "goods_item_no": 2,
+        "line_id": "syn-line-002",
+        "description": "Synthetic regulated DC power supply module",
+        "commodity": {
+          "candidate_tariff_code": "8504409090",
+          "candidate_taric_code": "8504409090",
+          "harmonized_system_subheading_code": "850440",
+          "combined_nomenclature_code": "90",
+          "taric_code": "90"
+        },
+        "measures": {
+          "gross_mass_kg": "1000.000",
+          "net_mass_kg": "950.000"
+        },
+        "packages": [
+          {
+            "count": 40,
+            "type": "CT",
+            "marks": "SYN-MARK-002"
+          }
+        ],
+        "invoice_line": {
+          "line_number": "2",
+          "value": "1500.00",
+          "currency": "EUR",
+          "quantity": "40",
+          "quantity_unit": "PCE"
+        },
+        "origin": {
+          "country": "TR",
+          "claim_type": "non_preferential",
+          "evidence_document_refs": ["doc_invoice_001"]
+        },
+        "procedure": {
+          "requested": "40",
+          "previous": "00",
+          "additional": ["000"]
+        },
+        "document_references": [
+          {
+            "document_id": "doc_invoice_001",
+            "field_keys": ["description", "invoice_line.value", "origin.country"]
+          },
+          {
+            "document_id": "doc_packing_001",
+            "field_keys": ["packages.count", "measures.gross_mass_kg", "measures.net_mass_kg"]
+          },
+          {
+            "document_id": "doc_transport_001",
+            "field_keys": ["transport.reference", "delivery_terms.incoterm"]
+          }
+        ],
+        "grouping": {
+          "expected_group_id": "bg415a-group-8504409090-tr",
+          "group_key_inputs": {
+            "normalized_description": "synthetic regulated dc power supply module",
+            "candidate_tariff_code": "8504409090",
+            "origin_country": "TR"
+          }
+        }
+      }
+    ]
+  },
+  "review_expectations": {
+    "packet_review_status": "needs_review",
+    "draft_xml_generation_status": "ready",
+    "taric_status": "not_checked",
+    "ntm_status": "not_checked",
+    "review_warning": "Synthetic fixture can drive mapper tests only; human review remains required before any filing."
+  }
+}
