@@ -28,6 +28,7 @@ from customs_assistant.misv.bg415a.readiness import (
     Bg415AReadinessStatus,
     evaluate_bg415a_readiness,
 )
+from customs_assistant.misv.bg415a.xml_writer import write_bg415a_draft_xml
 
 __all__ = [
     "BG415A_METADATA_PROFILE_MODEL_VERSION",
@@ -52,4 +53,5 @@ __all__ = [
     "evaluate_bg415a_readiness",
     "load_bg415a_metadata_profile",
     "map_batch_to_bg415a_draft_declaration",
+    "write_bg415a_draft_xml",
 ]
