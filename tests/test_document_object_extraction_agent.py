@@ -9,8 +9,8 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationFactCategory,
     DeclarationSourceAnchor,
     DocumentBundle,
-    DocumentRecord,
     DocumentReconciler,
+    DocumentRecord,
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
@@ -21,13 +21,13 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaLineItem,
     SchemaValidationIssue,
 )
+from customs_assistant.batch.document_intelligence.review_queue import build_review_queue
+from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
-from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.core.config import CustomsConfig
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
-
 
 INVOICE_OCR = """
 Invoice INV-777
@@ -731,8 +731,8 @@ async def test_schema_material_verifier_disabled_preserves_complete_bundle_witho
 
 
 @pytest.mark.asyncio
-async def test_schema_material_verifier_skips_complete_high_confidence_bundle() -> None:
-    """High-confidence deterministic bundles avoid unnecessary verifier cost."""
+async def test_schema_material_verifier_checks_high_confidence_commercial_invoice() -> None:
+    """High-impact commercial invoice fields should be verified even at high confidence."""
 
     provider = CountingFieldVerifierProvider()
     base = _complete_deterministic_invoice_bundle(
@@ -755,8 +755,81 @@ async def test_schema_material_verifier_skips_complete_high_confidence_bundle() 
         document_type_override=DocumentType.COMMERCIAL_INVOICE,
     )
 
+    assert provider.calls == 1
+    assert '"field_key": "invoice.goods_value"' in provider.prompts[0]
+    assert '"field_key": "invoice.total_amount"' in provider.prompts[0]
+    assert '"field_key": "invoice.invoice_number"' in provider.prompts[0]
+    assert '"field_key": "invoice.invoice_date"' in provider.prompts[0]
+    assert '"field_key": "currency.transaction_currency"' in provider.prompts[0]
+    assert '"field_key": "country.origin_country"' in provider.prompts[0]
+    assert '"field_key": "goods.line_value"' in provider.prompts[0]
+    assert '"field_key": "goods.quantity"' in provider.prompts[0]
+    assert '"field_key": "goods.unit"' in provider.prompts[0]
+    assert '"field_key": "goods.currency"' in provider.prompts[0]
+    assert '"field_key": "party.seller"' not in provider.prompts[0]
+    assert len(bundle.field_verifications) == 1
+    assert all(
+        result.verdict.value == "confirmed"
+        for result in bundle.field_verifications[0].results
+    )
+
+
+@pytest.mark.asyncio
+async def test_schema_material_verifier_high_impact_flag_false_preserves_skip() -> None:
+    """The always-check flag can preserve the old high-confidence skip behavior."""
+
+    provider = CountingFieldVerifierProvider()
+    base = _complete_deterministic_invoice_bundle(
+        line_value=1200.0,
+        line_confidence=0.95,
+        line_excerpt="Widget A 1 pcs 1200.00 EUR",
+    )
+    ocr_text = _complete_invoice_ocr_text("Widget A 1 pcs 1200.00 EUR")
+
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=True,
+        always_verify_high_impact_fields=False,
+        verification_confidence_threshold=0.82,
+    ).enrich_bundle(
+        ocr_text=ocr_text,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
     assert provider.calls == 0
     assert bundle.field_verifications == []
+
+
+@pytest.mark.asyncio
+async def test_schema_material_verifier_does_not_always_check_transport_document() -> None:
+    """High-impact commercial invoice allowlist must not broaden CMR verification."""
+
+    base = _complete_deterministic_invoice_bundle(
+        line_value=1200.0,
+        line_confidence=0.95,
+        line_excerpt="Widget A 1 pcs 1200.00 EUR",
+    )
+    base.documents[0].document_type = DocumentType.CMR
+    base.documents[0].role = DocumentRole.SUPPORTING_TRANSPORT
+    ocr_text = _complete_invoice_ocr_text("Widget A 1 pcs 1200.00 EUR")
+
+    candidates = DocumentObjectExtractionAgent(
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=True,
+        verification_confidence_threshold=0.82,
+    )._material_verification_candidates(
+        base,
+        schema=get_review_schema(DocumentType.CMR),
+        ocr_text=ocr_text,
+        filename="invoice.pdf",
+    )
+
+    assert candidates == []
 
 
 @pytest.mark.asyncio
@@ -828,7 +901,11 @@ async def test_schema_material_verifier_runs_for_semantic_money_weight_issue(
     assert provider.calls == 1
     assert bundle.goods_candidates[0].value == 10.0
     assert len(bundle.field_verifications) == 1
-    result = bundle.field_verifications[0].results[0]
+    result = next(
+        result
+        for result in bundle.field_verifications[0].results
+        if result.field_key == "goods.line_value"
+    )
     assert result.field_key == "goods.line_value"
     assert result.deterministic_value == 10.0
     assert result.verifier_value == "10,000 EUR"
@@ -836,6 +913,11 @@ async def test_schema_material_verifier_runs_for_semantic_money_weight_issue(
     assert any("Field verification disputed" in item for item in bundle.missing_information)
     assert bundle.confirmation_requests[-1].field_key == "goods.line_value"
     assert bundle.confirmation_requests[-1].proposed_value == "10,000 EUR"
+    queue = build_review_queue(field_verification_batches=bundle.field_verifications)
+    assert any(
+        item.issue_id.startswith("field_verification:invoice.pdf:goods.line_value:")
+        for item in queue.items
+    )
     assert not any(
         getattr(record, "event", "") == "document_object_agent.schema_validation_failed"
         for record in caplog.records

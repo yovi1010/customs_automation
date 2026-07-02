@@ -12,6 +12,9 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
+from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MaterialFieldVerifier,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactCategory,
@@ -20,6 +23,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentRecord,
     DocumentReviewSchema,
+    DocumentRole,
     DocumentType,
     FieldVerificationBatch,
     FieldVerificationResult,
@@ -32,9 +36,6 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaLineItem,
     SchemaValidationIssue,
     StructuredDocumentExtraction,
-)
-from customs_assistant.batch.document_intelligence.material_field_verifier import (
-    MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.table_columns import (
@@ -202,6 +203,29 @@ _ORIGIN_PROOF_CERTIFICATE_LABELS = {
     "mensesahadetnamesi",
     "mensesahadetnamesicertificateoforigin",
 }
+_HIGH_IMPACT_VERIFICATION_FIELDS = frozenset(
+    {
+        "invoice.goods_value",
+        "invoice.total_amount",
+        "currency.transaction_currency",
+        "invoice.invoice_number",
+        "invoice.invoice_date",
+        "country.origin_country",
+    }
+)
+_HIGH_IMPACT_VERIFICATION_LINE_FIELDS = frozenset(
+    {
+        "goods.line_value",
+        "goods.unit_price",
+        "goods.currency",
+        "goods.quantity",
+        "goods.unit",
+        "goods.origin_country",
+    }
+)
+_HIGH_IMPACT_VERIFICATION_LINE_COLUMNS = frozenset(
+    key.removeprefix("goods.") for key in _HIGH_IMPACT_VERIFICATION_LINE_FIELDS
+)
 
 
 def _line_item_example_value(key: str, field_type: str) -> object:
@@ -541,6 +565,8 @@ class DocumentObjectExtractionAgent:
         repair_enabled: Optional bounded repair override. Defaults to configuration.
         repair_max_attempts: Optional repair attempt limit. Defaults to configuration.
         verify_material_fields: Optional verifier override. Defaults to configuration.
+        always_verify_high_impact_fields: Optional high-impact field verifier
+            selection override. Defaults to configuration.
         verification_confidence_threshold: Optional low-confidence verifier threshold.
         material_field_verifier: Optional verifier service override for tests.
     """
@@ -553,6 +579,7 @@ class DocumentObjectExtractionAgent:
         repair_enabled: bool | None = None,
         repair_max_attempts: int | None = None,
         verify_material_fields: bool | None = None,
+        always_verify_high_impact_fields: bool | None = None,
         verification_confidence_threshold: float | None = None,
         material_field_verifier: MaterialFieldVerifier | None = None,
     ) -> None:
@@ -564,6 +591,8 @@ class DocumentObjectExtractionAgent:
             repair_enabled: Optional repair override.
             repair_max_attempts: Optional repair attempt limit.
             verify_material_fields: Optional material verifier override.
+            always_verify_high_impact_fields: Optional high-impact verifier
+                selection override.
             verification_confidence_threshold: Optional verifier threshold.
             material_field_verifier: Optional verifier service override.
 
@@ -596,6 +625,11 @@ class DocumentObjectExtractionAgent:
             config.schema_agent_verify_material_fields
             if verify_material_fields is None
             else verify_material_fields
+        )
+        self.always_verify_high_impact_fields = (
+            config.schema_agent_always_verify_high_impact_fields
+            if always_verify_high_impact_fields is None
+            else always_verify_high_impact_fields
         )
         self.verification_confidence_threshold = (
             config.schema_agent_verification_confidence_threshold
@@ -1445,7 +1479,8 @@ class DocumentObjectExtractionAgent:
         selected: list[SchemaFieldValue | SchemaLineItem] = []
         for candidate in candidates:
             if (
-                ocr_quality_degraded
+                self._always_verify_high_impact_candidate(candidate, schema)
+                or ocr_quality_degraded
                 or candidate.low_confidence
                 or candidate.needs_review
                 or self._candidate_has_validation_issue(candidate, semantic_issues)
@@ -1643,13 +1678,60 @@ class DocumentObjectExtractionAgent:
         """Return material/required line-item field keys present on the item."""
 
         field_keys: list[str] = []
+        seen: set[str] = set()
         for column in schema.line_item_columns:
-            if not (column.material or (column.required and column.key != "description")):
+            high_impact = (
+                self._schema_is_high_impact_commercial_invoice(schema)
+                and column.key in _HIGH_IMPACT_VERIFICATION_LINE_COLUMNS
+            )
+            if not (
+                high_impact
+                or column.material
+                or (column.required and column.key != "description")
+            ):
                 continue
             value = getattr(item, column.key, None)
             if self._candidate_value_present(value):
-                field_keys.append(f"goods.{column.key}")
+                field_key = f"goods.{column.key}"
+                field_keys.append(field_key)
+                seen.add(field_key)
+        if self._schema_is_high_impact_commercial_invoice(schema):
+            for column_key in _HIGH_IMPACT_VERIFICATION_LINE_COLUMNS:
+                field_key = f"goods.{column_key}"
+                if field_key in seen:
+                    continue
+                value = getattr(item, column_key, None)
+                if self._candidate_value_present(value):
+                    field_keys.append(field_key)
         return field_keys
+
+    def _always_verify_high_impact_candidate(
+        self,
+        candidate: MaterialVerificationCandidate,
+        schema: DocumentReviewSchema,
+    ) -> bool:
+        """Return whether this high-impact candidate bypasses confidence gates."""
+
+        return (
+            self.always_verify_high_impact_fields
+            and self._schema_is_high_impact_commercial_invoice(schema)
+            and any(
+                field_key in _HIGH_IMPACT_VERIFICATION_FIELDS
+                or field_key in _HIGH_IMPACT_VERIFICATION_LINE_FIELDS
+                for field_key in candidate.field_keys
+            )
+        )
+
+    @staticmethod
+    def _schema_is_high_impact_commercial_invoice(
+        schema: DocumentReviewSchema,
+    ) -> bool:
+        """Return whether high-impact always-check rules apply to a schema."""
+
+        return (
+            schema.document_type == DocumentType.COMMERCIAL_INVOICE
+            and schema.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        )
 
     def _candidate_has_validation_issue(
         self,
