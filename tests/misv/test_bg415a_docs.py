@@ -49,6 +49,18 @@ def test_bg415a_docs_explain_schema_vs_business_validation() -> None:
     assert "customer data" in docs_text
 
 
+def test_bg415a_field_mapping_matches_current_writer_limitations() -> None:
+    field_mapping = _read_doc(DOCS_DIR / "misv_bg415a_field_mapping.md")
+
+    assert "BG415A/CUSDEC/EXPORTER/TIN" in field_mapping
+    assert "BG415A/CUSDEC/GOODSSHIPMENT/EXPORTER/TIN" not in field_mapping
+    assert "BG415A/CUSDEC/GOODSSHIPMENT/DeliveryTerms" in field_mapping
+    assert "BG415A/CUSDEC/GOODSSHIPMENT/DELIVERYTERMS" not in field_mapping
+    assert "does not serialize item-level `INVOICELINE`" in field_mapping
+    assert "deferred until `InvDest` semantics are implemented" in field_mapping
+    assert "internal model/declaration-total input only" in field_mapping
+
+
 def _combined_docs_text() -> str:
     return "\n\n".join(_read_doc(doc_path) for doc_path in BG415A_DOCS)
 

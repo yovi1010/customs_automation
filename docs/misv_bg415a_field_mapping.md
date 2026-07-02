@@ -42,19 +42,25 @@ Supplemental `Bg415AMappingContext` can provide procedure mappings, document gro
 | BATCH package counts | `BG415A/DECHEA/TotalPackages` | Summed when package counts are available. |
 | `metadata.party_metadata.declarant_tin` or context parties | `BG415A/CUSDEC/DECLARANT/TIN` | Declarant party is required. |
 | `metadata.party_metadata.importer_tin` or context parties | `BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN` | Importer party is required. |
-| `metadata.party_metadata.exporter_tin` or context parties | `BG415A/CUSDEC/GOODSSHIPMENT/EXPORTER/TIN` | Exporter party is required by current mapper construction. |
+| `metadata.party_metadata.exporter_tin` or context parties | `BG415A/CUSDEC/EXPORTER/TIN` | Exporter is a `CUSDEC`-level child before `GOODSSHIPMENT`; it is required by current mapper construction. |
 | Context shipment ID or batch ID/LRN | `BG415A/CUSDEC/GOODSSHIPMENT` | Used for shipment-level provenance and grouping. |
-| Context delivery terms | `BG415A/CUSDEC/GOODSSHIPMENT/DELIVERYTERMS` | Optional when available. |
+| Context delivery terms | `BG415A/CUSDEC/GOODSSHIPMENT/DeliveryTerms` | Optional when available; casing matches the current XML writer. |
 | Context document groups | Previous, supporting, transport, additional references, and additional information groups | Optional but reviewable evidence should be supplied when available. |
 | BATCH `line_id` and item order | `BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM` | Goods item order is deterministic. |
 | BATCH `description` | Goods item description | Required for each goods item. |
 | BATCH `hs_code` 10-digit candidate | `CommodityCode` split into HS6, CN2, and TARIC2 | Required; current mapper requires 10 digits. |
 | BATCH `gross_mass` and `net_mass` | `GOODSMEASURE` | Gross mass is required; net mass is optional but checked when present. |
 | BATCH `package_type`, `package_count` | `PACKAGING` | Package type is required; count is optional. |
-| BATCH `value`, `currency`, `quantity`, `unit` | `InvoiceLine` | Value is required; currency falls back to metadata invoice currency. |
+| BATCH `value`, `currency`, `quantity`, `unit` | Internal `Bg415AInvoiceLine`; declaration totals | Value is required for internal model completeness and declaration totals. Current XML does not emit item-level `INVOICELINE`. |
 | BATCH `origin_country` | `Origin` | Current mapping treats origin as non-preferential evidence. |
 | Context procedure mapping | `Procedure` | Requested procedure, previous procedure, and at least one additional procedure are required. |
 | BATCH document references | Item document references and source provenance | Used for auditability and reviewer traceability. |
+
+## Item Invoice-Line Limitation
+
+The mapper stores BATCH `value`, `currency`, `quantity`, and `unit` on the internal `Bg415AInvoiceLine` model and uses invoice values to populate declaration-level totals such as `BG415A/DECHEA/TotalAmountInvoiced`. The current XML writer does not serialize item-level `INVOICELINE`.
+
+The bundled XSD requires `InvDest` semantics when `INVOICELINE` is present. Item-level `INVOICELINE` output is therefore deferred until `InvDest` semantics are implemented and tested. Until then, treat invoice-line fields as internal model/declaration-total input only, not as emitted item-level XML.
 
 ## Readiness Inputs
 
