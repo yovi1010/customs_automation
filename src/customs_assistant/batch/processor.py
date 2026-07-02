@@ -17,15 +17,12 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationDocumentCodeExpansionProvider,
     TaricDocumentCodeExpansionProvider,
 )
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginRuleProvider,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
-from customs_assistant.batch.document_intelligence.validation import (
-    DocumentValidationEngine,
-    DocumentValidationReport,
-    DocumentValidationSeverity,
-    DocumentValidationStatus,
+from customs_assistant.batch.document_intelligence.packet_profile import (
+    infer_expected_document_keys,
 )
 from customs_assistant.batch.document_intelligence.packet_readiness import (
     build_packet_readiness_state,
@@ -35,6 +32,12 @@ from customs_assistant.batch.document_intelligence.review_queue import (
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
+)
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationEngine,
+    DocumentValidationReport,
+    DocumentValidationSeverity,
+    DocumentValidationStatus,
 )
 from customs_assistant.batch.models import (
     BatchJob,
@@ -564,8 +567,13 @@ class BatchProcessor:
         try:
             validation_report = invoice.document_validation_report
             if validation_report is None and invoice.document_bundle is not None:
+                expected_document_keys = infer_expected_document_keys(
+                    invoice.document_bundle,
+                    workflow=job.trade_direction or "import",
+                )
                 validation_report = DocumentValidationEngine().validate(
-                    invoice.document_bundle
+                    invoice.document_bundle,
+                    expected_document_keys=expected_document_keys,
                 )
             if validation_report is not None:
                 packet_review_summary = build_packet_review_summary(validation_report)
