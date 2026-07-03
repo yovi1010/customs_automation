@@ -928,7 +928,7 @@ def _promote_pvc_3904_document_guardrail(
     candidates: list[DeclarationClassificationCandidate],
     line: NormalizedDeclarationLine,
 ) -> list[DeclarationClassificationCandidate]:
-    """Select a 3904-family candidate for PVC lines with linked 3904 evidence."""
+    """Select a reviewable 3904-family candidate for PVC lines with linked evidence."""
 
     selected_index = next(
         (index for index, candidate in enumerate(candidates) if candidate.selected),
@@ -938,7 +938,7 @@ def _promote_pvc_3904_document_guardrail(
         return candidates
     selected = candidates[selected_index]
     selected_digits = _digits(selected.taric_code)
-    if selected_digits.startswith("3904"):
+    if selected_digits.startswith("3904") and len(selected_digits) >= 8:
         return candidates
     if not _has_pvc_3904_document_evidence(line):
         return candidates
@@ -1050,7 +1050,7 @@ def _strongest_pvc_3904_candidate_index(
     ranked: list[tuple[int, int, int, int]] = []
     for index, candidate in enumerate(candidates):
         digits = _digits(candidate.taric_code)
-        if not digits.startswith("3904"):
+        if not digits.startswith("3904") or len(digits) < 8:
             continue
         specificity_rank = 3
         if len(digits) == 10 and not _generic_hs_placeholder(digits):
@@ -1268,6 +1268,7 @@ def _review_actions(
     if (
         not selected_code
         or len(_digits(selected_code)) != 10
+        or _digits(selected_code) == "0000000000"
         or _generic_placeholder_has_more_specific_source_code(line, selected_code)
     ):
         actions.append(

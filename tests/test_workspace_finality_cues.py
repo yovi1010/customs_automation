@@ -8,6 +8,7 @@ from app.pages.batch.fasthtml_routes import ReviewSecondaryActions
 from app.pages.chat.fasthtml_routes import ClassificationState, ExportButton, render_chat_page
 from customs_assistant.audit_pack.export import AUDIT_PACK_RESPONSIBILITY_NOTICE, build_batch_audit_pack_export
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.core.config import get_config, set_config
 
 
 def test_chat_does_not_mount_large_notice_but_result_has_compact_cues() -> None:
@@ -61,3 +62,22 @@ def test_export_surfaces_state_workpaper_responsibility() -> None:
     )
     assert AUDIT_PACK_RESPONSIBILITY_NOTICE in export.markdown
     assert AUDIT_PACK_RESPONSIBILITY_NOTICE in export.json_text
+
+
+def test_batch_xml_export_menu_reflects_feature_flag() -> None:
+    """The review export menu should expose XML state without implying live filing."""
+
+    set_lang("en")
+    previous_config = get_config()
+    try:
+        set_config(previous_config.model_copy(update={"feature_xml_export": False}))
+        disabled_html = to_xml(ReviewSecondaryActions("job-1", include_result_exports=True))
+        assert "XML" in disabled_html
+        assert "disabled" in disabled_html
+        assert "XML export - Q3 roadmap" in disabled_html
+
+        set_config(previous_config.model_copy(update={"feature_xml_export": True}))
+        enabled_html = to_xml(ReviewSecondaryActions("job-1", include_result_exports=True))
+        assert "/batch/export/job-1/xml/setup" in enabled_html
+    finally:
+        set_config(previous_config)

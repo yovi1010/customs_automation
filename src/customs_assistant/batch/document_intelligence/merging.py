@@ -11,6 +11,7 @@ from customs_assistant.batch.document_intelligence.conflicts import (
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationSourceAnchor,
+    DocumentRole,
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.source_priority import (
@@ -40,6 +41,7 @@ def merge_declaration_fact_candidates(
     field_key: str,
     candidates: list[DeclarationFact],
     source_types_by_document: dict[str, DocumentType],
+    source_roles_by_document: dict[str, DocumentRole] | None = None,
 ) -> FactMergeResult:
     """Select one fact deterministically using field-specific source priority.
 
@@ -47,6 +49,9 @@ def merge_declaration_fact_candidates(
         field_key: Stable declaration field key.
         candidates: Candidate facts extracted from all documents.
         source_types_by_document: Document type lookup keyed by source filename.
+        source_roles_by_document: Optional document role lookup keyed by
+            source filename, used to avoid false conflicts between a primary
+            goods invoice and legitimate supporting-document identifiers.
 
     Returns:
         Merge result containing selected fact, alternatives, and conflict state.
@@ -72,6 +77,8 @@ def merge_declaration_fact_candidates(
         selected=selected,
         candidates=ranked,
         explanation=explanation,
+        source_types_by_document=source_types_by_document,
+        source_roles_by_document=source_roles_by_document or {},
     )
     if conflict is not None:
         selected.requires_confirmation = True
@@ -173,6 +180,8 @@ def _build_conflict(
     selected: DeclarationFact,
     candidates: list[DeclarationFact],
     explanation: str,
+    source_types_by_document: dict[str, DocumentType],
+    source_roles_by_document: dict[str, DocumentRole],
 ) -> EvidenceConflict | None:
     """Return a conflict when candidate values disagree."""
 
@@ -193,6 +202,14 @@ def _build_conflict(
     )
     has_value_disagreement = len(values_by_normalized) > 1
     if not has_missing_disagreement and not has_value_disagreement:
+        return None
+    if _is_legitimate_cross_document_difference(
+        field_key,
+        selected=selected,
+        candidates=candidates,
+        source_types_by_document=source_types_by_document,
+        source_roles_by_document=source_roles_by_document,
+    ):
         return None
 
     selected_value = _display_value(selected)
@@ -218,6 +235,88 @@ def _build_conflict(
         provenance=[anchor.to_provenance() for fact in candidates for anchor in fact.anchors],
         severity="review_required",
     )
+
+
+_DOCUMENT_SCOPED_INVOICE_FIELDS = {
+    "invoice.invoice_number",
+    "invoice.invoice_date",
+    "reference.invoice_number",
+}
+_PRIMARY_COMMERCIAL_PARTY_FIELDS = {
+    "party.seller",
+    "party.buyer",
+}
+_PRIMARY_INVOICE_ROLE = DocumentRole.PRIMARY_GOODS_INVOICE
+_SUPPORTING_DOCUMENT_ROLES = {
+    DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentRole.SUPPORTING_VALUATION,
+    DocumentRole.SUPPORTING_PACKING,
+    DocumentRole.SUPPORTING_ORIGIN,
+    DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentRole.IGNORE,
+}
+_DOCUMENT_SCOPED_INVOICE_TYPES = {
+    DocumentType.FREIGHT_INVOICE,
+    DocumentType.SERVICE_INVOICE,
+    DocumentType.CMR,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.AIR_WAYBILL,
+    DocumentType.PACKING_LIST,
+    DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    DocumentType.CERTIFICATE_OF_ORIGIN,
+    DocumentType.PROOF_OF_ORIGIN,
+}
+
+
+def _is_legitimate_cross_document_difference(
+    field_key: str,
+    *,
+    selected: DeclarationFact,
+    candidates: list[DeclarationFact],
+    source_types_by_document: dict[str, DocumentType],
+    source_roles_by_document: dict[str, DocumentRole],
+) -> bool:
+    """Return whether different source-document values should not be conflicts."""
+
+    normalized_key = field_key.strip().casefold()
+    if (
+        normalized_key not in _DOCUMENT_SCOPED_INVOICE_FIELDS
+        and normalized_key not in _PRIMARY_COMMERCIAL_PARTY_FIELDS
+    ):
+        return False
+    selected_document = _fact_document_name(selected)
+    selected_role = source_roles_by_document.get(selected_document, DocumentRole.UNKNOWN)
+    selected_type = _fact_document_type(selected, source_types_by_document)
+    if selected_role != _PRIMARY_INVOICE_ROLE and selected_type != DocumentType.COMMERCIAL_INVOICE:
+        return False
+
+    selected_value = _normalized_value(selected)
+    differing = [
+        fact
+        for fact in candidates
+        if _normalized_value(fact) != selected_value
+    ]
+    if not differing:
+        return False
+    for fact in differing:
+        source_document = _fact_document_name(fact)
+        role = source_roles_by_document.get(source_document, DocumentRole.UNKNOWN)
+        document_type = _fact_document_type(fact, source_types_by_document)
+        if normalized_key in _PRIMARY_COMMERCIAL_PARTY_FIELDS:
+            if role != _PRIMARY_INVOICE_ROLE:
+                continue
+            if document_type in _DOCUMENT_SCOPED_INVOICE_TYPES:
+                continue
+            return False
+        if role in _SUPPORTING_DOCUMENT_ROLES:
+            continue
+        if document_type in _DOCUMENT_SCOPED_INVOICE_TYPES:
+            continue
+        if document_type == DocumentType.COMMERCIAL_INVOICE and role != _PRIMARY_INVOICE_ROLE:
+            continue
+        return False
+    return True
 
 
 def _append_note(existing: str, note: str) -> str:

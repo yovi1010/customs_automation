@@ -1,0 +1,38 @@
+{
+  "fixture_id": "bg415a_synthetic_complete_expected_ready_or_review",
+  "fixture_kind": "synthetic",
+  "contains_customer_data": false,
+  "not_for_submission": true,
+  "warning": "Synthetic BG415A ready-or-review expectation only; not for submission and not legal advice.",
+  "message": {
+    "message_type": "BG415A",
+    "schema_version": "MISV 5.07",
+    "profile": "BG415A_STANDARD_IMPORT_DRAFT"
+  },
+  "scenario_id": "bg415a_complete_metadata_ready_or_review",
+  "readiness": {
+    "status": "needs_review",
+    "draft_xml_generation_status": "ready",
+    "can_generate_draft_xml": true,
+    "can_submit": false,
+    "review_required": true,
+    "reason": "Complete synthetic batch and metadata can drive draft mapper tests, but human review and live submission checks remain out of scope."
+  },
+  "issues": [
+    {
+      "issue_id": "bg415a_taric_ntm_not_checked",
+      "severity": "needs_review",
+      "status": "not_checked",
+      "field_key": "taric_ntm.enrichment",
+      "xml_path": null,
+      "document_refs": [],
+      "suggested_reviewer_action": "Run later TARIC and NTM enrichment tickets before treating the declaration as filing-ready."
+    }
+  ],
+  "not_checked": {
+    "schema_validation": "not_checked",
+    "taric_enrichment": "not_checked",
+    "ntm_enrichment": "not_checked",
+    "live_submission": "not_checked"
+  }
+}

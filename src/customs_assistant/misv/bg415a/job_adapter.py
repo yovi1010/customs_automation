@@ -1,0 +1,608 @@
+"""Build BG415A export inputs from BATCH job state."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+
+from pydantic import ValidationError
+
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.document_intelligence import DocumentType
+from customs_assistant.misv.bg415a.export_state import (
+    Bg415AExportJobState,
+    Bg415AFieldSourceRecord,
+    Bg415AProcedureTemplate,
+    Bg415AProfileParty,
+    Bg415AWorkspaceProfile,
+    default_bg415a_export_job_state,
+)
+from customs_assistant.misv.bg415a.field_catalog import (
+    BG415A_FIELD_CATALOG_ID,
+    MISV_SCHEMA_VERSION,
+)
+from customs_assistant.misv.bg415a.mapper import (
+    Bg415ADocumentMapping,
+    Bg415AMappingContext,
+    Bg415AProcedureMapping,
+)
+from customs_assistant.misv.bg415a.models import (
+    Bg415ADeliveryTerms,
+    Bg415ADocumentGroupType,
+    Bg415AParties,
+    Bg415AParty,
+    Bg415APartyRole,
+    Bg415ATransport,
+)
+
+_IDENTIFIER_RE = re.compile(
+    r"\b(?:EORI|TIN|VAT|UIC|ЕИК|ДДС)?\s*[:#-]?\s*([A-Z]{2}?[A-Z0-9]{6,18})\b",
+    re.IGNORECASE,
+)
+
+
+def bg415a_export_state_for_job(job: object) -> Bg415AExportJobState:
+    """Return existing BG415A setup state or a generated default state."""
+
+    existing = getattr(job, "bg415a_export_state", None)
+    if isinstance(existing, Bg415AExportJobState):
+        return existing
+    if isinstance(existing, Mapping):
+        return Bg415AExportJobState.model_validate(existing)
+    return default_bg415a_export_job_state(str(getattr(job, "job_id", "job")))
+
+
+def build_bg415a_metadata_profile_payload_for_job(
+    job: object,
+    *,
+    generated_at: datetime | None = None,
+) -> Mapping[str, object] | None:
+    """Build a complete BG415A metadata profile payload when setup is sufficient."""
+
+    state = bg415a_export_state_for_job(job)
+    profile = state.reviewer_profile
+    generated = generated_at or datetime.now(UTC)
+    lrn = state.lrn or state.generated_lrn or _generated_lrn(job, generated)
+    message_token = lrn[:14]
+    invoice_currency = _invoice_currency(job, state)
+    lodging_office_code = state.lodging_office_code or profile.lodging_office_code
+    declarant_tin = _party_identifier(profile.declarant, _document_party_fact(job, "declarant"))
+    importer_tin = _party_identifier(profile.importer, _document_party_fact(job, "importer"))
+    exporter_tin = _party_identifier(profile.exporter, _document_party_fact(job, "exporter"))
+
+    payload: dict[str, object] = {
+        "message": {
+            "message_type": "BG415A",
+            "schema_version": "MISV_5_07",
+            "profile": "BG415A_STANDARD_IMPORT_DRAFT",
+            "declaration_profile": "standard_import_h1_draft",
+            "mode": "local_draft_only",
+            "submission_status": "not_submittable",
+        },
+        "catalog": {
+            "catalog_id": BG415A_FIELD_CATALOG_ID,
+            "schema_profile": f"MISV {MISV_SCHEMA_VERSION}",
+            "root_element": "BG415A",
+        },
+        "message_header": {
+            "sender": profile.sender,
+            "sender_code": profile.sender_code,
+            "recipient": profile.recipient,
+            "recipient_code": profile.recipient_code,
+            "preparation_date_and_time": generated.isoformat(),
+            "interchange_control_reference": message_token,
+            "message_id": message_token,
+            "message_type": "BG415A",
+            "test_indicator": profile.test_indicator,
+            "source_references": [
+                "bg415a_export_state:message_header",
+                *profile.source_references,
+            ],
+        },
+        "declaration_metadata": {
+            "declaration_code": state.procedure_template.declaration_code,
+            "lrn": lrn,
+            "declaration_type": state.procedure_template.declaration_type,
+            "additional_declaration_type": (
+                state.procedure_template.additional_declaration_type
+            ),
+            "lodging_office_code": lodging_office_code,
+            "invoice_currency": invoice_currency,
+            "standard_import_note": "Local BG415A draft generated from BATCH review state.",
+            "source_references": [
+                "bg415a_export_state:declaration_metadata",
+                *_document_fact_sources(job, "currencies.transaction_currency"),
+            ],
+        },
+        "party_metadata": {
+            "declarant_tin": declarant_tin,
+            "importer_tin": importer_tin,
+            "exporter_tin": exporter_tin,
+            "source_references": ["bg415a_export_state:party_metadata"],
+        },
+        "draft_scope": {
+            "xml_signature": "out_of_scope",
+            "authorization_request_8f": "deferred",
+            "guarantee": "not_checked",
+            "taric_enrichment": "not_checked",
+            "ntm_enrichment": "not_checked",
+            "live_submission": "not_allowed",
+        },
+        "source_references": [
+            "bg415a_export_state:batch_job",
+            *state.source_references,
+        ],
+    }
+    if _metadata_payload_has_required_fields(payload):
+        return payload
+    return None
+
+
+def build_bg415a_mapping_context_for_job(job: object) -> Bg415AMappingContext:
+    """Build supplemental BG415A mapper context from BATCH job state."""
+
+    state = bg415a_export_state_for_job(job)
+    profile = state.reviewer_profile
+    lines = _job_lines(job)
+    return Bg415AMappingContext(
+        shipment_id=_shipment_id(job),
+        lodging_office_country=(
+            state.lodging_office_country
+            or profile.lodging_office_country
+            or _fact_text(_document_fact(job, "countries.destination_country"))
+        ),
+        parties=_parties(job, profile),
+        default_procedure=_procedure_mapping(state.procedure_template),
+        procedure_by_line=_line_procedure_mappings(lines, state.line_procedure_overrides),
+        document_groups=tuple(_document_groups(job, lines)),
+        delivery_terms=_delivery_terms(job, state),
+        transport=_transport(job, state),
+        warnings=(),
+        source_references=tuple(
+            filter(
+                None,
+                (
+                    "bg415a_mapping_context:batch_job",
+                    *_review_only_customs_document_sources(job),
+                ),
+            )
+        ),
+    )
+
+
+def build_bg415a_field_source_records(job: object) -> dict[str, Bg415AFieldSourceRecord]:
+    """Return source records for key BG415A setup fields."""
+
+    state = bg415a_export_state_for_job(job)
+    profile = state.reviewer_profile
+    records: dict[str, Bg415AFieldSourceRecord] = {}
+
+    _add_record(records, "BG415A/Sender", "profile", profile.sender, profile.source_references)
+    _add_record(records, "BG415A/SenderCode", "profile", profile.sender_code, profile.source_references)
+    _add_record(records, "BG415A/Recipient", "profile", profile.recipient, profile.source_references)
+    _add_record(
+        records,
+        "BG415A/RecipientCode",
+        "profile",
+        profile.recipient_code,
+        profile.source_references,
+    )
+    _add_record(
+        records,
+        "BG415A/DECHEA/Lrn",
+        "reviewer_input" if state.lrn else "generated",
+        state.lrn or state.generated_lrn,
+        ("bg415a_export_state:lrn",),
+    )
+    _add_record(
+        records,
+        "BG415A/DECHEA/InvoiceCurrency",
+        "reviewer_input" if state.invoice_currency else "document",
+        _invoice_currency(job, state),
+        _document_fact_sources(job, "currencies.transaction_currency"),
+    )
+    _add_record(
+        records,
+        "BG415A/CUSDEC/LODGINGOFFICE/CustOfficeCode",
+        "reviewer_input" if state.lodging_office_code else "profile",
+        state.lodging_office_code or profile.lodging_office_code,
+        profile.source_references,
+    )
+    _add_record(
+        records,
+        "BG415A/CUSDEC/DECLARANT/TIN",
+        "profile",
+        _party_identifier(profile.declarant, _document_party_fact(job, "declarant")),
+        profile.declarant.source_references,
+    )
+    _add_record(
+        records,
+        "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN",
+        "profile",
+        _party_identifier(profile.importer, _document_party_fact(job, "importer")),
+        profile.importer.source_references,
+    )
+    _add_record(
+        records,
+        "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure",
+        "procedure_template",
+        state.procedure_template.requested_procedure,
+        state.procedure_template.source_references,
+    )
+    return records
+
+
+def _metadata_payload_has_required_fields(payload: Mapping[str, object]) -> bool:
+    header = _mapping(payload.get("message_header"))
+    declaration = _mapping(payload.get("declaration_metadata"))
+    party = _mapping(payload.get("party_metadata"))
+    required = (
+        header.get("sender"),
+        header.get("sender_code"),
+        header.get("recipient"),
+        header.get("recipient_code"),
+        declaration.get("declaration_code"),
+        declaration.get("lrn"),
+        declaration.get("declaration_type"),
+        declaration.get("additional_declaration_type"),
+        declaration.get("lodging_office_code"),
+        declaration.get("invoice_currency"),
+        party.get("declarant_tin"),
+        party.get("importer_tin"),
+    )
+    return all(_clean_text(value) for value in required)
+
+
+def _procedure_mapping(template: Bg415AProcedureTemplate) -> Bg415AProcedureMapping:
+    return Bg415AProcedureMapping(
+        requested_procedure=template.requested_procedure,
+        previous_procedure=template.previous_procedure,
+        additional_procedures=template.additional_procedures,
+        source_references=template.source_references,
+    )
+
+
+def _line_procedure_mappings(
+    lines: Sequence[NormalizedDeclarationLine],
+    overrides: Mapping[str, Bg415AProcedureTemplate],
+) -> dict[str, Bg415AProcedureMapping]:
+    mappings: dict[str, Bg415AProcedureMapping] = {}
+    for line in lines:
+        override = overrides.get(line.line_id)
+        if override is not None:
+            mappings[line.line_id] = _procedure_mapping(override)
+    return mappings
+
+
+def _parties(job: object, profile: Bg415AWorkspaceProfile) -> Bg415AParties | None:
+    parties = {
+        "declarant": _party(Bg415APartyRole.DECLARANT, profile.declarant, _document_party_fact(job, "declarant")),
+        "importer": _party(Bg415APartyRole.IMPORTER, profile.importer, _document_party_fact(job, "importer")),
+        "exporter": _party(
+            Bg415APartyRole.EXPORTER,
+            profile.exporter,
+            _document_party_fact(job, "exporter") or _document_party_fact(job, "seller"),
+        ),
+        "representative": _party(
+            Bg415APartyRole.REPRESENTATIVE,
+            profile.representative,
+            _document_party_fact(job, "representative"),
+        ),
+    }
+    if parties["declarant"] is None or parties["importer"] is None or parties["exporter"] is None:
+        return None
+    try:
+        return Bg415AParties(
+            declarant=parties["declarant"],
+            importer=parties["importer"],
+            exporter=parties["exporter"],
+            representative=parties["representative"],
+            source_references=("bg415a_mapping_context:parties",),
+        )
+    except ValidationError:
+        return None
+
+
+def _party(
+    role: Bg415APartyRole,
+    profile_party: Bg415AProfileParty,
+    fact: object | None,
+) -> Bg415AParty | None:
+    profile_from_fact = _party_profile_from_fact(fact)
+    name = profile_party.name or profile_from_fact.name
+    tin = profile_party.tin or profile_from_fact.tin
+    eori = profile_party.eori or profile_from_fact.eori
+    country = profile_party.country or profile_from_fact.country
+    address = profile_party.address or profile_from_fact.address
+    if not any((name, tin, eori)):
+        return None
+    return Bg415AParty(
+        role=role,
+        name=name,
+        tin=tin,
+        eori=eori,
+        country=country,
+        address=address,
+        source_references=(
+            *profile_party.source_references,
+            *_fact_sources(fact),
+        ),
+    )
+
+
+def _party_identifier(profile_party: Bg415AProfileParty, fact: object | None) -> str | None:
+    profile_from_fact = _party_profile_from_fact(fact)
+    return profile_party.tin or profile_party.eori or profile_from_fact.tin or profile_from_fact.eori
+
+
+def _party_profile_from_fact(fact: object | None) -> Bg415AProfileParty:
+    value = getattr(fact, "value", None)
+    if isinstance(value, Mapping):
+        identifier = _clean_text(
+            value.get("identifier")
+            or value.get("tin")
+            or value.get("eori")
+            or value.get("vat")
+            or value.get("vat_number")
+        )
+        return Bg415AProfileParty(
+            name=_clean_text(value.get("name") or value.get("party_name")),
+            tin=identifier,
+            country=_clean_text(value.get("country") or value.get("country_code")),
+            address=_clean_text(value.get("address")),
+            source_references=_fact_sources(fact),
+        )
+    text = _fact_text(fact)
+    identifier = _identifier_from_text(text)
+    return Bg415AProfileParty(
+        name=text if text and text != identifier else None,
+        tin=identifier,
+        source_references=_fact_sources(fact),
+    )
+
+
+def _delivery_terms(job: object, state: Bg415AExportJobState) -> Bg415ADeliveryTerms | None:
+    incoterm = state.delivery_incoterm or _fact_text(_document_fact(job, "incoterms.incoterm"))
+    if not incoterm:
+        return None
+    return Bg415ADeliveryTerms(
+        incoterm=incoterm,
+        place=state.delivery_place or _fact_text(_document_fact(job, "incoterms.named_place")),
+        country=state.delivery_country or _fact_text(_document_fact(job, "countries.destination_country")),
+        source_references=(
+            "bg415a_mapping_context:delivery_terms",
+            *_document_fact_sources(job, "incoterms.incoterm"),
+        ),
+    )
+
+
+def _transport(job: object, state: Bg415AExportJobState) -> Bg415ATransport | None:
+    reference = state.transport_reference or _fact_text(
+        _document_fact(job, "reference_numbers.transport_reference")
+    )
+    mode = state.transport_mode or _fact_text(_document_fact(job, "transport.mode"))
+    if not reference and not mode:
+        return None
+    return Bg415ATransport(
+        mode=mode,
+        reference=reference,
+        document_refs=tuple(_transport_document_refs(job)),
+        source_references=("bg415a_mapping_context:transport",),
+    )
+
+
+def _document_groups(
+    job: object,
+    lines: Sequence[NormalizedDeclarationLine],
+) -> list[Bg415ADocumentMapping]:
+    groups: list[Bg415ADocumentMapping] = []
+    invoice_reference = _fact_text(_document_fact(job, "reference_numbers.invoice_number"))
+    transport_reference = _fact_text(_document_fact(job, "reference_numbers.transport_reference"))
+    if invoice_reference:
+        groups.append(
+            Bg415ADocumentMapping(
+                group_type=Bg415ADocumentGroupType.SUPPORTING_DOCUMENT,
+                type_code="N380",
+                reference=invoice_reference,
+                document_id=_document_id_for_type(job, DocumentType.COMMERCIAL_INVOICE),
+                source_references=_document_fact_sources(job, "reference_numbers.invoice_number"),
+            )
+        )
+    if transport_reference:
+        groups.append(
+            Bg415ADocumentMapping(
+                group_type=Bg415ADocumentGroupType.TRANSPORT_DOCUMENT,
+                type_code="N730",
+                reference=transport_reference,
+                document_id=_document_id_for_transport(job),
+                source_references=_document_fact_sources(job, "reference_numbers.transport_reference"),
+            )
+        )
+    for line in lines:
+        for reference in line.document_references:
+            source_document = getattr(reference, "source_document", None)
+            if not source_document:
+                continue
+            groups.append(
+                Bg415ADocumentMapping(
+                    line_id=line.line_id,
+                    group_type=Bg415ADocumentGroupType.SUPPORTING_DOCUMENT,
+                    type_code="N380",
+                    reference=str(source_document),
+                    document_id=str(source_document),
+                    source_references=(f"normalized_line:{line.line_id}:document_reference",),
+                )
+            )
+    return _dedupe_document_groups(groups)
+
+
+def _dedupe_document_groups(
+    groups: Sequence[Bg415ADocumentMapping],
+) -> list[Bg415ADocumentMapping]:
+    deduped: list[Bg415ADocumentMapping] = []
+    seen: set[tuple[str, str, str, str | None]] = set()
+    for group in groups:
+        key = (group.group_type.value, group.type_code, group.reference, group.line_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(group)
+    return deduped
+
+
+def _invoice_currency(job: object, state: Bg415AExportJobState) -> str | None:
+    if state.invoice_currency:
+        return state.invoice_currency
+    fact_value = _fact_text(_document_fact(job, "currencies.transaction_currency"))
+    if fact_value:
+        return fact_value.upper()
+    for line in _job_lines(job):
+        if line.currency:
+            return line.currency.upper()
+    return None
+
+
+def _document_fact(job: object, path: str) -> object | None:
+    facts = getattr(getattr(job, "document_bundle", None), "declaration_facts", None)
+    current: object | None = facts
+    for part in path.split("."):
+        current = getattr(current, part, None)
+        if current is None:
+            return None
+    return current
+
+
+def _document_party_fact(job: object, role: str) -> object | None:
+    return _document_fact(job, f"parties.{role}")
+
+
+def _document_fact_sources(job: object, path: str) -> tuple[str, ...]:
+    return _fact_sources(_document_fact(job, path))
+
+
+def _fact_sources(fact: object | None) -> tuple[str, ...]:
+    anchors = getattr(fact, "anchors", None) or []
+    sources: list[str] = []
+    for anchor in anchors:
+        source_document = _clean_text(getattr(anchor, "source_document", None))
+        field_path = _clean_text(getattr(anchor, "field_path", None))
+        if source_document and field_path:
+            sources.append(f"{source_document}#{field_path}")
+        elif source_document:
+            sources.append(source_document)
+    return tuple(dict.fromkeys(sources))
+
+
+def _fact_text(fact: object | None) -> str | None:
+    value = getattr(fact, "value", None)
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        for key in ("value", "identifier", "name", "code", "reference"):
+            text = _clean_text(value.get(key))
+            if text:
+                return text
+        return None
+    return _clean_text(value)
+
+
+def _job_lines(job: object) -> list[NormalizedDeclarationLine]:
+    lines = getattr(job, "normalized_declaration_lines", None) or []
+    return [line for line in lines if isinstance(line, NormalizedDeclarationLine)]
+
+
+def _shipment_id(job: object) -> str:
+    bundle_id = getattr(getattr(job, "document_bundle", None), "bundle_id", None)
+    return str(bundle_id or getattr(job, "job_id", "job"))
+
+
+def _generated_lrn(job: object, generated_at: datetime) -> str:
+    return default_bg415a_export_job_state(
+        str(getattr(job, "job_id", "job")),
+        generated_at=generated_at,
+    ).generated_lrn or "BG-LRN"
+
+
+def _identifier_from_text(text: str | None) -> str | None:
+    if not text:
+        return None
+    match = _IDENTIFIER_RE.search(text.upper())
+    if not match:
+        return None
+    return match.group(1)
+
+
+def _document_id_for_type(job: object, document_type: DocumentType) -> str | None:
+    bundle = getattr(job, "document_bundle", None)
+    for document in getattr(bundle, "documents", []) or []:
+        if getattr(document, "document_type", None) == document_type:
+            return str(getattr(document, "document_id", None) or getattr(document, "filename", ""))
+    return None
+
+
+def _document_id_for_transport(job: object) -> str | None:
+    for document_type in (
+        DocumentType.TRANSPORT_DOCUMENT,
+        DocumentType.BILL_OF_LADING,
+        DocumentType.CMR,
+        DocumentType.AIR_WAYBILL,
+    ):
+        document_id = _document_id_for_type(job, document_type)
+        if document_id:
+            return document_id
+    return None
+
+
+def _transport_document_refs(job: object) -> list[str]:
+    refs: list[str] = []
+    for document_type in (
+        DocumentType.TRANSPORT_DOCUMENT,
+        DocumentType.BILL_OF_LADING,
+        DocumentType.CMR,
+        DocumentType.AIR_WAYBILL,
+    ):
+        document_id = _document_id_for_type(job, document_type)
+        if document_id:
+            refs.append(document_id)
+    return refs
+
+
+def _review_only_customs_document_sources(job: object) -> tuple[str, ...]:
+    bundle = getattr(job, "document_bundle", None)
+    sources: list[str] = []
+    for document in getattr(bundle, "documents", []) or []:
+        if getattr(document, "document_type", None) in {
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        }:
+            identifier = getattr(document, "document_id", None) or getattr(document, "filename", None)
+            if identifier:
+                sources.append(f"review_only_customs_context:{identifier}")
+    return tuple(sources)
+
+
+def _add_record(
+    records: dict[str, Bg415AFieldSourceRecord],
+    field_path: str,
+    source_category: str,
+    value: object,
+    source_references: Sequence[str],
+) -> None:
+    records[field_path] = Bg415AFieldSourceRecord(
+        field_path=field_path,
+        source_category=source_category,  # type: ignore[arg-type]
+        value=_clean_text(value),
+        source_references=tuple(source_references),
+    )
+
+
+def _mapping(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _clean_text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None

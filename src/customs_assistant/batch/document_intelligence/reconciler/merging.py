@@ -309,6 +309,9 @@ class ReconcilerMergingMixin:
         source_types_by_document = {
             record.filename: record.document_type for bundle in bundles for record in bundle.documents
         }
+        source_roles_by_document = {
+            record.filename: record.role for bundle in bundles for record in bundle.documents
+        }
         declarations = [bundle.declaration_facts for bundle in bundles]
         for target_name in (
             "shipment",
@@ -326,6 +329,7 @@ class ReconcilerMergingMixin:
                 getattr(merged, target_name),
                 [getattr(declaration, target_name) for declaration in declarations],
                 source_types_by_document,
+                source_roles_by_document,
             )
 
         for bundle in bundles:
@@ -357,6 +361,7 @@ class ReconcilerMergingMixin:
         target: object,
         sources: Sequence[object],
         source_types_by_document: dict[str, DocumentType],
+        source_roles_by_document: dict[str, DocumentRole],
     ) -> None:
         """Merge one declaration fact group with source-priority policy."""
 
@@ -369,6 +374,7 @@ class ReconcilerMergingMixin:
                 field_key,
                 candidates,
                 source_types_by_document,
+                source_roles_by_document,
             )
             if result.selected_fact is not None:
                 setattr(target, field_name, result.selected_fact)

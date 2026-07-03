@@ -299,7 +299,7 @@ def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
     if not taric_code:
         return None
     clean = "".join(filter(str.isdigit, taric_code))
-    if not clean:
+    if len(clean) != 10:
         return None
     return (
         "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp"
@@ -316,11 +316,38 @@ def _classification_ui_taric_display(value: object) -> str:
     return format_taric_display(value)
 
 
-def _is_intermediate_taric_code(value: object) -> bool:
-    """Return whether a selected code is an intermediate non-declarable TARIC."""
+def _classification_ui_code_label(value: object) -> str:
+    """Return the correct reviewer-facing label for the code length."""
 
     digits = normalize_taric_digits(value)
-    return len(digits) == 10 and digits.endswith("0000")
+    if len(digits) == 8:
+        return t("batch.cn_code_label")
+    if len(digits) == 6:
+        return t("batch.subheading_label")
+    if len(digits) == 4:
+        return t("batch.heading_label")
+    if len(digits) == 2:
+        return t("batch.chapter_label")
+    return t("batch.taric_code_label")
+
+
+def _classification_grid_code_display(value: object) -> str:
+    """Return the grid display value with HS/CN prefixes for non-TARIC codes."""
+
+    display = _classification_ui_taric_display(value)
+    digits = normalize_taric_digits(value)
+    if len(digits) == 8:
+        return f"CN {display}"
+    if 2 <= len(digits) <= 6:
+        return f"HS {display}"
+    return display
+
+
+def _is_intermediate_taric_code(value: object) -> bool:
+    """Return whether a selected code is not a declarable TARIC."""
+
+    digits = normalize_taric_digits(value)
+    return bool(digits) and (len(digits) != 10 or digits.endswith("0000"))
 
 
 def _intermediate_taric_blocker_text() -> str:
@@ -3443,7 +3470,7 @@ def _packet_conflict_choices(
     """Return selectable conflict values from packet issue evidence."""
 
     choices: list[PacketConflictChoice] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[str] = set()
     source_summary = _packet_conflict_summary_text(issue)
     if source_summary:
         for part in source_summary.split(";"):
@@ -3452,10 +3479,11 @@ def _packet_conflict_choices(
                 continue
             source, value = candidate.split(":", 1)
             source = source.strip()
-            value = value.strip()
+            value = value.strip().rstrip(".;")
             if not value:
                 continue
-            key = (source, value)
+            control_value = _packet_conflict_control_value(value, control_name)
+            key = control_value.casefold()
             if key in seen:
                 continue
             seen.add(key)
@@ -3463,7 +3491,7 @@ def _packet_conflict_choices(
                 PacketConflictChoice(
                     value=value,
                     source=source or issue.document or t("batch.document_source"),
-                    control_value=_packet_conflict_control_value(value, control_name),
+                    control_value=control_value,
                 )
             )
 
@@ -3473,7 +3501,8 @@ def _packet_conflict_choices(
             clean_value = _review_value_text(value)
             if not clean_value:
                 continue
-            key = (fallback_source, clean_value)
+            control_value = _packet_conflict_control_value(clean_value, control_name)
+            key = control_value.casefold()
             if key in seen:
                 continue
             seen.add(key)
@@ -3481,7 +3510,7 @@ def _packet_conflict_choices(
                 PacketConflictChoice(
                     value=clean_value,
                     source=fallback_source,
-                    control_value=_packet_conflict_control_value(clean_value, control_name),
+                    control_value=control_value,
                 )
             )
 
@@ -4371,6 +4400,14 @@ def _manual_override_script(job_id: str, idx: int) -> object:
         return digits.slice(0, 4) + '.' + digits.slice(4, 6) + '.' + digits.slice(6, 8) + '.' + digits.slice(8, 10);
     }}
 
+    function classificationCodeDisplay(value) {{
+        const digits = String(value || '').replace(/\\D/g, '');
+        const display = formatTaricDisplay(value);
+        if (digits.length === 8) return 'CN ' + display;
+        if (digits.length >= 2 && digits.length <= 6) return 'HS ' + display;
+        return display;
+    }}
+
     function currentRowData() {{
         let rowData = null;
         if (!window.reviewGridApi || typeof window.reviewGridApi.forEachNode !== 'function') return rowData;
@@ -4441,7 +4478,7 @@ def _manual_override_script(job_id: str, idx: int) -> object:
         const taricCodeRaw = controlValue('taric_code');
         window.updateBatchReviewRow({{
             idx: {idx},
-            taric_code: formatTaricDisplay(taricCodeRaw),
+            taric_code: classificationCodeDisplay(taricCodeRaw),
             taric_code_raw: taricCodeRaw,
             origin_country: originCountry || '—',
             duty_amount: null,
@@ -4719,7 +4756,7 @@ def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
     return {
         "select": approved and not is_processing_item,
         "description": d.get("description", ""),
-        "taric_code": _classification_ui_taric_display(raw_taric_code),
+        "taric_code": _classification_grid_code_display(raw_taric_code),
         "taric_code_raw": raw_taric_code,
         "clarification": "Resolved"
         if d.get("resolution_status") == "resolved"
@@ -6152,7 +6189,7 @@ def ItemDetailPanel(
 
     classification_summary_card = Div(
         Div(
-            Div(t("batch.taric_code_label"), cls="vibe-review-field-label"),
+            Div(_classification_ui_code_label(raw_taric_code), cls="vibe-review-field-label"),
             _classification_inline_taric_editor(
                 override_form_id,
                 job_id,
@@ -6756,7 +6793,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                         style="max-width: 250px; font-weight: 500;",
                     ),
                     Td(
-                        _classification_ui_taric_display(d.get("taric_code", "")),
+                        _classification_grid_code_display(d.get("taric_code", "")),
                         style='font-family: "JetBrains Mono", "SF Mono", monospace; color: #4b5563;',
                     ),
                     clarification_cell,
@@ -6976,6 +7013,7 @@ def _build_review_grid_script(
             "manualEntry": t("batch.manual_entry"),
             "confirmedEntry": t("batch.confirmed_entry"),
             "pending": t("batch.workflow_processing"),
+            "approveSelectedHint": t("batch.approve_selected_hint"),
         },
         ensure_ascii=False,
     )
@@ -7367,7 +7405,12 @@ def _build_review_grid_script(
         const gridApi = api || window.reviewGridApi;
         const selectedRows = gridApi ? gridApi.getSelectedRows().filter(function(row) {{ return !row.approval_blocked; }}) : [];
         const btn = document.getElementById('approve-selected-btn');
-        if (btn) btn.disabled = selectedRows.length === 0;
+        if (btn) {{
+            const disabled = selectedRows.length === 0;
+            btn.disabled = disabled;
+            btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+            btn.title = disabled ? i18n.approveSelectedHint : '';
+        }}
         document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{ el.remove(); }});
         selectedRows.forEach(function(row) {{
             const hidden = document.createElement('input');
@@ -7558,31 +7601,29 @@ def ReviewSecondaryActions(job_id: str, include_result_exports: bool = False) ->
             ),
         ]
     )
-    if include_result_exports:
-        if getattr(get_config(), "feature_xml_export", False):
-            menu_items.append(
-                Li(
-                    A(
-                        I(cls="bi bi-download me-2"),
-                        t("results.xml"),
-                        cls="dropdown-item batch-review-secondary-item",
-                        href=f"/batch/export/{job_id}/xml",
-                        download=True,
-                    )
+    if getattr(get_config(), "feature_xml_export", False):
+        menu_items.append(
+            Li(
+                A(
+                    I(cls="bi bi-file-earmark-code me-2"),
+                    t("results.xml"),
+                    cls="dropdown-item batch-review-secondary-item",
+                    href=f"/batch/export/{job_id}/xml/setup",
                 )
             )
-        else:
-            menu_items.append(
-                Li(
-                    Span(
-                        I(cls="bi bi-file-earmark-code me-2"),
-                        t("results.xml"),
-                        cls="dropdown-item batch-review-secondary-item disabled",
-                        aria_disabled="true",
-                        title=t("batch.xml_export_roadmap"),
-                    )
+        )
+    elif include_result_exports:
+        menu_items.append(
+            Li(
+                Span(
+                    I(cls="bi bi-file-earmark-code me-2"),
+                    t("results.xml"),
+                    cls="dropdown-item batch-review-secondary-item disabled",
+                    aria_disabled="true",
+                    title=t("batch.xml_export_roadmap"),
                 )
             )
+        )
 
     return Div(
         Button(
@@ -7800,6 +7841,8 @@ def ReviewTable(
                                 id="approve-selected-btn",
                                 cls="vibe-approve-selected-btn",
                                 disabled=True,
+                                aria_disabled="true",
+                                title=t("batch.approve_selected_hint"),
                                 hx_post=f"/batch/item/{job_id}/approve-selected",
                                 hx_target="#batch-review-row-payloads",
                                 hx_swap="outerHTML",
@@ -12564,12 +12607,12 @@ def _packet_review_checklist_label(item: PacketReviewQueueItem) -> str:
         [item.issue_id, item.title, item.message, *item.affected_documents]
     ).casefold()
     bg = get_lang() == "bg"
-    if "freight" in haystack or "transport" in haystack or "a_tr" in haystack:
+    if "origin" in haystack or "certificate" in haystack or "atr" in haystack:
+        return "Доказателство за произход" if bg else "Origin proof"
+    if "freight" in haystack or "transport" in haystack:
         return "Транспортна фактура" if bg else "Freight invoice"
     if "packing" in haystack:
         return "Опаковъчен лист" if bg else "Packing list"
-    if "origin" in haystack or "certificate" in haystack or "atr" in haystack:
-        return "Доказателство за произход" if bg else "Origin proof"
     if "commercial_invoice" in haystack or "commercial invoice" in haystack:
         return "Търговска фактура" if bg else "Commercial invoice"
     return "Документ в пакета" if bg else "Packet document"
@@ -12601,12 +12644,12 @@ def _packet_queue_source_kind(source: str) -> str:
 
     haystack = source.casefold()
     bg = get_lang() == "bg"
-    if "freight" in haystack or "transport" in haystack or "a_tr" in haystack:
+    if "certificate" in haystack or "origin" in haystack or "atr" in haystack or "a_tr" in haystack:
+        return "Сертификат" if bg else "Certificate"
+    if "freight" in haystack or "transport" in haystack:
         return "Транспортен документ" if bg else "Transport document"
     if "packing" in haystack or "pack" in haystack:
         return "Опаковъчен лист" if bg else "Packing list"
-    if "certificate" in haystack or "origin" in haystack or "atr" in haystack:
-        return "Сертификат" if bg else "Certificate"
     if "invoice" in haystack or "faktura" in haystack or "factura" in haystack:
         return "Фактура" if bg else "Invoice"
     return "Документ" if bg else "Document"
@@ -12654,15 +12697,21 @@ def _packet_queue_document_choices(
         source_text = _review_value_text(source)
         if not source_text:
             return
-        key = f"{source_text}|{_page_range_text(list(page_range or []))}"
+        source_document = _packet_queue_source_document(source_text)
+        source_label = _packet_queue_source_label(source_text, page_range)
+        key = (
+            f"{source_document}|{source_label}"
+            if item.source_type == "document_checklist"
+            else source_document
+        )
         if key in seen:
             return
         seen.add(key)
         choices.append(
             PacketConflictChoice(
-                value=_packet_queue_source_document(source_text),
-                source=_packet_queue_source_label(source_text, page_range),
-                control_value=_packet_queue_source_document(source_text),
+                value=source_document,
+                source=source_label,
+                control_value=source_document,
             )
         )
 
@@ -14729,9 +14778,17 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         return groups.filter(Boolean).join('.') + (suffixIndex >= 0 ? text.slice(suffixIndex) : '');
     }}
 
+    function classificationCodeDisplay(value) {{
+        const digits = String(value || '').replace(/\\D/g, '');
+        const display = formatTaricDisplay(value);
+        if (digits.length === 8) return 'CN ' + display;
+        if (digits.length >= 2 && digits.length <= 6) return 'HS ' + display;
+        return display;
+    }}
+
     function intermediateTaricBlocked(item) {{
         const digits = String(item.taric_code || '').replace(/\\D/g, '');
-        return digits.length === 10 && digits.endsWith('0000');
+        return Boolean(digits) && (digits.length !== 10 || digits.endsWith('0000'));
     }}
 
     function regulatoryReviewState(item) {{
@@ -14976,7 +15033,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                     const rowData = {{
                         select: intermediateBlocked ? false : (item.approved || false),
                         description: item.description || '',
-                        taric_code: formatTaricDisplay(item.taric_code || ''),
+                        taric_code: classificationCodeDisplay(item.taric_code || ''),
                         taric_code_raw: item.taric_code || '',
                         clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
                         classification_confidence: classificationConfidenceState(item),
@@ -15099,6 +15156,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                             id="approve-selected-btn",
                             cls="vibe-approve-selected-btn",
                             disabled=True,
+                            aria_disabled="true",
+                            title=t("batch.approve_selected_hint"),
                             hx_post=f"/batch/item/{job_id}/approve-selected",
                             hx_target="#batch-review-row-payloads",
                             hx_swap="outerHTML",

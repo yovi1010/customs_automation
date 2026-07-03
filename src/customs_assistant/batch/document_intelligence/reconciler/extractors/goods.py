@@ -1844,6 +1844,7 @@ class GoodsExtractorMixin:
         if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
             return True
         blocked_terms = (
+            "application and on the certificate",
             "subtotal",
             "zwischensumme",
             "invoice total",
@@ -1895,6 +1896,15 @@ class GoodsExtractorMixin:
             "true and correct",
             "say:",
             "two thousand",
+            "horizontal line must be drawn",
+            "immediately below the final entry",
+            "subsequent addition impossible",
+            "kolilerin markalari",
+            "kolilerin markaları",
+            "mallarin tanimi",
+            "malların tanımı",
+            "dokme mallar",
+            "dökme mallar",
             "стойност на сделката",
             "сума за плащане",
             "данъчна основа",

@@ -419,6 +419,11 @@ def normalize_conflict_value(
         if identifier:
             return NormalizedConflictValue(kind="identifier", key=identifier)
 
+    if _is_party_field(field_key):
+        party = normalize_party_identity(value)
+        if party:
+            return NormalizedConflictValue(kind="party", key=party)
+
     if _is_decimal_field(field_key):
         amount = parse_decimal_text(str(value))
         if amount is not None:
@@ -530,6 +535,119 @@ def normalize_identifier(value: str) -> str:
     """
 
     return _INVISIBLE_ID_PUNCTUATION_RE.sub("", value).strip().upper()
+
+
+_PARTY_ROLE_WORDS = {
+    "buyer",
+    "consignee",
+    "customer",
+    "deliverer",
+    "exporter",
+    "importer",
+    "receiver",
+    "seller",
+    "shipper",
+    "supplier",
+    "доставчик",
+    "износител",
+    "купувач",
+    "получател",
+    "продавач",
+}
+_PARTY_SUFFIX_WORDS = {
+    "as",
+    "co",
+    "company",
+    "corp",
+    "corporation",
+    "eood",
+    "gmbh",
+    "inc",
+    "kim",
+    "limited",
+    "llc",
+    "ltd",
+    "mad",
+    "ood",
+    "plc",
+    "sa",
+    "san",
+    "sti",
+    "tic",
+    "ticaret",
+    "ve",
+}
+_PARTY_ADDRESS_WORDS = {
+    "address",
+    "bagcilar",
+    "blvd",
+    "bul",
+    "bulgaria",
+    "cad",
+    "city",
+    "country",
+    "fl",
+    "haskovo",
+    "istanbul",
+    "kapi",
+    "mah",
+    "mahm",
+    "mh",
+    "no",
+    "road",
+    "sofia",
+    "str",
+    "street",
+    "tasocagi",
+    "turkey",
+    "yolu",
+}
+
+
+def normalize_party_identity(value: CustomsMetadataValue) -> str:
+    """Normalize company identity while ignoring addresses and OCR formatting."""
+
+    identifier_value: object | None = None
+    if isinstance(value, dict):
+        identifier_value = value.get("identifier") or value.get("raw_identifier")
+        value = value.get("name") or value.get("value") or identifier_value
+    folded = str(value or "").translate(
+        str.maketrans(
+            {
+                "ı": "i",
+                "İ": "i",
+                "ğ": "g",
+                "Ğ": "g",
+                "ü": "u",
+                "Ü": "u",
+                "ş": "s",
+                "Ş": "s",
+                "ö": "o",
+                "Ö": "o",
+                "ç": "c",
+                "Ç": "c",
+            }
+        )
+    )
+    lowered = folded.casefold()
+    tokens = [
+        token
+        for token in re.findall(r"[a-zа-я0-9]{2,}", lowered)
+        if token not in _PARTY_ROLE_WORDS
+        and token not in _PARTY_SUFFIX_WORDS
+        and token not in _PARTY_ADDRESS_WORDS
+        and not token.isdigit()
+    ]
+    if tokens:
+        return " ".join(tokens[:3]).upper()
+    identifier_text = str(identifier_value or value or "")
+    identifier = re.search(
+        r"\b(?:vat|vkn|eik|bg)\s*[:#-]?\s*([a-z]{0,3}\d{7,})\b",
+        identifier_text.casefold(),
+    )
+    if identifier:
+        return re.sub(r"\W+", "", identifier.group(1)).upper()
+    return ""
 
 
 def normalize_unit_code(value: str) -> str | None:
@@ -661,6 +779,12 @@ def _is_invoice_identifier_field(field_key: str) -> bool:
     """Return whether a field should use identifier normalization."""
 
     return "invoice_number" in field_key
+
+
+def _is_party_field(field_key: str) -> bool:
+    """Return whether a field represents a party identity."""
+
+    return field_key.startswith("party.")
 
 
 def _is_amount_currency_field(field_key: str) -> bool:

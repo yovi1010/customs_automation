@@ -1118,6 +1118,9 @@ def test_review_status_and_detail_actions_have_visible_states() -> None:
     assert "batch-review-description-inline" in grid_source
     assert "batch-review-row-detail-icon" in grid_source
     assert "bi bi-eye" in grid_source
+    assert "approveSelectedHint" in grid_source
+    assert "aria-disabled" in html
+    assert "Select at least one unblocked row to approve." in html
     assert "batch-review-native-checkbox" in grid_source
     assert "checkboxSelection: true" not in grid_source
     assert "headerCheckboxSelection: true" not in grid_source
@@ -1364,6 +1367,43 @@ def test_classification_overview_renders_partial_hierarchy_for_hs_subheading() -
     assert "Chapter 39" in classification_tab
     assert "Heading 39.04" in classification_tab
     assert "Subheading 3904.10" in classification_tab
+    assert "TARIC Code 3904.10" not in classification_tab
+
+
+def test_review_grid_labels_hs_subheading_and_blocks_taric_approval() -> None:
+    """HS evidence must not appear as an approvable TARIC code in the grid."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="390410",
+        origin_country="BE",
+        invoice_value=20700.0,
+        currency="EUR",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="high",
+        classification_candidate_confirmed=True,
+        approved=True,
+    )
+
+    row = review_grid_row_payload(0, item)
+
+    assert row["taric_code"] == "HS 3904.10"
+    assert row["taric_code_raw"] == "390410"
+    assert row["approval_blocked"] is True
+    assert row["approved"] is False
+    assert row["select"] is False
+    assert row["workflow_key"] == "blocked"
+    assert "declarable 10-digit TARIC code is required" in str(row["approval_missing"])
+
+    panel_html = to_xml(ItemDetailPanel("classification-hs-subheading", 0, item))
+    classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+        "vibe-detail-tab-panel-origin",
+        1,
+    )[0]
+    assert "Subheading" in classification_tab
+    assert "3904.10" in classification_tab
     assert "TARIC Code 3904.10" not in classification_tab
 
 
@@ -2564,7 +2604,7 @@ def test_classification_detail_card_localizes_and_tracks_manual_override() -> No
     assert manual_row["classification_confidence"] == "manual"
     assert "getRowId: function(params) { return params.data.idx.toString(); }" in grid_script
     assert "manualEntry" in grid_script
-    assert "formatTaricDisplay(taricCodeRaw)" in override_script
+    assert "classificationCodeDisplay(taricCodeRaw)" in override_script
     assert "taric_code: ''," not in override_script
     assert "batch-review-confidence-manual" in css
     legal_list_item_rule = _css_rule(css, ".vibe-legal-context-list li")
@@ -2887,9 +2927,14 @@ def test_batch_css_enforces_design_system_tokens() -> None:
     assert "align-items: center;" in approve_icon_rule
     assert "transform: translateY(1px);" in approve_icon_rule
     approve_disabled_rule = _css_rule(css, ".vibe-approve-selected-btn:disabled")
-    assert "background: #2563EB !important;" in approve_disabled_rule
-    assert "color: #FFFFFF !important;" in approve_disabled_rule
-    assert "opacity: 1 !important;" in approve_disabled_rule
+    assert "background: #E2E8F0 !important;" in approve_disabled_rule
+    assert "border-color: #CBD5E1 !important;" in approve_disabled_rule
+    assert "color: #64748B !important;" in approve_disabled_rule
+    assert "opacity: 0.75 !important;" in approve_disabled_rule
+    detail_disabled_rule = _css_rule(css, ".vibe-batch-action-approve:disabled")
+    assert "background: #E2E8F0 !important;" in detail_disabled_rule
+    assert "border: 1px solid #CBD5E1 !important;" in detail_disabled_rule
+    assert "color: #64748B !important;" in detail_disabled_rule
     assert ".batch-review-secondary-menu-btn" in css and "height: 36px !important;" in css
     summary_actions_rule = _css_rule(css, ".summary-bar-right .vibe-approve-selected-btn")
     assert "align-self: center !important;" in summary_actions_rule

@@ -130,6 +130,32 @@ def _pvc_line_with_gtip_document_code() -> NormalizedDeclarationLine:
     )
 
 
+def _pvc_line_with_hs_subheading_document_code() -> NormalizedDeclarationLine:
+    """Return a PVC line with only 6-digit source HS evidence."""
+
+    return NormalizedDeclarationLine(
+        line_id="decl-line-390410",
+        source_line_id="goods-390410",
+        description="PVC INOVYN 267RD",
+        hs_code="390410",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-390410",
+            trade_name="INOVYN 267RD",
+            material_family="polyvinyl chloride",
+            polymer_type="PVC",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="390410",
+                    source_document="commercial_invoice.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role="source_declared",
+                    excerpt="HS CODE : 390410",
+                )
+            ],
+        ),
+    )
+
+
 def _hostalen_line_with_document_cn_and_primary_form_evidence(
     *,
     finished_indicators: list[ClassificationEvidenceIndicator] | None = None,
@@ -203,6 +229,31 @@ async def test_pvc_3904_guardrail_promotes_gtip_over_chapter_61_model() -> None:
     assert rejected.selected is False
     assert "PVC/3904" in selected.reasoning
     assert "PVC/3904" in rejected.reasoning
+    assert any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
+
+
+async def test_pvc_3904_guardrail_does_not_promote_hs_subheading_as_taric() -> None:
+    """6-digit HS evidence stays review evidence, not the selected TARIC candidate."""
+
+    line = _pvc_line_with_hs_subheading_document_code()
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="0000000000",
+            taric_code_formatted="0000.00.00.00",
+            description="Unknown placeholder",
+            confidence=ConfidenceLevel.LOW,
+            confidence_reasoning="Mock classifier did not resolve a declarable code.",
+            reasoning="No declarable TARIC candidate was available.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(line, classifier=classifier)
+    selected = next(candidate for candidate in workbench.candidates if candidate.selected)
+    hs_candidate = next(candidate for candidate in workbench.candidates if candidate.taric_code == "390410")
+
+    assert selected.taric_code != "390410"
+    assert hs_candidate.selected is False
     assert any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
 
 

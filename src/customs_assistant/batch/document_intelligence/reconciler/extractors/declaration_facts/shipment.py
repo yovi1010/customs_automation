@@ -69,6 +69,27 @@ logger = logging.getLogger(__name__)
 class ShipmentFactExtractorMixin:
     """Mixin for shipment declaration fact extraction helpers."""
 
+    _INSTRUCTION_ONLY_DOCUMENT_TYPES = {
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        DocumentType.PROOF_OF_ORIGIN,
+    }
+    _INSTRUCTION_ONLY_TEXT_RE = re.compile(
+        r"\b(?:notes?|instructions?|shall\s+be\s+completed|"
+        r"belge\s+türkçe|belge\s+turkce|doldurulduğunda|dolduruldugunda|"
+        r"ülkenin\s+iç\s+hukuk|ulkenin\s+ic\s+hukuk|"
+        r"topluluğun\s+resmi|toplulugun\s+resmi|"
+        r"menşe\s+şahadetnamesinin|mense\s+sahadetnamesinin|"
+        r"başvuru\s+formunun|basvuru\s+formunun|"
+        r"certificate\s+and\s+the\s+application|must\s+not\s+contain\s+erasures)\b",
+        re.IGNORECASE,
+    )
+    _CERTIFICATE_FACE_TEXT_RE = re.compile(
+        r"\b(?:exporter|consignee|description\s+of\s+goods|country\s+of\s+exportation|"
+        r"country\s+of\s+destination|invoice\s+number)\b",
+        re.IGNORECASE,
+    )
+
     def _extract_declaration_facts(
         self,
         normalized_text: str,
@@ -99,8 +120,11 @@ class ShipmentFactExtractorMixin:
         """
 
         bundle = DeclarationFactBundle()
+        if self._is_instruction_only_certificate_page(document_record, normalized_text):
+            return bundle
         applied_language_codes = normalize_language_codes(language_codes or ["en"])
-        currency_hint = self._currency_from_text(normalized_text)
+        certificate_like = document_record.document_type in self._INSTRUCTION_ONLY_DOCUMENT_TYPES
+        currency_hint = None if certificate_like else self._currency_from_text(normalized_text)
         lines = normalized_text.splitlines()
         country_labels = (
             "country of origin",
@@ -156,6 +180,7 @@ class ShipmentFactExtractorMixin:
                     line_index=line_index,
                     labels=country_labels,
                 ),
+                allow_invoice_amount_facts=not certificate_like,
             )
 
         self._extract_invoice_header_table_facts(
@@ -171,6 +196,13 @@ class ShipmentFactExtractorMixin:
             filename=filename,
             source_type=source_type,
         )
+        if document_record.document_type in self._INSTRUCTION_ONLY_DOCUMENT_TYPES:
+            self._extract_certificate_party_table_facts(
+                bundle,
+                normalized_text,
+                filename=filename,
+                source_type=source_type,
+            )
         self._extract_turkish_efatura_party_facts(
             bundle,
             normalized_text,
@@ -221,7 +253,33 @@ class ShipmentFactExtractorMixin:
             document_record=document_record,
             goods_candidates=goods_candidates,
         )
+        self._sanitize_certificate_counterparty_facts(bundle, document_record)
         return bundle
+
+    def _is_instruction_only_certificate_page(
+        self,
+        document_record: DocumentRecord,
+        normalized_text: str,
+    ) -> bool:
+        """Return whether a certificate segment is only form instructions."""
+
+        if document_record.document_type not in self._INSTRUCTION_ONLY_DOCUMENT_TYPES:
+            return False
+        if not self._INSTRUCTION_ONLY_TEXT_RE.search(normalized_text):
+            return False
+        return len(self._CERTIFICATE_FACE_TEXT_RE.findall(normalized_text)) < 2
+
+    def _sanitize_certificate_counterparty_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        document_record: DocumentRecord,
+    ) -> None:
+        """Keep certificate party evidence out of invoice seller/buyer roles."""
+
+        if document_record.document_type not in self._INSTRUCTION_ONLY_DOCUMENT_TYPES:
+            return
+        bundle.parties.seller = None
+        bundle.parties.buyer = None
 
     def _attach_labeled_tariff_code_facts(
         self,
@@ -361,6 +419,7 @@ class ShipmentFactExtractorMixin:
         language_codes: list[str],
         currency_hint: str | None,
         country_context_values: Sequence[str] = (),
+        allow_invoice_amount_facts: bool = True,
     ) -> None:
         """Populate declaration facts from one OCR line."""
 
@@ -475,15 +534,16 @@ class ShipmentFactExtractorMixin:
             line_number=line_number,
             language_codes=language_codes,
         )
-        self._extract_invoice_amount_facts(
-            bundle,
-            line,
-            filename=filename,
-            source_type=source_type,
-            line_number=line_number,
-            language_codes=language_codes,
-            currency_hint=currency_hint,
-        )
+        if allow_invoice_amount_facts:
+            self._extract_invoice_amount_facts(
+                bundle,
+                line,
+                filename=filename,
+                source_type=source_type,
+                line_number=line_number,
+                language_codes=language_codes,
+                currency_hint=currency_hint,
+            )
         self._extract_incoterm_facts(
             bundle,
             line,
