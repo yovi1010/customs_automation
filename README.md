@@ -14,6 +14,7 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 - **Audit Trail Export**: Generate exhaustive JSON/Markdown reports of classification decisions including legal context.
 - **Origin Determination**: Preferential origin assessment with separate Chat advisory and Batch filing-readiness semantics.
 - **Customs Valuation**: Automated customs value calculation based on Incoterms (CIF, FOB, EXW, etc.) and invoice extractions.
+- **BG415A Draft XML Export**: Generate guarded, unsigned MISV 5.07 BG415A XML drafts from reviewed batch declarations with readiness JSON and local XSD validation.
 
 ## Architecture
 
@@ -27,6 +28,7 @@ src/customs_assistant/
 ├── origin/         # Origin determination (RAG)
 ├── valuation/      # Customs value calculation
 ├── export/         # Audit trail export (JSON/Markdown)
+├── misv/           # MISV BG415A draft XML export models, mapper, writer, schema validation
 ├── data/           # HS/CN notes, origin rules, ECJ index
 │   └── ecj_index/  # Local ECJ embeddings index
 └── app/            # FastAPI + Dash UI (WIP)
@@ -88,6 +90,27 @@ Origin has two operating modes:
 - **Batch filing** is declaration-preparation logic. It stays strict and blocks direct filing unless the PSR and origin evidence pack are filing-ready.
 
 See [Origin Advisory vs Filing Readiness](docs/origin_advisory_vs_filing.md) for the full flow diagrams, behavior matrix, and testing contract.
+
+### Batch BG415A Draft XML Export
+
+Reviewed batch declaration data can be mapped to a local, unsigned MISV 5.07
+BG415A XML draft for operator review. Enable the feature flag before starting
+the app:
+
+```bash
+CUSTOMS_FEATURE_XML_EXPORT=true python app/main.py
+```
+
+The XML setup surface is available at `/batch/export/<job_id>/xml/setup`.
+Readiness JSON is available at `/batch/export/<job_id>/xml/readiness`, and the
+guarded XML download route is `/batch/export/<job_id>/xml?acknowledge_review=true`
+when readiness allows local draft generation.
+
+This is not live MISV filing. The generated XML is unsigned, not submitted, and
+does not represent customs acceptance, clearance, or legal advice. See
+[MISV BG415A Draft Export](docs/misv_bg415a_draft_export.md),
+[MISV BG415A Field Mapping](docs/misv_bg415a_field_mapping.md), and
+[MISV BG415A Limitations And Guardrails](docs/misv_bg415a_limitations.md).
 
 ### Live Duty Rate & Valuation
 

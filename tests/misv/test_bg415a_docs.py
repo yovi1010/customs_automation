@@ -26,6 +26,18 @@ def test_bg415a_docs_reference_validator_command() -> None:
     assert "check_bg415a_draft_export_readiness" in docs_text
 
 
+def test_bg415a_docs_reference_operator_routes_and_feature_flag() -> None:
+    docs_text = _combined_docs_text()
+    readme_text = _read_doc(REPO_ROOT / "README.md")
+    combined_text = f"{readme_text}\n\n{docs_text}"
+
+    assert "CUSTOMS_FEATURE_XML_EXPORT=true" in combined_text or "CUSTOMS_FEATURE_XML_EXPORT='true'" in combined_text
+    assert "/batch/export/<job_id>/xml/setup" in combined_text
+    assert "/batch/export/<job_id>/xml/readiness" in combined_text
+    assert "/batch/export/<job_id>/xml?acknowledge_review=true" in combined_text
+    assert "X-BG415A-Draft-Only: true" in combined_text
+
+
 def test_bg415a_docs_include_unsigned_no_submission_warning() -> None:
     for doc_path in BG415A_DOCS:
         text = _read_doc(doc_path)

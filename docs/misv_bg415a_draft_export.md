@@ -12,7 +12,7 @@ The implementation lives under `customs_assistant.misv.bg415a`:
 - `customs_assistant.misv.bg415a.export_service.build_bg415a_draft_export` builds the guarded unsigned XML result when readiness allows it.
 - `customs_assistant.misv.bg415a.xsd_validator` compiles the bundled XSD and validates generated XML against it.
 
-The app route `/batch/export/{job_id}/xml/readiness` returns readiness audit JSON without generating XML bytes. The route `/batch/export/{job_id}/xml?acknowledge_review=true` can return XML only when the service allows local draft download.
+The app route `/batch/export/{job_id}/xml/setup` renders the operator setup and readiness review screen. The route `/batch/export/{job_id}/xml/readiness` returns readiness audit JSON without generating XML bytes. The route `/batch/export/{job_id}/xml?acknowledge_review=true` can return XML only when the service allows local draft download.
 
 ## What It Does
 
@@ -96,13 +96,44 @@ print(readiness_check.readiness.status)
 print(readiness_check.audit_metadata.model_dump_json(indent=2))
 ```
 
-For the FastHTML app route, enable the XML export feature in configuration, load or create the batch job, and request:
+## Operator Flow
+
+The FastHTML route is behind a feature flag. Start the app with:
+
+```powershell
+$env:CUSTOMS_USE_MOCK_LLM='true'; $env:CUSTOMS_FEATURE_XML_EXPORT='true'; python app/main.py
+```
+
+Then process a batch packet and open:
+
+```text
+GET /batch/export/<job_id>/xml/setup
+```
+
+The setup screen shows grouped BG415A readiness blockers and review warnings,
+reviewer-editable profile metadata, declaration metadata, procedure defaults,
+line-item evidence, and the explicit draft acknowledgement checkbox. Saving the
+setup stores the reviewer-entered BG415A export state on the in-memory batch job
+and can optionally store a reusable local profile.
+
+The readiness endpoint returns audit JSON without downloading XML:
 
 ```text
 GET /batch/export/<job_id>/xml/readiness
 ```
 
 The response is audit JSON. A `409` response means local draft generation is blocked. A `200` response only means local draft generation is possible; it is still unsigned and not submitted.
+
+When readiness permits a local draft and the reviewer acknowledgement has been
+recorded or supplied on the request, download the draft:
+
+```text
+GET /batch/export/<job_id>/xml?acknowledge_review=true
+```
+
+The download response uses `application/xml`, sets `X-BG415A-Draft-Only: true`,
+and names the file as a BG415A draft. If readiness is blocked or acknowledgement
+is missing, the same route returns readiness/audit JSON instead of XML bytes.
 
 ## Status Meanings
 
