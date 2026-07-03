@@ -275,32 +275,32 @@ def _document_family_records(
 
     records = bundle.documents
     if key == "commercial_invoice":
+        primary_invoice_records = sorted(
+            (
+                record
+                for record in records
+                if record.document_type == DocumentType.COMMERCIAL_INVOICE
+                and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ),
+            key=lambda record: (
+                (record.filename or "").casefold(),
+                tuple(record.page_range),
+                record.segment_id,
+            ),
+        )
+        if len(primary_invoice_records) > 1:
+            return primary_invoice_records
         primary_filename = (bundle.primary_goods_document or "").strip()
         if primary_filename:
             selected_primary = [
                 record
-                for record in records
+                for record in primary_invoice_records
                 if (record.filename or "").strip() == primary_filename
-                and record.document_type == DocumentType.COMMERCIAL_INVOICE
-                and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
             ]
             if selected_primary:
                 return selected_primary
-        primary_invoice_records = [
-            record
-            for record in records
-            if record.document_type == DocumentType.COMMERCIAL_INVOICE
-            and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
-        ]
         if primary_invoice_records:
-            return sorted(
-                primary_invoice_records,
-                key=lambda record: (
-                    (record.filename or "").casefold(),
-                    tuple(record.page_range),
-                    record.segment_id,
-                ),
-            )
+            return primary_invoice_records
 
     document_types = set(_PACKET_DOCUMENT_FAMILY_TYPES[key])
     return sorted(

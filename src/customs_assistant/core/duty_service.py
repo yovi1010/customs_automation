@@ -250,7 +250,7 @@ def _find_taric_cache():
         if path.exists():
             logger.info(f"Found TARIC cache at: {path}")
             return path
-    logger.warning(f"TARIC cache not found in any of: {[str(p) for p in candidates]}")
+    logger.debug(f"TARIC cache not found in any of: {[str(p) for p in candidates]}")
     return candidates[0]  # Return first candidate even if not found
 
 
