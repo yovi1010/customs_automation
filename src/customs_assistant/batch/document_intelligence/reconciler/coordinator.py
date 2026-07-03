@@ -586,14 +586,17 @@ class DocumentReconciler(
             language_codes=language_codes,
             document_type=document_record.document_type,
         )
-        goods_candidates = self._extract_goods_candidates(
-            normalized_text,
-            document_type=document_record.document_type,
-            filename=filename,
-            source_type=source_type,
-            language_codes=language_codes,
-            raw_text=text_content,
-        )
+        if self._is_instruction_only_certificate_page(document_record, normalized_text):
+            goods_candidates = []
+        else:
+            goods_candidates = self._extract_goods_candidates(
+                normalized_text,
+                document_type=document_record.document_type,
+                filename=filename,
+                source_type=source_type,
+                language_codes=language_codes,
+                raw_text=text_content,
+            )
         origin_evidence = self._extract_origin_evidence(
             normalized_text,
             filename=filename,

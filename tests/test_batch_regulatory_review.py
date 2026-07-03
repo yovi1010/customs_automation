@@ -459,7 +459,7 @@ def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
         response = client.post(
             f"/batch/item/{job.job_id}/0/override",
             data={
-                "taric_code": "8703809000",
+                "taric_code": "8703.80.90.00",
                 "invoice_value": "2600.50",
                 "duty_amount": "104.02",
                 "origin_country": "CA",

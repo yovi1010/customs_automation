@@ -5644,11 +5644,11 @@ button.vibe-approve-selected-btn {
 }
 
 .vibe-approve-selected-btn:disabled {
-    background: #2563EB !important;
-    border-color: #2563EB !important;
-    color: #FFFFFF !important;
+    background: #E2E8F0 !important;
+    border-color: #CBD5E1 !important;
+    color: #64748B !important;
     cursor: not-allowed !important;
-    opacity: 1 !important;
+    opacity: 0.75 !important;
 }
 
 /* "Approve" button in detail panel */
@@ -5664,11 +5664,11 @@ button.vibe-approve-selected-btn {
 }
 
 .vibe-batch-action-approve:disabled {
-    background: #2563EB !important;
-    border: 1px solid #2563EB !important;
-    color: #FFFFFF !important;
+    background: #E2E8F0 !important;
+    border: 1px solid #CBD5E1 !important;
+    color: #64748B !important;
     cursor: not-allowed !important;
-    opacity: 1 !important;
+    opacity: 0.75 !important;
 }
 
 .vibe-batch-action-approved {

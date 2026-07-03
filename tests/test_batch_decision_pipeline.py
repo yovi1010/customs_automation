@@ -10,8 +10,13 @@ import pytest
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
+    _lines_with_selected_classification,
+    _processed_item_from_declaration,
 )
 from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidate,
+    DeclarationClassificationCandidateSource,
+    DeclarationClassificationWorkbench,
     DocumentCodeCandidateExpansion,
 )
 from customs_assistant.batch.declaration_line_grouping import (
@@ -22,6 +27,7 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
 )
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.models import BatchJob, JobStatus, UploadedInvoice
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.models import ConfidenceLevel, ValuationResult
@@ -117,6 +123,55 @@ async def test_decision_pipeline_empty_lines_exposes_empty_line_groups() -> None
     assert result.classification_workbenches == []
     assert result.line_groups == []
     assert result.processed_items == []
+
+
+def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -> None:
+    """Generic selected placeholders must not overwrite source HS evidence."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-390410",
+        source_line_id="goods-390410",
+        description="PVC INOVYN 267RD",
+        hs_code="390410",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        source_hs_code="390410",
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="0000000000",
+                description="Unknown placeholder",
+                source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                reasoning="Mock classifier did not resolve a declarable code.",
+                selected=True,
+            ),
+            DeclarationClassificationCandidate(
+                rank=2,
+                taric_code="390410",
+                description="Source HS subheading",
+                source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
+                reasoning="Code was extracted from source documents.",
+            ),
+        ],
+        confidence=ConfidenceLevel.LOW,
+    )
+
+    updated_lines = _lines_with_selected_classification([line], [workbench])
+    item = _processed_item_from_declaration(
+        updated_lines[0],
+        workbench=workbench,
+        origin=None,
+        line_number=1,
+        job=BatchJob(job_id="placeholder-source-hs"),
+    )
+
+    assert updated_lines[0].hs_code == "390410"
+    assert item.taric_code == "390410"
+    assert item.reviewer_candidate_code == "0000000000"
+    assert item.classification_candidate_confirmed is False
 
 
 @pytest.mark.asyncio

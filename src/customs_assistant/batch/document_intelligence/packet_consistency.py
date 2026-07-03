@@ -6,13 +6,14 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.document_intelligence.conflicts import normalize_party_identity
 from customs_assistant.batch.document_intelligence.models import DocumentType
 from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
@@ -472,6 +473,7 @@ class PacketConsistencyReviewer:
             if _canonical_field_key(observation.field_key).startswith("party.")
             and observation.confidence >= self._PARTY_CONFIDENCE_THRESHOLD
             and _normalized_text_value(observation.value)
+            and not _party_observation_is_non_comparable_support(observation)
         ]
         by_key: dict[str, list[_FactObservation]] = {}
         for observation in party_observations:
@@ -686,6 +688,7 @@ class _FactObservation:
     field_key: str
     value: object
     source_document: str
+    source_document_type: DocumentType = DocumentType.UNKNOWN
     page_range: tuple[int, ...] = ()
     excerpt: str = ""
     confidence: float = 0.75
@@ -1393,7 +1396,30 @@ def _collect_observations(bundle: DocumentBundle) -> list[_FactObservation]:
     for fact in evidence_facts:
         if fact is not None:
             observations.extend(_observations_from_evidence_fact(fact))
-    return _dedupe_observations(observations)
+    return _with_source_document_types(_dedupe_observations(observations), bundle)
+
+
+def _with_source_document_types(
+    observations: list[_FactObservation],
+    bundle: DocumentBundle,
+) -> list[_FactObservation]:
+    """Attach source document type metadata to collected observations."""
+
+    document_types = {
+        record.filename: record.document_type
+        for record in bundle.documents
+        if record.filename
+    }
+    return [
+        replace(
+            observation,
+            source_document_type=document_types.get(
+                observation.source_document,
+                DocumentType.UNKNOWN,
+            ),
+        )
+        for observation in observations
+    ]
 
 
 def _atr_document_names(
@@ -2035,27 +2061,30 @@ def _proof_marker_key(value: str) -> str:
 
 
 def _normalize_party(value: object) -> str:
-    text = _normalized_text_value(value).casefold()
-    tokens = re.findall(r"[a-z0-9]+", text)
-    suffixes = {
-        "ag",
-        "bv",
-        "co",
-        "company",
-        "corp",
-        "corporation",
-        "eood",
-        "gmbh",
-        "inc",
-        "ltd",
-        "limited",
-        "llc",
-        "ood",
-        "plc",
-        "sa",
-        "sarl",
-    }
-    return " ".join(token for token in tokens if token not in suffixes)
+    return normalize_party_identity(value)
+
+
+_NON_COMPARABLE_PARTY_SUPPORT_TYPES = {
+    DocumentType.FREIGHT_INVOICE,
+    DocumentType.SERVICE_INVOICE,
+    DocumentType.CMR,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.AIR_WAYBILL,
+}
+_COMMERCIAL_COUNTERPARTY_KEYS = {
+    "party.seller",
+    "party.buyer",
+}
+
+
+def _party_observation_is_non_comparable_support(observation: _FactObservation) -> bool:
+    """Return whether a support document party fact should stay audit-only."""
+
+    field_key = _canonical_field_key(observation.field_key)
+    if field_key not in _COMMERCIAL_COUNTERPARTY_KEYS:
+        return False
+    return observation.source_document_type in _NON_COMPARABLE_PARTY_SUPPORT_TYPES
 
 
 def _amount_snippet(label: str, amount: Decimal, *, unit: str = "") -> str:

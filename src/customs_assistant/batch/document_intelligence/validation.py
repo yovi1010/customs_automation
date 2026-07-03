@@ -183,7 +183,7 @@ def build_packet_document_checklist(
 
     items: list[PacketDocumentChecklistItem] = []
     for key in PACKET_DOCUMENT_CHECKLIST_KEYS:
-        matching_records = _document_family_records(bundle.documents, key)
+        matching_records = _document_family_records(bundle, key)
         document_refs = [_document_ref(record) for record in matching_records]
         document_refs = [ref for ref in document_refs if ref]
         label = _PACKET_DOCUMENT_CHECKLIST_LABELS[key]
@@ -268,10 +268,39 @@ def _normalize_checklist_keys(values: Iterable[str] | None) -> set[str]:
 
 
 def _document_family_records(
-    records: list[DocumentRecord],
+    bundle: DocumentBundle,
     key: str,
 ) -> list[DocumentRecord]:
     """Return records matching one packet document checklist family."""
+
+    records = bundle.documents
+    if key == "commercial_invoice":
+        primary_filename = (bundle.primary_goods_document or "").strip()
+        if primary_filename:
+            selected_primary = [
+                record
+                for record in records
+                if (record.filename or "").strip() == primary_filename
+                and record.document_type == DocumentType.COMMERCIAL_INVOICE
+                and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ]
+            if selected_primary:
+                return selected_primary
+        primary_invoice_records = [
+            record
+            for record in records
+            if record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        ]
+        if primary_invoice_records:
+            return sorted(
+                primary_invoice_records,
+                key=lambda record: (
+                    (record.filename or "").casefold(),
+                    tuple(record.page_range),
+                    record.segment_id,
+                ),
+            )
 
     document_types = set(_PACKET_DOCUMENT_FAMILY_TYPES[key])
     return sorted(
@@ -776,14 +805,21 @@ class DocumentValidationEngine:
         """Return certificate-style document completeness issues."""
 
         issues: list[DocumentValidationIssue] = []
+        seen_documents: set[str] = set()
         for record in records:
             if record.document_type not in self._CERTIFICATE_TYPES:
+                continue
+            document_key = record.filename or record.segment_id or record.title
+            if document_key in seen_documents:
                 continue
             snippet_text = " ".join(
                 fact.provenance[0].excerpt
                 for fact in record.facts
                 if fact.provenance and fact.provenance[0].excerpt
             ).casefold()
+            if not snippet_text.strip():
+                continue
+            seen_documents.add(document_key)
             missing_markers = []
             if not any(marker in snippet_text for marker in ("date", "dated", "дата", "datum", "fecha")):
                 missing_markers.append("date")

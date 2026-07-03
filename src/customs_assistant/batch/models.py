@@ -44,6 +44,7 @@ from customs_assistant.core.models import (
     TaricMeasureRisk,
     ValuationCascadeReview,
 )
+from customs_assistant.misv.bg415a.export_state import Bg415AExportJobState
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationLineWorksheet,
     DeclarationValuationWorksheet,
@@ -981,6 +982,7 @@ class BatchJob(BaseModel):
     declaration_valuation_worksheet: DeclarationValuationWorksheet | None = None
     declaration_completeness_resolution: DeclarationCompletenessResolution | None = None
     decision_synthesis: BatchDecisionSynthesis | None = None
+    bg415a_export_state: Bg415AExportJobState | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: TransportInvoiceExtraction | None = None

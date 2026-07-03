@@ -803,7 +803,7 @@ def _lines_with_selected_classification(
     for line in lines:
         workbench = workbench_by_line[line.line_id]
         selected = _selected_workbench_candidate(workbench)
-        selected_code = _digits(selected.taric_code) if selected is not None else _digits(line.hs_code or "")
+        selected_code = _line_classification_code(selected, line)
         updated_lines.append(
             line.model_copy(update={"hs_code": selected_code or line.hs_code}, deep=True)
         )
@@ -822,6 +822,25 @@ def _selected_workbench_candidate(
         if candidate.selected:
             return candidate
     return workbench.candidates[0] if workbench.candidates else None
+
+
+def _is_generic_taric_placeholder(code: str) -> bool:
+    return len(code) == 10 and code[6:] == "0000"
+
+
+def _line_classification_code(
+    selected: DeclarationClassificationCandidate | None,
+    line: NormalizedDeclarationLine,
+) -> str:
+    selected_digits = _digits(selected.taric_code) if selected is not None else ""
+    source_digits = _digits(line.hs_code or "")
+    if len(selected_digits) == 10 and not _is_generic_taric_placeholder(selected_digits):
+        return selected_digits
+    if len(selected_digits) == 8:
+        return selected_digits
+    if source_digits:
+        return source_digits
+    return selected_digits if len(selected_digits) >= 8 else ""
 
 
 def _origin_context_from_line(
@@ -1126,7 +1145,16 @@ def _processed_item_from_declaration(
     job: BatchJob,
 ) -> ProcessedLineItem:
     selected = _selected_workbench_candidate(workbench)
-    selected_code = _digits(selected.taric_code) if selected is not None else _digits(line.hs_code or "")
+    reviewer_candidate_code = _digits(selected.taric_code) if selected is not None else ""
+    selected_code = _line_classification_code(selected, line)
+    display_candidate = next(
+        (
+            candidate
+            for candidate in workbench.candidates
+            if _digits(candidate.taric_code) == selected_code
+        ),
+        selected,
+    )
     item = ProcessedLineItem(
         line_number=line_number,
         line_id=line.line_id,
@@ -1154,7 +1182,7 @@ def _processed_item_from_declaration(
         ),
     )
     item.taric_code = selected_code or None
-    item.taric_description = selected.description if selected is not None else ""
+    item.taric_description = display_candidate.description if display_candidate is not None else ""
     item.classification_reasoning = workbench.gir_reasoning
     item.confidence_reasoning = workbench.confidence_reasoning
     item.missing_classification_attributes = list(workbench.missing_classification_attributes)
@@ -1167,12 +1195,12 @@ def _processed_item_from_declaration(
             reason_rejected=candidate.reasoning,
         )
         for candidate in workbench.candidates
-        if _digits(candidate.taric_code) != selected_code
+        if _digits(candidate.taric_code) != reviewer_candidate_code
     ]
     item.classification_candidate_confirmed = (
         workbench.decision.status is DeclarationClassificationDecisionStatus.APPROVED
     )
-    item.reviewer_candidate_code = selected_code or None
+    item.reviewer_candidate_code = reviewer_candidate_code or selected_code or None
     item.reviewer_candidate_description = selected.description if selected is not None else None
     item.reviewer_candidate_reasoning = selected.reasoning if selected is not None else None
     if workbench.clarification_required and workbench.clarification_question:

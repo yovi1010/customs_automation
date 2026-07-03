@@ -5012,7 +5012,10 @@ def get(request, job_id: str):
 
     result = _bg415a_export_result_for_job(
         job,
-        acknowledge_review=_request_query_bool(request, "acknowledge_review"),
+        acknowledge_review=(
+            _request_query_bool(request, "acknowledge_review")
+            or _bg415a_saved_acknowledgement_for_job(job)
+        ),
     )
     if result.xml_bytes is None:
         return Response(
@@ -5029,6 +5032,82 @@ def get(request, job_id: str):
             "X-BG415A-Draft-Only": "true",
         },
     )
+
+
+@rt("/batch/export/{job_id}/xml/setup")
+def get(job_id: str):
+    """Render the guided BG415A XML setup and readiness review screen."""
+
+    from customs_assistant.core.config import get_config
+
+    if not getattr(get_config(), "feature_xml_export", False):
+        return PlainTextResponse(
+            content="XML export is not available in this build. Planned for Q3 2026.",
+            media_type="text/plain",
+            status_code=404,
+        )
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+
+    readiness_check = _bg415a_export_readiness_for_job(job)
+    return _bg415a_xml_setup_page(job, readiness_check)
+
+
+@rt("/batch/export/{job_id}/xml/setup")
+async def post(request, job_id: str):
+    """Save reviewer-entered BG415A setup values for a batch job."""
+
+    from pydantic import ValidationError
+
+    from customs_assistant.misv.bg415a.export_state import (
+        Bg415AProfileStore,
+        merge_bg415a_state_values,
+    )
+    from customs_assistant.misv.bg415a.job_adapter import bg415a_export_state_for_job
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+
+    form = dict(await request.form())
+    state = bg415a_export_state_for_job(job)
+    profile_store = Bg415AProfileStore()
+    selected_profile_id = _clean_optional_text(str(form.get("selected_profile_id", "")))
+    try:
+        stored_profile_list = profile_store.load()
+    except (OSError, ValueError, ValidationError):
+        stored_profile_list = []
+    stored_profiles = {profile.profile_id: profile for profile in stored_profile_list}
+    if selected_profile_id and selected_profile_id in stored_profiles:
+        applying_stored_profile = selected_profile_id != state.selected_profile_id
+        state = state.model_copy(
+            update={
+                "selected_profile_id": selected_profile_id,
+                "reviewer_profile": stored_profiles[selected_profile_id],
+            }
+        )
+        if applying_stored_profile:
+            for key in tuple(form):
+                if key.startswith(
+                    (
+                        "sender",
+                        "recipient",
+                        "declarant_",
+                        "importer_",
+                        "exporter_",
+                        "representative_",
+                    )
+                ):
+                    form.pop(key, None)
+            form.pop("profile_label", None)
+            form.pop("lodging_office_code", None)
+            form.pop("lodging_office_country", None)
+    job.bg415a_export_state = merge_bg415a_state_values(state, form)
+    if _parse_review_bool(form.get("save_profile")) is True:
+        profile_store.upsert(job.bg415a_export_state.reviewer_profile)
+    return RedirectResponse(url=f"/batch/export/{job_id}/xml/setup", status_code=303)
 
 
 @rt("/batch/export/{job_id}/xml/readiness")
@@ -5086,16 +5165,381 @@ def _bg415a_export_result_for_job(job: BatchJob, *, acknowledge_review: bool):
     )
 
 
-def _bg415a_metadata_profile_payload_for_job(_job: BatchJob) -> Mapping[str, object] | None:
-    """Return persisted BG415A metadata for a job when a later workflow supplies it."""
+def _bg415a_metadata_profile_payload_for_job(job: BatchJob) -> Mapping[str, object] | None:
+    """Return BG415A metadata derived from reviewed BATCH state."""
 
-    return None
+    from customs_assistant.misv.bg415a.job_adapter import (
+        build_bg415a_metadata_profile_payload_for_job,
+    )
 
 
-def _bg415a_mapping_context_for_job(_job: BatchJob):
-    """Return supplemental BG415A mapper context when a later workflow supplies it."""
+    return build_bg415a_metadata_profile_payload_for_job(job)
 
-    return None
+
+def _bg415a_mapping_context_for_job(job: BatchJob):
+    """Return supplemental BG415A mapper context derived from BATCH state."""
+
+    from customs_assistant.misv.bg415a.job_adapter import (
+        build_bg415a_mapping_context_for_job,
+    )
+
+    return build_bg415a_mapping_context_for_job(job)
+
+
+def _bg415a_saved_acknowledgement_for_job(job: BatchJob) -> bool:
+    """Return whether the reviewer saved the draft acknowledgement on the job."""
+
+    state = getattr(job, "bg415a_export_state", None)
+    return bool(getattr(state, "acknowledgement_recorded", False))
+
+
+def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
+    """Render the BG415A setup work surface."""
+
+    from customs_assistant.misv.bg415a.job_adapter import (
+        bg415a_export_state_for_job,
+        build_bg415a_field_source_records,
+    )
+    from customs_assistant.misv.bg415a.readiness_view import build_bg415a_readiness_view
+
+    state = bg415a_export_state_for_job(job)
+    if job.bg415a_export_state is None:
+        job.bg415a_export_state = state
+    field_sources = build_bg415a_field_source_records(job)
+    readiness_view = build_bg415a_readiness_view(
+        readiness_check.readiness,
+        field_sources=field_sources,
+    )
+    status_style = _bg415a_status_style(readiness_view.status.value)
+    can_download = readiness_view.can_download
+    download_href = f"/batch/export/{job.job_id}/xml"
+    if readiness_view.requires_acknowledgement:
+        download_href = f"{download_href}?acknowledge_review=true"
+
+    return Div(
+        WorkflowHeader("review"),
+        Div(
+            Div(
+                Div(
+                    Div(
+                        Span(readiness_view.title, style=status_style, cls="me-2"),
+                        Span(
+                            readiness_view.summary,
+                            style="color:#334155; font-size:14px;",
+                        ),
+                        cls="d-flex align-items-center gap-2 flex-wrap",
+                    ),
+                    Div(
+                        A(
+                            I(cls="bi bi-braces me-2"),
+                            "Readiness JSON",
+                            href=f"/batch/export/{job.job_id}/xml/readiness",
+                            cls="btn btn-outline-secondary btn-sm",
+                        ),
+                        A(
+                            I(cls="bi bi-download me-2"),
+                            "Download XML draft",
+                            href=download_href if can_download else "#",
+                            cls=(
+                                "btn btn-primary btn-sm"
+                                if can_download
+                                else "btn btn-primary btn-sm disabled"
+                            ),
+                            aria_disabled="false" if can_download else "true",
+                        ),
+                        cls="d-flex gap-2",
+                    ),
+                    cls="d-flex justify-content-between align-items-start gap-3 mb-3",
+                ),
+                Form(
+                    Div(
+                        _bg415a_readiness_panel(readiness_view),
+                        Div(
+                            _bg415a_profile_panel(state, _bg415a_stored_profiles()),
+                            _bg415a_declaration_panel(job, state),
+                            _bg415a_procedure_panel(state),
+                            _bg415a_line_items_panel(job),
+                            cls="d-flex flex-column gap-3",
+                        ),
+                        style=(
+                            "display:grid; grid-template-columns:minmax(300px, 420px) "
+                            "minmax(0, 1fr); gap:24px; align-items:start;"
+                        ),
+                    ),
+                    Div(
+                        Label(
+                            Input(
+                                type="checkbox",
+                                name="acknowledge_review",
+                                value="true",
+                                checked=state.acknowledgement_recorded,
+                                cls="form-check-input me-2",
+                            ),
+                            "I understand this is an unsigned local draft and not a customs submission.",
+                            cls="form-check-label",
+                        ),
+                        Button(
+                            I(cls="bi bi-save me-2"),
+                            "Save BG415A setup",
+                            type="submit",
+                            cls="btn btn-primary",
+                        ),
+                        cls="d-flex justify-content-between align-items-center mt-3",
+                    ),
+                    method="post",
+                    action=f"/batch/export/{job.job_id}/xml/setup",
+                ),
+                style=(
+                    "background:#FFFFFF; border:1px solid #E2E8F0; "
+                    "border-radius:8px; padding:24px; box-shadow:0 1px 2px rgba(0,0,0,.05);"
+                ),
+            ),
+            cls="workflow-content",
+        ),
+        cls="batch-container animate-in",
+    )
+
+
+def _bg415a_stored_profiles() -> list[object]:
+    """Load local BG415A profiles without blocking the setup UI on store errors."""
+
+    from pydantic import ValidationError
+
+    from customs_assistant.misv.bg415a.export_state import Bg415AProfileStore
+
+    try:
+        return list(Bg415AProfileStore().load())
+    except (OSError, ValueError, ValidationError):
+        return []
+
+
+def _bg415a_readiness_panel(readiness_view) -> object:
+    """Render grouped BG415A readiness blockers and warnings."""
+
+    if not readiness_view.sections:
+        return Div(
+            H3("Readiness", style="font-size:16px; font-weight:700; color:#0F172A;"),
+            P("No blocking readiness issues were found.", style="color:#166534; margin:0;"),
+            id="bg415a-readiness",
+            style=_bg415a_panel_style(),
+        )
+    return Div(
+        H3("Readiness", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        P(
+            f"{readiness_view.blocking_count} blockers, {readiness_view.review_count} review items",
+            style="color:#64748B; font-size:13px; margin-bottom:16px;",
+        ),
+        *[
+            Div(
+                H4(section.title, style="font-size:14px; font-weight:700; color:#334155;"),
+                *[_bg415a_issue_row(issue) for issue in section.issues],
+                style="border-top:1px solid #E2E8F0; padding-top:12px; margin-top:12px;",
+            )
+            for section in readiness_view.sections
+        ],
+        id="bg415a-readiness",
+        style=_bg415a_panel_style(),
+    )
+
+
+def _bg415a_issue_row(issue) -> object:
+    colors = (
+        ("#FEE2E2", "#991B1B")
+        if issue.severity == "blocking"
+        else ("#FEF9C3", "#854D0E")
+    )
+    return Div(
+        Div(
+            Span(issue.label, style="font-weight:700; color:#0F172A;"),
+            Span(
+                issue.severity.replace("_", " ").title(),
+                style=(
+                    f"background:{colors[0]}; color:{colors[1]}; border-radius:6px; "
+                    "padding:2px 8px; font-size:12px; font-weight:600;"
+                ),
+            ),
+            cls="d-flex justify-content-between gap-2",
+        ),
+        P(issue.message, style="margin:6px 0 0; color:#334155; font-size:13px;"),
+        P(issue.why_it_matters, style="margin:4px 0 0; color:#64748B; font-size:12px;"),
+        A(issue.action_label, href=issue.action_target, style="font-size:12px; color:#2563EB;"),
+        style="padding:12px 0; border-bottom:1px solid #E2E8F0;",
+    )
+
+
+def _bg415a_profile_panel(state, stored_profiles: list[object]) -> object:
+    profile = state.reviewer_profile
+    return Div(
+        H3("Profile and parties", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        Div(
+            Label(
+                "Reusable profile",
+                cls="form-label",
+                style="font-size:12px; color:#64748B; font-weight:600;",
+            ),
+            Select(
+                Option("Current job values", value=""),
+                *[
+                    Option(
+                        getattr(stored_profile, "label", "Stored profile"),
+                        value=getattr(stored_profile, "profile_id", ""),
+                        selected=(
+                            getattr(stored_profile, "profile_id", "")
+                            == state.selected_profile_id
+                        ),
+                    )
+                    for stored_profile in stored_profiles
+                ],
+                name="selected_profile_id",
+                cls="form-select form-select-sm",
+                style="border-radius:6px;",
+            ),
+            P(
+                "Select a stored profile and save once to apply it to this job.",
+                style="font-size:12px; color:#64748B; margin:6px 0 12px;",
+            ),
+        ),
+        Input(type="hidden", name="profile_id", value=profile.profile_id),
+        Div(
+            _bg415a_input("Profile label", "profile_label", profile.label),
+            _bg415a_input("Sender", "sender", profile.sender),
+            _bg415a_input("Sender code", "sender_code", profile.sender_code),
+            _bg415a_input("Recipient", "recipient", profile.recipient),
+            _bg415a_input("Recipient code", "recipient_code", profile.recipient_code),
+            _bg415a_input("Declarant name", "declarant_name", profile.declarant.name),
+            _bg415a_input("Declarant TIN/EORI", "declarant_tin", profile.declarant.tin),
+            _bg415a_input("Importer name", "importer_name", profile.importer.name),
+            _bg415a_input("Importer TIN/EORI", "importer_tin", profile.importer.tin),
+            _bg415a_input("Exporter name", "exporter_name", profile.exporter.name),
+            _bg415a_input("Exporter TIN/EORI", "exporter_tin", profile.exporter.tin),
+            _bg415a_input("Representative TIN/EORI", "representative_tin", profile.representative.tin),
+            style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px;",
+        ),
+        Label(
+            Input(type="checkbox", name="save_profile", value="true", cls="form-check-input me-2"),
+            "Save as reusable local profile",
+            cls="form-check-label mt-3",
+        ),
+        id="bg415a-profile",
+        style=_bg415a_panel_style(),
+    )
+
+
+def _bg415a_declaration_panel(job: BatchJob, state) -> object:
+    currency = state.invoice_currency or _first_line_currency(job)
+    return Div(
+        H3("Declaration setup", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        Div(
+            _bg415a_input("LRN", "lrn", state.lrn or state.generated_lrn),
+            _bg415a_input("Invoice currency", "invoice_currency", currency),
+            _bg415a_input("Lodging office code", "lodging_office_code", state.lodging_office_code or state.reviewer_profile.lodging_office_code),
+            _bg415a_input("Lodging office country", "lodging_office_country", state.lodging_office_country or state.reviewer_profile.lodging_office_country),
+            _bg415a_input("Incoterm", "delivery_incoterm", state.delivery_incoterm),
+            _bg415a_input("Incoterm place", "delivery_place", state.delivery_place),
+            _bg415a_input("Transport mode", "transport_mode", state.transport_mode),
+            _bg415a_input("Transport reference", "transport_reference", state.transport_reference),
+            style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px;",
+        ),
+        id="bg415a-declaration",
+        style=_bg415a_panel_style(),
+    )
+
+
+def _bg415a_procedure_panel(state) -> object:
+    template = state.procedure_template
+    return Div(
+        H3("Procedure", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        Div(
+            _bg415a_input("Declaration code", "declaration_code", template.declaration_code),
+            _bg415a_input("Declaration type", "declaration_type", template.declaration_type),
+            _bg415a_input("Additional declaration type", "additional_declaration_type", template.additional_declaration_type),
+            _bg415a_input("Requested procedure", "requested_procedure", template.requested_procedure),
+            _bg415a_input("Previous procedure", "previous_procedure", template.previous_procedure),
+            _bg415a_input("Additional procedures", "additional_procedures", ", ".join(template.additional_procedures)),
+            style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px;",
+        ),
+        id="bg415a-procedure",
+        style=_bg415a_panel_style(),
+    )
+
+
+def _bg415a_line_items_panel(job: BatchJob) -> object:
+    lines = _packet_review_declaration_lines(job)
+    return Div(
+        H3("Line items", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        Table(
+            Thead(
+                Tr(
+                    *[
+                        Th(label, style="font-size:12px; color:#64748B; padding:8px;")
+                        for label in ("Line", "Description", "TARIC", "Gross", "Packages", "Value", "Origin")
+                    ]
+                )
+            ),
+            Tbody(
+                *[
+                    Tr(
+                        Td(line.line_id, style="padding:8px; font-family:monospace;"),
+                        Td(line.description, style="padding:8px;"),
+                        Td(line.hs_code or "Missing", style=_bg415a_cell_style(bool(line.hs_code))),
+                        Td(line.gross_mass or "Missing", style=_bg415a_cell_style(bool(line.gross_mass))),
+                        Td(
+                            " ".join(part for part in (line.package_count, line.package_type) if part) or "Missing",
+                            style=_bg415a_cell_style(bool(line.package_type)),
+                        ),
+                        Td(f"{line.value or 'Missing'} {line.currency or ''}".strip(), style=_bg415a_cell_style(bool(line.value))),
+                        Td(line.origin_country or "Missing", style=_bg415a_cell_style(bool(line.origin_country))),
+                    )
+                    for line in lines
+                ]
+            ),
+            cls="table table-sm align-middle mb-0",
+        ),
+        id="bg415a-line-items",
+        style=_bg415a_panel_style(),
+    )
+
+
+def _bg415a_input(label: str, name: str, value: object | None) -> object:
+    return Div(
+        Label(label, cls="form-label", style="font-size:12px; color:#64748B; font-weight:600;"),
+        Input(
+            type="text",
+            name=name,
+            value="" if value is None else str(value),
+            cls="form-control form-control-sm",
+            style="border-radius:6px;",
+        ),
+    )
+
+
+def _bg415a_panel_style() -> str:
+    return "background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:16px;"
+
+
+def _bg415a_status_style(status: str) -> str:
+    colors = {
+        "blocked": ("#FEE2E2", "#991B1B"),
+        "needs_review": ("#FEF9C3", "#854D0E"),
+        "ready_for_draft_export": ("#DCFCE7", "#166534"),
+    }.get(status, ("#F1F5F9", "#334155"))
+    return (
+        f"background:{colors[0]}; color:{colors[1]}; border-radius:6px; "
+        "padding:6px 10px; font-size:13px; font-weight:700;"
+    )
+
+
+def _bg415a_cell_style(present: bool) -> str:
+    if present:
+        return "padding:8px; color:#334155;"
+    return "padding:8px; color:#991B1B; background:#FEE2E2; font-weight:600;"
+
+
+def _first_line_currency(job: BatchJob) -> str:
+    for line in _packet_review_declaration_lines(job):
+        if line.currency:
+            return line.currency
+    return ""
 
 
 def _request_query_bool(request, key: str) -> bool:
@@ -6328,8 +6772,9 @@ async def post(request, job_id: str, idx: int, session=None):
     original_currency = (item.currency or "").upper()
     original_duty_amount = item.duty_amount
 
-    taric_code = _clean_optional_text(_form_text(form, "taric_code"))
-    if taric_code is None or not (taric_code.isdigit() and len(taric_code) == 10):
+    raw_taric_code = _clean_optional_text(_form_text(form, "taric_code"))
+    taric_code = re.sub(r"\D+", "", raw_taric_code or "")
+    if raw_taric_code is None or len(taric_code) != 10:
         return Div(
             ItemDetailPanel(
                 job_id,

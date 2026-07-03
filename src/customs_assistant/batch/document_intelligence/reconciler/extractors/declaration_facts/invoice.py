@@ -279,12 +279,26 @@ class InvoiceFactExtractorMixin:
             )
         )
         folded = re.split(
-            r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|teslim|delivery)\b",
+            r"\b(?:Incoterms?\s*20\d{2}|Incoterms?|with\s+atr|terms?|payment|"
+            r"teslim|delivery|g\.?\s*t\.?\s*i\.?\s*p|gtip|istisna|"
+            r"[öo]deme|banka|iban|kdv|vat|tax)\b",
             folded,
             maxsplit=1,
             flags=re.IGNORECASE,
         )[0]
-        return re.sub(r"\s+", " ", folded).strip(" ,.;:-")
+        cleaned = re.sub(r"\s+", " ", folded).strip(" ,.;:-")
+        if not cleaned:
+            return ""
+        if re.match(r"^px\b", cleaned, flags=re.IGNORECASE):
+            return ""
+        if re.search(r"\d", cleaned) and not re.search(
+            r"\b(?:street|str\.?|road|rd\.?|avenue|ave\.?|bul\.?|blvd\.?|city|"
+            r"istanbul|sofia|haskovo|varna|burgas|bulgaria|turkey|t[üu]rkiye)\b",
+            cleaned,
+            flags=re.IGNORECASE,
+        ):
+            return ""
+        return cleaned
 
     def _extract_reference_number_facts(
         self,

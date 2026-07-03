@@ -32,6 +32,7 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencySourceReference,
     PacketConsistencyStatus,
 )
+from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
 
 
@@ -495,7 +496,24 @@ def test_validation_flags_certificate_missing_date_signature_or_stamp() -> None:
     bundle = _valid_primary_bundle(
         documents=[
             _record("ci.pdf", DocumentType.COMMERCIAL_INVOICE, DocumentRole.PRIMARY_GOODS_INVOICE),
-            _record("coo.pdf", DocumentType.CERTIFICATE_OF_ORIGIN, DocumentRole.SUPPORTING_ORIGIN),
+            _record(
+                "coo.pdf",
+                DocumentType.CERTIFICATE_OF_ORIGIN,
+                DocumentRole.SUPPORTING_ORIGIN,
+                facts=[
+                    EvidenceFact(
+                        key="origin.certificate",
+                        value="Certificate of Origin",
+                        provenance=[
+                            EvidenceProvenance(
+                                source_document="coo.pdf",
+                                field_path="origin.certificate",
+                                excerpt="Certificate of Origin visible front side",
+                            )
+                        ],
+                    )
+                ],
+            ),
         ]
     )
 
@@ -504,6 +522,29 @@ def test_validation_flags_certificate_missing_date_signature_or_stamp() -> None:
     assert report.status == DocumentValidationStatus.REVIEW_REQUIRED
     assert any(
         issue.issue_id.startswith("certificate_markers_missing:")
+        for issue in report.issues
+    )
+
+
+def test_validation_skips_certificate_completeness_for_empty_certificate_segment() -> None:
+    """Instruction or empty certificate segments should not produce duplicate completeness cards."""
+
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record("ci.pdf", DocumentType.COMMERCIAL_INVOICE, DocumentRole.PRIMARY_GOODS_INVOICE),
+            _record(
+                "coo.pdf",
+                DocumentType.CERTIFICATE_OF_ORIGIN,
+                DocumentRole.SUPPORTING_ORIGIN,
+                page_range=[2],
+            ),
+        ]
+    )
+
+    report = DocumentValidationEngine().validate(bundle)
+
+    assert all(
+        not issue.issue_id.startswith("certificate_markers_missing:")
         for issue in report.issues
     )
 

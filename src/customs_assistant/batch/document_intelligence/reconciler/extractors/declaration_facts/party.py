@@ -79,6 +79,7 @@ class PartyFactExtractorMixin:
         r"invoice\s+number\b|invoice\s+date\b|commercial\s+invoice\s+no\b|"
         r"date\b|container\b|terms\b|payment\b|original\s+invoice\b|"
         r"place\s+of\s+(?:loading|discharge)\b|trax+x?\b|track\b|"
+        r"(?:\d+\s+)?ort\s+und\s+tag\b|место\s*/\s*ort\b|"
         r"packing\b|subtotal\b|total\b|net\s+weight\b|gross\s+weight\b|"
         r"country\s+of\s+goods\s+origin\b|hs\s+code\b|quantity\b|n\s+make\b|"
         r"fatura\s+no\b|fatura\s+tarihi\b|ettn\b|s[ıi]ra\s+no\b|"
@@ -103,9 +104,29 @@ class PartyFactExtractorMixin:
         re.IGNORECASE,
     )
     _PARTY_VALUE_REJECT_RE = re.compile(
-        r"^(?:be\s+true\s+and\s+correct\b|total\b|subtotal\b|fca\b)|"
+        r"^(?:be\s+true\s+and\s+correct\b|total\b|subtotal\b|fca\b|"
+        r"(?:consignor|consignee|exporter|importer|receiver|"
+        r"exp[ée]diteur|destinataire|ihracat[çc][ıi]|al[ıi]c[ıi])"
+        r"(?:\s*[/,;:-]\s*(?:consignor|consignee|exporter|importer|receiver|"
+        r"exp[ée]diteur|destinataire|ihracat[çc][ıi]|al[ıi]c[ıi]))*\s*$)|"
         r"\b(?:we\s+hereby\s+certify|invoice\s+to\s+be\s+true|"
-        r"true\s+and\s+correct|total\s+fca|total\s+price)\b",
+        r"true\s+and\s+correct|total\s+fca|total\s+price|"
+        r"or[iı]jinal\s+original|original\s+original|"
+        r"no\s+[a-z]?\s*\d{4,}|"
+        r"name\s*,?\s*anschrift\s*,?\s*land|"
+        r"name\s*,?\s*address\s*,?\s*country|"
+        r"name\s*,?\s*full\s+address\s*,?\s*country|"
+        r"ad\s*,?\s*a[çc][ıi]k\s+adres\s*,?\s*[üu]lke|"
+        r"optional\s*\)?\s*\(?\s*name\s*,?\s*full\s+address\s*,?\s*country|"
+        r"наименование\s*,?\s*адрес\s*,?\s*страна)\b",
+        re.IGNORECASE,
+    )
+    _CMR_PARTY_ALIASES: dict[PartyRoleName, tuple[str, ...]] = {
+        "shipper": ("absender", "отправитель"),
+        "consignee": ("empfänger", "empfaenger", "получател", "receiver"),
+    }
+    _CMR_PARTY_SECTION_RE = re.compile(
+        r"^\s*(?:\d+\s*)?(?:absender|empfänger|empfaenger|отправитель|получател|receiver)\b",
         re.IGNORECASE,
     )
     _PARTY_AMOUNT_OR_REFERENCE_FRAGMENT_RE = re.compile(
@@ -282,6 +303,205 @@ class PartyFactExtractorMixin:
         text = html.unescape(text)
         return re.sub(r"\s+", " ", text).strip(" |")
 
+    def _extract_certificate_party_table_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+    ) -> None:
+        """Extract party boxes from A.TR and certificate-style HTML tables."""
+
+        cells = self._html_table_cells_with_line_numbers(normalized_text)
+        if not cells:
+            cells = [
+                (line.strip(), line_number)
+                for line_number, line in enumerate(normalized_text.splitlines(), start=1)
+                if line.strip()
+            ]
+        if not cells:
+            return
+        role_labels: tuple[tuple[PartyRoleName, str, tuple[str, ...]], ...] = (
+            (
+                "exporter",
+                "Exporter",
+                (
+                    "exporter",
+                    "consignor",
+                    "shipper",
+                    "ihracatçı",
+                    "ihracatci",
+                    "expéditeur",
+                    "expediteur",
+                ),
+            ),
+            (
+                "consignee",
+                "Consignee",
+                (
+                    "consignee",
+                    "buyer",
+                    "receiver",
+                    "alıcı",
+                    "alici",
+                    "destinataire",
+                    "importer",
+                ),
+            ),
+        )
+        for role, label, labels in role_labels:
+            label_index = self._certificate_party_label_index(cells, labels)
+            if label_index is None:
+                continue
+            candidate = self._certificate_party_value_after_label(cells, label_index, labels)
+            if candidate is None:
+                continue
+            value, line_number = candidate
+            setattr(
+                bundle.parties,
+                role,
+                self._make_declaration_fact(
+                    key=f"party.{role}",
+                    category=DeclarationFactCategory.PARTY,
+                    value=value,
+                    label=label,
+                    filename=filename,
+                    source_type=source_type,
+                    line=value,
+                    line_number=line_number,
+                    confidence=min(reconciler_confidence("party_fact"), 0.78),
+                    material=role == "exporter",
+                    requires_confirmation=True,
+                    notes="Extracted from certificate party box layout; review before declaration use.",
+                ),
+            )
+
+    def _html_table_cells_with_line_numbers(self, normalized_text: str) -> list[tuple[str, int]]:
+        """Return cleaned HTML table cells with source line numbers."""
+
+        cells: list[tuple[str, int]] = []
+        for line_number, line in enumerate(normalized_text.splitlines(), start=1):
+            for match in re.finditer(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", line, flags=re.IGNORECASE | re.DOTALL):
+                value = self._clean_table_cell(match.group(1))
+                if value:
+                    cells.append((value, line_number))
+        return cells
+
+    def _certificate_party_label_index(
+        self,
+        cells: list[tuple[str, int]],
+        labels: tuple[str, ...],
+    ) -> int | None:
+        """Return the cell index for a certificate party label."""
+
+        for index, (cell, _line_number) in enumerate(cells):
+            normalized = self._certificate_label_text(cell)
+            if any(self._certificate_label_text(label) in normalized for label in labels):
+                return index
+        return None
+
+    def _certificate_party_value_after_label(
+        self,
+        cells: list[tuple[str, int]],
+        label_index: int,
+        current_labels: tuple[str, ...],
+    ) -> tuple[str, int] | None:
+        """Return the nearest plausible party value after a certificate label cell."""
+
+        next_role_labels = (
+            "exporter",
+            "consignor",
+            "shipper",
+            "ihracatçı",
+            "ihracatci",
+            "consignee",
+            "buyer",
+            "receiver",
+            "alıcı",
+            "alici",
+            "destinataire",
+            "importer",
+            "country of origin",
+            "country of destination",
+            "country of exportation",
+            "menşe ülkesi",
+            "mense ulkesi",
+        )
+        for value, line_number in cells[label_index + 1 : label_index + 9]:
+            normalized = self._certificate_label_text(value)
+            if any(
+                label not in current_labels
+                and self._certificate_label_text(label) in normalized
+                for label in next_role_labels
+            ):
+                continue
+            candidate = self._certificate_party_cell_value(value)
+            if candidate:
+                return candidate, line_number
+        return None
+
+    def _certificate_party_cell_value(self, value: str) -> str | None:
+        """Return a certificate-party value or None for labels/boilerplate."""
+
+        normalized = re.sub(r"\s+", " ", value or "").strip()
+        if not normalized:
+            return None
+        if self._certificate_party_cell_is_noise(normalized):
+            return None
+        if self._PARTY_VALUE_REJECT_RE.search(normalized):
+            return None
+        if not self._looks_like_party_address_text(normalized):
+            return None
+        return normalized
+
+    def _certificate_party_cell_is_noise(self, value: str) -> bool:
+        """Return whether a certificate table cell is form text, not a party."""
+
+        normalized = re.sub(r"\s+", " ", value or "").strip().casefold()
+        if not normalized:
+            return True
+        if re.fullmatch(r"(?:no\s*)?[a-z]?\s*\d{4,}", normalized):
+            return True
+        label_text = self._certificate_label_text(normalized)
+        if re.fullmatch(r"(?:orjinal|original)(?:\s+original)*", label_text):
+            return True
+        noise_markers = (
+            "movement certificate",
+            "menşe şahadetnamesi",
+            "mense sahadetnamesi",
+            "country of origin",
+            "country of destination",
+            "country of exportation",
+            "customs endorsement",
+            "gümrük vizesi",
+            "gumruk vizesi",
+            "net weight",
+            "gross weight",
+            "description of goods",
+            "invoice number",
+            "certificate",
+        )
+        if any(marker in normalized for marker in noise_markers):
+            return True
+        return not any(character.isalpha() for character in normalized)
+
+    @staticmethod
+    def _certificate_label_text(value: str) -> str:
+        """Return Turkish-tolerant lowercase text for form label matching."""
+
+        return (
+            (value or "")
+            .casefold()
+            .replace("i\u0307", "i")
+            .replace("ı", "i")
+            .replace("ç", "c")
+            .replace("ğ", "g")
+            .replace("ö", "o")
+            .replace("ş", "s")
+            .replace("ü", "u")
+        )
+
     @staticmethod
     def _bulgarian_customs_party_role(value: str) -> str | None:
         """Map Bulgarian customs party role labels to declaration roles."""
@@ -368,7 +588,10 @@ class PartyFactExtractorMixin:
                 existing = getattr(bundle.parties, attr)
                 if existing is not None and not self._party_fact_needs_block_value(existing):
                     continue
-                labels = party_aliases(language_codes, attr)
+                labels = [
+                    *party_aliases(language_codes, attr),
+                    *self._CMR_PARTY_ALIASES.get(attr, ()),
+                ]
                 if not self._line_has_any_label(line, labels):
                     continue
                 value = self._party_block_value(lines, index, language_codes)
@@ -447,6 +670,8 @@ class PartyFactExtractorMixin:
                 if collected:
                     break
                 continue
+            if self._PARTY_VALUE_REJECT_RE.search(stripped):
+                continue
             if self._party_block_should_stop(stripped, language_codes):
                 break
             trimmed, stop_after_line = self._trim_party_line_at_embedded_stop(stripped)
@@ -465,6 +690,8 @@ class PartyFactExtractorMixin:
         """Return whether a following line starts a new non-party section."""
 
         if self._PARTY_BLOCK_STOP_RE.search(line):
+            return True
+        if self._CMR_PARTY_SECTION_RE.search(line):
             return True
         return any(
             self._line_has_any_label(line, party_aliases(language_codes, role))
