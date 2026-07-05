@@ -9674,11 +9674,13 @@ button.vibe-approve-selected-btn {
     border-radius: 4px !important;
     color: #64748B !important;
     display: inline-flex !important;
+    max-width: 100% !important;
     font-size: 12px !important;
     font-weight: 500 !important;
     line-height: 1.3 !important;
+    overflow-wrap: anywhere !important;
     padding: 2px 8px !important;
-    white-space: nowrap !important;
+    white-space: normal !important;
 }
 
 .vibe-review-field {

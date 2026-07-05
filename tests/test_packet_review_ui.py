@@ -482,6 +482,66 @@ def test_packet_review_queue_manual_override_prefills_primary_invoice_value(
     assert "✏️ Въведи ръчно" in response.text
 
 
+def test_packet_review_queue_no_choice_item_reads_as_detail_review(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """No-choice validation items should not look like missing multiple-choice questions."""
+
+    client, batch_processor = packet_review_client
+    set_lang("bg")
+    queue = ReviewQueue(
+        items=[
+            ReviewQueueItem(
+                issue_id="validation:goods.description:line-1",
+                source_type="validation",
+                severity="review_required",
+                section=PacketReviewIssueSection.OTHER,
+                title="Goods description review",
+                message="Review goods.description against the classified line.",
+                field_keys=["goods.description"],
+                evidence_snippets=[],
+                source_references=[
+                    ReviewQueueSourceReference(
+                        document="A_TR.pdf",
+                        page_range=[2],
+                        field_key="goods.description",
+                        line_id="line-1",
+                    )
+                ],
+            )
+        ],
+        review_required_count=1,
+    )
+    job = BatchJob(
+        job_id="packet-no-choice-detail",
+        status=JobStatus.COMPLETE,
+        total_items=1,
+        processed_items=1,
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                description="PVC INOVYN 267",
+                taric_code="3904100015",
+                invoice_value=20700.0,
+                currency="EUR",
+                origin_country="BE",
+                status=ItemStatus.SUCCESS,
+            )
+        ],
+        packet_review_queue=queue,
+    )
+    _store_job(batch_processor, job)
+
+    response = client.get("/batch/packet-review/packet-no-choice-detail")
+
+    assert response.status_code == 200
+    assert "Преглед на ред: Описание на стоката" in response.text
+    assert "Няма алтернативни стойности за избор" in response.text
+    assert "Проверка: Описание на стоката" not in response.text
+    assert 'data-packet-queue-choice-button="true"' not in response.text
+    assert "Кликнете за преглед в детайли" in response.text
+
+
 def test_packet_review_queue_card_targets_single_batch_row(
     packet_review_client: tuple[TestClient, object],
 ) -> None:

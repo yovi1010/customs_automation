@@ -22,7 +22,6 @@ from customs_assistant.batch.declaration_line_grouping import group_declaration_
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine, normalize_declaration_lines
 from customs_assistant.batch.models import BatchJob
 from customs_assistant.batch.taric_enrichment import (
-    DeclarationTaricEnrichment,
     enrich_approved_declaration_taric_lines,
 )
 from customs_assistant.core.duty_service import DutyResult
@@ -101,16 +100,37 @@ class FakeValuationProvider:
         """Return a deterministic Method A valuation result."""
 
         _ = item_info
-        customs_value = Decimal(str(getattr(valuation_input, "base_price")))
+        customs_value = Decimal(str(valuation_input.base_price))
         return ValuationResult(
             transaction_value=customs_value,
-            currency=str(getattr(valuation_input, "currency")),
+            currency=str(valuation_input.currency),
             customs_value=customs_value,
             valuation_method="Method A - Transaction Value",
             confidence=ConfidenceLevel.HIGH,
             finality="final",
             duty_rate=Decimal("0"),
             duty_amount=Decimal("0"),
+            total_landed_cost=customs_value,
+        )
+
+
+class NoDutyValuationProvider:
+    """Valuation fake that returns customs value but no duty rate."""
+
+    async def calculate(self, valuation_input: object, item_info: object) -> ValuationResult:
+        """Return a deterministic valuation result with unresolved duty."""
+
+        _ = item_info
+        customs_value = Decimal(str(valuation_input.base_price))
+        return ValuationResult(
+            transaction_value=customs_value,
+            currency=str(valuation_input.currency),
+            customs_value=customs_value,
+            valuation_method="Method A - Transaction Value",
+            confidence=ConfidenceLevel.HIGH,
+            finality="final",
+            duty_rate=None,
+            duty_amount=None,
             total_landed_cost=customs_value,
         )
 
@@ -228,6 +248,50 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
     assert status.line_enrichments == result.taric_enrichments
     assert job.declaration_group_taric_statuses == result.group_taric_statuses
     assert result.synthesis.line_summaries[0].regulatory_summary.startswith("MFN duty 6.5%")
+
+
+@pytest.mark.asyncio
+async def test_pipeline_backfills_item_duty_rate_from_taric_enrichment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewed line item should display the duty rate returned by TARIC enrichment."""
+
+    bundle = hostalen_document_bundle()
+    lines = _normalized_lines(bundle)
+    approved = await _approved_workbench_for_line(lines[0])
+    provider = FakeTaricRiskProvider()
+
+    async def fake_classify_declaration_lines(
+        supplied_lines: list[NormalizedDeclarationLine],
+        *,
+        classifier: object | None = None,
+        document_code_expansion_provider: object | None = None,
+        language: str = "en",
+    ) -> list[DeclarationClassificationWorkbench]:
+        """Return the approved synthetic workbench in pipeline line order."""
+
+        _ = classifier, document_code_expansion_provider, language
+        assert [line.line_id for line in supplied_lines] == [approved.line_id]
+        return [approved]
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "classify_declaration_lines",
+        fake_classify_declaration_lines,
+    )
+
+    result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
+        job=BatchJob(job_id="taric-duty-backfill", document_bundle=bundle),
+        document_bundle=bundle,
+        valuation_provider=NoDutyValuationProvider(),
+    )
+
+    item = result.processed_items[0]
+
+    assert provider.calls == [("3901209000", "DE")]
+    assert item.duty_rate == 6.5
+    assert item.duty_amount == pytest.approx(float(item.customs_value or 0) * 0.065)
+    assert "MFN duty rate from TARIC enrichment: 6.5%." in (item.duty_breakdown or "")
 
 
 @pytest.mark.asyncio

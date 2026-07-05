@@ -120,6 +120,42 @@ def test_cascade_review_marks_method_d_awaiting_manual_inputs() -> None:
     assert any("Methods B and C" in reason for reason in review.fallback_reasons)
 
 
+def test_cascade_review_marks_method_a_awaiting_data_for_fca_freight_gap() -> None:
+    """FCA missing freight keeps Article 70 as the working method under review."""
+
+    val_input = ValuationInput(
+        base_price=Decimal("20700.00"),
+        currency="EUR",
+        invoice_date=date(2026, 5, 1),
+        incoterm="FCA",
+        incoterm_named_place="Istanbul",
+    )
+    result = ValuationResult(
+        transaction_value=Decimal("0"),
+        currency="EUR",
+        customs_value=Decimal("0"),
+        valuation_method="Requires More Information",
+        finality="requires_input",
+        fallback_reason=(
+            "REQUIRES_MORE_INFO: The valuation flow still needs explicit "
+            "freight_to_eu_border before a filing-ready customs value can be calculated."
+        ),
+        calculation_blockers=["freight_to_eu_border"],
+    )
+
+    review = build_valuation_cascade_review(val_input, result)
+    method_a = next(method for method in review.methods if method.method_code == "A")
+    method_b = next(method for method in review.methods if method.method_code == "B")
+
+    assert review.selected_method_code is None
+    assert review.review_required is True
+    assert method_a.status == "awaiting_data"
+    assert method_a.fallback_reason is not None
+    assert "freight_to_eu_border" in method_a.fallback_reason
+    assert method_b.status == "skipped"
+    assert any(reason == "freight_to_eu_border" for reason in review.blocking_reasons)
+
+
 def test_cascade_review_cites_missing_country_for_method_b_c_skip() -> None:
     """CA-P1-014: Review artifact explains B/C same-country data gap."""
 

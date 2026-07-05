@@ -1,5 +1,6 @@
 """Build reviewer-facing UCC Article 70-74 valuation cascade contracts."""
 
+import re
 from datetime import date
 from decimal import Decimal
 
@@ -155,7 +156,17 @@ def build_valuation_cascade_review(
     """
 
     active_code = _active_method_code(result)
-    selected_code = None if result.next_required_method is not None or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E, "Failed"} else active_code
+    if active_code is None and _article70_awaiting_data(val_input, result):
+        active_code = "A"
+    selected_code = (
+        None
+        if (
+            result.next_required_method is not None
+            or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E, "Failed"}
+            or _article70_awaiting_data(val_input, result)
+        )
+        else active_code
+    )
     methods = _method_reviews(
         active_code=active_code,
         selected_code=selected_code,
@@ -287,7 +298,9 @@ def _method_reviews(
         if code == selected_code:
             status = "selected"
         elif code == active_code and (
-            result.next_required_method is not None or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E}
+            result.next_required_method is not None
+            or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E}
+            or _article70_awaiting_data(val_input, result)
         ):
             status = "awaiting_data"
         elif result.valuation_method == "Failed" and code == "F":
@@ -408,6 +421,8 @@ def _method_fallback_reason(
     val_input: ValuationInput,
     item_info: object | None,
 ) -> str | None:
+    if code == "A" and status == "awaiting_data":
+        return result.fallback_reason
     if code == "A" and status == "not_applicable":
         if val_input.buyer_seller_related and not val_input.relationship_justified:
             return "Article 70 transaction value blocked because related-party pricing was not justified."
@@ -468,6 +483,69 @@ def _fallback_reasons(
                 "country_of_origin is missing; same-country comparators are legally required."
             )
     return _unique_texts(reasons)
+
+
+def _article70_awaiting_data(
+    val_input: ValuationInput,
+    result: ValuationResult,
+) -> bool:
+    """Return whether a requires-input result is still an Article 70 review."""
+
+    if result.next_required_method is not None:
+        return False
+    if result.valuation_method == "Failed":
+        return False
+    if _active_method_code(result) is not None:
+        return False
+    if result.valuation_method != "Requires More Information" and result.finality != "requires_input":
+        return False
+    if val_input.base_price <= 0:
+        return False
+
+    blockers = {
+        _normalize_blocker_key(value)
+        for value in [
+            *result.calculation_blockers,
+            *result.missing_information,
+            result.fallback_reason or "",
+        ]
+        if value
+    }
+    article70_blockers = {
+        "freight_to_eu_border",
+        "insurance_cost",
+        "incoterm",
+        "incoterm_named_place",
+        "sale_for_export",
+        "related_party_justification",
+        "buyer_restrictions_present",
+        "indeterminable_conditions_present",
+        "resale_proceeds",
+    }
+    return bool(blockers & article70_blockers)
+
+
+def _normalize_blocker_key(value: object) -> str:
+    """Normalize a valuation blocker to a stable lowercase key."""
+
+    text = str(value or "").casefold()
+    if "freight_to_eu_border" in text or "freight to the eu border" in text:
+        return "freight_to_eu_border"
+    if "insurance_cost" in text or "insurance cost" in text:
+        return "insurance_cost"
+    if "incoterm_named_place" in text or "incoterm named place" in text:
+        return "incoterm_named_place"
+    if "sale_for_export" in text or "sale for export" in text:
+        return "sale_for_export"
+    if "related_party_justification" in text or "related-party" in text:
+        return "related_party_justification"
+    if "buyer_restrictions_present" in text or "buyer restriction" in text:
+        return "buyer_restrictions_present"
+    if "indeterminable_conditions_present" in text or "indeterminable" in text:
+        return "indeterminable_conditions_present"
+    if "resale_proceeds" in text or "resale proceeds" in text:
+        return "resale_proceeds"
+    return re.sub(r"[^a-z0-9]+", "_", text).strip("_")
 
 
 def _adjustment_reviews(
@@ -876,6 +954,11 @@ def _blocking_reasons(
         reasons.append(result.fallback_reason)
     if (result.next_required_method is not None or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E}) and result.fallback_reason:
         reasons.append(result.fallback_reason)
+    if active_code == "A" and _article70_awaiting_data(val_input, result):
+        if result.fallback_reason:
+            reasons.append(result.fallback_reason)
+        reasons.extend(result.calculation_blockers)
+        reasons.extend(result.missing_information)
     if related_party.status == "missing":
         reasons.append(related_party.note)
     if currency_rate.status == "missing":

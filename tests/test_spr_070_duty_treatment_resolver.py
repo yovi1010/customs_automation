@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from customs_assistant.batch.decision_pipeline import (
     _apply_duty_treatment_resolution,
+    _duty_treatment_country_from_bundle,
     _origin_movement_evidence_from_bundle,
 )
 from customs_assistant.batch.document_intelligence.models import (
@@ -18,6 +19,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRecord,
     DocumentRole,
     DocumentType,
+    IncotermDeclarationFacts,
+    TransportDeclarationFacts,
 )
 from customs_assistant.batch.duty_treatment import (
     DUTY_TREATMENT_REVIEW,
@@ -423,6 +426,38 @@ def test_pipeline_mapping_resolves_atr_document_record_to_zero_duty() -> None:
     assert "agreement_selection" not in item.missing_information
     assert "duty_treatment_review" not in item.missing_information
     assert "duty_rate_override" not in item.missing_information
+
+
+def test_duty_treatment_country_uses_turkiye_loading_or_incoterm_evidence() -> None:
+    """A.TR duty lookup should use Turkey when dispatch is only evident from shipment facts."""
+
+    bundle = DocumentBundle(
+        documents=[
+            DocumentRecord(
+                filename="A_TR.pdf",
+                document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                role=DocumentRole.SUPPORTING_ORIGIN,
+            )
+        ],
+        declaration_facts=DeclarationFactBundle(
+            incoterms=IncotermDeclarationFacts(
+                incoterm=DeclarationFact(
+                    key="incoterm.incoterm",
+                    category=DeclarationFactCategory.INCOTERM,
+                    value="FCA ISTANBUL WITH ATR",
+                )
+            ),
+            transport=TransportDeclarationFacts(
+                route_from=DeclarationFact(
+                    key="transport.route_from",
+                    category=DeclarationFactCategory.TRANSPORT,
+                    value="Istanbul/Turkey",
+                )
+            ),
+        ),
+    )
+
+    assert _duty_treatment_country_from_bundle(bundle) == "TR"
 
 
 def test_pipeline_mapping_keeps_preferential_agreement_without_atr() -> None:

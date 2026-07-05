@@ -3385,6 +3385,11 @@ _PACKET_CONFLICT_FIELD_CONTROLS: dict[str, tuple[str, ...]] = {
         "duty_amount_override",
         "invoice.tax_amount",
     ),
+    "duty_rate": (
+        "valuation.duty_rate",
+        "duty_rate",
+        "duty_rate_override",
+    ),
     "origin_country": (
         "country.origin_country",
         "goods.origin_country",
@@ -3412,6 +3417,7 @@ def _packet_conflict_label(control_name: str, field_key: str) -> str:
         "taric_code": t("batch.override_taric"),
         "invoice_value": t("batch.override_value"),
         "duty_amount": t("batch.override_duty"),
+        "duty_rate": t("batch.override_duty_rate"),
         "origin_country": t("batch.override_origin"),
     }
     return labels.get(control_name, _humanize_snake_case_display(field_key))
@@ -3441,7 +3447,7 @@ def _packet_conflict_decimal_value(value: str) -> str:
 def _packet_conflict_control_value(value: str, control_name: str) -> str:
     """Return the value written into an override control for a source choice."""
 
-    if control_name in {"invoice_value", "duty_amount"}:
+    if control_name in {"invoice_value", "duty_amount", "duty_rate"}:
         return _packet_conflict_decimal_value(value)
     if control_name == "taric_code":
         digits = re.sub(r"\D", "", value)
@@ -3700,6 +3706,7 @@ def _manual_override_panel(
     taric_code: str,
     invoice_value: object,
     currency: object,
+    duty_rate: object,
     duty_amount: object,
     origin_country: object,
 ) -> object:
@@ -3737,7 +3744,19 @@ def _manual_override_panel(
                 ),
             ),
             _review_field(
-                t("batch.override_duty"),
+                t("batch.override_duty_rate"),
+                Input(
+                    type="number",
+                    name="duty_rate",
+                    value=_formatted_amount_text(duty_rate).replace(",", ""),
+                    cls="form-control vibe-override-input",
+                    step="0.01",
+                    min="0",
+                    data_original=_formatted_amount_text(duty_rate).replace(",", ""),
+                ),
+            ),
+            _review_field(
+                t("batch.override_duty_amount"),
                 Input(
                     type="number",
                     name="duty_amount",
@@ -3927,6 +3946,7 @@ def _valuation_override_card(
     form_id: str,
     *,
     invoice_value: object,
+    duty_rate: object,
     duty_amount: object,
     conflicts: dict[str, PacketFieldConflictView] | None = None,
 ) -> object:
@@ -3934,8 +3954,10 @@ def _valuation_override_card(
 
     conflicts = conflicts or {}
     invoice_text = _formatted_amount_text(invoice_value).replace(",", "")
+    duty_rate_text = _formatted_amount_text(duty_rate).replace(",", "")
     duty_text = _formatted_amount_text(duty_amount).replace(",", "")
     invoice_conflict = conflicts.get("invoice_value")
+    duty_rate_conflict = conflicts.get("duty_rate")
     duty_conflict = conflicts.get("duty_amount")
     return _domain_override_card(
         "valuation",
@@ -3961,7 +3983,28 @@ def _valuation_override_card(
             ),
         ),
         _review_field(
-            t("batch.override_duty"),
+            t("batch.override_duty_rate"),
+            _packet_conflict_field(
+                Input(
+                    type="number",
+                    name="duty_rate",
+                    value=duty_rate_text,
+                    cls=_packet_conflict_control_class(
+                        "form-control vibe-override-input",
+                        duty_rate_conflict,
+                    ),
+                    step="0.01",
+                    min="0",
+                    data_original=duty_rate_text,
+                    form=form_id,
+                    **_packet_conflict_control_attrs("duty_rate", duty_rate_conflict),
+                ),
+                duty_rate_conflict,
+            ),
+            helper=t("batch.override_duty_rate_help"),
+        ),
+        _review_field(
+            t("batch.override_duty_amount"),
             _packet_conflict_field(
                 Input(
                     type="number",
@@ -6199,9 +6242,7 @@ def ItemDetailPanel(
                 conflict=packet_conflicts.get("taric_code"),
             ),
             cls="vibe-detail-primary-code",
-        )
-        if taric_code != "N/A"
-        else None,
+        ),
         Div(
             Div(t("batch.additional_taric_codes_label"), cls="vibe-review-field-label"),
             Div(
@@ -6443,6 +6484,7 @@ def ItemDetailPanel(
         _valuation_override_card(
             override_form_id,
             invoice_value=invoice_value,
+            duty_rate=duty_rate,
             duty_amount=duty_amount,
             conflicts=packet_conflicts,
         ),
@@ -12726,6 +12768,89 @@ def _packet_queue_document_choices(
     return tuple(choice for choice in choices if choice.value)
 
 
+def _packet_queue_triage_option_label(value: str) -> str:
+    """Return a localized label for a document triage type/role candidate."""
+
+    parts = [part.strip() for part in value.split("/", 1)]
+    if len(parts) != 2:
+        return value
+    document_type, role = parts
+    return f"{_packet_queue_triage_token_label(document_type)} / {_packet_queue_triage_token_label(role)}"
+
+
+def _packet_queue_triage_token_label(token: str) -> str:
+    """Return a localized label for a document triage token."""
+
+    bg = get_lang() == "bg"
+    labels_bg = {
+        "atr_movement_certificate": "A.TR сертификат",
+        "certificate_of_origin": "Сертификат за произход",
+        "commercial_invoice": "Търговска фактура",
+        "packing_list": "Опаковъчен лист",
+        "freight_invoice": "Транспортна фактура",
+        "cmr": "CMR",
+        "supporting_origin": "доказателство за произход",
+        "primary_goods_invoice": "основна фактура за стоките",
+        "supporting_valuation": "документ за стойност",
+        "supporting_transport": "транспортен документ",
+        "supporting_packing": "опаковъчен документ",
+    }
+    labels_en = {
+        "atr_movement_certificate": "A.TR movement certificate",
+        "certificate_of_origin": "Certificate of origin",
+        "commercial_invoice": "Commercial invoice",
+        "packing_list": "Packing list",
+        "freight_invoice": "Freight invoice",
+        "cmr": "CMR",
+        "supporting_origin": "origin proof",
+        "primary_goods_invoice": "primary goods invoice",
+        "supporting_valuation": "valuation support",
+        "supporting_transport": "transport support",
+        "supporting_packing": "packing support",
+    }
+    labels = labels_bg if bg else labels_en
+    return labels.get(token.strip().casefold(), token.replace("_", " "))
+
+
+def _packet_queue_triage_choices(
+    item: PacketReviewQueueItem,
+) -> tuple[PacketConflictChoice, ...]:
+    """Return human-readable triage type/role choices from disagreement details."""
+
+    choices: list[PacketConflictChoice] = []
+    seen: set[str] = set()
+    haystack = " ".join([item.message, *item.evidence_snippets])
+    source = item.affected_documents[0] if item.affected_documents else ""
+    page_range: Sequence[int] | None = None
+    if item.source_references:
+        source = item.source_references[0].document or source
+        page_range = item.source_references[0].page_range
+    if not source:
+        return ()
+
+    for match in re.finditer(
+        r"\b(?P<document>[a-z][a-z0-9_]+)\s*/\s*(?P<role>[a-z][a-z0-9_]+)\b",
+        haystack,
+        flags=re.IGNORECASE,
+    ):
+        document = match.group("document").strip().casefold()
+        role = match.group("role").strip().casefold()
+        if "unknown" in {document, role}:
+            continue
+        control_value = f"{document} / {role}"
+        if control_value in seen:
+            continue
+        seen.add(control_value)
+        choices.append(
+            PacketConflictChoice(
+                value=_packet_queue_triage_option_label(control_value),
+                source=_packet_queue_source_label(source, page_range),
+                control_value=control_value,
+            )
+        )
+    return tuple(choices)
+
+
 def _packet_queue_evidence_choices(
     item: PacketReviewQueueItem,
 ) -> tuple[PacketConflictChoice, ...]:
@@ -12736,7 +12861,9 @@ def _packet_queue_evidence_choices(
     source = item.affected_documents[0] if item.affected_documents else ""
     if not source and item.source_references:
         source = item.source_references[0].document
-    source_label = _packet_queue_source_label(source) if source else t("batch.document_source")
+    if not source:
+        return ()
+    source_label = _packet_queue_source_label(source)
     for snippet in item.evidence_snippets[:4]:
         value = _review_value_text(snippet)
         if not value or value in seen or len(value) > 120:
@@ -12761,9 +12888,16 @@ def _packet_queue_item_choices(
 ) -> tuple[PacketConflictChoice, ...]:
     """Return the source-backed choices for one triage card."""
 
+    if item.source_type == "triage_disagreement":
+        return _packet_queue_triage_choices(item)
+
     issue = _packet_issue_card_from_queue_item(item)
-    parsed_choices = _packet_conflict_choices(issue, control_name="")
-    if _packet_queue_is_conflict_item(item) and parsed_choices:
+    parsed_choices = (
+        _packet_conflict_choices(issue, control_name="")
+        if _packet_queue_is_conflict_item(item)
+        else ()
+    )
+    if parsed_choices:
         return tuple(
             PacketConflictChoice(
                 value=choice.value,
@@ -12777,19 +12911,14 @@ def _packet_queue_item_choices(
     if len(document_choices) >= 2 or item.source_type == "document_checklist":
         return document_choices
 
-    if parsed_choices:
-        return tuple(
-            PacketConflictChoice(
-                value=choice.value,
-                source=_packet_queue_source_from_choice(choice),
-                control_value=choice.value,
-            )
-            for choice in parsed_choices
-        )
     return _packet_queue_evidence_choices(item)
 
 
-def _packet_queue_item_title(item: PacketReviewQueueItem) -> str:
+def _packet_queue_item_title(
+    item: PacketReviewQueueItem,
+    *,
+    has_choices: bool = True,
+) -> str:
     """Return the card title without leaking backend identifiers."""
 
     field_label = _packet_queue_item_field_label(item)
@@ -12801,16 +12930,26 @@ def _packet_queue_item_title(item: PacketReviewQueueItem) -> str:
         )
     if _status_token(item.section) == PacketReviewIssueSection.MISSING_INFORMATION.value:
         return t("batch.packet_queue_missing_title").format(field=field_label)
+    if not has_choices:
+        return t("batch.packet_queue_detail_title").format(field=field_label)
     return t("batch.packet_queue_review_title").format(field=field_label)
 
 
-def _packet_queue_item_body(item: PacketReviewQueueItem) -> str:
+def _packet_queue_item_body(
+    item: PacketReviewQueueItem,
+    *,
+    has_choices: bool = True,
+) -> str:
     """Return concise guidance for a triage card."""
 
     if _packet_queue_is_conflict_item(item):
         return t("batch.packet_queue_conflict_body")
+    if item.source_type == "triage_disagreement":
+        return t("batch.packet_queue_triage_body")
     if item.source_type == "document_checklist":
         return t("batch.packet_queue_document_body")
+    if not has_choices:
+        return t("batch.packet_queue_detail_body")
     return t("batch.packet_queue_review_body")
 
 
@@ -13072,8 +13211,14 @@ def _packet_review_queue_item_card(
                 ),
                 cls="vibe-packet-triage-meta-row",
             ),
-            Div(_packet_queue_item_title(item), cls="vibe-packet-triage-title"),
-            Div(_packet_queue_item_body(item), cls="vibe-packet-triage-copy"),
+            Div(
+                _packet_queue_item_title(item, has_choices=bool(choices)),
+                cls="vibe-packet-triage-title",
+            ),
+            Div(
+                _packet_queue_item_body(item, has_choices=bool(choices)),
+                cls="vibe-packet-triage-copy",
+            ),
             cls="vibe-packet-triage-header",
         ),
         Div(

@@ -12,6 +12,7 @@ from app.pages.batch.fasthtml_routes import ItemDetailPanel
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidateSource,
     DocumentCodeCandidateExpansion,
+    TaricDocumentCodeExpansionProvider,
     approve_declaration_classification,
     classify_declaration_line,
 )
@@ -69,20 +70,29 @@ class FakeDocumentCodeExpansionProvider:
         *,
         language: str | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
-        """Return a deterministic expansion for SET_1's CN code."""
+        """Return deterministic expansions for document-supplied codes."""
 
         _ = language
         self.codes.append(code)
-        if code != "39012090":
-            return []
-        return [
-            DocumentCodeCandidateExpansion(
-                source_code=code,
-                taric_code="3901209000",
-                description="Polyethylene having a specific gravity of 0.94 or more, in primary forms",
-                source_document="Bill_of_Landing.pdf",
-            )
-        ]
+        if code == "39012090":
+            return [
+                DocumentCodeCandidateExpansion(
+                    source_code=code,
+                    taric_code="3901209000",
+                    description="Polyethylene having a specific gravity of 0.94 or more, in primary forms",
+                    source_document="Bill_of_Landing.pdf",
+                )
+            ]
+        if code == "390410":
+            return [
+                DocumentCodeCandidateExpansion(
+                    source_code=code,
+                    taric_code="3904100015",
+                    description="Poly(vinyl chloride), not mixed with any other substances, in granules",
+                    source_document="commercial_invoice.pdf",
+                )
+            ]
+        return []
 
 
 class EmptyDocumentCodeExpansionProvider:
@@ -104,6 +114,40 @@ class EmptyDocumentCodeExpansionProvider:
         _ = language
         self.codes.append(code)
         return []
+
+
+class FakeDutyService:
+    """TARIC duty service fake for document-code expansion provider tests."""
+
+    def __init__(self) -> None:
+        """Initialize recorded calls."""
+
+        self.calls: list[tuple[str, int, str | None, bool, bool]] = []
+
+    async def get_valid_children(
+        self,
+        prefix: str,
+        max_results: int = 10,
+        language: str | None = None,
+        include_ancestor_descriptions: bool = False,
+        validate_declarability: bool = False,
+    ) -> list[tuple[str, str]]:
+        """Return deterministic local-cache children."""
+
+        self.calls.append(
+            (
+                prefix,
+                max_results,
+                language,
+                include_ancestor_descriptions,
+                validate_declarability,
+            )
+        )
+        return [
+            ("3904100015", "PVC, in granules"),
+            ("3904100090", "PVC, other"),
+            ("3904900000", "Other vinyl chloride polymers"),
+        ]
 
 
 def _pvc_line_with_gtip_document_code() -> NormalizedDeclarationLine:
@@ -255,6 +299,56 @@ async def test_pvc_3904_guardrail_does_not_promote_hs_subheading_as_taric() -> N
     assert selected.taric_code != "390410"
     assert hs_candidate.selected is False
     assert any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
+
+
+async def test_pvc_hs_subheading_expansion_promotes_declarable_taric_candidate() -> None:
+    """6-digit PVC HS evidence should expand to a reviewable 10-digit TARIC candidate."""
+
+    line = _pvc_line_with_hs_subheading_document_code()
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="6109100010",
+            taric_code_formatted="6109.10.00.10",
+            description="T-shirts, singlets and other vests, of cotton",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Synthetic bad model choice.",
+            reasoning="Incorrectly treated the material grade as apparel.",
+            legal_notes_used=[],
+        )
+    )
+    expansion_provider = FakeDocumentCodeExpansionProvider()
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=classifier,
+        document_code_expansion_provider=expansion_provider,
+    )
+
+    selected = next(candidate for candidate in workbench.candidates if candidate.selected)
+    expanded = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3904100015")
+    rejected = next(candidate for candidate in workbench.candidates if candidate.taric_code == "6109100010")
+
+    assert expansion_provider.codes == ["390410"]
+    assert selected.taric_code == "3904100015"
+    assert expanded.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    assert rejected.selected is False
+    assert not any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
+
+
+async def test_taric_document_code_expansion_provider_accepts_hs6_input() -> None:
+    """The TARIC expansion provider must enumerate children for 6-digit HS codes."""
+
+    duty_service = FakeDutyService()
+    provider = TaricDocumentCodeExpansionProvider(duty_service=duty_service)
+
+    expansions = await provider.expand("3904.10", language="bg")
+
+    assert duty_service.calls == [("390410", 20, "bg", True, False)]
+    assert [expansion.taric_code for expansion in expansions] == [
+        "3904100015",
+        "3904100090",
+    ]
+    assert {expansion.source_code for expansion in expansions} == {"390410"}
 
 
 async def test_pvc_3904_guardrail_blocks_chapter_38_model() -> None:
@@ -711,3 +805,28 @@ async def test_item_detail_panel_renders_classification_workbench() -> None:
     assert "8517620000" in html
     assert "chapter 84 note 5" in html
     assert "reviewer approval required" in html
+
+
+async def test_item_detail_panel_renders_taric_editor_when_code_is_missing() -> None:
+    """A blocked line without TARIC must still expose manual TARIC entry."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="PVC INOVYN 267RD",
+        taric_code="",
+        origin_country="BE",
+        invoice_value=Decimal("20700.00"),
+        currency="EUR",
+        status="requires_input",
+        classification_confidence=ConfidenceLevel.MEDIUM,
+        missing_information=["declarable_taric_required"],
+    )
+
+    html = to_xml(ItemDetailPanel("missing-taric", 0, item))
+
+    assert "vibe-taric-inline-editor" in html
+    assert "vibe-taric-inline-input" in html
+    assert 'name="taric_code"' in html
+    assert 'value=""' in html
+    assert "Edit TARIC code" in html

@@ -25,16 +25,21 @@ from customs_assistant.batch.document_intelligence import (
     DocumentInput,
     DocumentRecord,
     DocumentReconciler,
+    DocumentObjectExtractionAgent,
     DocumentRole,
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
     DocumentValidationEngine,
     build_packet_document_checklist,
+    get_review_schema,
 )
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     PacketDocumentChecklistStatus,
+    SchemaExtractionResult,
+    SchemaFieldValue,
+    SchemaLineItem,
 )
 from customs_assistant.core.config import get_config
 
@@ -133,6 +138,33 @@ CITY HASKOVO, BULGARIA
 """
 
 
+SET4_PACKING_LIST = """
+PACKING LIST
+SHIPPER/EXPORTER
+HUZUR PLASTIK KIMYEVI MAD ITH IHR SAN VE TIC LTD STI
+Mahmutbey, Istanbul TURKIYE
+CONSIGNEE / IMPORTER
+BULTEM LTD
+BG:126705405
+City Haskovo, bul. Bulgaria 150, fl.5
+COMMODITY DESCRIPTION NET WEIGHT TOTAL GROSS WEIGHT
+PVC INOVYN 267 22.500,00 KGS 22.840,00 KGS
+HS CODE : 390410
+SIGNED BY
+"""
+
+
+SET4_PACKING_LIST_LOG_TABLE = """
+PACKING LIST
+HUZUR PLASTIK HUZUR PLASTIK KIMYEVI MADDELER ITH.IHR.SAN VE TIC.LTD.STI. Mahmutbey
+Mah.Taşocağı Yolu Cad.Balance Güneşli No:19/2 İç Kapı No:11 Bağcılar/İSTANBUL/TURKIYE
+<table><tr><td>SHIPPER/EXPORTER<br/>HUZUR PLASTIK KIMYEVI MADDELER ITHALAT IHRACAT SANAYI VE TICARET LIMITED SIRKETI<br/>Mahmutbey Mah.Taşocağı Yolu Cad.Balance Güneşli No:19/2 İç Kapı No:11 Bağcılar/İSTANBUL</td><td>COMMERCIAL INVOICE NO<br/>CI-TR-24-064-2<br/>CONSIGNEE / IMPORTER<br/>BULTEM LTD<br/>BG:126705405<br/>City Haskovo, bul.<br/>Bulgaria 150, fl.5</td></tr></table>
+COMMODITY DESCRIPTION NET WEIGHT TOTAL GROSS WEIGHT
+PVC INOVYN 267 22.500,00 KGS 22.840,00 KGS
+SIGNED BY
+"""
+
+
 SET4_ORIGIN_CERTIFICATE_HTML = """
 <table><tr><td>1. İhracatçı<br/>Consignor<br/>Expéditeur</td><td colspan="2">NO A 1668642</td><td>ORJİNAL<br/>ORIGINAL<br/>ORIGINAL</td></tr>
 <tr><td>HUZUR PLASTIK KIM.MAD.ITH.IHR.SAN.VE TIC.LTD.STI<br/>Mahmutbey, Tasocagi Yolu Cad. Balance Gunesli, E blok, 34218<br/>Bagcilar/Istanbul Turkiye</td><td colspan="3" rowspan="2">MENŞE ŞAHADETNAMESİ</td></tr>
@@ -171,6 +203,7 @@ Lines must be drawn through unused spaces to make any subsequent addition imposs
 ATR_CURRENCY_BOILERPLATE = """
 A.TR MOVEMENT CERTIFICATE NOTES
 ZAR
+9 ZAR
 1. Kolilerin markalari, numaralari, sayi ve cinsi; Mallarin tanimi
 2. listed in the application and on the certificate must be preceded by an item number.
 """
@@ -345,6 +378,28 @@ def test_atr_certificate_placeholders_do_not_become_buyer_or_consignee() -> None
     assert parties.buyer is None
 
 
+def test_atr_instruction_cells_do_not_become_party_facts() -> None:
+    """A.TR instruction text in table cells must not be treated as exporter/importer."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        A.TR MOVEMENT CERTIFICATE
+        <table>
+        <tr><td>1. İhracatçı<br/>Exporter</td><td>ülkenin iç hukuk hükümleri ile uyumlu olmalıdır. Belge Türkçe doldurulduğunda Topluluğun resmi dillerinden biri ile de doldurulur</td></tr>
+        <tr><td>2. Alıcı<br/>Consignee</td><td>listed in the application and on the certificate must be preceded by an item number. A horizontal line must be drawn immediately below the final entry.</td></tr>
+        </table>
+        """,
+        filename="A_TR.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+    )
+
+    parties = bundle.declaration_facts.parties
+    assert parties.exporter is None
+    assert parties.consignee is None
+    assert parties.importer is None
+
+
 def test_atr_boilerplate_description_does_not_become_goods_candidate() -> None:
     """A.TR form labels and notes are not classifiable goods descriptions."""
 
@@ -396,6 +451,58 @@ def test_certificate_currency_like_boilerplate_does_not_conflict_with_invoice_cu
         )
         for fact in bundle.declaration_facts.alternatives
     )
+
+
+def test_structured_atr_form_money_marker_does_not_become_invoice_total() -> None:
+    """A.TR box markers such as '9 ZAR' must not become invoice totals."""
+
+    agent = DocumentObjectExtractionAgent(enabled=False, repair_enabled=False)
+
+    valid, issues = agent._validated_extraction(
+        SchemaExtractionResult(
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            totals=[
+                SchemaFieldValue(
+                    key="invoice.total_amount",
+                    value="9 ZAR",
+                    source_excerpt="9 ZAR",
+                    confidence=0.74,
+                )
+            ],
+        ),
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        ocr_text=ATR_CURRENCY_BOILERPLATE,
+        filename="A_TR.pdf",
+    )
+
+    assert not valid.totals
+    assert any(issue.field_key == "invoice.total_amount" for issue in issues)
+
+
+def test_structured_atr_boilerplate_line_item_is_rejected() -> None:
+    """Certificate instructions must not enter field verification as goods choices."""
+
+    agent = DocumentObjectExtractionAgent(enabled=False, repair_enabled=False)
+    description = "listed in the application and on the certificate must be preceded by an item number"
+
+    valid, issues = agent._validated_extraction(
+        SchemaExtractionResult(
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            line_items=[
+                SchemaLineItem(
+                    description=description,
+                    source_excerpt=description,
+                    confidence=0.74,
+                )
+            ],
+        ),
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        ocr_text=ATR_GOODS_DESCRIPTION_BOILERPLATE,
+        filename="A_TR.pdf",
+    )
+
+    assert not valid.line_items
+    assert any(issue.field_key == "goods.description" for issue in issues)
 
 
 def test_efatura_incoterm_numeric_column_artifact_is_not_named_place() -> None:
@@ -591,6 +698,50 @@ def test_set4_supporting_document_identifiers_do_not_conflict_with_primary_invoi
     assert "party.buyer" not in validation_fields
 
 
+def test_set4_packing_list_importer_aliases_to_buyer_without_goods_heading() -> None:
+    """Packing-list importer/consignee labels should produce a clean buyer candidate."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET4_PACKING_LIST,
+        filename="packing_list.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    importer = bundle.declaration_facts.parties.importer
+    buyer = bundle.declaration_facts.parties.buyer
+
+    assert importer is not None
+    assert buyer is not None
+    assert "BULTEM LTD" in str(importer.value)
+    assert "BULTEM LTD" in str(buyer.value)
+    assert buyer.key == "party.buyer"
+    assert "COMMODITY DESCRIPTION" not in str(importer.value)
+    assert "COMMODITY DESCRIPTION" not in str(buyer.value)
+    assert "PVC INOVYN" not in str(buyer.value)
+
+
+def test_set4_packing_list_table_importer_wins_over_unlabelled_shipper_header() -> None:
+    """Packing-list buyer must come from labelled importer/consignee, not logo text."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET4_PACKING_LIST_LOG_TABLE,
+        filename="packing_list.pdf",
+        source_type="mistral_ocr",
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    parties = bundle.declaration_facts.parties
+
+    assert parties.importer is not None
+    assert parties.buyer is not None
+    assert "BULTEM LTD" in str(parties.importer.value)
+    assert "BULTEM LTD" in str(parties.buyer.value)
+    assert "HUZUR" not in str(parties.buyer.value)
+    assert parties.exporter is not None
+    assert "HUZUR" in str(parties.exporter.value)
+
+
 def test_atr_german_alias_canonicalizes_to_atr() -> None:
     """A.TR-specific multilingual aliases should render as A.TR proof type."""
 
@@ -692,6 +843,125 @@ def test_packet_checklist_label_treats_atr_as_origin_not_freight() -> None:
         )
 
         assert _packet_review_checklist_label(item) == "Origin proof"
+    finally:
+        set_lang("en")
+
+
+def test_triage_disagreement_renders_document_type_role_choice() -> None:
+    """Document triage review cards should ask for the real document type/role."""
+
+    set_lang("bg")
+    try:
+        item = ReviewQueueItem(
+            issue_id="triage_disagreement:origin_certificate.pdf#pages=1-2",
+            source_type="triage_disagreement",
+            severity="review_required",
+            section=PacketReviewIssueSection.OTHER,
+            title="Document triage disagreement",
+            message=(
+                "Document triage needs review because automated triage passes disagree on "
+                "document type, document role, legal use, and extraction profile: "
+                "certificate_of_origin / supporting_origin vs unknown / unknown."
+            ),
+            affected_documents=["origin_certificate.pdf"],
+            field_keys=["document.triage"],
+            evidence_snippets=[
+                "certificate_of_origin / supporting_origin vs unknown / unknown",
+                "Mahmutbey, Tasocagi Yolu Cad.",
+            ],
+            source_references=[
+                ReviewQueueSourceReference(
+                    document="origin_certificate.pdf",
+                    page_range=[1, 2],
+                    field_key="document.triage",
+                )
+            ],
+        )
+
+        choices = _packet_queue_item_choices(item)
+
+        assert len(choices) == 1
+        assert choices[0].control_value == "certificate_of_origin / supporting_origin"
+        assert choices[0].value == "Сертификат за произход / доказателство за произход"
+        assert choices[0].source == "Сертификат (origin_certificate.pdf, стр. 1-2)"
+        assert "unknown" not in choices[0].value.casefold()
+        assert "Mahmutbey" not in choices[0].value
+    finally:
+        set_lang("en")
+
+
+def test_triage_disagreement_without_real_candidate_has_no_placeholder_choices() -> None:
+    """Unknown-only triage output must not become an empty radio question."""
+
+    item = ReviewQueueItem(
+        issue_id="triage_disagreement:A_TR.pdf#pages=2",
+        source_type="triage_disagreement",
+        severity="review_required",
+        section=PacketReviewIssueSection.OTHER,
+        title="Document triage disagreement",
+        message=(
+            "Document triage needs review because automated triage passes disagree on "
+            "document type, document role, legal use, and extraction profile: "
+            "unknown / unknown vs unknown / unknown."
+        ),
+        affected_documents=["A_TR.pdf"],
+        field_keys=["document.triage"],
+    )
+
+    assert _packet_queue_item_choices(item) == ()
+
+
+def test_field_verification_choice_uses_real_source_document_label() -> None:
+    """Evidence choices should name their source document instead of a generic placeholder."""
+
+    set_lang("bg")
+    try:
+        item = ReviewQueueItem(
+            issue_id="field_verification:packing_list.pdf:goods.description:1",
+            source_type="field_verification",
+            severity="review_required",
+            section=PacketReviewIssueSection.OTHER,
+            title="Field verification dispute",
+            message="Confirm the goods description.",
+            affected_documents=["packing_list.pdf"],
+            field_keys=["goods.description"],
+            evidence_snippets=["PVC INOVYN 267"],
+            source_references=[
+                ReviewQueueSourceReference(
+                    document="packing_list.pdf",
+                    page_range=[1],
+                    field_key="goods.description",
+                )
+            ],
+        )
+
+        choices = _packet_queue_item_choices(item)
+
+        assert [choice.value for choice in choices] == ["PVC INOVYN 267"]
+        assert choices[0].source == "Опаковъчен лист (packing_list.pdf)"
+        assert "Източник от документ" not in choices[0].source
+    finally:
+        set_lang("en")
+
+
+def test_field_verification_without_source_does_not_render_generic_document_choice() -> None:
+    """Field verification choices need real document provenance, not generic labels."""
+
+    set_lang("bg")
+    try:
+        item = ReviewQueueItem(
+            issue_id="field_verification:unknown:goods.description:1",
+            source_type="field_verification",
+            severity="review_required",
+            section=PacketReviewIssueSection.OTHER,
+            title="Field verification dispute",
+            message="Confirm the goods description.",
+            affected_documents=[],
+            field_keys=["goods.description"],
+            evidence_snippets=["PVC INOVYN 267"],
+        )
+
+        assert _packet_queue_item_choices(item) == ()
     finally:
         set_lang("en")
 

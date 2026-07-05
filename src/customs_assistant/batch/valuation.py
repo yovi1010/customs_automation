@@ -788,7 +788,24 @@ JSON ONLY. No markdown."""
                 if item.duty_amount_override is not None
                 else None
             )
+            duty_rate_override = (
+                Decimal(str(item.duty_rate_override))
+                if item.duty_rate_override is not None
+                else None
+            )
             reviewer_overrides: list[DeclarationValuationReviewerOverride] = []
+            if duty_rate_override is not None:
+                reviewer_overrides.append(
+                    DeclarationValuationReviewerOverride(
+                        override_id=f"{line_id}:duty_rate_override",
+                        scope="line",
+                        field_path="duty_rate_override",
+                        value=float(duty_rate_override),
+                        line_id=line_id,
+                        reason="Reviewer duty rate override from batch valuation panel.",
+                        reviewer="batch_reviewer",
+                    )
+                )
             if duty_amount_override is not None:
                 reviewer_overrides.append(
                     DeclarationValuationReviewerOverride(
@@ -813,6 +830,7 @@ JSON ONLY. No markdown."""
                 origin_country=item.origin_country,
                 incoterm=val_input.incoterm,
                 incoterm_named_place=val_input.incoterm_named_place,
+                duty_rate_override=duty_rate_override,
                 duty_amount_override=duty_amount_override,
                 source_references=list(item.declaration_evidence_ids),
             )
@@ -1480,6 +1498,16 @@ JSON ONLY. No markdown."""
 
         if item.duty_amount_override is not None:
             item.duty_amount = float(item.duty_amount_override)
+        elif item.duty_rate_override is not None:
+            item.duty_rate = float(item.duty_rate_override)
+            duty_base = item.customs_value
+            if duty_base is None and (item.currency or "").upper() == "EUR":
+                duty_base = item.invoice_value
+            if duty_base is not None:
+                item.duty_amount = round(
+                    float(duty_base) * float(item.duty_rate_override) / 100,
+                    2,
+                )
 
         item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
 

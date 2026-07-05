@@ -294,6 +294,7 @@ class BatchDecisionPipeline:
             job=job,
             taric_risk_provider=taric_risk_provider,
         )
+        self._apply_taric_enrichments_to_items(processed_items, taric_enrichments)
         group_taric_statuses = build_group_taric_enrichment_statuses(
             line_groups,
             taric_enrichments,
@@ -418,6 +419,47 @@ class BatchDecisionPipeline:
             reference_date=job.invoice_date,
             preferential_agreements=preferential_agreements,
         )
+
+    def _apply_taric_enrichments_to_items(
+        self,
+        items: list[ProcessedLineItem],
+        taric_enrichments: list[DeclarationTaricEnrichment],
+    ) -> None:
+        """Copy checked TARIC enrichment facts onto displayed processed items."""
+
+        enrichment_by_line = {enrichment.line_id: enrichment for enrichment in taric_enrichments}
+        for item in items:
+            enrichment = enrichment_by_line.get(item.line_id or "")
+            if enrichment is None:
+                continue
+            item.measure_risks = list(enrichment.measure_risks)
+            item.additional_codes = list(enrichment.additional_codes)
+            action_reasons = [
+                reason
+                for action in enrichment.review_actions
+                for reason in (action.label, action.reason)
+                if reason
+            ]
+            item.regulatory_warnings = _dedupe_strings(
+                [*item.regulatory_warnings, *action_reasons]
+            )
+            if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
+                continue
+            duty_rate = Decimal(str(enrichment.mfn_duty_rate))
+            item.duty_rate = float(duty_rate)
+            item.duty_breakdown = _append_sentence(
+                item.duty_breakdown,
+                f"MFN duty rate from TARIC enrichment: {enrichment.mfn_duty_rate}%.",
+            )
+            if item.duty_amount is not None or item.customs_value is None:
+                continue
+            try:
+                customs_value = Decimal(str(item.customs_value))
+            except InvalidOperation:
+                continue
+            if customs_value <= 0:
+                continue
+            item.duty_amount = float((customs_value * duty_rate) / Decimal("100"))
 
     def _processed_items_from_declaration(
         self,
@@ -592,7 +634,20 @@ def _apply_duty_treatment_resolution(
 
 def _dispatch_country_from_bundle(bundle: DocumentBundle) -> str | None:
     countries = bundle.declaration_facts.countries
-    return _fact_text(countries.dispatch_country) or _fact_text(bundle.origin_evidence.dispatch_country)
+    candidates = [
+        _fact_text(countries.dispatch_country),
+        _fact_text(bundle.origin_evidence.dispatch_country),
+        _fact_text(bundle.declaration_facts.transport.route_from),
+        _fact_text(bundle.transport_evidence.route_from),
+        _fact_text(bundle.declaration_facts.incoterms.named_place),
+        _incoterm_named_place_from_text(_fact_text(bundle.declaration_facts.incoterms.incoterm)),
+        _fact_text(bundle.declaration_facts.incoterms.incoterm),
+    ]
+    for candidate in candidates:
+        country_code = _dispatch_country_code_from_text(candidate)
+        if country_code:
+            return country_code
+    return None
 
 
 def _duty_treatment_country_from_bundle(bundle: DocumentBundle) -> str | None:
@@ -603,7 +658,21 @@ def _duty_treatment_country_from_bundle(bundle: DocumentBundle) -> str | None:
         return None
     if "A.TR" not in _proof_types_from_bundle_for_duty_treatment(bundle):
         return None
-    return dispatch_country
+    return "TR"
+
+
+def _dispatch_country_code_from_text(value: str | None) -> str | None:
+    """Return an ISO code from dispatch, loading, route, or Incoterm text."""
+
+    if not value:
+        return None
+    normalized = normalize_country_code(value)
+    if normalized:
+        return normalized
+    text = value.casefold()
+    if any(marker in text for marker in ("turkey", "turkiye", "türkiye", "istanbul")):
+        return "TR"
+    return None
 
 
 def _proof_types_for_duty_treatment(item: ProcessedLineItem) -> list[str]:

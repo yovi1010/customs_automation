@@ -91,6 +91,27 @@ _MONEY_EVIDENCE_RE = re.compile(
     r"(?:[$€£]|\b[A-Z]{3}\b|\d+[,.]\d{2}\s*(?:[A-Z]{3})?)",
     flags=re.IGNORECASE,
 )
+_CERTIFICATE_INSTRUCTION_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"a\.?\s*t\.?r\.?|movement\s+certificate|"
+    r"ülkenin\s+i[çc]\s+hukuk|ulkenin\s+ic\s+hukuk|"
+    r"belge\s+t[üu]rk[çc]e\s+dolduruldu|toplulu[ğg]un\s+resmi|"
+    r"official\s+languages?|listed\s+in\s+the\s+application|"
+    r"certificate\s+must\s+be\s+preceded|horizontal\s+line\s+must\s+be\s+drawn|"
+    r"unused\s+spaces|subsequent\s+addition|kolilerin\s+markalari|"
+    r"mallarin\s+tanimi|men[şs]e\s+şahadetnamesi|mense\s+sahadetnamesi|"
+    r"customs\s+endorsement|g[üu]mr[üu]k\s+vizesi"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_SHORT_FORM_CURRENCY_MARKER_RE = re.compile(r"^\s*\d{1,2}\s+[A-Z]{3}\s*$", flags=re.IGNORECASE)
+_MONEY_BUSINESS_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"invoice|commercial|total|amount|value|price|subtotal|goods\s+value|"
+    r"mal\s*/\s*hizmet|tutar|bedel|toplam|стойност|сума"
+    r")\b",
+    flags=re.IGNORECASE,
+)
 _INCOTERM_CONTEXT_RE = re.compile(
     r"\b(?:incoterms?|delivery|terms?|teslim|teslim\s+sarti|teslim\s+sart\u0131)\b",
     flags=re.IGNORECASE,
@@ -3312,6 +3333,13 @@ OCR text:
 
         if spec.field_type != ReviewFieldType.MONEY:
             return None
+        if self._looks_like_certificate_instruction_money(value.value, value.source_excerpt):
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message="Money value appears to come from certificate instructions or a form box.",
+                severity="review_required",
+                source_excerpt=value.source_excerpt,
+            )
         if self._looks_like_address_amount(value.value, value.source_excerpt):
             return SchemaValidationIssue(
                 field_key=value.key,
@@ -3362,6 +3390,25 @@ OCR text:
                 source_excerpt=value.source_excerpt,
             )
         return None
+
+    @staticmethod
+    def _looks_like_certificate_instruction_money(
+        value: CustomsMetadataValue,
+        source_excerpt: str,
+    ) -> bool:
+        """Return whether a money candidate is certificate boilerplate/form chrome."""
+
+        value_text = " ".join(str(value or "").split()).strip()
+        source_text = " ".join((source_excerpt or "").split()).strip()
+        combined = f"{value_text} {source_text}"
+        if not value_text:
+            return False
+        if _CERTIFICATE_INSTRUCTION_CONTEXT_RE.search(combined):
+            return True
+        return bool(
+            _SHORT_FORM_CURRENCY_MARKER_RE.fullmatch(value_text)
+            and not _MONEY_BUSINESS_CONTEXT_RE.search(source_text)
+        )
 
     def _looks_like_address_amount(
         self,
@@ -3416,6 +3463,13 @@ OCR text:
                         line_index=index,
                     )
                 )
+                continue
+            instruction_issue = self._certificate_instruction_line_item_issue(
+                item,
+                line_index=index,
+            )
+            if instruction_issue is not None:
+                issues.append(instruction_issue)
                 continue
             source_match = source_matcher.match_line_item(item)
             if not source_match.matched:
@@ -3480,6 +3534,25 @@ OCR text:
                 continue
             valid.append(item)
         return valid, issues
+
+    @staticmethod
+    def _certificate_instruction_line_item_issue(
+        item: SchemaLineItem,
+        *,
+        line_index: int,
+    ) -> SchemaValidationIssue | None:
+        """Return an issue for certificate instructions masquerading as goods rows."""
+
+        text = f"{item.description} {item.source_excerpt}"
+        if not _CERTIFICATE_INSTRUCTION_CONTEXT_RE.search(text):
+            return None
+        return SchemaValidationIssue(
+            field_key="goods.description",
+            message="Line item description appears to be certificate instructions, not goods.",
+            severity="review_required",
+            source_excerpt=item.source_excerpt,
+            line_index=line_index,
+        )
 
     def _line_item_context_issue(
         self,

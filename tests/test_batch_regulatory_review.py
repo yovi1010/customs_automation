@@ -540,6 +540,54 @@ def test_origin_only_override_recomputes_origin_and_valuation() -> None:
         assert job.items[0].origin_override_records[0].recalculation_status == "completed"
 
 
+def test_duty_rate_override_recalculates_manual_duty_amount() -> None:
+    """Manual side-sheet overrides should accept a duty rate when lookup is unresolved."""
+
+    set_lang("en")
+    with _app_with_fake_batch_processor() as (app, batch_processor):
+        item = ProcessedLineItem(
+            line_number=1,
+            description="PVC INOVYN 267",
+            taric_code="3904100015",
+            origin_country="BE",
+            invoice_value=20700.0,
+            customs_value=20700.0,
+            currency="EUR",
+            duty_rate=None,
+            duty_amount=None,
+            status=ItemStatus.REQUIRES_INPUT,
+            classification_candidate_confirmed=True,
+        )
+        job = BatchJob(
+            job_id="manual-duty-rate",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+            invoice_date=None,
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        response = TestClient(app).post(
+            f"/batch/item/{job.job_id}/0/override",
+            data={
+                "taric_code": "3904100015",
+                "invoice_value": "20700.00",
+                "duty_rate": "6.5",
+                "duty_amount": "",
+                "origin_country": "BE",
+                "currency": "EUR",
+            },
+        )
+
+        assert response.status_code == 200
+        assert job.items[0].duty_rate == 6.5
+        assert job.items[0].duty_amount == 1345.5
+        assert job.items[0].duty_rate_override == 6.5
+        assert "duty_rate_override" not in job.items[0].missing_information
+        assert batch_processor.valuator.calls == []
+
+
 def test_apply_all_origin_copies_to_eligible_rows_and_recomputes_each() -> None:
     """Apply-to-all should copy origin only to target rows and recompute per row."""
 

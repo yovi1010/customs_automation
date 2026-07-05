@@ -86,7 +86,7 @@ class DeclarationDocumentCodeExpansionProvider(Protocol):
 
 
 class TaricDocumentCodeExpansionProvider:
-    """TARIC-backed provider for expanding document CN codes.
+    """TARIC-backed provider for expanding document HS/CN codes.
 
     Args:
         duty_service: Optional TARIC duty service instance.
@@ -111,10 +111,10 @@ class TaricDocumentCodeExpansionProvider:
         *,
         language: str | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
-        """Expand 8-digit CN codes to valid 10-digit TARIC candidates."""
+        """Expand 6-digit HS or 8-digit CN codes to valid 10-digit TARIC candidates."""
 
         digits = _digits(code)
-        if len(digits) != 8:
+        if len(digits) not in {6, 8}:
             return []
         children = await self.duty_service.get_valid_children(
             digits,
@@ -483,7 +483,7 @@ async def _expand_document_codes_for_workbench(
     seen: set[str] = set()
     for code in _source_codes_for_line(line):
         digits = _digits(code)
-        if len(digits) != 8:
+        if len(digits) not in {6, 8}:
             continue
         try:
             code_expansions = await provider.expand(digits, language=language)

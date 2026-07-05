@@ -1262,6 +1262,7 @@ def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:
     assert "vibe-detail-subtitle mt-2" not in classification_tab
     assert 'name="origin_country"' in origin_tab
     assert 'name="invoice_value"' in valuation_tab
+    assert 'name="duty_rate"' in valuation_tab
     assert 'name="duty_amount"' in valuation_tab
     assert "Cancel" in panel_html
     assert ">Save<" in panel_html
@@ -1521,7 +1522,7 @@ def test_item_detail_panel_final_polish_contract() -> None:
     assert "Medium confidence" in panel_html
     assert "passenger vehicle design" in panel_html
     assert "<strong>Medium confidence</strong>" not in panel_html
-    assert "Pending - duty rate unavailable" in panel_html
+    assert "Pending - duty rate has not been resolved" in panel_html
 
     taric_rule = _css_rule(css, ".vibe-batch-detail-panel .taric-code,")
     assert "JetBrains Mono" in taric_rule
@@ -1707,7 +1708,9 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
     assert "width: 100% !important;" in reason_stack_rule
     assert "color: #334155 !important;" in reason_detail_rule
     assert "font-size: 14px !important;" in reason_detail_rule
-    assert "white-space: nowrap !important;" in reason_pill_rule
+    assert "white-space: normal !important;" in reason_pill_rule
+    assert "overflow-wrap: anywhere !important;" in reason_pill_rule
+    assert "max-width: 100% !important;" in reason_pill_rule
     assert ".vibe-detail-review-reason-detail-list" in css
     assert "-webkit-line-clamp: 2 !important;" in css
     assert ".vibe-alt-reason-text.is-clamped.is-expanded" in css

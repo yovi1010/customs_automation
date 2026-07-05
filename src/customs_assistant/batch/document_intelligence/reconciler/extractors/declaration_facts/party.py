@@ -81,6 +81,7 @@ class PartyFactExtractorMixin:
         r"place\s+of\s+(?:loading|discharge)\b|trax+x?\b|track\b|"
         r"(?:\d+\s+)?ort\s+und\s+tag\b|место\s*/\s*ort\b|"
         r"packing\b|subtotal\b|total\b|net\s+weight\b|gross\s+weight\b|"
+        r"commodity\s+description\b|description\s+of\s+goods\b|"
         r"country\s+of\s+goods\s+origin\b|hs\s+code\b|quantity\b|n\s+make\b|"
         r"fatura\s+no\b|fatura\s+tarihi\b|ettn\b|s[ıi]ra\s+no\b|"
         r"malzeme\b|mal\s*/\s*hizmet\b|<!--\s*table\b|<table\b)",
@@ -91,7 +92,8 @@ class PartyFactExtractorMixin:
         r"invoice\s+date|date|packing\s+list\s+no|proforma\s+invoice\s+no|"
         r"pro-forma\s+invoice\s+no|place\s+of\s+(?:loading|discharge)|terms\s+of\s+sale|"
         r"terms\s+of\s+payment|packing\s*:|total\s+of|net\s+weight|"
-        r"gross\s+weight|country\s+of\s+goods\s+origin|hs\s+code|"
+        r"gross\s+weight|commodity\s+description|description\s+of\s+goods|"
+        r"country\s+of\s+goods\s+origin|hs\s+code|"
         r"quantity\s*\(|fatura\s+no|fatura\s+tarihi|ettn|"
         r"s[ıi]ra\s+no|malzeme\s*/\s*hizmet|mal\s*/\s*hizmet|toplam)\b.*$",
         re.IGNORECASE,
@@ -138,6 +140,18 @@ class PartyFactExtractorMixin:
         r"eood|ood|sti|şti|tic|san|ith|ihr|importer|exporter|consignee|shipper|"
         r"street|str\.?|road|rd\.?|avenue|ave\.?|bul\.?|blvd\.?|city|country|"
         r"vat|vkn|bg:|no:|kap[iı]|kapi|cd\.?|mh\.?|istanbul|bulgaria|turkey)\b",
+        re.IGNORECASE,
+    )
+    _CERTIFICATE_INSTRUCTION_CELL_RE = re.compile(
+        r"\b(?:"
+        r"ülkenin\s+i[çc]\s+hukuk|ulkenin\s+ic\s+hukuk|"
+        r"belge\s+t[üu]rk[çc]e\s+dolduruldu|toplulu[ğg]un\s+resmi|"
+        r"official\s+languages?|listed\s+in\s+the\s+application|"
+        r"certificate\s+must\s+be\s+preceded|horizontal\s+line\s+must\s+be\s+drawn|"
+        r"unused\s+spaces|subsequent\s+addition|kolilerin\s+markalari|"
+        r"mallarin\s+tanimi|men[şs]e\s+şahadetnamesi|mense\s+sahadetnamesi|"
+        r"customs\s+endorsement|g[üu]mr[üu]k\s+vizesi"
+        r")\b",
         re.IGNORECASE,
     )
 
@@ -451,7 +465,7 @@ class PartyFactExtractorMixin:
             return None
         if self._PARTY_VALUE_REJECT_RE.search(normalized):
             return None
-        if not self._looks_like_party_address_text(normalized):
+        if not self._looks_like_certificate_party_address_text(normalized):
             return None
         return normalized
 
@@ -484,7 +498,24 @@ class PartyFactExtractorMixin:
         )
         if any(marker in normalized for marker in noise_markers):
             return True
+        if self._CERTIFICATE_INSTRUCTION_CELL_RE.search(normalized):
+            return True
         return not any(character.isalpha() for character in normalized)
+
+    def _looks_like_certificate_party_address_text(self, value: str) -> bool:
+        """Return whether a certificate value has real party/address evidence."""
+
+        if self._CERTIFICATE_INSTRUCTION_CELL_RE.search(value):
+            return False
+        if self._PARTY_ADDRESS_HINT_RE.search(value):
+            return True
+        return bool(
+            re.search(
+                r"\b(?:[A-Z]{2}:?\d{6,}|[A-Z][A-Z0-9&.'/-]{2,}\s+(?:LTD|LIMITED|STI|ŞTI|GMBH|EOOD|OOD|A\.?S\.?))\b",
+                value,
+                flags=re.IGNORECASE,
+            )
+        )
 
     @staticmethod
     def _certificate_label_text(value: str) -> str:
@@ -670,10 +701,14 @@ class PartyFactExtractorMixin:
                 if collected:
                     break
                 continue
-            if self._PARTY_VALUE_REJECT_RE.search(stripped):
-                continue
             if self._party_block_should_stop(stripped, language_codes):
                 break
+            if self._CERTIFICATE_INSTRUCTION_CELL_RE.search(stripped):
+                if collected:
+                    break
+                continue
+            if self._PARTY_VALUE_REJECT_RE.search(stripped):
+                continue
             trimmed, stop_after_line = self._trim_party_line_at_embedded_stop(stripped)
             if trimmed:
                 collected.append(trimmed)
@@ -921,7 +956,30 @@ class PartyFactExtractorMixin:
     ) -> None:
         """Mirror invoice counterparty roles into seller/buyer when labels differ."""
 
-        if not self._looks_like_invoice_document(normalized_text, language_codes):
+        alias_context = self._party_alias_sync_context(normalized_text, language_codes)
+        if not alias_context:
+            return
+        if alias_context == "packing document":
+            source = bundle.parties.exporter or bundle.parties.shipper
+            if source is not None and not self._party_fact_needs_block_value(source):
+                bundle.parties.seller = self._copy_party_fact(
+                    source,
+                    role="seller",
+                    notes=(
+                        "Mirrored from packing document exporter/shipper because the "
+                        "packing-list party role is labelled explicitly."
+                    ),
+                )
+            source = bundle.parties.importer or bundle.parties.consignee
+            if source is not None and not self._party_fact_needs_block_value(source):
+                bundle.parties.buyer = self._copy_party_fact(
+                    source,
+                    role="buyer",
+                    notes=(
+                        "Mirrored from packing document importer/consignee because the "
+                        "packing-list party role is labelled explicitly."
+                    ),
+                )
             return
         if self._party_fact_needs_counterparty_replacement(bundle.parties.seller):
             source = bundle.parties.exporter or bundle.parties.shipper
@@ -929,7 +987,10 @@ class PartyFactExtractorMixin:
                 bundle.parties.seller = self._copy_party_fact(
                     source,
                     role="seller",
-                    notes="Mirrored from invoice exporter/shipper because no explicit seller label was found.",
+                    notes=(
+                        f"Mirrored from {alias_context} exporter/shipper because no "
+                        "explicit seller label was found."
+                    ),
                 )
         if self._party_fact_needs_counterparty_replacement(bundle.parties.buyer):
             source = bundle.parties.importer or bundle.parties.consignee
@@ -937,8 +998,36 @@ class PartyFactExtractorMixin:
                 bundle.parties.buyer = self._copy_party_fact(
                     source,
                     role="buyer",
-                    notes="Mirrored from invoice importer/consignee because no explicit buyer label was found.",
+                    notes=(
+                        f"Mirrored from {alias_context} importer/consignee because no "
+                        "explicit buyer label was found."
+                    ),
                 )
+
+    def _party_alias_sync_context(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return the document context where counterparty labels can be mirrored."""
+
+        if self._looks_like_packing_counterparty_document(normalized_text):
+            return "packing document"
+        if self._looks_like_invoice_document(normalized_text, language_codes):
+            return "invoice"
+        return None
+
+    @staticmethod
+    def _looks_like_packing_counterparty_document(normalized_text: str) -> bool:
+        """Return whether packing text can safely mirror importer/consignee to buyer."""
+
+        lowered = normalized_text.casefold()
+        if "packing list" in lowered:
+            return True
+        return (
+            "commodity description" in lowered
+            and ("gross weight" in lowered or "net weight" in lowered)
+        )
 
     def _looks_like_invoice_document(
         self,
@@ -1025,7 +1114,6 @@ class PartyFactExtractorMixin:
         if not any(char.isdigit() for char in text):
             return False
         company_markers = (
-            "kg",
             "gmbh",
             "inc",
             "ltd",
@@ -1048,6 +1136,11 @@ class PartyFactExtractorMixin:
             "address",
             "адрес",
         )
+        has_country_or_address_marker = any(marker in text for marker in country_or_address_markers)
+        if re.search(r"\b(?:kg|kgs|gross|net\s+weight|commodity\s+description)\b", text) and (
+            not has_country_or_address_marker
+        ):
+            return False
         return any(marker in text for marker in company_markers) or any(
             marker in text for marker in country_or_address_markers
         )
@@ -1105,6 +1198,8 @@ class PartyFactExtractorMixin:
             if not value:
                 continue
             if self._is_party_label_fragment(value, language_codes):
+                continue
+            if self._CERTIFICATE_INSTRUCTION_CELL_RE.search(value):
                 continue
             setattr(
                 bundle.parties,

@@ -5669,6 +5669,14 @@ def _apply_packet_review_row_value(
             _recalculate_override_dependencies(item)
         return
 
+    if field in {"valuation.duty_rate", "duty_rate", "duty_rate_override"}:
+        parsed_rate = _parse_optional_float(value)
+        if parsed_rate is not None:
+            item.duty_rate_override = parsed_rate
+            item.duty_rate = parsed_rate
+            _recalculate_override_dependencies(item)
+        return
+
     if field in {"valuation.duty_amount", "duty_amount", "duty_amount_override"}:
         parsed_duty = _parse_optional_float(value)
         if parsed_duty is not None:
@@ -5771,6 +5779,8 @@ def _recalculate_override_dependencies(item: ProcessedLineItem) -> None:
     if item.duty_amount_override is not None:
         item.duty_amount = float(item.duty_amount_override)
         return
+    if item.duty_rate_override is not None:
+        item.duty_rate = float(item.duty_rate_override)
     if item.duty_amount is not None or item.duty_rate is None:
         return
     duty_base = item.customs_value
@@ -6535,8 +6545,11 @@ def _recalculate_customs_value_from_review(item: ProcessedLineItem) -> None:
     item.customs_value = float(customs_value)
     if item.duty_amount_override is not None:
         item.duty_amount = float(item.duty_amount_override)
-    elif item.duty_rate is not None:
-        item.duty_amount = round(float(customs_value) * float(item.duty_rate) / 100, 2)
+    else:
+        if item.duty_rate_override is not None:
+            item.duty_rate = float(item.duty_rate_override)
+        if item.duty_rate is not None:
+            item.duty_amount = round(float(customs_value) * float(item.duty_rate) / 100, 2)
 
 
 def _apply_valuation_adjustment_overrides(
@@ -6770,6 +6783,7 @@ async def post(request, job_id: str, idx: int, session=None):
     original_invoice_value = item.invoice_value
     original_origin_country = (item.origin_country or "").upper()
     original_currency = (item.currency or "").upper()
+    original_duty_rate = item.duty_rate
     original_duty_amount = item.duty_amount
 
     raw_taric_code = _clean_optional_text(_form_text(form, "taric_code"))
@@ -6801,10 +6815,12 @@ async def post(request, job_id: str, idx: int, session=None):
         )
 
     invoice_value = _parse_optional_float(_form_text(form, "invoice_value"))
+    duty_rate = _parse_optional_float(_form_text(form, "duty_rate"))
     duty_amount = _parse_optional_float(_form_text(form, "duty_amount"))
     currency = _clean_optional_text(_form_text(form, "currency"))
     new_origin_country = origin_country or ""
     origin_changed = new_origin_country != original_origin_country
+    duty_rate_changed = not _same_optional_float(duty_rate, original_duty_rate)
     duty_amount_changed = not _same_optional_float(duty_amount, original_duty_amount)
     invoice_value_changed = not _same_optional_float(invoice_value, original_invoice_value)
     resolved_packet_fields = _packet_conflict_fields_from_form(form)
@@ -6820,6 +6836,8 @@ async def post(request, job_id: str, idx: int, session=None):
         resolved_packet_fields.update(
             {"valuation.duty_amount", "duty_amount", "duty_amount_override", "invoice.tax_amount"}
         )
+    if duty_rate_changed:
+        resolved_packet_fields.update({"valuation.duty_rate", "duty_rate", "duty_rate_override"})
     if origin_changed:
         resolved_packet_fields.update(
             {"country.origin_country", "goods.origin_country", "origin.origin_country"}
@@ -6827,7 +6845,16 @@ async def post(request, job_id: str, idx: int, session=None):
 
     item.taric_code = taric_code
     item.invoice_value = invoice_value
+    item.duty_rate = duty_rate
     item.duty_amount = duty_amount
+    if duty_rate_changed:
+        item.duty_rate_override = duty_rate
+        if duty_rate is not None:
+            item.missing_information = [
+                value
+                for value in item.missing_information
+                if str(value).strip().casefold().replace(" ", "_") != "duty_rate_override"
+            ]
     if duty_amount_changed:
         item.duty_amount_override = duty_amount
     if currency:
