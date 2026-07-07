@@ -8350,6 +8350,10 @@ def OcrTextPanel(
         var primary = row.querySelector('[name$="_primary"]');
         var type = row.querySelector('[name$="_document_type"]');
         if (!role || !primary) return;
+        if (segmentIsIgnored(row)) {{
+            primary.value = '';
+            return;
+        }}
         var isPrimaryRole = role.value === 'primary_goods_invoice';
         if (!isPrimaryRole) {{
             primary.value = '';
@@ -8416,9 +8420,6 @@ def OcrTextPanel(
             syncSegmentPrimaryFromRole(row);
             var ignored = segmentIsIgnored(row);
             row.classList.toggle('ignored', ignored);
-            row.querySelectorAll('[name$="_document_type"],[name$="_role"],[name$="_primary"]').forEach(function(input) {{
-                input.disabled = ignored;
-            }});
             updateSegmentCardPageLabel(row);
         }});
     }};
@@ -9093,7 +9094,6 @@ def DetectedDocumentsPanel(
                     name=f"field_segment_{index}_document_type",
                     cls="form-select vibe-segment-select",
                     aria_label=t("batch.evidence_type"),
-                    disabled=ignored_default,
                 ),
                 cls="vibe-segment-field",
             ),
@@ -9104,7 +9104,6 @@ def DetectedDocumentsPanel(
                     name=f"field_segment_{index}_role",
                     cls="form-select vibe-segment-select",
                     aria_label=t("batch.evidence_role"),
-                    disabled=ignored_default,
                 ),
                 cls="vibe-segment-field",
             ),
@@ -9183,7 +9182,7 @@ def DetectedDocumentsPanel(
                 Input(
                     type="hidden",
                     name=f"field_segment_{index}_primary",
-                    value="true" if primary_default else "",
+                    value="true" if primary_default and not ignored_default else "",
                 ),
                 header,
                 Div(

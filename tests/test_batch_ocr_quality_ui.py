@@ -148,8 +148,8 @@ def test_landscape_bill_of_lading_metadata_rotation_is_not_noisy() -> None:
     assert "OCR quality" not in html
 
 
-def test_ignored_detected_document_card_is_dimmed_and_classification_disabled() -> None:
-    """Ignored segment cards should not invite role/type editing."""
+def test_ignored_detected_document_card_is_dimmed_but_classification_actionable() -> None:
+    """Ignored segment cards should remain editable so reviewers can recover them."""
 
     set_lang("en")
     triage = DocumentTriageResult(
@@ -178,7 +178,18 @@ def test_ignored_detected_document_card_is_dimmed_and_classification_disabled() 
 
     assert 'class="vibe-segment-row ignored"' in html
     assert 'name="field_segment_1_document_type"' in html
-    assert "disabled" in html
+    type_select = re.search(
+        r'<select(?=[^>]*name="field_segment_1_document_type")[^>]*>',
+        html,
+    )
+    role_select = re.search(
+        r'<select(?=[^>]*name="field_segment_1_role")[^>]*>',
+        html,
+    )
+    assert type_select is not None
+    assert role_select is not None
+    assert "disabled" not in type_select.group(0)
+    assert "disabled" not in role_select.group(0)
     assert ">Ignore</option>" in html
 
 

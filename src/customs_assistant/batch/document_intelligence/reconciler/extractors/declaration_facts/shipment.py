@@ -655,6 +655,222 @@ class ShipmentFactExtractorMixin:
                     requires_confirmation=date_parse.requires_confirmation,
                     notes=date_parse.ambiguity_reason or "",
                 )
+        self._extract_invoice_header_key_value_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=language_codes,
+        )
+
+    def _extract_invoice_header_key_value_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        language_codes: list[str],
+    ) -> None:
+        """Extract invoice number/date from stacked invoice header mini-tables."""
+
+        if bundle.invoice.invoice_number is not None and bundle.invoice.invoice_date is not None:
+            return
+
+        lines = [line.strip() for line in normalized_text.splitlines()]
+        heading_aliases = group_aliases(language_codes, "invoice_heading")
+        heading_index = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if line and self._line_has_any_label(line, heading_aliases)
+            ),
+            None,
+        )
+        if heading_index is None:
+            return
+
+        window_end = min(len(lines), heading_index + 12)
+        for index in range(heading_index + 1, window_end):
+            line = lines[index].strip()
+            if not line:
+                continue
+            if self._invoice_header_window_stop_line(line):
+                break
+
+            if bundle.invoice.invoice_date is None:
+                date_value = self._invoice_header_date_value(lines, index, window_end)
+                if date_value is not None:
+                    value_line, value_index = date_value
+                    date_parse = parse_trade_document_date(value_line)
+                    if date_parse.status in {
+                        TradeDocumentDateStatus.PARSED,
+                        TradeDocumentDateStatus.AMBIGUOUS,
+                    }:
+                        bundle.invoice.invoice_date = self._make_declaration_fact(
+                            key="invoice.invoice_date",
+                            category=DeclarationFactCategory.INVOICE,
+                            value=self._date_fact_value(date_parse),
+                            label="Invoice date",
+                            filename=filename,
+                            source_type=source_type,
+                            line=f"{line} {value_line}",
+                            line_number=value_index + 1,
+                            confidence=date_parse.confidence,
+                            material=True,
+                            requires_confirmation=date_parse.requires_confirmation,
+                            notes=date_parse.ambiguity_reason or "",
+                        )
+
+            if bundle.invoice.invoice_number is None:
+                number_value = self._invoice_header_number_value(
+                    lines,
+                    index,
+                    window_end,
+                    language_codes,
+                )
+                if number_value is not None:
+                    value_line, value_index = number_value
+                    invoice_number = self._clean_invoice_header_number(
+                        value_line,
+                        context=" ".join(lines[heading_index:window_end]),
+                        language_codes=language_codes,
+                    )
+                    if invoice_number:
+                        fact = self._make_declaration_fact(
+                            key="invoice.invoice_number",
+                            category=DeclarationFactCategory.INVOICE,
+                            value=invoice_number,
+                            label="Invoice number",
+                            filename=filename,
+                            source_type=source_type,
+                            line=f"{line} {value_line}",
+                            line_number=value_index + 1,
+                            confidence=reconciler_confidence("shipment_line_description"),
+                            material=True,
+                        )
+                        bundle.invoice.invoice_number = fact
+                        if bundle.reference_numbers.invoice_number is None:
+                            bundle.reference_numbers.invoice_number = self._copy_fact_for_group(
+                                fact,
+                                key="reference.invoice_number",
+                                category=DeclarationFactCategory.REFERENCE_NUMBER,
+                            )
+
+            if bundle.invoice.invoice_number is not None and bundle.invoice.invoice_date is not None:
+                return
+
+    @staticmethod
+    def _invoice_header_window_stop_line(line: str) -> bool:
+        """Return whether a stacked invoice header has reached body content."""
+
+        lowered = line.casefold().strip()
+        if re.search(r"\bdescription\b", lowered) and re.search(
+            r"\b(?:quantity|qty|unit\s+price|total)\b",
+            lowered,
+        ):
+            return True
+        return bool(
+            re.match(
+                r"^(?:payment|shipment|delivery|terms|subtotal|total|net\s+weight|gross\s+weight)\b",
+                lowered,
+            )
+        )
+
+    def _invoice_header_date_value(
+        self,
+        lines: Sequence[str],
+        index: int,
+        window_end: int,
+    ) -> tuple[str, int] | None:
+        """Return a date value from a header label row or same-line label."""
+
+        line = lines[index].strip()
+        match = re.match(
+            r"^(?:date|datum|tarih(?:i)?|дата)\s*[:#№.-]?\s*(?P<value>.*)$",
+            line,
+            re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        value = match.group("value").strip(" ,.;:-")
+        if value:
+            return value, index
+        return self._next_invoice_header_value_line(lines, index, window_end)
+
+    def _invoice_header_number_value(
+        self,
+        lines: Sequence[str],
+        index: int,
+        window_end: int,
+        language_codes: list[str],
+    ) -> tuple[str, int] | None:
+        """Return an invoice number value from a header label row."""
+
+        line = lines[index].strip()
+        labelled_value = self._label_tail_from_line(
+            line,
+            group_aliases(language_codes, "invoice_number_label"),
+        )
+        if labelled_value:
+            return labelled_value, index
+        match = re.match(
+            r"^(?:nr\.?|no\.?|number|invoice\s*(?:no\.?|number|#)|fatura\s*no|"
+            r"belegnummer|номер)\s*[:#№.-]?\s*(?P<value>.*)$",
+            line,
+            re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        value = match.group("value").strip(" ,.;:-")
+        if value:
+            return value, index
+        return self._next_invoice_header_value_line(lines, index, window_end)
+
+    def _next_invoice_header_value_line(
+        self,
+        lines: Sequence[str],
+        index: int,
+        window_end: int,
+    ) -> tuple[str, int] | None:
+        """Return the next non-label value line inside a small invoice header."""
+
+        label_re = re.compile(
+            r"^(?:date|datum|tarih(?:i)?|дата|nr\.?|no\.?|number|"
+            r"invoice\s*(?:no\.?|number|#)|fatura\s*no|belegnummer|номер)\b",
+            re.IGNORECASE,
+        )
+        for next_index in range(index + 1, min(index + 4, window_end)):
+            candidate = lines[next_index].strip()
+            if not candidate:
+                continue
+            if self._invoice_header_window_stop_line(candidate) or label_re.match(candidate):
+                return None
+            return candidate, next_index
+        return None
+
+    def _clean_invoice_header_number(
+        self,
+        value: str,
+        *,
+        context: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return a clean invoice identifier from a header value."""
+
+        labelled_value = self._invoice_number_from_line(value, language_codes)
+        candidate_text = labelled_value or value
+        match = re.search(
+            r"[A-Z\u0410-\u042F0-9][A-Z\u0410-\u042F0-9./-]{1,}",
+            candidate_text,
+            re.IGNORECASE,
+        )
+        candidate = (match.group(0) if match else candidate_text).strip(" ,.;:-")
+        if not candidate or not any(char.isdigit() for char in candidate):
+            return None
+        if self._looks_like_date_cell(candidate, context):
+            return None
+        return candidate[:80]
 
     def _retain_invoice_number_alternative(
         self,

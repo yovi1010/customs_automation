@@ -1206,6 +1206,41 @@ window.setBatchOcrConfirmBusy = function(isBusy) {
     }
 };
 
+function batchOcrFinalSubmitEventMatches(event) {
+    var detailElt = event && event.detail && event.detail.elt ? event.detail.elt : null;
+    var target = detailElt || (event ? event.target : null);
+    if (!target) return true;
+    if (target.id === 'verification-container' || target.id === 'batch-ocr-confirm-btn') return true;
+    return !!(target.closest && target.closest('#verification-container'));
+}
+
+window.resetBatchOcrFinalSubmitGate = function() {
+    window.__batchOcrAllowFinalSubmit = false;
+    window.__batchOcrFinalSubmitInFlight = false;
+    window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(false);
+};
+
+if (!window.__batchOcrFinalSubmitResetHandlersRegistered) {
+    window.__batchOcrFinalSubmitResetHandlersRegistered = true;
+    document.addEventListener('htmx:responseError', function(event) {
+        if (batchOcrFinalSubmitEventMatches(event)) window.resetBatchOcrFinalSubmitGate();
+    });
+    document.addEventListener('htmx:sendError', function(event) {
+        if (batchOcrFinalSubmitEventMatches(event)) window.resetBatchOcrFinalSubmitGate();
+    });
+    document.addEventListener('htmx:afterRequest', function(event) {
+        if (
+            window.__batchOcrFinalSubmitInFlight &&
+            event &&
+            event.detail &&
+            event.detail.failed &&
+            batchOcrFinalSubmitEventMatches(event)
+        ) {
+            window.resetBatchOcrFinalSubmitGate();
+        }
+    });
+}
+
 window.showBatchOcrConfirmApproved = function(callback) {
     var button = document.getElementById('batch-ocr-confirm-btn');
     var text = document.getElementById('batch-ocr-confirm-text');

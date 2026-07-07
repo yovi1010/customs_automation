@@ -435,6 +435,64 @@ def test_reconciler_extracts_invoice_header_table_number_and_date():
     assert bundle.declaration_facts.invoice.invoice_date.value["parsed_date"] == "2019-03-12"
 
 
+def test_reconciler_extracts_tasper_invoice_header_parties_and_line_item():
+    """Scanned invoice mini-tables and footer text should stay reviewable."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        TASPER PERLIT
+        SAN. VE TIC. LTD. STI.
+        Ruzgar Sk. A1 Blok 1 No:44 A Da:18
+        34720 KADIKOY
+        ISTANBUL / TURKIYE
+
+        INVOICE
+        Date
+        29/11/2024
+        Nr.
+        M012024000000011
+
+        Globulinks Ltd.
+        5 Pozitano Str. 1301 Sofia, Bulgaria
+
+        Description Unit Quantity Unit Price (Euro) Disc.(%) Total (Euro)
+        Expanded Perlite kg 500,00 0,63 315,00
+
+        540 kg Gross Weight
+        500 kg Net Weight
+        1 pallet only
+        Only threehundredfifteen EURO
+
+        PAYMENT CONDITIONS : Payment in Advance
+        SHIPMENT CONDITIONS : Exworks
+        """,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="ocr_verified",
+    )
+
+    invoice = bundle.declaration_facts.invoice
+    assert invoice.invoice_number is not None
+    assert invoice.invoice_number.value == "M012024000000011"
+    assert invoice.invoice_date is not None
+    assert invoice.invoice_date.value["parsed_date"] == "2024-11-29"
+
+    parties = bundle.declaration_facts.parties
+    assert parties.seller is not None
+    assert str(parties.seller.value).startswith("TASPER PERLIT")
+    assert parties.buyer is not None
+    assert str(parties.buyer.value).startswith("Globulinks Ltd.")
+
+    assert bundle.goods_candidates
+    candidate = bundle.goods_candidates[0]
+    assert candidate.description == "Expanded Perlite"
+    assert candidate.quantity == 500.0
+    assert candidate.unit is not None
+    assert candidate.unit.casefold() == "kg"
+    assert candidate.value == 315.0
+    assert "SHIPMENT CONDITIONS" not in candidate.description
+    assert "threehundredfifteen" not in candidate.description.casefold()
+
+
 def test_split_invoice_header_uses_label_anchored_number_not_date_fragment():
     """Split OCR headers should not use the date token as the invoice number."""
 

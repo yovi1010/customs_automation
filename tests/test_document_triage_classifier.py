@@ -1255,6 +1255,32 @@ async def test_triage_classifies_bulgarian_cmr_transport_document() -> None:
 
 
 @pytest.mark.asyncio
+async def test_triage_classifies_international_consignment_note_as_cmr() -> None:
+    """CMR OCR title text should beat attached-document invoice noise."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    decision = await classifier.classify_document(
+        """
+        INTERNATIONAL CONSIGNMENT NOTE
+        Sender TASPER PERLIT SANAYI VE TICARET LTD STI
+        Consignee GLOBULINKS LTD SOFIA BULGARIA
+        Place of delivery of the goods VARNA BULGARIA
+        Taking over the goods ISTANBUL TURKEY
+        Documents attached INVOICE PACKING LIST ATR
+        Number of packages 1 CAPS
+        EXPANDED PERLITE
+        Gross weight 540 KGS
+        """,
+        filename="transport_note.pdf",
+    )
+
+    assert decision.document_type == DocumentType.CMR
+    assert decision.role == DocumentRole.SUPPORTING_TRANSPORT
+    assert decision.recommended_extraction_profile == ExtractionProfile.TRANSPORT
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invoice_text",
     [

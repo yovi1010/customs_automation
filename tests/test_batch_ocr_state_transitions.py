@@ -390,6 +390,19 @@ def test_ocr_review_submit_gate_runs_after_current_document_confirmation() -> No
     assert "form.requestSubmit()" in body
 
 
+def test_ocr_review_final_submit_gate_resets_after_htmx_failure() -> None:
+    """A failed final HTMX submit should not leave the finish button inert."""
+
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+
+    assert "window.resetBatchOcrFinalSubmitGate" in main_source
+    assert "__batchOcrFinalSubmitResetHandlersRegistered" in main_source
+    assert "htmx:responseError" in main_source
+    assert "htmx:sendError" in main_source
+    assert "verification-container" in main_source
+    assert "__batchOcrAllowFinalSubmit = false" in main_source
+
+
 def test_partial_ocr_document_confirmation_blocks_final_handoff() -> None:
     """A 12-document OCR review must not advance after only two confirmations."""
 
