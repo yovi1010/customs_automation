@@ -164,6 +164,7 @@ class ValuationCanonicalFacts(BaseModel):
         freight_internal_eu: Freight after EU entry.
         freight_split_detected: Whether freight is split by route leg.
         insurance_cost: Insurance cost.
+        allow_insurance_estimate: Whether advisory insurance fallback may run.
         additions: Article 71 additions.
         deductions: Article 72 deductions.
         buyer_seller_related: Whether buyer and seller are related.
@@ -196,6 +197,7 @@ class ValuationCanonicalFacts(BaseModel):
     freight_internal_eu: Decimal | None = None
     freight_split_detected: bool = False
     insurance_cost: Decimal | None = None
+    allow_insurance_estimate: bool = True
     additions: Additions = Field(default_factory=Additions)
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False
@@ -310,6 +312,7 @@ class ValuationCanonicalFacts(BaseModel):
             freight_internal_eu=self.freight_internal_eu,
             freight_split_detected=self.freight_split_detected,
             insurance_cost=self.insurance_cost,
+            allow_insurance_estimate=self.allow_insurance_estimate,
             additions=self.additions,
             deductions=self.deductions,
             buyer_seller_related=self.buyer_seller_related,

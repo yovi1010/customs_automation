@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
+import pytest
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
@@ -14,12 +17,27 @@ from app.pages.batch.fasthtml_routes import (
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
 )
+from customs_assistant.batch.declaration_lines import (
+    NormalizedDeclarationLine,
+    normalize_declaration_lines,
+)
+from customs_assistant.batch.declaration_origin import (
+    DeclarationOriginLineContext,
+    determine_declaration_origin_preference,
+)
+from customs_assistant.batch.declaration_valuation import (
+    value_declaration_lines_from_bundle,
+)
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueueItem,
     ReviewQueueSourceReference,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     PacketReviewIssueSection,
+)
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
+    document_inputs_from_page_segments,
 )
 from customs_assistant.batch.document_intelligence import (
     DocumentInput,
@@ -34,6 +52,7 @@ from customs_assistant.batch.document_intelligence import (
     build_packet_document_checklist,
     get_review_schema,
 )
+from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     PacketDocumentChecklistStatus,
@@ -42,6 +61,12 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaLineItem,
 )
 from customs_assistant.core.config import get_config
+from customs_assistant.core.models import (
+    ConfidenceLevel,
+    OriginEvidence,
+    ValuationResult,
+)
+from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 
 PLASMAR_COMMERCIAL_INVOICE = """
 COMMERCIAL INVOICE
@@ -191,6 +216,189 @@ GTİP İhracat 390410000019
 """
 
 
+SET6_SPLIT_RATIO_INVOICE = """
+COMMERCIAL INVOICE
+13) Description of Goods
+14) Quantity/unit
+15) Unit-price
+16) Amount
+DELIVERY TERMS: CIF PORT OF VARNA, INCOTERMS 2010
+Soap Noodles 80 / 20
+(TFM 78%, Moisture 14%)
+22.000 KGS
+USD 0,85 /KGS
+USD 18.700,00
+TOTAL CIF PORT OF VARNA
+USD 18.581,20
+"""
+
+
+SET6_DESCRIPTION_WEIGHT_AMOUNT_INVOICE = """
+COMMERCIAL INVOICE
+Invoice No AKK2020000000174
+Invoice Date 22.04.2020
+Country of origin Turkey
+SOAP NOODLES 80/20 (TFM 78%, MOISTURE 14%)
+NET WEIGHT 22.000 KGS
+UNIT PRICE USD 0,85/KGS
+TOTAL AMOUNT USD 18.700,00
+"""
+
+
+SET6_PACKING_LIST_WITH_RATIO = """
+PACKING LIST
+Exporter PAZARCIK GLISERIN VE SABUN SANAYI
+Commodity Description Net Weight Gross Weight
+Soap Noodles 80/20 (TFM 78%, Moisture 14%)
+NET WEIGHT 22.000 KGS
+GROSS WEIGHT 22.440 KGS
+"""
+
+
+SET6_PAYMENT_ORDER_WITH_COMMODITY_REFERENCE = """
+PAYMENT ORDER
+Invoice 5000011387
+Commodity SOAP NOODLES 80/20
+Terminal Handling Charge POD 195.00 EUR
+Arkas service fee 25.00 EUR
+Total 220.00 EUR
+"""
+
+
+SET6_MISTRAL_HTML_SOAP_INVOICE = """
+COMMERCIAL INVOICE
+Invoice No AKK2020000000174
+Date 22.04.2020
+Country of origin Turkey
+USD IBAN : TR11 0000 0000 0000 0000 0000 01
+EUR IBAN : TR22 0000 0000 0000 0000 0000 02
+SWIFT : EXAMPLETXXX
+<table>
+<tr><th>Description</th><th>Quantity</th><th>Unit</th><th>Price(Usd)</th><th>Total Amount</th></tr>
+<tr><td>Soap Noodles 80/20 (TFM 78%, Moisture 14%)<br/>Sea container loading (CIF Port of Varna)</td><td>22.000</td><td>KG</td><td>$0,85000</td><td>$18.700,00</td></tr>
+<tr><td>Damage</td><td>132</td><td>Kg</td><td>$0,9000</td><td>$118,80</td></tr>
+<tr><td></td><td></td><td></td><td>Credit Note DTD.<br/>28.04.2020</td><td>$118,80</td></tr>
+<tr><td></td><td>22.000,00</td><td></td><td>Total CIF</td><td>$18.581,20</td></tr>
+</table>
+Amount Only : EighteenThousandFiveHundredEightyOneUSDollars%20
+Quantity Only : 22 Bigbag 22.000,00 Net/Kgs 22.440,00 Gross/Kgs
+"""
+
+
+SET6_MISTRAL_HTML_SOAP_INVOICE_LIVE_ROW_VALUE = (
+    SET6_MISTRAL_HTML_SOAP_INVOICE.replace("$18.700,00", "$16.700,00", 1)
+    .replace("18.700,00 USD", "16.700,00 USD", 1)
+)
+
+
+SET6_NOTIFICATION_LETTER_WITH_GOODS = """
+Notificaiton Letter - Global Links
+УВЕДОМИТЕЛНО ПИСМО
+До митническо учреждение Варна
+Относно: препращане на документи по контейнер
+Стока: САПУНЕНА БАЗА ЗА ПРОИЗВОДСТВО НА ТОАЛЕТЕН САПУН
+Контейнер: ABCD1234567
+Моля документите да бъдат приети за обработка.
+"""
+
+
+SET6_IMAGE_ONLY_OCR_ARTIFACT = """
+![img-0.jpeg](img-0.jpeg)
+
+1
+"""
+
+
+SET5_COMMERCIAL_INVOICE = """
+COMMERCIAL INVOICE
+Seller HUZUR PLASTIK KIMYEVI MADDELER
+Buyer BULTEM LTD, Bulgaria
+DATE 11 MARCH 2024
+COMMERCIAL INVOICE NO CI-TR-24-070
+COUNTRY OF ORIGIN: BELGIUM
+DELIVERY TERMS: FCA ISTANBUL, INCOTERMS 2020
+TOTAL OF 18 BIGBAGS
+NET WEIGHT : 22.500,00 KGS
+GROSS WEIGHT: 22.840,00 KGS
+Description of Goods Quantity/unit Unit-price Amount
+PVC INOVYN 267RC 22,50 MT EUR 900,00 EUR 20.250,00
+HS CODE : 390410
+TOTAL FCA EUR 20.250,00
+"""
+
+
+SET5_COMMERCIAL_INVOICE_WITHOUT_QUANTITY = """
+Seller Sanitized Exporter A.S., Turkiye
+Buyer BULTEM LTD, Bulgaria
+DATE 11 MARCH 2024
+COMMERCIAL INVOICE NO CI-TR-24-070
+COUNTRY OF ORIGIN: BELGIUM
+DELIVERY TERMS: FCA ISTANBUL, INCOTERMS 2020
+Description of Goods Amount
+PVC INOVYN 267RC EUR 20.250,00
+HS CODE : 390410
+TOTAL FCA EUR 20.250,00
+"""
+
+
+SET5_WEAK_EFATURA = """
+e-FATURA
+Fatura No: MUH2024000000791
+Fatura Tarihi: 11-03-2024
+Mal / Hizmet Toplam Tutari 20.250,00 EUR
+"""
+
+
+SET5_EFATURA_GOODS = """
+e-FATURA
+Fatura No: MUH2024000000791
+Fatura Tarihi: 11-03-2024
+1 6105 PVC INOVYN 267RD 22.500 KG 0,9000 EUR 20.250,00 EUR GTIP Ihracat
+390410000019
+Mal / Hizmet Toplam Tutari 20.250,00 EUR
+"""
+
+
+SET5_FREIGHT_INVOICE = """
+Freight invoice No 1900869527 / 12.03.2024
+Transport service Turkey Arnavutkoy - Bulgaria Haskovo
+Total 1.250,00 EUR
+"""
+
+
+SET5_ATR = """
+A.TR MOVEMENT CERTIFICATE
+Country of exportation TURKIYE
+Country of destination BULGARIA
+INVOICE NUMBER : CI-TR-24-070
+DATE : 11-03-2024
+"""
+
+
+SET5_ORIGIN_CERTIFICATE = """
+CERTIFICATE OF ORIGIN
+3. Country of Origin
+Belgium
+"""
+
+
+SET5_RULES_OF_ORIGIN_GUIDANCE = """
+CERTIFICATE OF ORIGIN INSTRUCTIONS
+RULES TO BE OBSERVED WHEN COMPLETING A CERTIFICATE OF ORIGIN
+Country of origin means the country where goods were obtained.
+This page is guidance only and not a certificate for the shipment.
+"""
+
+
+SET5_CARGO_ADMIN_DOCUMENT = """
+CUSTOMS DECLARATION CARGO DETAILS
+Description of goods PVC INOVYN 267RD
+Amount EUR 20.250,00
+GTIP 39041000
+Temporary storage transit administrative document.
+"""
+
+
 ATR_GOODS_DESCRIPTION_BOILERPLATE = """
 A.TR MOVEMENT CERTIFICATE
 8. Kolilerin markalari, numaralari, sayi ve cinsi (dokme mallar icin, duruma gore, geminin adi, vagon veya kamyonun numarasi belirtilecektir); Mallarin tanimi
@@ -217,6 +425,34 @@ These instructions explain how the form shall be completed.
 """
 
 
+class _Set5ValuationProvider:
+    """Deterministic valuation provider that applies freight to the invoice value."""
+
+    async def calculate(self, valuation_input: object, item_info: object) -> ValuationResult:
+        """Return a Method A result using the prepared declaration valuation input."""
+
+        _ = item_info
+        valuation_input = IncotermPreprocessor().enrich(valuation_input)
+        base_price = Decimal(str(getattr(valuation_input, "base_price")))
+        additions = getattr(valuation_input, "additions")
+        customs_value = (
+            base_price
+            + Decimal(str(additions.transport_to_border))
+            + Decimal(str(additions.insurance))
+        )
+        return ValuationResult(
+            transaction_value=base_price,
+            currency=str(getattr(valuation_input, "currency")),
+            customs_value=customs_value,
+            valuation_method="Method A - Transaction Value",
+            confidence=ConfidenceLevel.HIGH,
+            finality="final",
+            duty_rate=Decimal("0"),
+            duty_amount=Decimal("0"),
+            total_landed_cost=customs_value,
+        )
+
+
 def test_plasmar_invoice_uses_shipper_exporter_and_final_amount() -> None:
     """Commercial invoice review fields should avoid column/unit-price artifacts."""
 
@@ -239,6 +475,616 @@ def test_plasmar_invoice_uses_shipper_exporter_and_final_amount() -> None:
     assert bundle.goods_candidates[0].value == 25712.5
     assert bundle.goods_candidates[0].quantity == 23.375
     assert bundle.origin_evidence.proof_type is None
+
+
+def test_set6_split_ratio_invoice_row_keeps_product_grade() -> None:
+    """Product grades like 80/20 must not be parsed as money."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET6_SPLIT_RATIO_INVOICE,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert not any(candidate.value == 20.0 for candidate in bundle.goods_candidates)
+    candidate = next(
+        candidate
+        for candidate in bundle.goods_candidates
+        if "Soap Noodles 80 / 20" in candidate.description
+    )
+    assert "(TFM 78%, Moisture 14%)" in candidate.description
+    assert candidate.quantity == 22000.0
+    assert candidate.unit == "KGS"
+    assert candidate.value == 18700.0
+    assert candidate.currency == "USD"
+
+
+def test_set6_invoice_description_weight_amount_extracts_single_goods_line() -> None:
+    """A one-item invoice can state description, weight, and amount on separate lines."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET6_DESCRIPTION_WEIGHT_AMOUNT_INVOICE,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert len(bundle.goods_candidates) == 1
+    candidate = bundle.goods_candidates[0]
+    assert candidate.description == "SOAP NOODLES 80/20 (TFM 78%, MOISTURE 14%)"
+    assert candidate.quantity == 22000.0
+    assert candidate.unit == "KGS"
+    assert candidate.value == 18700.0
+    assert candidate.currency == "USD"
+    assert bundle.declaration_facts.invoice.goods_value is not None
+    assert bundle.declaration_facts.invoice.goods_value.value == "18.700,00 USD"
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "18.700,00 USD"
+
+
+def test_set6_mistral_html_invoice_keeps_soap_row_and_ignores_bank_artifacts() -> None:
+    """SET_6 OCR table logistics tails and bank lines must not block goods or USD."""
+
+    auto_bundle = DocumentReconciler().reconcile_text(
+        SET6_MISTRAL_HTML_SOAP_INVOICE,
+        filename="COMMERCIAL INVOICE.pdf#pages=1",
+        source_type="synthetic_ocr",
+    )
+    assert auto_bundle.documents[0].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert auto_bundle.documents[0].role == DocumentRole.PRIMARY_GOODS_INVOICE
+    decision = DocumentTriageClassifier(llm_fallback_enabled=False)._deterministic_decision(
+        SET6_MISTRAL_HTML_SOAP_INVOICE,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_ocr",
+        page_number=1,
+    )
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.role == DocumentRole.PRIMARY_GOODS_INVOICE
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET6_MISTRAL_HTML_SOAP_INVOICE,
+        filename="COMMERCIAL INVOICE.pdf#pages=8",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    soap_candidates = [
+        candidate
+        for candidate in bundle.goods_candidates
+        if "Soap Noodles 80/20" in candidate.description
+    ]
+    assert len(soap_candidates) == 1
+    assert [candidate.description for candidate in bundle.goods_candidates] == [
+        "Soap Noodles 80/20 (TFM 78%, Moisture 14%)"
+    ]
+    candidate = soap_candidates[0]
+    assert candidate.description == "Soap Noodles 80/20 (TFM 78%, Moisture 14%)"
+    assert candidate.quantity == 22000.0
+    assert candidate.unit == "KG"
+    assert candidate.value == 18700.0
+    assert candidate.currency == "USD"
+
+    assert bundle.declaration_facts.invoice.invoice_date is not None
+    assert bundle.declaration_facts.invoice.invoice_date.value["parsed_date"] == "2020-04-22"
+    assert bundle.declaration_facts.invoice.goods_value is not None
+    assert bundle.declaration_facts.invoice.goods_value.value == "18.700,00 USD"
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "18.581,20 USD"
+    assert bundle.declaration_facts.currencies.transaction_currency is not None
+    assert bundle.declaration_facts.currencies.transaction_currency.value == "USD"
+
+
+def test_set6_page_segments_preserve_html_invoice_table_for_goods_value() -> None:
+    """Page segmentation must not strip OCR table markup before reconciliation."""
+
+    triage = DocumentTriageResult(
+        filename="COMMERCIAL INVOICE.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="COMMERCIAL INVOICE.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+            )
+        ],
+    )
+
+    segments = build_document_page_segments(
+        file_id=6,
+        filename="COMMERCIAL INVOICE.pdf",
+        full_text=SET6_MISTRAL_HTML_SOAP_INVOICE,
+        page_texts=[SET6_MISTRAL_HTML_SOAP_INVOICE],
+        triage_result=triage,
+        file_is_primary=True,
+        primary_file_selected_elsewhere=False,
+    )
+
+    assert "<table" in segments[0].text.casefold()
+
+    bundle = DocumentReconciler().reconcile_documents(
+        document_inputs_from_page_segments(segments)
+    )
+    assert bundle.primary_goods_document == "COMMERCIAL INVOICE.pdf#pages=1"
+    assert [(candidate.description, candidate.quantity, candidate.unit, candidate.value, candidate.currency) for candidate in bundle.goods_candidates] == [
+        (
+            "Soap Noodles 80/20 (TFM 78%, Moisture 14%)",
+            22000.0,
+            "KG",
+            18700.0,
+            "USD",
+        )
+    ]
+
+
+def test_set6_single_line_invoice_uses_total_amount_as_valuation_basis() -> None:
+    """A single-line CIF invoice should value the line from the adjusted invoice total."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET6_MISTRAL_HTML_SOAP_INVOICE_LIVE_ROW_VALUE,
+        filename="COMMERCIAL INVOICE.pdf#pages=1",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert bundle.goods_candidates[0].value == 16700.0
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "18.581,20 USD"
+
+    normalization = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={
+            document.filename: document.document_type
+            for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(),
+        document_links=bundle.document_links,
+    )
+
+    assert len(normalization.lines) == 1
+    assert normalization.lines[0].value == "18.581,20 USD"
+    assert normalization.lines[0].currency == "USD"
+
+
+def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
+    """IBAN/SWIFT and amount-in-words leftovers must not become valuation facts."""
+
+    reconciler = DocumentReconciler()
+
+    bank_line = "USD IBAN : TR11 0000 0000 0000 0000 0000 01 EUR IBAN : TR22 0000"
+    assert reconciler._amount_text_from_line(bank_line) is None
+    assert reconciler._currency_from_text(bank_line) is None
+    assert reconciler._amount_text_from_line(
+        "Amount Only : EighteenThousandFiveHundredEightyOneUSDollars%20"
+    ) is None
+
+    valid_line = "Total CIF $18.581,20"
+    assert reconciler._amount_text_from_line(valid_line) == "18.581,20 USD"
+    assert reconciler._currency_from_text(valid_line) == "USD"
+
+
+def test_set6_notification_letter_is_ignored_for_goods_extraction_and_triage() -> None:
+    """Notification letters can mention goods but are not declaration goods sources."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET6_NOTIFICATION_LETTER_WITH_GOODS,
+        filename="Notificaiton Letter - Глобъл Линкс.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.OTHER,
+    )
+
+    assert bundle.goods_candidates == []
+    assert bundle.declaration_facts.goods.lines == []
+
+    decision = DocumentTriageClassifier(llm_fallback_enabled=False)._deterministic_decision(
+        SET6_NOTIFICATION_LETTER_WITH_GOODS,
+        filename="Notificaiton Letter - Глобъл Линкс.pdf",
+        source_type="synthetic_ocr",
+        page_number=None,
+    )
+    assert decision.document_type == DocumentType.OTHER
+    assert decision.role == DocumentRole.IGNORE
+    assert decision.recommended_extraction_profile.value == "ignore"
+
+
+def test_set6_image_only_page_is_ignored_before_llm_triage() -> None:
+    """Image placeholders and page numbers must not become invoice segments."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=True)
+
+    decision = classifier._deterministic_decision(
+        SET6_IMAGE_ONLY_OCR_ARTIFACT,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_ocr",
+        page_number=8,
+    )
+
+    assert decision.document_type == DocumentType.OTHER
+    assert decision.role == DocumentRole.IGNORE
+    assert decision.recommended_extraction_profile.value == "ignore"
+    assert classifier._should_use_llm(SET6_IMAGE_ONLY_OCR_ARTIFACT, decision) is False
+
+
+def test_set6_packing_list_ratio_does_not_emit_value_or_zar() -> None:
+    """Packing-list product ratios and Turkish names must not become ZAR values."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET6_PACKING_LIST_WITH_RATIO,
+        filename="packing_list.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.PACKING_LIST,
+    )
+
+    assert DocumentReconciler()._currency_from_text(SET6_PACKING_LIST_WITH_RATIO) is None
+    assert not any(candidate.currency == "ZAR" for candidate in bundle.goods_candidates)
+    assert not any(candidate.value == 20.0 for candidate in bundle.goods_candidates)
+    assert not any(candidate.description.casefold() in {"net", "gross"} for candidate in bundle.goods_candidates)
+
+
+def test_payment_and_service_documents_do_not_emit_goods_candidates() -> None:
+    """Service/payment documents may mention commodities but are not goods invoices."""
+
+    for document_type in (DocumentType.PAYMENT_ORDER, DocumentType.SERVICE_INVOICE):
+        bundle = DocumentReconciler().reconcile_text(
+            SET6_PAYMENT_ORDER_WITH_COMMODITY_REFERENCE,
+            filename=f"{document_type.value}.pdf",
+            source_type="synthetic_ocr",
+            document_type_override=document_type,
+        )
+
+        assert bundle.goods_candidates == []
+        assert bundle.declaration_facts.goods.lines == []
+
+
+def test_set5_uploaded_primary_commercial_invoice_segment_becomes_explicit_primary() -> None:
+    """A file-level primary commercial invoice should survive page segmentation."""
+
+    triage = DocumentTriageResult(
+        filename="commercial_invoice.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="commercial_invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.92,
+                page_range=[1],
+            )
+        ],
+    )
+
+    segments = build_document_page_segments(
+        file_id=51,
+        filename="commercial_invoice.pdf",
+        full_text=SET5_COMMERCIAL_INVOICE,
+        page_texts=[SET5_COMMERCIAL_INVOICE],
+        triage_result=triage,
+        file_is_primary=True,
+        primary_file_selected_elsewhere=False,
+    )
+
+    assert segments[0].is_primary is True
+    assert segments[0].tentative_primary is False
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            *document_inputs_from_page_segments(segments),
+            DocumentInput(
+                filename="e_faktura.pdf",
+                text=SET5_EFATURA_GOODS,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "commercial_invoice.pdf#pages=1"
+    assert bundle.declaration_facts.invoice.invoice_date is not None
+    assert bundle.declaration_facts.invoice.invoice_date.value["parsed_date"] == "2024-03-11"
+    assert any(
+        fact.key == "invoice.invoice_date"
+        and any(anchor.source_document == "e_faktura.pdf" for anchor in fact.anchors)
+        for fact in bundle.declaration_facts.alternatives
+    )
+
+
+def test_set5_competing_commercial_invoices_without_explicit_primary_need_review() -> None:
+    """Two commercial invoices must not be silently resolved by score alone."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=SET5_COMMERCIAL_INVOICE,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            DocumentInput(
+                filename="e_faktura.pdf",
+                text=SET5_WEAK_EFATURA,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document is None
+    assert "commercial_invoice_value" in bundle.missing_information
+
+
+def test_set5_shipment_context_lines_do_not_become_goods_candidates() -> None:
+    """Bare shipment context must not become split-form goods descriptions."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        SET5_COMMERCIAL_INVOICE,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert not any(
+        candidate.description.casefold().startswith(("incoterm", "dispatch country"))
+        for candidate in bundle.goods_candidates
+    )
+    assert not any(
+        line.description is not None
+        and str(line.description.value).casefold().startswith(
+            ("incoterm", "dispatch country")
+        )
+        for line in bundle.declaration_facts.goods.lines
+    )
+
+
+def test_set5_unconfirmed_triage_disagreement_stays_review_only() -> None:
+    """Guidance/admin documents with material triage disagreement need reviewer confirmation."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=SET5_COMMERCIAL_INVOICE,
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="origin_certificate.pdf",
+                text=SET5_ORIGIN_CERTIFICATE,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+                confirmed_role=DocumentRole.SUPPORTING_ORIGIN,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="rules_of_origin.pdf",
+                text=SET5_RULES_OF_ORIGIN_GUIDANCE,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+                confirmed_role=DocumentRole.SUPPORTING_ORIGIN,
+                triage_disagreement_scope=["family", "role", "legal_use"],
+            ),
+            DocumentInput(
+                filename="cargo_details.pdf",
+                text=SET5_CARGO_ADMIN_DOCUMENT,
+                confirmed_document_type=DocumentType.CUSTOMS_DECLARATION,
+                confirmed_role=DocumentRole.SUPPORTING_VALUATION,
+                triage_disagreement_scope=["family", "role", "legal_use"],
+            ),
+        ]
+    )
+
+    blocked_sources = {"rules_of_origin.pdf", "cargo_details.pdf"}
+    assert all(
+        all(provenance.source_document not in blocked_sources for provenance in candidate.provenance)
+        for candidate in bundle.goods_candidates
+    )
+    assert all(
+        all(
+            anchor.source_document not in blocked_sources
+            for fact in line.facts()
+            for anchor in fact.anchors
+        )
+        for line in bundle.declaration_facts.goods.lines
+    )
+
+    checklist = build_packet_document_checklist(
+        bundle,
+        expected_document_keys=["origin_proof", "customs_declaration"],
+    )
+    origin_proof = next(item for item in checklist.items if item.key == "origin_proof")
+    customs_declaration = next(item for item in checklist.items if item.key == "customs_declaration")
+
+    assert origin_proof.status is PacketDocumentChecklistStatus.PRESENT
+    assert origin_proof.document_refs == ["origin_certificate.pdf"]
+    assert customs_declaration.status is PacketDocumentChecklistStatus.MISSING
+    assert customs_declaration.document_refs == []
+
+    validation = DocumentValidationEngine().validate(
+        bundle,
+        expected_document_keys=["origin_proof", "customs_declaration"],
+    )
+    assert any(issue.issue_id == "triage_disagreement:rules_of_origin.pdf" for issue in validation.issues)
+    assert any(issue.issue_id == "triage_disagreement:cargo_details.pdf" for issue in validation.issues)
+
+
+def test_set5_admin_documents_do_not_satisfy_declaration_checklist_without_confirmation() -> None:
+    """Customs/transit admin documents remain review-only until explicitly confirmed."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=SET5_COMMERCIAL_INVOICE,
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="transit_documents.pdf",
+                text=SET5_CARGO_ADMIN_DOCUMENT,
+                confirmed_document_type=DocumentType.TRANSIT_DECLARATION,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ]
+    )
+
+    checklist = build_packet_document_checklist(
+        bundle,
+        expected_document_keys=["customs_declaration"],
+    )
+    customs_declaration = next(item for item in checklist.items if item.key == "customs_declaration")
+
+    assert customs_declaration.status is PacketDocumentChecklistStatus.MISSING
+    assert customs_declaration.document_refs == []
+
+
+def test_set5_missing_primary_quantity_surfaces_supporting_candidate_review_issue() -> None:
+    """Do not merge mismatching e-faktura quantity silently; surface candidate evidence."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=SET5_COMMERCIAL_INVOICE_WITHOUT_QUANTITY,
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="e_faktura.pdf",
+                text=SET5_EFATURA_GOODS,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.SUPPORTING_VALUATION,
+            ),
+        ]
+    )
+
+    validation = DocumentValidationEngine().validate_pre_decision(bundle)
+
+    issue = next(
+        item
+        for item in validation.issues
+        if item.issue_id == "pre_decision_goods_line_quantity_unit_needs_review"
+    )
+    assert issue.severity.value == "review_required"
+    assert issue.field_key == "goods.quantity"
+    assert issue.document == "commercial_invoice.pdf"
+    assert any("e_faktura.pdf" in snippet for snippet in issue.evidence_snippets)
+    assert any("267RD" in snippet for snippet in issue.evidence_snippets)
+
+
+@pytest.mark.asyncio
+async def test_set5_atr_with_generic_co_keeps_preferential_statement_empty() -> None:
+    """A generic CO is non-preferential origin evidence; A.TR is movement evidence."""
+
+    result = await determine_declaration_origin_preference(
+        DeclarationOriginLineContext(
+            line_id="set5-line-001",
+            taric_code="3904100080",
+            description="PVC INOVYN 267RC",
+            source_country="BE",
+            destination_market="BG",
+            proof_type="certificate_of_origin",
+            proof_evidence=[
+                OriginEvidence(
+                    evidence_type="other",
+                    status="present",
+                    value="certificate_of_origin",
+                    country="BE",
+                    document_reference="certificate_of_origin.pdf",
+                )
+            ],
+            movement_evidence=[
+                OriginEvidence(
+                    evidence_type="atr",
+                    status="present",
+                    value="A.TR",
+                    document_reference="a_tr.pdf",
+                    notes="A.TR movement/free-circulation evidence.",
+                )
+            ],
+        )
+    )
+
+    assert result.non_preferential_origin_country == "BE"
+    assert result.preferential_origin_statement is None
+    assert result.movement_free_circulation_document == "A.TR"
+    assert result.duty_treatment_result is not None
+    assert result.duty_treatment_result.route == "customs_union"
+    assert result.duty_treatment_result.preferential_origin_statement is None
+    assert result.duty_treatment_result.movement_free_circulation_document == "A.TR"
+
+
+@pytest.mark.asyncio
+async def test_set5_invoice_date_and_freight_value_convert_to_bgn() -> None:
+    """SET_5 valuation uses invoice date, freight, and fixed EUR/BGN declaration output."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=SET5_COMMERCIAL_INVOICE,
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="e_faktura.pdf",
+                text=SET5_EFATURA_GOODS,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.SUPPORTING_VALUATION,
+            ),
+            DocumentInput(
+                filename="freight_invoice.pdf",
+                text=SET5_FREIGHT_INVOICE,
+                confirmed_document_type=DocumentType.FREIGHT_INVOICE,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="A_TR.pdf",
+                text=SET5_ATR,
+                confirmed_document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                confirmed_role=DocumentRole.SUPPORTING_ORIGIN,
+                reviewer_confirmed=True,
+            ),
+        ]
+    )
+
+    worksheet = await value_declaration_lines_from_bundle(
+        [
+            NormalizedDeclarationLine(
+                line_id="set5-line-001",
+                source_line_id="set5-commercial-line-001",
+                description="PVC INOVYN 267RC",
+                value="20250.00 EUR",
+                currency="EUR",
+                hs_code="3904100080",
+                origin_country="BE",
+            )
+        ],
+        bundle,
+        fallback_shipment_id="set5",
+        orchestrator=_Set5ValuationProvider(),
+        declaration_currency="BGN",
+    )
+
+    assert worksheet.lines[0].valuation_result.customs_value == Decimal("21500.00")
+    assert worksheet.lines[0].valuation_input.allow_insurance_estimate is False
+    assert worksheet.lines[0].valuation_input.insurance_estimated is False
+    assert worksheet.lines[0].valuation_input.additions.insurance == Decimal("0")
+    assert any(
+        "insurance_cost_missing_no_estimate" in warning
+        for warning in worksheet.lines[0].valuation_input.warnings
+    )
+    assert worksheet.total_customs_value_eur == Decimal("21500.00")
+    assert worksheet.declaration_currency == "BGN"
+    assert worksheet.total_customs_value_declaration_currency == Decimal("42050.35")
+    assert worksheet.lines[0].declaration_currency_output is not None
+    assert worksheet.lines[0].declaration_currency_output.customs_value == Decimal("42050.35")
 
 
 def test_atr_movement_certificate_reports_atr_proof() -> None:

@@ -248,11 +248,26 @@
   "valuation_worksheet": {
     "can_approve": true,
     "currency": "EUR",
+    "declaration_currency": "BGN",
+    "declaration_exchange_rate": "1.95583",
+    "declaration_exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
     "incoterm": "FCA",
     "lines": [
       {
         "currency": "BGN",
         "customs_value": "1163.72",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "2276.04",
+          "duty_amount": "0.00",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "2276.04"
+        },
         "description": "Expanded Perlite",
         "duty_amount": "0.00",
         "duty_rate": "0",
@@ -282,8 +297,11 @@
       }
     ],
     "shipment_id": "docbundle-8f1b2c09272d",
+    "total_customs_value_declaration_currency": "2276.04",
     "total_customs_value_eur": "1163.72",
+    "total_duty_amount_declaration_currency": "0.00",
     "total_duty_amount_eur": "0.00",
+    "total_landed_cost_declaration_currency": "2276.04",
     "total_landed_cost_eur": "1163.72"
   }
 }

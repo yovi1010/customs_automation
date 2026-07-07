@@ -248,11 +248,26 @@
   "valuation_worksheet": {
     "can_approve": true,
     "currency": "EUR",
+    "declaration_currency": "BGN",
+    "declaration_exchange_rate": "1.95583",
+    "declaration_exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
     "incoterm": "CIF",
     "lines": [
       {
         "currency": "EUR",
         "customs_value": "21500.00",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "42050.35",
+          "duty_amount": "0.00",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "42050.35"
+        },
         "description": "PVC INOVYN 267RC",
         "duty_amount": "0.00",
         "duty_rate": "0",
@@ -262,7 +277,8 @@
         "line_id": "decl-line-001",
         "notes": [
           "freight_included=1250.00 EUR",
-          "mfn_fallback_rate=6.5"
+          "mfn_fallback_rate=6.5",
+          "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
           {
@@ -282,8 +298,11 @@
       }
     ],
     "shipment_id": "docbundle-c4d32de1eb54",
+    "total_customs_value_declaration_currency": "42050.35",
     "total_customs_value_eur": "21500.00",
+    "total_duty_amount_declaration_currency": "0.00",
     "total_duty_amount_eur": "0.00",
+    "total_landed_cost_declaration_currency": "42050.35",
     "total_landed_cost_eur": "21500.00"
   }
 }

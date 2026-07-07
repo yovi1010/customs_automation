@@ -208,11 +208,26 @@
   "valuation_worksheet": {
     "can_approve": false,
     "currency": "USD",
+    "declaration_currency": "BGN",
+    "declaration_exchange_rate": "1.95583",
+    "declaration_exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
     "incoterm": "CIF",
     "lines": [
       {
         "currency": "USD",
         "customs_value": "41859.00",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "81869.09",
+          "duty_amount": "4502.81",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "86371.90"
+        },
         "description": "phosphoric acid 85%",
         "duty_amount": "2302.25",
         "duty_rate": "5.5",
@@ -221,7 +236,8 @@
         "finality": "final",
         "line_id": "decl-line-001",
         "notes": [
-          "packaging_note_not_classified_as_goods_line"
+          "packaging_note_not_classified_as_goods_line",
+          "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
           {
@@ -251,8 +267,11 @@
       }
     ],
     "shipment_id": "docbundle-80ac9019246b",
+    "total_customs_value_declaration_currency": "81869.09",
     "total_customs_value_eur": "41859.00",
+    "total_duty_amount_declaration_currency": "4502.81",
     "total_duty_amount_eur": "2302.25",
+    "total_landed_cost_declaration_currency": "86371.90",
     "total_landed_cost_eur": "44161.25"
   }
 }

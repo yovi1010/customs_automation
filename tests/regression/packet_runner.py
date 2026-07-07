@@ -869,6 +869,18 @@ def _valuation_worksheet(job: BatchJob) -> JsonDict | None:
         "total_customs_value_eur": _decimal_text(worksheet.total_customs_value_eur),
         "total_duty_amount_eur": _decimal_text(worksheet.total_duty_amount_eur),
         "total_landed_cost_eur": _decimal_text(worksheet.total_landed_cost_eur),
+        "declaration_currency": worksheet.declaration_currency,
+        "total_customs_value_declaration_currency": _decimal_text(
+            worksheet.total_customs_value_declaration_currency
+        ),
+        "total_duty_amount_declaration_currency": _decimal_text(
+            worksheet.total_duty_amount_declaration_currency
+        ),
+        "total_landed_cost_declaration_currency": _decimal_text(
+            worksheet.total_landed_cost_declaration_currency
+        ),
+        "declaration_exchange_rate": _decimal_text(worksheet.declaration_exchange_rate),
+        "declaration_exchange_rate_source": worksheet.declaration_exchange_rate_source,
         "can_approve": worksheet.can_approve,
         "review_actions": [
             {
@@ -889,6 +901,9 @@ def _valuation_worksheet(job: BatchJob) -> JsonDict | None:
                 "duty_amount": _decimal_text(line.duty.duty_amount),
                 "duty_status": line.duty.status,
                 "exchange_rate_used": _decimal_text(line.valuation_result.exchange_rate_used),
+                "declaration_currency_output": _declaration_currency_output_snapshot(
+                    line.declaration_currency_output
+                ),
                 "finality": line.valuation_result.finality,
                 "notes": list(line.valuation_result.notes),
                 "review_actions": [
@@ -902,6 +917,21 @@ def _valuation_worksheet(job: BatchJob) -> JsonDict | None:
             }
             for line in worksheet.lines
         ],
+    }
+
+
+def _declaration_currency_output_snapshot(output) -> JsonDict | None:
+    if output is None:
+        return None
+    return {
+        "currency": output.currency,
+        "customs_value": _decimal_text(output.customs_value),
+        "duty_amount": _decimal_text(output.duty_amount),
+        "total_landed_cost": _decimal_text(output.total_landed_cost),
+        "exchange_rate": _decimal_text(output.exchange_rate),
+        "exchange_rate_source": output.exchange_rate_source,
+        "review_required": output.review_required,
+        "notes": list(output.notes),
     }
 
 

@@ -126,6 +126,7 @@ class ShipmentFactExtractorMixin:
         certificate_like = document_record.document_type in self._INSTRUCTION_ONLY_DOCUMENT_TYPES
         currency_hint = None if certificate_like else self._currency_from_text(normalized_text)
         lines = normalized_text.splitlines()
+        allow_bare_invoice_date_label = document_record.document_type == DocumentType.COMMERCIAL_INVOICE
         country_labels = (
             "country of origin",
             "declared origin",
@@ -181,6 +182,7 @@ class ShipmentFactExtractorMixin:
                     labels=country_labels,
                 ),
                 allow_invoice_amount_facts=not certificate_like,
+                allow_bare_invoice_date_label=allow_bare_invoice_date_label,
             )
 
         self._extract_invoice_header_table_facts(
@@ -420,6 +422,7 @@ class ShipmentFactExtractorMixin:
         currency_hint: str | None,
         country_context_values: Sequence[str] = (),
         allow_invoice_amount_facts: bool = True,
+        allow_bare_invoice_date_label: bool = False,
     ) -> None:
         """Populate declaration facts from one OCR line."""
 
@@ -458,6 +461,12 @@ class ShipmentFactExtractorMixin:
             line,
             group_aliases(language_codes, "invoice_date_label"),
         ) or ("invoice" in lowered and "date" in lowered)
+        if (
+            not has_invoice_date_label
+            and allow_bare_invoice_date_label
+            and re.match(r"^\s*(?:date|tarih|datum|data)\s*[:.\-]?\s*", line, re.IGNORECASE)
+        ):
+            has_invoice_date_label = True
         if has_trade_date and bundle.invoice.invoice_date is None and has_invoice_date_label:
             bundle.invoice.invoice_date = self._make_declaration_fact(
                 key="invoice.invoice_date",

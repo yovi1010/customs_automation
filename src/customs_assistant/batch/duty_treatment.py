@@ -334,12 +334,17 @@ def _separated_treatment_fields(
     preferential_origin = _normalized_country_or_value(request.preferential_origin_country)
     if preferential_origin is None and preference_available:
         preferential_origin = non_preferential_origin
+    preferential_statement = (
+        request.preferential_origin_statement
+        if request.preferential_origin_statement
+        and _is_preferential_statement_proof(request.preferential_origin_statement)
+        else None
+    )
     return {
         "non_preferential_origin_country": non_preferential_origin,
         "preferential_origin_country": preferential_origin,
         "preferential_origin_statement": (
-            request.preferential_origin_statement
-            or _preferential_statement_from_proofs(request.proof_types)
+            preferential_statement or _preferential_statement_from_proofs(request.proof_types)
         ),
         "movement_free_circulation_document": "A.TR" if _has_atr(request.proof_types) else None,
         "preference_claimed": bool(preference_claimed),

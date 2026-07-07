@@ -765,6 +765,7 @@ def _valuation_input_for_line(
         freight_internal_eu=_line_or_allocated(line.freight_internal_eu, allocation.freight_internal_eu),
         freight_split_detected=line.freight_split_detected or shipment.freight_split_detected,
         insurance_cost=_line_or_allocated(line.insurance_cost, allocation.insurance_cost),
+        allow_insurance_estimate=False,
         additions=additions,
         deductions=deductions,
         buyer_seller_related=(

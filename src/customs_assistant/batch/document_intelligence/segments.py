@@ -14,7 +14,10 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
 )
 from customs_assistant.batch.ocr_quality import ocr_source_decision
-from customs_assistant.batch.text_normalization import normalize_ocr_text
+from customs_assistant.batch.text_normalization import (
+    normalize_ocr_text,
+    normalize_unicode_whitespace,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -61,7 +64,9 @@ def build_document_page_segments(
 
     normalized_pages = [normalize_ocr_text(text).normalized_text for text in (page_texts or [])]
     normalized_full_text = normalize_ocr_text(full_text).normalized_text
-    page_count = max(len(normalized_pages), len(page_results or []))
+    segment_pages = [_segment_source_text(text) for text in (page_texts or [])]
+    segment_full_text = _segment_source_text(full_text)
+    page_count = max(len(segment_pages), len(page_results or []))
     groups = _base_groups(filename, normalized_pages, normalized_full_text, triage_result)
     fields = review_fields or {}
     segments: list[DocumentPageSegment] = []
@@ -76,13 +81,25 @@ def build_document_page_segments(
         selected_primary = _review_flag(fields, index, "primary")
         if ignored:
             role = DocumentRole.IGNORE
-        is_primary = (
-            selected_primary
+        promotable_file_primary = (
+            file_is_primary
+            and not primary_file_selected_elsewhere
             and not ignored
             and document_type == DocumentType.COMMERCIAL_INVOICE
             and role == DocumentRole.PRIMARY_GOODS_INVOICE
         )
-        tentative_primary = file_is_primary and not selected_primary and not ignored
+        is_primary = (
+            (selected_primary or promotable_file_primary)
+            and not ignored
+            and document_type == DocumentType.COMMERCIAL_INVOICE
+            and role == DocumentRole.PRIMARY_GOODS_INVOICE
+        )
+        tentative_primary = (
+            file_is_primary
+            and not is_primary
+            and not selected_primary
+            and not ignored
+        )
         reviewer_confirmed = _segment_reviewer_confirmed(
             fields,
             index,
@@ -95,7 +112,7 @@ def build_document_page_segments(
         )
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
-        text = _segment_text(page_range, normalized_pages, normalized_full_text)
+        text = _segment_text(page_range, segment_pages, segment_full_text)
         source_summary, quality_warnings, quality_score = _segment_quality_metadata(
             page_range,
             page_results or [],
@@ -401,6 +418,15 @@ def _segment_text(
         if 1 <= page <= len(page_texts) and page_texts[page - 1].strip()
     ]
     return "\n\n".join(selected)
+
+
+def _segment_source_text(text: str) -> str:
+    """Return segment text while preserving OCR HTML tables for extractors."""
+
+    normalized = normalize_ocr_text(text)
+    if normalized.removed_html and normalized.tables_detected:
+        return normalize_unicode_whitespace(text).strip()
+    return normalized.normalized_text
 
 
 def _segment_quality_metadata(

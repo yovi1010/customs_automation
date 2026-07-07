@@ -385,12 +385,22 @@ class BatchDecisionPipeline:
     ) -> DeclarationValuationWorksheet | None:
         if not lines:
             return None
+        declaration_currency = _declaration_currency_from_target_market(job.target_market)
         try:
             shipment = declaration_valuation_shipment_input_from_bundle(
                 bundle,
                 fallback_shipment_id=job.job_id,
+                declaration_currency=declaration_currency,
             )
-        except ValueError:
+        except ValueError as exc:
+            logger.warning(
+                "batch.declaration_valuation_skipped",
+                extra={
+                    "event": "batch.declaration_valuation_skipped",
+                    "reason": str(exc),
+                    "invoice_date_candidate_count": _invoice_date_candidate_count(bundle),
+                },
+            )
             return None
         job.invoice_date = job.invoice_date or shipment.invoice_date
         method_a_evidence = build_method_a_evidence_profile(item=items[0], job=job) if items else None
@@ -407,6 +417,7 @@ class BatchDecisionPipeline:
             orchestrator=provider,
             duty_treatment_country=_duty_treatment_country_from_bundle(bundle),
             method_a_evidence=method_a_evidence,
+            declaration_currency=declaration_currency,
         )
 
     async def _enrich_taric_lines(
@@ -1671,6 +1682,27 @@ def _has_blocking_reviewer_actions(
     if item.filing_readiness is not None and item.filing_readiness.blockers:
         return True
     return item.manual_signoff_required and not item.manual_signoff_completed
+
+
+def _declaration_currency_from_target_market(target_market: str | None) -> str | None:
+    """Return declaration currency implied by the import member state."""
+
+    normalized = (target_market or "").strip().casefold()
+    if normalized in {"bg", "bgr", "bulgaria", "republic of bulgaria", "българия"}:
+        return "BGN"
+    return None
+
+
+def _invoice_date_candidate_count(bundle: DocumentBundle) -> int:
+    """Return count of retained invoice-date facts without logging values."""
+
+    count = 1 if bundle.declaration_facts.invoice.invoice_date is not None else 0
+    count += sum(
+        1
+        for fact in bundle.declaration_facts.alternatives
+        if fact.key == "invoice.invoice_date"
+    )
+    return count
 
 
 def _valuation_line_map(

@@ -79,7 +79,7 @@ async def test_certificate_country_survives_missing_agreement_selection() -> Non
     assert result.country_of_origin_result.confidence == ConfidenceLevel.HIGH
     assert result.non_preferential_origin_country == "DE"
     assert result.preferential_origin_country is None
-    assert result.preferential_origin_statement == "certificate_of_origin"
+    assert result.preferential_origin_statement is None
     assert result.preference_claimed is False
     assert result.preference_available is False
     assert result.preference_needs_review is False
@@ -91,6 +91,7 @@ async def test_certificate_country_survives_missing_agreement_selection() -> Non
     assert result.duty_treatment_result is not None
     assert result.duty_treatment_result.route == "ordinary_duty"
     assert result.duty_treatment_result.status == "not_selected"
+    assert result.duty_treatment_result.preferential_origin_statement is None
 
     item = ProcessedLineItem(line_number=1, description="HDPE resin", origin_country="DE")
     _apply_declaration_origin_to_item(item, result)
@@ -153,6 +154,7 @@ async def test_atr_customs_union_route_does_not_become_product_origin_proof() ->
     assert result.duty_treatment_result.status == "requires_review"
     assert result.duty_treatment_result.required_actions == ["manual_treatment_review"]
     assert result.duty_treatment_result.non_preferential_origin_country == "DE"
+    assert result.duty_treatment_result.preferential_origin_statement is None
     assert result.duty_treatment_result.movement_free_circulation_document == "A.TR"
     assert result.proof_type == "certificate_of_origin"
     assert result.proof_type != "A.TR"

@@ -470,6 +470,16 @@ class ReconcilerClassificationMixin:
             line_item_aliases(language_codes, "description"),
         ) or (self._has_line_item_table_signal(normalized_text, language_codes))
         has_commercial_invoice = commercial_score >= 5 or (commercial_score >= 4 and has_product)
+        if (
+            customs_marker is not None
+            and customs_marker[0] == DocumentType.CREDIT_NOTE
+            and has_commercial_invoice
+            and self._credit_note_marker_is_embedded_invoice_adjustment(
+                normalized_text,
+                language_codes,
+            )
+        ):
+            customs_marker = None
         bill_match = match_trade_token(
             normalized_text,
             group_aliases(language_codes, "bill_of_lading_signals"),
@@ -698,6 +708,35 @@ class ReconcilerClassificationMixin:
             applied_language_packs=list(language_codes),
             matched_alias=matched_alias,
             matched_alias_span=matched_span,
+        )
+
+    def _credit_note_marker_is_embedded_invoice_adjustment(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether credit-note wording is an adjustment inside an invoice."""
+
+        lowered = normalized_text.casefold()
+        invoice_heading_pos = lowered.find("commercial invoice")
+        credit_note_pos = lowered.find("credit note")
+        if invoice_heading_pos < 0 or credit_note_pos < 0:
+            return False
+        if credit_note_pos < invoice_heading_pos:
+            return False
+        if not self._has_line_item_table_signal(normalized_text, language_codes):
+            return False
+        return bool(
+            re.search(
+                r"\b(?:seller|buyer|commercial\s+invoice\s+no|invoice\s+no)\b",
+                normalized_text,
+                re.IGNORECASE,
+            )
+            and re.search(
+                r"\b(?:total\s+cif|total\s+amount|unit\s+price|price\s*\()",
+                normalized_text,
+                re.IGNORECASE,
+            )
         )
 
     def _has_clear_bill_of_lading_structure(self, normalized_text: str) -> bool:

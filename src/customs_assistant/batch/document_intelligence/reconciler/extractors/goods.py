@@ -183,6 +183,41 @@ class _OcrHtmlTableParser(HTMLParser):
 class GoodsExtractorMixin:
     """Mixin for goods-line extraction helpers."""
 
+    _NOTIFICATION_LETTER_RE = re.compile(
+        r"\b(?:notification|notificaiton)\s+letter\b|"
+        r"\b(?:notice|notification)\s+of\s+(?:arrival|forwarding)\b|"
+        r"уведомително\s+писмо|уведомление|препращане\s+на\s+документи",
+        flags=re.IGNORECASE,
+    )
+    _NOTIFICATION_COMMERCIAL_INVOICE_RE = re.compile(
+        r"\b(?:commercial\s+invoice|invoice\s+(?:no|number|date)|"
+        r"total\s+(?:amount|cif|fob)|unit\s+price|price\s*\()",
+        flags=re.IGNORECASE,
+    )
+    _LOGISTICS_DESCRIPTION_TAIL_RE = re.compile(
+        r"\s+\b(?:sea\s+)?container\s+loading\b.*$",
+        flags=re.IGNORECASE,
+    )
+    _LOGISTICS_ROW_RE = re.compile(
+        r"^(?:sea\s+)?container(?:\s+(?:loading|no\.?|number|nr\.?|seal|"
+        r"type|details?|stuffing)|\b)|"
+        r"\bcontainer\s+(?:loading|no\.?|number|nr\.?|seal|type|details?|stuffing)\b|"
+        r"\b(?:seal\s+no\.?|container\s*#|контейнер)\b",
+        flags=re.IGNORECASE,
+    )
+
+    _NON_DECLARATION_GOODS_CANDIDATE_DOCUMENT_TYPES = {
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.INSTRUCTION_PAGE,
+        DocumentType.PAYMENT_ORDER,
+        DocumentType.RULES_OR_GUIDANCE,
+        DocumentType.SERVICE_INVOICE,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    }
+
     def _extract_goods_candidates(
         self,
         normalized_text: str,
@@ -194,6 +229,11 @@ class GoodsExtractorMixin:
         raw_text: str | None = None,
     ) -> list[GoodsLineCandidate]:
         """Extract candidate goods descriptions from product-labelled rows."""
+
+        if document_type in self._NON_DECLARATION_GOODS_CANDIDATE_DOCUMENT_TYPES:
+            return []
+        if self._is_notification_letter_document(normalized_text, filename=filename):
+            return []
 
         currency = self._first_currency(normalized_text)
         applied_language_codes = normalize_language_codes(language_codes or ["en"])
@@ -208,6 +248,9 @@ class GoodsExtractorMixin:
         )
         candidates: list[GoodsLineCandidate] = list(structured.candidates)
         seen: set[str] = {self._goods_candidate_key(candidate) for candidate in candidates}
+        seen_identity: set[str] = {
+            self._goods_candidate_identity_key(candidate) for candidate in candidates
+        }
 
         for split_form_candidate in self._extract_split_form_invoice_line_candidates(
             normalized_text,
@@ -217,10 +260,27 @@ class GoodsExtractorMixin:
             currency=currency,
         ):
             key = self._goods_candidate_key(split_form_candidate)
-            if key in seen:
+            identity = self._goods_candidate_identity_key(split_form_candidate)
+            if key in seen or identity in seen_identity:
                 continue
             seen.add(key)
+            seen_identity.add(identity)
             candidates.append(split_form_candidate)
+
+        for invoice_candidate in self._extract_description_weight_amount_invoice_candidates(
+            normalized_text,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            currency=currency,
+        ):
+            key = self._goods_candidate_key(invoice_candidate)
+            identity = self._goods_candidate_identity_key(invoice_candidate)
+            if key in seen or identity in seen_identity:
+                continue
+            seen.add(key)
+            seen_identity.add(identity)
+            candidates.append(invoice_candidate)
 
         if any(
             candidate.provenance
@@ -246,6 +306,13 @@ class GoodsExtractorMixin:
             if key in seen:
                 return
             seen.add(key)
+            seen_identity.add(
+                self._goods_candidate_identity_key_values(
+                    description=description,
+                    quantity=None,
+                    unit=None,
+                )
+            )
 
             candidates.append(
                 self._build_goods_candidate(
@@ -274,8 +341,10 @@ class GoodsExtractorMixin:
             )
             if logistics_candidate is not None:
                 key = self._goods_candidate_key(logistics_candidate)
-                if key not in seen:
+                identity = self._goods_candidate_identity_key(logistics_candidate)
+                if key not in seen and identity not in seen_identity:
                     seen.add(key)
+                    seen_identity.add(identity)
                     candidates.append(logistics_candidate)
                 continue
 
@@ -287,7 +356,7 @@ class GoodsExtractorMixin:
                 if self._is_line_item_header_tail(product_tail, applied_language_codes):
                     continue
                 description = self._clean_product_description(product_tail)
-                if description is not None:
+                if description is not None and not self._non_goods_description(description):
                     append_candidate(
                         description=description,
                         excerpt=line,
@@ -305,8 +374,10 @@ class GoodsExtractorMixin:
             )
             if flat_invoice_candidate is not None:
                 key = self._goods_candidate_key(flat_invoice_candidate)
-                if key not in seen:
+                identity = self._goods_candidate_identity_key(flat_invoice_candidate)
+                if key not in seen and identity not in seen_identity:
                     seen.add(key)
+                    seen_identity.add(identity)
                     candidates.append(flat_invoice_candidate)
                 continue
 
@@ -342,6 +413,7 @@ class GoodsExtractorMixin:
             "gross",
             "of goods",
             "description of goods",
+            "net weight gross weight",
             "net weight total gross weight",
             "address country",
             "name address country",
@@ -462,12 +534,25 @@ class GoodsExtractorMixin:
             if description is None:
                 index += 1
                 continue
-            parsed = self._split_form_values_after(lines, index + 1)
+            description_parts = [description]
+            value_start_index = index + 1
+            for next_index in range(index + 1, min(index + 5, len(lines))):
+                _next_line_number, next_line = lines[next_index]
+                continuation = self._split_form_description(next_line)
+                if continuation is None:
+                    break
+                description_parts.append(continuation)
+                value_start_index = next_index + 1
+            description = (
+                self._clean_product_description(" ".join(description_parts))
+                or description
+            )
+            parsed = self._split_form_values_after(lines, value_start_index)
             if parsed is None:
                 index += 1
                 continue
             quantity, unit, value, row_currency, value_end_index, value_lines = parsed
-            excerpt = " | ".join([description, *value_lines])
+            excerpt = " | ".join([*description_parts, *value_lines])
             candidates.append(
                 self._build_goods_candidate(
                     description=description,
@@ -486,6 +571,172 @@ class GoodsExtractorMixin:
             )
             index = max(value_end_index + 1, index + 1)
         return candidates
+
+    def _extract_description_weight_amount_invoice_candidates(
+        self,
+        normalized_text: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+    ) -> list[GoodsLineCandidate]:
+        """Extract one-item invoice rows split as description, weight, and amount."""
+
+        if document_type != DocumentType.COMMERCIAL_INVOICE:
+            return []
+        lines = [
+            (line_number, re.sub(r"\s+", " ", line).strip())
+            for line_number, line in enumerate(normalized_text.splitlines(), 1)
+            if line.strip()
+        ]
+        candidates: list[GoodsLineCandidate] = []
+        index = 0
+        while index < len(lines):
+            line_number, line = lines[index]
+            description = self._standalone_invoice_description(line)
+            if description is None:
+                index += 1
+                continue
+            parsed = self._invoice_weight_amount_values_after(lines, index + 1)
+            if parsed is None:
+                index += 1
+                continue
+            quantity, unit, value, row_currency, end_index, value_lines = parsed
+            candidates.append(
+                self._build_goods_candidate(
+                    description=description,
+                    value=value,
+                    quantity=quantity,
+                    unit=unit,
+                    currency=row_currency or currency,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    excerpt=" | ".join([description, *value_lines]),
+                    line_number=line_number,
+                    confidence=0.78,
+                    table_id="invoice-description-weight-amount",
+                )
+            )
+            index = max(end_index + 1, index + 1)
+        return candidates
+
+    def _standalone_invoice_description(self, line: str) -> str | None:
+        """Return a goods description from an invoice line without table headers."""
+
+        if self._split_form_noise_line(line):
+            return None
+        lowered = line.casefold()
+        if any(
+            token in lowered
+            for token in (
+                "commercial invoice",
+                "proforma invoice",
+                "pro forma invoice",
+                "tax invoice",
+                "order number",
+                "order no",
+                "purchase order",
+                "country of origin",
+                "origin country",
+                "invoice date",
+                "date:",
+                "invoice no",
+                "invoice number",
+                "seller",
+                "buyer",
+                "consignee",
+                "shipper",
+                "exporter",
+                "importer",
+                "продавач",
+                "купувач",
+                "вносител",
+                "получател",
+                "доставчик",
+                "номер на поръчка",
+            )
+        ):
+            return None
+        if ":" in line and not re.search(
+            r"\b(?:product|goods|description|commodity|item|артикул|стока)\b",
+            lowered,
+        ):
+            return None
+        label_match = re.match(
+            r"^\s*(?:product|commodity|item|goods(?:\s+description)?|description)\s*[:#-]?\s*(?P<tail>.+)$",
+            line,
+            flags=re.IGNORECASE,
+        )
+        if label_match is not None:
+            line = label_match.group("tail")
+        if self._rightmost_quantity_unit_match(line) is not None:
+            return None
+        if self._rightmost_amount_match(line) is not None:
+            return None
+        description = self._clean_product_description(line)
+        if description is None or self._non_goods_description(description):
+            return None
+        if len(description.split()) < 2:
+            return None
+        return description
+
+    def _invoice_weight_amount_values_after(
+        self,
+        lines: Sequence[tuple[int, str]],
+        start_index: int,
+    ) -> tuple[float, str | None, float, str, int, list[str]] | None:
+        """Return quantity and non-unit-price amount after a standalone description."""
+
+        quantity: float | None = None
+        unit: str | None = None
+        money_rows: list[tuple[int, str, float, str]] = []
+        consumed: list[str] = []
+        end_index = start_index
+
+        for index in range(start_index, min(start_index + 8, len(lines))):
+            _line_number, line = lines[index]
+            if not line.strip():
+                continue
+            lowered = line.casefold()
+            if re.match(r"^(?:credit\s+note|payment|bank|vat|tax)\b", lowered):
+                break
+            if (
+                self._standalone_invoice_description(line) is not None
+                and (quantity is not None or money_rows)
+            ):
+                break
+
+            row_quantity, row_unit = self._quantity_unit_from_text(line)
+            if row_quantity is not None and quantity is None:
+                quantity = row_quantity
+                unit = row_unit
+                consumed.append(line)
+                end_index = index
+                continue
+
+            row_value = self._numeric_amount_from_text(line)
+            row_currency = self._currency_from_text(line)
+            is_unit_price = bool(
+                re.search(
+                    r"\bunit[-\s]*price\b|/\s*(?:kg|kgs|mt|t|pcs?|pieces?|units?)\b",
+                    line,
+                    flags=re.IGNORECASE,
+                )
+            )
+            if row_value is not None and row_currency and not is_unit_price:
+                money_rows.append((index, line, row_value, row_currency))
+                consumed.append(line)
+                end_index = index
+                continue
+
+        if quantity is None or not money_rows:
+            return None
+
+        line_value_index, _line_value_text, line_value, row_currency = money_rows[-1]
+        end_index = max(end_index, line_value_index)
+        return quantity, unit, line_value, row_currency, end_index, consumed
 
     def _split_form_invoice_header_end(
         self,
@@ -546,8 +797,20 @@ class GoodsExtractorMixin:
             token in lowered
             for token in (
                 "delivery terms",
+                "delivery term",
+                "terms of delivery",
+                "incoterm",
                 "incoterms",
+                "country of origin",
+                "origin country",
+                "dispatch country",
+                "country of dispatch",
+                "destination country",
+                "country of destination",
+                "currency",
                 "payment term",
+                "payment terms",
+                "terms of payment",
                 "shipper",
                 "exporter",
                 "buyer",
@@ -1713,6 +1976,15 @@ class GoodsExtractorMixin:
             unit=candidate.unit,
         )
 
+    def _goods_candidate_identity_key(self, candidate: GoodsLineCandidate) -> str:
+        """Return a value-agnostic key for cross-extractor de-duplication."""
+
+        return self._goods_candidate_identity_key_values(
+            description=candidate.description,
+            quantity=candidate.quantity,
+            unit=candidate.unit,
+        )
+
     @staticmethod
     def _goods_candidate_key_values(
         *,
@@ -1732,6 +2004,23 @@ class GoodsExtractorMixin:
             ]
         )
 
+    @staticmethod
+    def _goods_candidate_identity_key_values(
+        *,
+        description: str,
+        quantity: float | None,
+        unit: str | None,
+    ) -> str:
+        """Return a goods identity key that ignores extracted amount."""
+
+        return "|".join(
+            [
+                description.casefold().strip(),
+                "" if quantity is None else f"{quantity:.6g}",
+                (unit or "").casefold().strip(),
+            ]
+        )
+
     def _rightmost_amount_match(self, text: str) -> re.Match[str] | None:
         """Return the rightmost amount-like token in text."""
 
@@ -1745,7 +2034,10 @@ class GoodsExtractorMixin:
             )
         )
         bare_matches = [
-            match for match in bare_matches if not self._amount_match_is_percent(text, match)
+            match
+            for match in bare_matches
+            if not self._amount_match_is_percent(text, match)
+            and not self._amount_match_is_slash_ratio(text, match)
         ]
         return bare_matches[-1] if bare_matches else None
 
@@ -1768,7 +2060,10 @@ class GoodsExtractorMixin:
             )
         )
         matches = [
-            match for match in matches if not self._amount_match_is_percent(text, match)
+            match
+            for match in matches
+            if not self._amount_match_is_percent(text, match)
+            and not self._amount_match_is_slash_ratio(text, match)
         ]
         if not matches:
             return None
@@ -1779,6 +2074,18 @@ class GoodsExtractorMixin:
         """Return whether an amount-like match is actually a percentage."""
 
         return text[match.end() : match.end() + 1] == "%"
+
+    @staticmethod
+    def _amount_match_is_slash_ratio(text: str, match: re.Match[str]) -> bool:
+        """Return whether an amount-like token is one side of a product ratio."""
+
+        before = text[max(0, match.start() - 16) : match.start()]
+        after = text[match.end() : min(len(text), match.end() + 16)]
+        return bool(
+            re.search(r"\d\s*/\s*$", before)
+            or re.search(r"/\s*$", before)
+            or re.search(r"^\s*/\s*\d", after)
+        )
 
     def _quantity_unit_from_text(self, text: str) -> tuple[float | None, str | None]:
         """Extract the rightmost quantity and unit from text."""
@@ -1860,18 +2167,27 @@ class GoodsExtractorMixin:
         normalized = re.sub(r"[^a-zа-я0-9]+", " ", lowered).strip()
         if normalized in {
             "goods",
+            "net",
+            "gross",
+            "weight",
             "of goods",
             "description of goods",
             "marks and numbers",
             "marks and numbers of pkgs",
             "number and kind of packages description of goods",
+            "damage",
+            "damages",
         }:
+            return True
+        if re.fullmatch(r"damage(?:s)?(?:\s+\d+)?", normalized):
             return True
         if not any(char.isalpha() for char in lowered):
             return True
         if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
             return True
         if re.match(r"^only\s+.+\b(?:eur|euro|usd|gbp|cad|try)\b", lowered):
+            return True
+        if self._LOGISTICS_ROW_RE.search(lowered):
             return True
         blocked_terms = (
             "application and on the certificate",
@@ -1922,7 +2238,6 @@ class GoodsExtractorMixin:
             "anschrift",
             "signed by",
             "terms",
-            "container",
             "tax",
             "hereby certify",
             "true and correct",
@@ -1945,6 +2260,14 @@ class GoodsExtractorMixin:
             "общо",
         )
         return any(term in lowered for term in blocked_terms)
+
+    def _is_notification_letter_document(self, normalized_text: str, *, filename: str) -> bool:
+        """Return whether a document is a forwarding/notification letter, not goods evidence."""
+
+        combined = f"{filename}\n{normalized_text}"
+        if not self._NOTIFICATION_LETTER_RE.search(combined):
+            return False
+        return not bool(self._NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined))
 
     def _vehicle_goods_candidate_from_line(
         self,
@@ -2052,6 +2375,7 @@ class GoodsExtractorMixin:
         """Remove package/count/freight tails from a product row."""
 
         description = re.sub(r"\s+", " ", raw_description).strip(" :-")
+        description = self._LOGISTICS_DESCRIPTION_TAIL_RE.sub("", description).strip(" :-")
         description = re.sub(
             r"(?:^|\s)/\s*(?:mt|kg|kgs|t|tons?|tonnes?|pcs?|pieces?|units?)\s*$",
             " ",

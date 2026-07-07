@@ -209,6 +209,23 @@ _TRANSPORT_AUTHORITY_TYPES = {
     DocumentType.CMR,
     DocumentType.AIR_WAYBILL,
 }
+_TRANSPORT_CONTEXT_ONLY_FIELDS = {
+    "transport.route_from",
+    "transport.route_to",
+    "transport.route_summary",
+    "reference.transport_reference",
+    "reference.container_number",
+}
+_TRANSPORT_CONTEXT_ONLY_TYPES = {
+    DocumentType.TRANSIT_DECLARATION,
+    DocumentType.TRANSIT_ITEM_LIST,
+}
+_REVIEW_ONLY_DECLARATION_INPUT_TYPES = {
+    DocumentType.CUSTOMS_DECLARATION,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.RULES_OR_GUIDANCE,
+    DocumentType.INSTRUCTION_PAGE,
+}
 _ORIGIN_AUTHORITY_FIELDS = {
     "country.origin_country",
     "goods.origin_country",
@@ -251,6 +268,24 @@ def source_authority_for_field(
 
     normalized = field_key.strip().casefold()
     primary_documents = primary_source_documents or set()
+    if document_type in _REVIEW_ONLY_DECLARATION_INPUT_TYPES:
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="ignored_ocr_artifact",
+            reason=f"{document_type.value}_is_review_only_until_reviewer_confirmed",
+        )
+    if document_type in _TRANSPORT_CONTEXT_ONLY_TYPES:
+        if normalized in _TRANSPORT_CONTEXT_ONLY_FIELDS:
+            return SourceAuthorityDecision(
+                selectable=True,
+                severity="selected",
+                reason="transit_document_transport_context_only",
+            )
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="informational",
+            reason=f"{document_type.value}_cannot_populate_goods_origin_or_valuation_fields",
+        )
     if normalized in _PRIMARY_INVOICE_ONLY_FIELDS:
         if _is_primary_invoice_source(
             document_type,

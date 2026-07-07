@@ -249,6 +249,9 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 ## Pre-classification evidence
 {pre_classification_evidence}
 
+## Supporting Document Evidence Dossier
+{supporting_document_evidence}
+
 ## Instructions
 1. First, identify the correct Section and Chapter, checking legal notes for exclusions
    - If the product is a composite good, mixture, or retail set, state why GIR 1 did not resolve classification and how legal notes were checked before applying GIR 3.
@@ -261,6 +264,11 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 6. If pre-classification evidence is available, compare at least the top 3 precedent-backed candidate codes before selecting a final code.
    - Distinguish accepted precedents from rejected or distinguishable precedents in the reasoning.
    - Treat third-party or expired BTIs according to their legal status; expired BTIs must not increase confidence.
+   - If the supporting document evidence dossier lists candidate codes, explicitly compare those
+     candidate codes in the reasoning and alternatives. State which source facts support or weaken
+     each candidate.
+   - Review-only or audit-only document codes may support reviewer analysis, but they must not be
+     treated as sole legal authority.
 
 7. For composite goods or sets, compare plausible headings and explicitly discuss essential-character factors: function of each component, marketing/presentation, end-use, consumer perception, value, weight, quantity, and component role.
 
@@ -685,10 +693,10 @@ class TARICClassifier:
         evidence_block = self._format_pre_classification_evidence_block(pre_classification_evidence)
 
         # Build prompt
-        supporting_context_line = (
-            f"\nAdditional context from supporting documents: {combined_additional_context}"
+        supporting_document_evidence = (
+            combined_additional_context
             if combined_additional_context
-            else ""
+            else "No supporting document evidence dossier supplied."
         )
         prompt = (
             CLASSIFICATION_PROMPT_TEMPLATE.format(
@@ -698,8 +706,8 @@ class TARICClassifier:
                 origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
                 context=context,
                 pre_classification_evidence=evidence_block,
+                supporting_document_evidence=supporting_document_evidence,
             )
-            + supporting_context_line
         )
 
         # Format system prompt with language

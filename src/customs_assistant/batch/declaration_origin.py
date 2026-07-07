@@ -1045,12 +1045,33 @@ def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryO
 def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str | None:
     """Return the proof/statement used for preference, excluding A.TR movement evidence."""
 
-    if context.proof_type and not _is_atr_proof_value(context.proof_type):
+    if (
+        context.proof_type
+        and not _is_atr_proof_value(context.proof_type)
+        and not _is_generic_certificate_of_origin_value(context.proof_type)
+    ):
         return context.proof_type
     for evidence in context.proof_evidence:
-        if evidence.value and not _is_atr_proof_value(str(evidence.value)):
+        if (
+            evidence.value
+            and not _is_atr_proof_value(str(evidence.value))
+            and not _is_generic_certificate_of_origin_value(str(evidence.value))
+        ):
             return str(evidence.value)
     return None
+
+
+def _is_generic_certificate_of_origin_value(value: str) -> bool:
+    """Return whether a proof value is generic non-preferential COO evidence."""
+
+    key = re.sub(r"[^a-z0-9]", "", value.casefold())
+    return key in {
+        "certificateoforigin",
+        "certoforigin",
+        "coo",
+        "genericcertificateoforigin",
+        "nonpreferentialcertificateoforigin",
+    }
 
 
 def _is_atr_proof_value(value: str) -> bool:

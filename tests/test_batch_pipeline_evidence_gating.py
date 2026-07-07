@@ -684,6 +684,26 @@ async def test_batch_decision_pipeline_maps_hardened_outputs_to_grid_items() -> 
 
 
 @pytest.mark.asyncio
+async def test_batch_decision_pipeline_maps_bg_target_market_to_bgn_declaration_currency() -> None:
+    """Bulgarian declaration jobs should expose BGN valuation worksheet totals."""
+
+    bundle = _primary_invoice_bundle()
+    result = await BatchDecisionPipeline().run(
+        job=BatchJob(job_id="pipe-bg", document_bundle=bundle, target_market="BG"),
+        document_bundle=bundle,
+        classifier=FakeDeclarationClassifier(),
+        document_code_expansion_provider=FakeExpansionProvider(),
+        valuation_provider=FakeValuationProvider(),
+    )
+
+    assert result.valuation_worksheet is not None
+    assert result.valuation_worksheet.declaration_currency == "BGN"
+    assert result.valuation_worksheet.total_customs_value_eur == Decimal("25712.50")
+    assert result.valuation_worksheet.total_customs_value_declaration_currency == Decimal("50289.28")
+    assert result.valuation_worksheet.declaration_exchange_rate == Decimal("1.95583")
+
+
+@pytest.mark.asyncio
 async def test_batch_decision_pipeline_promotes_set1_document_expansion_over_pipe() -> None:
     """The pipeline promotes confirmed document-expanded primary-form candidates."""
 

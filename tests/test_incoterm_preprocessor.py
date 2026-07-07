@@ -53,6 +53,23 @@ def test_exw_freight_only_insurance_estimated(base_input):
     assert result.insurance_estimated is True
     assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
+def test_batch_filing_can_disable_missing_insurance_estimate(base_input):
+    """Declaration/batch filing may surface missing insurance without adding an estimate."""
+
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "FCA"
+    base_input.freight_to_eu_border = Decimal("100.00")
+    base_input.allow_insurance_estimate = False
+
+    result = preprocessor.enrich(base_input)
+
+    assert result.additions.transport_to_border == Decimal("100.00")
+    assert result.additions.insurance == Decimal("0")
+    assert result.insurance_estimated is False
+    assert result.requires_human_review is True
+    assert "insurance_cost_missing_no_estimate" in result.review_required_assumptions
+    assert any("insurance_cost_missing_no_estimate" in w for w in result.warnings)
+
 def test_fob_no_freight_insurance_estimated(base_input):
     preprocessor = IncotermPreprocessor()
     base_input.incoterm = "FOB"

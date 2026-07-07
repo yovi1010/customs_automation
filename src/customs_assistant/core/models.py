@@ -2970,6 +2970,8 @@ class ValuationInput(BaseModel):
         freight_internal_eu: Freight after EU entry when separately evidenced.
         freight_split_detected: Whether freight is split by route leg.
         insurance_cost: Actual insurance cost.
+        allow_insurance_estimate: Whether missing insurance may be estimated
+            by advisory incoterm enrichment.
         additions: Article 71 additions.
         deductions: Article 72 deductions.
         buyer_seller_related: Whether buyer and seller are related.
@@ -3005,6 +3007,7 @@ class ValuationInput(BaseModel):
     freight_internal_eu: Decimal | None = None
     freight_split_detected: bool = False
     insurance_cost: Decimal | None = None
+    allow_insurance_estimate: bool = True
     insurance_estimated: bool = False
     additions: Additions = Field(default_factory=Additions)
     deductions: Deductions = Field(default_factory=Deductions)

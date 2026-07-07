@@ -588,6 +588,21 @@ _LEGAL_MATERIAL_ROLES = {
     DocumentRole.SUPPORTING_VALUATION,
     DocumentRole.SUPPORTING_TRANSPORT,
 }
+_NOTIFICATION_LETTER_RE = re.compile(
+    r"\b(?:notification|notificaiton)\s+letter\b|"
+    r"\b(?:notice|notification)\s+of\s+(?:arrival|forwarding)\b|"
+    r"уведомително\s+писмо|уведомление|препращане\s+на\s+документи",
+    flags=re.IGNORECASE,
+)
+_NOTIFICATION_COMMERCIAL_INVOICE_RE = re.compile(
+    r"\b(?:commercial\s+invoice|invoice\s+(?:no|number|date)|"
+    r"total\s+(?:amount|cif|fob)|unit\s+price|price\s*\()",
+    flags=re.IGNORECASE,
+)
+_OCR_IMAGE_PLACEHOLDER_RE = re.compile(
+    r"!\[[^\]]*\]\([^)]*\)|\bimg-\d+\.(?:jpe?g|png|webp|gif)\b",
+    flags=re.IGNORECASE,
+)
 
 
 class DocumentTriageClassifier:
@@ -1555,6 +1570,22 @@ class DocumentTriageClassifier:
         """Return a deterministic triage decision from local signals."""
 
         normalized = self.reconciler.normalize_text(text)
+        artifact_decision = self._low_content_ocr_artifact_decision(
+            normalized,
+            filename=filename,
+            source_type=source_type,
+            page_number=page_number,
+        )
+        if artifact_decision is not None:
+            return artifact_decision
+        notification_decision = self._notification_letter_decision(
+            normalized,
+            filename=filename,
+            source_type=source_type,
+            page_number=page_number,
+        )
+        if notification_decision is not None:
+            return notification_decision
         bundle = self.reconciler.reconcile_text(
             normalized,
             filename=filename,
@@ -1641,6 +1672,145 @@ class DocumentTriageClassifier:
             applied_language_packs=applied_language_packs,
             signal_explanation=signal_explanation,
         )
+
+    def _notification_letter_decision(
+        self,
+        normalized: str,
+        *,
+        filename: str,
+        source_type: str,
+        page_number: int | None,
+    ) -> DocumentTriageDecision | None:
+        """Route notification/forwarding letters away from declaration extraction."""
+
+        combined = f"{filename}\n{normalized}"
+        if not _NOTIFICATION_LETTER_RE.search(combined):
+            return None
+        if _NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined):
+            return None
+
+        evidence = [
+            line.strip()
+            for line in combined.splitlines()
+            if line.strip() and _NOTIFICATION_LETTER_RE.search(line)
+        ]
+        if not evidence:
+            first_line = self._first_content_line(normalized)
+            evidence = [first_line] if first_line else [filename]
+        signal_explanation = self._score_document_families(
+            normalized,
+            language_codes=["bg", "en"],
+        )
+        signal_explanation.secondary_signals = self._dedupe_strings(
+            [
+                *signal_explanation.secondary_signals,
+                "other:notification_letter:deterministic ignore",
+            ],
+            limit=8,
+        )
+        return DocumentTriageDecision(
+            filename=filename,
+            document_type=DocumentType.OTHER,
+            role=DocumentRole.IGNORE,
+            confidence=0.92,
+            page_range=[page_number] if page_number is not None else [],
+            evidence_snippets=self._limit_strings(evidence, limit=5, max_len=240),
+            missing_signals=[],
+            recommended_extraction_profile=ExtractionProfile.IGNORE,
+            needs_human_review=False,
+            rationale="Notification or forwarding letter routed to ignore.",
+            source="deterministic_notification_letter",
+            legal_function=self._legal_function_for_document_type(DocumentType.OTHER),
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            source_provenance=[
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path="document_triage",
+                    excerpt=(evidence[0] if evidence else normalized[:240]),
+                    page_number=page_number,
+                    confidence=0.92,
+                )
+            ],
+            detected_languages=[],
+            language_confidence=0.0,
+            applied_language_packs=["bg", "en"],
+            signal_explanation=signal_explanation,
+        )
+
+    def _low_content_ocr_artifact_decision(
+        self,
+        normalized: str,
+        *,
+        filename: str,
+        source_type: str,
+        page_number: int | None,
+    ) -> DocumentTriageDecision | None:
+        """Route image-only OCR pages away from legal document extraction."""
+
+        if not self._is_low_content_ocr_artifact(normalized):
+            return None
+
+        evidence = [
+            line.strip()
+            for line in normalized.splitlines()
+            if line.strip() and _OCR_IMAGE_PLACEHOLDER_RE.search(line)
+        ]
+        if not evidence:
+            first_line = self._first_content_line(normalized)
+            evidence = [first_line] if first_line else [filename]
+        signal_explanation = self._score_document_families(
+            normalized,
+            language_codes=["en"],
+        )
+        signal_explanation.secondary_signals = self._dedupe_strings(
+            [
+                *signal_explanation.secondary_signals,
+                "other:low_content_ocr_artifact:deterministic ignore",
+            ],
+            limit=8,
+        )
+        return DocumentTriageDecision(
+            filename=filename,
+            document_type=DocumentType.OTHER,
+            role=DocumentRole.IGNORE,
+            confidence=0.9,
+            page_range=[page_number] if page_number is not None else [],
+            evidence_snippets=self._limit_strings(evidence, limit=3, max_len=160),
+            missing_signals=[],
+            recommended_extraction_profile=ExtractionProfile.IGNORE,
+            needs_human_review=False,
+            rationale="Low-content OCR image/page artifact routed to ignore.",
+            source="deterministic_ocr_artifact",
+            legal_function=self._legal_function_for_document_type(DocumentType.OTHER),
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            source_provenance=[
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path="document_triage",
+                    excerpt=(evidence[0] if evidence else normalized[:160]),
+                    page_number=page_number,
+                    confidence=0.9,
+                )
+            ],
+            detected_languages=[],
+            language_confidence=0.0,
+            applied_language_packs=["en"],
+            signal_explanation=signal_explanation,
+        )
+
+    @staticmethod
+    def _is_low_content_ocr_artifact(text: str) -> bool:
+        """Return whether OCR text is only image placeholders and page marks."""
+
+        if not _OCR_IMAGE_PLACEHOLDER_RE.search(text):
+            return False
+        remainder = _OCR_IMAGE_PLACEHOLDER_RE.sub(" ", text)
+        remainder = re.sub(r"\b(?:page\s*)?\d+\s*(?:of\s*\d+)?\b", " ", remainder, flags=re.IGNORECASE)
+        remainder = re.sub(r"[\s\\|/_.:;,#*()[\]{}<>!?%+\-=]+", " ", remainder)
+        meaningful_words = re.findall(r"[^\W\d_]{3,}", remainder, flags=re.UNICODE)
+        return len(meaningful_words) <= 2 and len(remainder.strip()) <= 50
 
     async def _classify_with_llm(
         self,
@@ -2005,6 +2175,8 @@ class DocumentTriageClassifier:
     ) -> bool:
         """Return whether deterministic triage should be checked by the LLM."""
 
+        if decision.document_type == DocumentType.OTHER and decision.role == DocumentRole.IGNORE:
+            return False
         if decision.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
             return True
         explanation = decision.signal_explanation
@@ -2041,6 +2213,12 @@ class DocumentTriageClassifier:
         scores: dict[str, float] = {}
         primary_signals: list[str] = []
         secondary_signals: list[str] = []
+        embedded_credit_note_adjustment = (
+            self.reconciler._credit_note_marker_is_embedded_invoice_adjustment(
+                text,
+                applied_language_codes,
+            )
+        )
 
         def add(
             family: DocumentType,
@@ -2074,6 +2252,8 @@ class DocumentTriageClassifier:
             for family, aliases in _CUSTOMS_TRIAGE_MARKERS:
                 customs_match = match_any_signal(line, aliases)
                 if not customs_match:
+                    continue
+                if family == DocumentType.CREDIT_NOTE and embedded_credit_note_adjustment:
                     continue
                 if family == DocumentType.ATR_MOVEMENT_CERTIFICATE and (
                     atr_form_match is None or is_atr_reference_noise_line(line)

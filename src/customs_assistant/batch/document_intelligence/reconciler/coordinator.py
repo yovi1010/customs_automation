@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DocumentBundle,
+    DocumentEvidenceUse,
     DocumentInput,
     DocumentRecord,
     DocumentReviewSchema,
@@ -301,7 +302,6 @@ class DocumentReconciler(
         "Bs.": "BOB",
         "₦": "NGN",
         "₵": "GHS",
-        "R": "ZAR",
         "د.إ": "AED",
         "﷼": "SAR",
         "₩": "KRW",
@@ -481,8 +481,6 @@ class DocumentReconciler(
         "lkw",
         "truck",
         "aufl",
-        "cont",
-        "container",
         "gewicht",
         "weight",
         "betrag",
@@ -1262,7 +1260,24 @@ class DocumentReconciler(
             for record in document_records
             if primary_record is None or record.filename != primary_record.filename
         ]
-        all_goods = [candidate for bundle in child_bundles for candidate in bundle.goods_candidates]
+        source_types_by_document = {
+            record.filename: record.document_type
+            for record in document_records
+        }
+        source_roles_by_document = {
+            record.filename: record.role
+            for record in document_records
+        }
+        all_goods = [
+            candidate
+            for bundle in child_bundles
+            for candidate in bundle.goods_candidates
+            if self._goods_candidate_has_authoritative_source(
+                candidate,
+                source_types_by_document,
+                source_roles_by_document,
+            )
+        ]
         merged_goods = self._merge_goods_candidates(all_goods)
         valuation_evidence = self._merge_valuation_evidence(child_bundles)
         origin_evidence = self._merge_origin_evidence(child_bundles)
@@ -1479,6 +1494,7 @@ class DocumentReconciler(
         record.page_source_summary = document.page_source_summary
         record.quality_warnings = list(document.quality_warnings)
         record.quality_score = document.quality_score
+        record.reviewer_confirmed = document.reviewer_confirmed
         record.triage_disagreement_scope = list(document.triage_disagreement_scope)
         record.triage_audits = list(document.triage_audits)
         for warning in document.quality_warnings:
@@ -1489,6 +1505,95 @@ class DocumentReconciler(
                 provenance.page_number = document.page_range[0]
         if document.page_range:
             self._apply_page_number_to_bundle_facts(bundle, document.page_range[0])
+        if self._has_unconfirmed_material_triage_disagreement(document):
+            self._downgrade_unconfirmed_material_triage_bundle(bundle, record)
+
+    @staticmethod
+    def _has_unconfirmed_material_triage_disagreement(document: DocumentInput) -> bool:
+        """Return whether unconfirmed triage disagreement blocks decisive use."""
+
+        if document.reviewer_confirmed:
+            return False
+        material_scopes = {"family", "role", "legal_use"}
+        if any(scope in material_scopes for scope in document.triage_disagreement_scope):
+            return True
+        return any(
+            any(scope in material_scopes for scope in audit.disagreement_scope)
+            for audit in document.triage_audits
+        )
+
+    def _downgrade_unconfirmed_material_triage_bundle(
+        self,
+        bundle: DocumentBundle,
+        record: DocumentRecord,
+    ) -> None:
+        """Keep facts from materially disputed documents review-only."""
+
+        record.usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
+        warning = "Unconfirmed material triage disagreement; extracted facts are review-only."
+        if warning not in record.warnings:
+            record.warnings.append(warning)
+        self._move_origin_evidence_to_review(bundle, record)
+        if record.document_type != DocumentType.COMMERCIAL_INVOICE:
+            bundle.goods_candidates = []
+            bundle.merged_goods_candidates = []
+            bundle.declaration_facts.goods.lines = []
+        if record.document_type in {
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.RULES_OR_GUIDANCE,
+            DocumentType.INSTRUCTION_PAGE,
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+        }:
+            countries = bundle.declaration_facts.countries
+            if self._declaration_fact_from_record(countries.origin_country, record):
+                countries.origin_country = None
+
+    @staticmethod
+    def _move_origin_evidence_to_review(
+        bundle: DocumentBundle,
+        record: DocumentRecord,
+    ) -> None:
+        """Downgrade origin facts from a disputed source to review-only facts."""
+
+        for attr_name in ("claimed_origin", "proof_type", "supplier_declaration"):
+            fact = getattr(bundle.origin_evidence, attr_name)
+            if fact is None:
+                continue
+            if not any(
+                provenance.source_document == record.filename
+                for provenance in fact.provenance
+            ):
+                continue
+            bundle.origin_evidence.origin_needs_review.append(
+                fact.model_copy(
+                    update={
+                        "key": "origin.origin_needs_review",
+                        "label": "Origin evidence needs review",
+                        "material": False,
+                        "requires_confirmation": True,
+                        "notes": (
+                            "Document triage disagrees on legal use; retained for reviewer "
+                            "confirmation before origin use."
+                        ),
+                    }
+                )
+            )
+            setattr(bundle.origin_evidence, attr_name, None)
+
+    @staticmethod
+    def _declaration_fact_from_record(
+        fact: DeclarationFact | None,
+        record: DocumentRecord,
+    ) -> bool:
+        """Return whether a declaration fact is sourced from one record."""
+
+        if fact is None:
+            return False
+        return any(anchor.source_document == record.filename for anchor in fact.anchors)
 
     def _apply_page_number_to_bundle_facts(
         self,

@@ -21,6 +21,9 @@ def _has_direct_insurance_addition(input_data: ValuationInput) -> bool:
     return input_data.additions.insurance > 0
 
 
+_MISSING_INSURANCE_NO_ESTIMATE_CODE = "insurance_cost_missing_no_estimate"
+
+
 class IncotermPreprocessor:
     """
     Enriches valuation input with Incoterm-based adjustments.
@@ -200,6 +203,16 @@ class IncotermPreprocessor:
             input_data.additions.insurance += input_data.insurance_cost
         elif _has_direct_insurance_addition(input_data):
             return
+        elif not input_data.allow_insurance_estimate:
+            warning = (
+                f"{_MISSING_INSURANCE_NO_ESTIMATE_CODE}: Actual insurance cost is missing; "
+                "no fallback percentage was added to the declaration customs value."
+            )
+            if warning not in input_data.warnings:
+                input_data.warnings.append(warning)
+            if _MISSING_INSURANCE_NO_ESTIMATE_CODE not in input_data.review_required_assumptions:
+                input_data.review_required_assumptions.append(_MISSING_INSURANCE_NO_ESTIMATE_CODE)
+            input_data.requires_human_review = True
         else:
             # Estimate insurance on (base price + freight) per UCC IR Article 142
             freight = input_data.additions.transport_to_border or Decimal(0)

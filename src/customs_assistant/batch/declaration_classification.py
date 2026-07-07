@@ -66,6 +66,76 @@ class DocumentCodeCandidateExpansion(BaseModel):
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
 
 
+class ClassificationEvidenceDossierFact(BaseModel):
+    """Sanitized classification fact passed to the classifier.
+
+    Args:
+        fact_type: Reviewer-facing fact family.
+        value: Sanitized fact value.
+        source_document: Source document file name or logical identifier.
+        field_path: Source field path.
+        confidence: Extraction confidence from 0.0 to 1.0.
+        shipment_match_status: Whether the source is linked, needs review, or unlinked.
+        source_reliability_for_field: Field-level reliability label.
+        evidence_strength: Whether the fact is decisive, corroborating, conflicting, or audit-only.
+        usable_for: Workflows allowed to consume this fact.
+    """
+
+    fact_type: str
+    value: str
+    source_document: str = ""
+    field_path: str = ""
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    shipment_match_status: str = "linked"
+    source_reliability_for_field: str = "medium"
+    evidence_strength: str = "corroborating"
+    usable_for: list[str] = Field(default_factory=lambda: ["classification"])
+
+
+class ClassificationEvidenceDossierCandidate(BaseModel):
+    """Document or expansion candidate the classifier must discuss.
+
+    Args:
+        code: HS/CN/TARIC code candidate.
+        description: Optional official or source description.
+        source: Candidate source family.
+        source_document: Source document file name or logical identifier.
+        reliability: Source reliability label.
+        evidence_strength: Evidence strength label.
+        usable_for: Workflows allowed to consume this candidate.
+        note: Reviewer-facing limitation or routing note.
+    """
+
+    code: str
+    description: str = ""
+    source: str
+    source_document: str = ""
+    reliability: str = "medium"
+    evidence_strength: str = "corroborating"
+    usable_for: list[str] = Field(default_factory=lambda: ["classification"])
+    note: str = ""
+
+
+class ClassificationEvidenceDossier(BaseModel):
+    """Source-weighted classification dossier attached to a declaration line.
+
+    Args:
+        line_id: Normalized declaration line identifier.
+        product_description: Sanitized declaration product description.
+        facts: Source-weighted product facts relevant to classification.
+        candidate_codes: Source-supplied or expanded codes the classifier must discuss.
+        conflicts: Reviewable classification evidence conflicts.
+        rendered_context: Deterministic prompt section passed via Item.additional_context.
+    """
+
+    line_id: str
+    product_description: str
+    facts: list[ClassificationEvidenceDossierFact] = Field(default_factory=list)
+    candidate_codes: list[ClassificationEvidenceDossierCandidate] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    rendered_context: str = ""
+
+
 class DeclarationDocumentCodeExpansionProvider(Protocol):
     """Async expansion provider for document-supplied HS/CN/TARIC codes."""
 
@@ -227,6 +297,8 @@ class DeclarationClassificationWorkbench(BaseModel):
         legal_notes: Legal notes used by the classifier.
         bti_references: BTI references surfaced for review.
         ecj_references: ECJ cases surfaced for review.
+        classification_evidence_dossier: Source-weighted evidence dossier
+            passed to the classifier.
         chapter_attribute_prompts: Chapter attributes reviewers should verify.
         clarification_required: Whether the classifier asked for clarification.
         clarification_question: Clarification question from the classifier.
@@ -248,6 +320,7 @@ class DeclarationClassificationWorkbench(BaseModel):
     legal_notes: list[str] = Field(default_factory=list)
     bti_references: list[str] = Field(default_factory=list)
     ecj_references: list[str] = Field(default_factory=list)
+    classification_evidence_dossier: ClassificationEvidenceDossier | None = None
     chapter_attribute_prompts: list[str] = Field(default_factory=list)
     clarification_required: bool = False
     clarification_question: str | None = None
@@ -296,16 +369,21 @@ async def classify_declaration_line(
         line.line_id,
         _join_codes(source_codes),
     )
-    result = await provider.classify(_item_from_line(line, language=language))
     expansions = await _expand_document_codes_for_workbench(
         line,
         document_code_expansion_provider,
         language=language,
     )
+    dossier = build_classification_evidence_dossier(
+        line,
+        document_code_expansions=expansions,
+    )
+    result = await provider.classify(_item_from_line(line, language=language, dossier=dossier))
     return build_declaration_classification_workbench(
         line,
         result,
         document_code_expansions=expansions,
+        classification_evidence_dossier=dossier,
     )
 
 
@@ -348,6 +426,7 @@ def build_declaration_classification_workbench(
     *,
     decision: DeclarationClassificationDecision | None = None,
     document_code_expansions: list[DocumentCodeCandidateExpansion] | None = None,
+    classification_evidence_dossier: ClassificationEvidenceDossier | None = None,
 ) -> DeclarationClassificationWorkbench:
     """Build reviewer workbench state from a classification result.
 
@@ -356,6 +435,7 @@ def build_declaration_classification_workbench(
         result: Classification result.
         decision: Existing reviewer decision, if any.
         document_code_expansions: Optional expanded candidates from source-document codes.
+        classification_evidence_dossier: Optional source-weighted prompt dossier.
 
     Returns:
         Workbench state with candidates, legal context, and review gates.
@@ -383,6 +463,7 @@ def build_declaration_classification_workbench(
         legal_notes=list(result.legal_notes_used),
         bti_references=_bti_references(result),
         ecj_references=_ecj_references(result),
+        classification_evidence_dossier=classification_evidence_dossier,
         chapter_attribute_prompts=_chapter_attribute_prompts(selected_code),
         clarification_required=result.needs_clarification,
         clarification_question=result.clarification_question,
@@ -441,35 +522,401 @@ def approve_declaration_classification(
     )
 
 
-def _item_from_line(line: NormalizedDeclarationLine, *, language: str) -> Item:
+def build_classification_evidence_dossier(
+    line: NormalizedDeclarationLine,
+    *,
+    document_code_expansions: list[DocumentCodeCandidateExpansion] | None = None,
+) -> ClassificationEvidenceDossier:
+    """Build source-weighted classification context for one declaration line."""
+
+    facts: list[ClassificationEvidenceDossierFact] = []
+    fact_seen: set[tuple[str, str, str, str]] = set()
+    candidates: list[ClassificationEvidenceDossierCandidate] = []
+    candidate_seen: set[tuple[str, str, str]] = set()
+
+    _append_dossier_fact(
+        facts,
+        fact_seen,
+        fact_type="product_description",
+        value=line.description,
+        source_document=_first_reference_source(line),
+        field_path="goods.description",
+        confidence=line.confidence,
+    )
+    if line.sku:
+        _append_dossier_fact(facts, fact_seen, fact_type="sku", value=line.sku)
+    if line.quantity is not None or line.unit:
+        _append_dossier_fact(
+            facts,
+            fact_seen,
+            fact_type="quantity",
+            value=f"{line.quantity:g} {line.unit or ''}".strip() if line.quantity is not None else line.unit or "",
+        )
+    if line.net_mass:
+        _append_dossier_fact(facts, fact_seen, fact_type="net_weight", value=line.net_mass)
+    if line.gross_mass:
+        _append_dossier_fact(facts, fact_seen, fact_type="gross_weight", value=line.gross_mass)
+    if line.package_count or line.package_type:
+        _append_dossier_fact(
+            facts,
+            fact_seen,
+            fact_type="packaging",
+            value=f"{line.package_count or ''} {line.package_type or ''}".strip(),
+        )
+    if line.hs_code:
+        _append_dossier_candidate(
+            candidates,
+            candidate_seen,
+            code=line.hs_code,
+            source="line_source_code",
+            note="Source code from normalized declaration line; discuss but verify against legal nomenclature.",
+        )
+
+    evidence = line.classification_evidence
+    conflicts: list[str] = []
+    if evidence is not None:
+        _append_profile_facts(evidence, facts, fact_seen)
+        for document_code in evidence.document_hs_codes:
+            code = _digits(str(document_code.normalized_code or document_code.code))
+            if not code:
+                continue
+            usable_for = [str(use) for use in getattr(document_code, "usable_for", []) or []]
+            note = "Document-supplied code; discuss against legal nomenclature."
+            if "classification" not in set(usable_for):
+                note = "Review-only/audit-only code; discuss, but it cannot be sole authority."
+            _append_dossier_candidate(
+                candidates,
+                candidate_seen,
+                code=code,
+                description="Document-supplied HS/CN/TARIC code",
+                source="document_supplied",
+                source_document=str(getattr(document_code, "source_document", "") or ""),
+                reliability=str(getattr(document_code, "source_reliability_for_field", "medium") or "medium"),
+                evidence_strength=str(
+                    getattr(document_code, "evidence_strength", "corroborating") or "corroborating"
+                ),
+                usable_for=usable_for or ["classification"],
+                note=note,
+            )
+            for prefix in getattr(document_code, "candidate_prefixes", []) or []:
+                prefix_digits = _digits(str(prefix))
+                if prefix_digits and prefix_digits != code:
+                    _append_dossier_candidate(
+                        candidates,
+                        candidate_seen,
+                        code=prefix_digits,
+                        description="Candidate prefix from document-supplied code",
+                        source="document_supplied_prefix",
+                        source_document=str(getattr(document_code, "source_document", "") or ""),
+                        reliability=str(getattr(document_code, "source_reliability_for_field", "medium") or "medium"),
+                        evidence_strength=str(
+                            getattr(document_code, "evidence_strength", "corroborating") or "corroborating"
+                        ),
+                        usable_for=usable_for or ["classification"],
+                        note=note,
+                    )
+        conflicts = [conflict.explanation for conflict in evidence.contradictions if conflict.explanation]
+
+    for expansion in document_code_expansions or []:
+        _append_dossier_candidate(
+            candidates,
+            candidate_seen,
+            code=expansion.taric_code,
+            description=expansion.description,
+            source="document_supplied_expanded",
+            source_document=expansion.source_document,
+            reliability="medium",
+            evidence_strength="corroborating",
+            usable_for=["classification"],
+            note=f"Expanded from document-supplied code {_digits(expansion.source_code)}; verify child selection.",
+        )
+
+    dossier = ClassificationEvidenceDossier(
+        line_id=line.line_id,
+        product_description=line.description,
+        facts=facts,
+        candidate_codes=candidates,
+        conflicts=conflicts,
+    )
+    return dossier.model_copy(update={"rendered_context": render_classification_evidence_dossier(dossier)})
+
+
+def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossier) -> str:
+    """Render a deterministic classifier prompt section from a dossier."""
+
+    lines = [
+        "## Supporting Document Evidence Dossier",
+        f"Declaration line ID: {dossier.line_id}",
+        f"Product description: {dossier.product_description}",
+    ]
+    source_code = next(
+        (candidate.code for candidate in dossier.candidate_codes if candidate.source == "line_source_code"),
+        "",
+    )
+    if source_code:
+        lines.append(f"Source code: {source_code}")
+
+    fact_values = _fact_values_by_type(dossier.facts)
+    if fact_values.get("summary"):
+        lines.append("Classification evidence: " + "; ".join(fact_values["summary"]))
+    technical = []
+    for key in (
+        "trade_name",
+        "material_family",
+        "polymer_type",
+        "grade_or_application",
+        "density",
+        "specific_gravity",
+    ):
+        technical.extend(fact_values.get(key, []))
+    if technical:
+        lines.append("Technical attributes: " + "; ".join(dict.fromkeys(technical)))
+    physical = []
+    for key in (
+        "physical_form",
+        "packaging",
+        "packaging_summary",
+        "package_count",
+        "package_type",
+        "net_weight",
+        "gross_weight",
+    ):
+        physical.extend(fact_values.get(key, []))
+    if physical:
+        lines.append("Physical/packing evidence: " + "; ".join(dict.fromkeys(physical)))
+    if fact_values.get("primary_form"):
+        lines.append("Primary-form indicators: " + ", ".join(dict.fromkeys(fact_values["primary_form"][:6])))
+    if fact_values.get("intended_use"):
+        lines.append("Intended-use/application indicators: " + ", ".join(dict.fromkeys(fact_values["intended_use"][:6])))
+    if fact_values.get("finished_article"):
+        lines.append("Finished-article indicators: " + ", ".join(dict.fromkeys(fact_values["finished_article"][:6])))
+    elif fact_values.get("primary_form"):
+        lines.append("Finished-article indicators: none evidenced")
+
+    document_codes = [
+        _render_dossier_candidate(candidate)
+        for candidate in dossier.candidate_codes
+        if candidate.source != "line_source_code"
+    ]
+    if document_codes:
+        lines.append("Document HS/CN evidence: " + "; ".join(document_codes))
+    if dossier.candidate_codes:
+        lines.append(
+            "Candidate codes to compare: "
+            + "; ".join(_render_dossier_candidate(candidate) for candidate in dossier.candidate_codes)
+        )
+        lines.append(
+            "Candidate comparison instruction: explicitly accept or reject each candidate code above; "
+            "review-only/audit-only codes must be discussed but cannot be the sole authority."
+        )
+    if dossier.conflicts:
+        lines.append("Classification evidence conflicts: " + " | ".join(dict.fromkeys(dossier.conflicts)))
+    return "\n".join(lines)
+
+
+def _item_from_line(
+    line: NormalizedDeclarationLine,
+    *,
+    language: str,
+    dossier: ClassificationEvidenceDossier | None = None,
+) -> Item:
+    evidence_dossier = dossier or build_classification_evidence_dossier(line)
     return Item(
         description=line.description,
         country_of_origin=line.origin_country,
         taric_code=line.hs_code,
         language=language,
-        additional_context=_line_context(line),
+        additional_context=(
+            evidence_dossier.rendered_context
+            or render_classification_evidence_dossier(evidence_dossier)
+        ),
     )
 
 
 def _line_context(line: NormalizedDeclarationLine) -> str:
-    parts = [
-        f"Declaration line ID: {line.line_id}",
-        f"SKU: {line.sku}" if line.sku else "",
-        f"Quantity: {line.quantity:g} {line.unit or ''}".strip() if line.quantity is not None else "",
-        f"Value: {line.value} {line.currency}".strip() if line.value else "",
-        f"Supplier: {line.supplier}" if line.supplier else "",
-        f"Source code: {line.hs_code}" if line.hs_code else "",
+    return build_classification_evidence_dossier(line).rendered_context
+
+
+def _append_profile_facts(
+    evidence: object,
+    facts: list[ClassificationEvidenceDossierFact],
+    seen: set[tuple[str, str, str, str]],
+) -> None:
+    if getattr(evidence, "summary", ""):
+        _append_dossier_fact(
+            facts,
+            seen,
+            fact_type="summary",
+            value=str(getattr(evidence, "summary")),
+            shipment_match_status=str(getattr(evidence, "shipment_match_status", "linked")),
+        )
+    for fact_type, value in (
+        ("trade_name", getattr(evidence, "trade_name", None)),
+        ("material_family", getattr(evidence, "material_family", None)),
+        ("polymer_type", getattr(evidence, "polymer_type", None)),
+        ("grade_or_application", getattr(evidence, "grade_or_application", None)),
+        ("physical_form", getattr(evidence, "physical_form", None)),
+        ("packaging_summary", getattr(evidence, "packaging_summary", None)),
+        ("package_count", _package_count_text(evidence)),
+        ("package_type", getattr(evidence, "package_type", None)),
+        ("net_weight", getattr(evidence, "net_weight", None)),
+        ("gross_weight", getattr(evidence, "gross_weight", None)),
+    ):
+        _append_dossier_fact(facts, seen, fact_type=fact_type, value=value)
+    if getattr(evidence, "density_value", None) is not None:
+        unit = f" {getattr(evidence, 'density_unit', '')}" if getattr(evidence, "density_unit", None) else ""
+        _append_dossier_fact(
+            facts,
+            seen,
+            fact_type="density",
+            value=f"density {_format_decimal(getattr(evidence, 'density_value'))}{unit}",
+        )
+    if getattr(evidence, "specific_gravity", None) is not None:
+        _append_dossier_fact(
+            facts,
+            seen,
+            fact_type="specific_gravity",
+            value=f"specific gravity {_format_decimal(getattr(evidence, 'specific_gravity'))}",
+        )
+    for indicator in getattr(evidence, "primary_form_indicators", []) or []:
+        _append_indicator_fact(facts, seen, indicator, fact_type="primary_form")
+    for indicator in getattr(evidence, "intended_use_indicators", []) or []:
+        _append_indicator_fact(facts, seen, indicator, fact_type="intended_use")
+    for indicator in getattr(evidence, "finished_article_indicators", []) or []:
+        _append_indicator_fact(facts, seen, indicator, fact_type="finished_article")
+
+
+def _append_indicator_fact(
+    facts: list[ClassificationEvidenceDossierFact],
+    seen: set[tuple[str, str, str, str]],
+    indicator: object,
+    *,
+    fact_type: str,
+) -> None:
+    _append_dossier_fact(
+        facts,
+        seen,
+        fact_type=fact_type,
+        value=str(getattr(indicator, "value", "") or ""),
+        source_document=str(getattr(indicator, "source_document", "") or ""),
+        field_path=str(getattr(indicator, "field_path", "") or ""),
+        confidence=float(getattr(indicator, "confidence", 0.75) or 0.75),
+        shipment_match_status=str(getattr(indicator, "shipment_match_status", "linked") or "linked"),
+        source_reliability_for_field=str(getattr(indicator, "source_reliability_for_field", "medium") or "medium"),
+        evidence_strength=str(getattr(indicator, "evidence_strength", "corroborating") or "corroborating"),
+        usable_for=[str(use) for use in getattr(indicator, "usable_for", []) or ["classification"]],
+    )
+
+
+def _append_dossier_fact(
+    facts: list[ClassificationEvidenceDossierFact],
+    seen: set[tuple[str, str, str, str]],
+    *,
+    fact_type: str,
+    value: object,
+    source_document: str = "",
+    field_path: str = "",
+    confidence: float = 0.75,
+    shipment_match_status: str = "linked",
+    source_reliability_for_field: str = "medium",
+    evidence_strength: str = "corroborating",
+    usable_for: list[str] | None = None,
+) -> None:
+    text = str(value or "").strip()
+    if not text:
+        return
+    key = (fact_type, text.casefold(), source_document, field_path)
+    if key in seen:
+        return
+    seen.add(key)
+    facts.append(
+        ClassificationEvidenceDossierFact(
+            fact_type=fact_type,
+            value=text,
+            source_document=source_document,
+            field_path=field_path,
+            confidence=confidence,
+            shipment_match_status=shipment_match_status,
+            source_reliability_for_field=source_reliability_for_field,
+            evidence_strength=evidence_strength,
+            usable_for=usable_for or ["classification"],
+        )
+    )
+
+
+def _append_dossier_candidate(
+    candidates: list[ClassificationEvidenceDossierCandidate],
+    seen: set[tuple[str, str, str]],
+    *,
+    code: str,
+    source: str,
+    description: str = "",
+    source_document: str = "",
+    reliability: str = "medium",
+    evidence_strength: str = "corroborating",
+    usable_for: list[str] | None = None,
+    note: str = "",
+) -> None:
+    digits = _digits(code)
+    if not digits:
+        return
+    key = (digits, source, source_document)
+    if key in seen:
+        return
+    seen.add(key)
+    candidates.append(
+        ClassificationEvidenceDossierCandidate(
+            code=digits,
+            description=description,
+            source=source,
+            source_document=source_document,
+            reliability=reliability,
+            evidence_strength=evidence_strength,
+            usable_for=usable_for or ["classification"],
+            note=note,
+        )
+    )
+
+
+def _fact_values_by_type(
+    facts: list[ClassificationEvidenceDossierFact],
+) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {}
+    for fact in facts:
+        grouped.setdefault(fact.fact_type, []).append(fact.value)
+    return grouped
+
+
+def _render_dossier_candidate(candidate: ClassificationEvidenceDossierCandidate) -> str:
+    parts = [candidate.code]
+    if candidate.description:
+        parts.append(candidate.description)
+    qualifiers = [
+        candidate.source,
+        candidate.source_document,
+        f"reliability={candidate.reliability}" if candidate.reliability else "",
+        f"strength={candidate.evidence_strength}" if candidate.evidence_strength else "",
+        "use=" + ",".join(candidate.usable_for) if candidate.usable_for else "",
     ]
-    references = [
-        f"{reference.source_document}:{reference.field_path}"
-        for reference in line.document_references[:3]
-        if reference.source_document or reference.field_path
-    ]
-    if references:
-        parts.append("Source references: " + ", ".join(references))
-    if line.classification_evidence is not None:
-        parts.extend(_classification_evidence_context(line))
-    return "; ".join(part for part in parts if part)
+    parts.append("(" + "; ".join(part for part in qualifiers if part) + ")")
+    if candidate.note:
+        parts.append(candidate.note)
+    return " - ".join(parts)
+
+
+def _package_count_text(evidence: object) -> str:
+    package_count = getattr(evidence, "package_count", None)
+    package_type = getattr(evidence, "package_type", None)
+    if package_count and package_type:
+        return f"{package_count} {package_type}"
+    return str(package_count or "")
+
+
+def _first_reference_source(line: NormalizedDeclarationLine) -> str:
+    for reference in line.document_references:
+        if reference.source_document:
+            return reference.source_document
+    return ""
 
 
 async def _expand_document_codes_for_workbench(

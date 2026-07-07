@@ -795,6 +795,8 @@ class DocumentRecord(BaseModel):
         page_source_summary: OCR source summary for pages in this record.
         quality_warnings: OCR quality warnings carried from page intake.
         quality_score: Conservative OCR quality score for this record.
+        reviewer_confirmed: Whether the reviewer confirmed this record's
+            type/role after triage.
         triage_disagreement_scope: Structured deterministic-vs-LLM
             disagreement dimensions carried from triage or page segments.
         triage_audits: Optional two-opinion audit trails carried from triage or
@@ -823,6 +825,7 @@ class DocumentRecord(BaseModel):
     page_source_summary: str = ""
     quality_warnings: list[str] = Field(default_factory=list)
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    reviewer_confirmed: bool = False
     triage_disagreement_scope: list[str] = Field(default_factory=list)
     triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
 

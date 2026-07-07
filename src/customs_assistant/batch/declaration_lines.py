@@ -33,7 +33,7 @@ from customs_assistant.batch.document_intelligence.models import (
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
-from customs_assistant.core.money import normalize_monetary_currency
+from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
 
 logger = logging.getLogger(__name__)
 
@@ -623,6 +623,10 @@ def normalize_declaration_lines(
         primary_goods_document=primary_goods_document,
         primary_invoice_scope_documents=primary_invoice_scope_documents or [],
     )
+    single_line_total_value = _single_line_invoice_total_value(
+        selected_goods_lines,
+        fact_bundle,
+    )
     lines = [
         _normalize_goods_line(
             goods_line,
@@ -631,6 +635,7 @@ def normalize_declaration_lines(
             product_master=records,
             source_document_types=source_document_types or {},
             document_links=document_links or [],
+            line_value_override=single_line_total_value if index == 1 else None,
         )
         for index, goods_line in enumerate(selected_goods_lines, 1)
         if goods_line.description is not None
@@ -1505,6 +1510,7 @@ def _normalize_goods_line(
     product_master: list[ProductMasterRecord],
     source_document_types: dict[str, DocumentType],
     document_links: list[DocumentLink],
+    line_value_override: str | None = None,
 ) -> NormalizedDeclarationLine:
     raw_description = _fact_text(goods_line.description) or ""
     description = _clean_goods_description(raw_description)
@@ -1523,7 +1529,7 @@ def _normalize_goods_line(
         gross_mass=_fact_text(fact_bundle.packages.gross_weight) or _inline_mass_text(raw_description, "gross"),
         package_count=_fact_text(goods_line.package_count) or _fact_text(fact_bundle.packages.package_count),
         package_type=_fact_text(fact_bundle.packages.package_type),
-        value=_fact_text(goods_line.value),
+        value=line_value_override or _fact_text(goods_line.value),
         currency=_goods_line_currency(goods_line, fact_bundle),
         origin_country=_origin_country_for_line(
             goods_line,
@@ -1555,6 +1561,33 @@ def _normalize_goods_line(
             )
         )
     return line
+
+
+def _single_line_invoice_total_value(
+    goods_lines: list[DeclarationGoodsLine],
+    fact_bundle: DeclarationFactBundle,
+) -> str | None:
+    """Return invoice total as the value for a single selected invoice line."""
+
+    if len(goods_lines) != 1 or fact_bundle.invoice.total_amount is None:
+        return None
+    goods_line = goods_lines[0]
+    line_currency = _goods_line_currency(goods_line, fact_bundle)
+    total_text = _fact_text(fact_bundle.invoice.total_amount)
+    total_money = parse_money_amount(total_text, default_currency=line_currency)
+    if total_money is None or total_money.amount <= 0:
+        return None
+    total_currency = total_money.currency or line_currency
+    line_money = parse_money_amount(_fact_text(goods_line.value), default_currency=line_currency)
+    if line_money is not None:
+        parsed_line_currency = line_money.currency or line_currency
+        if total_currency and parsed_line_currency and total_currency != parsed_line_currency:
+            return None
+        if total_money.amount == line_money.amount:
+            return None
+    if total_currency and line_currency and total_currency != line_currency:
+        return None
+    return total_text or f"{_format_decimal(total_money.amount)} {total_currency or line_currency}"
 
 
 def _clean_goods_description(description: str) -> str:

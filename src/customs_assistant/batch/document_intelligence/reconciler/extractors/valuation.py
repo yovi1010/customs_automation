@@ -84,7 +84,15 @@ class ValuationExtractorMixin:
     )
     _CURRENCY_ARTIFACT_CONTEXT_RE = re.compile(
         r"\b(?:date|дата|tarih|datum|fecha|data|address|street|road|"
-        r"mah\.?|mahallesi|caddesi|sok\.?|sokak|no\.?|nr\.?)\b",
+        r"mah\.?|mahallesi|caddesi|sok\.?|sokak|no\.?|nr\.?|"
+        r"iban|swift|bic|bank|account|acct\.?|branch|beneficiary|"
+        r"hesap|hesap\s+no|şube|sube)\b",
+        flags=re.IGNORECASE,
+    )
+    _AMOUNT_WORDS_CURRENCY_ARTIFACT_RE = re.compile(
+        r"\b(?:amount\s+only|amount\s+in\s+words|say(?:s)?|словом)\b"
+        r".*[A-Za-zА-Яа-я]{4,}(?:usdollars?|us\s*dollars?|eur|euros?|"
+        r"euro|gbp|pounds?|bgn|leva?)\s*%?\s*20\b",
         flags=re.IGNORECASE,
     )
 
@@ -149,6 +157,8 @@ class ValuationExtractorMixin:
     def _amount_text_from_line(self, line: str) -> str | None:
         """Return normalized amount text from currency/amount patterns."""
 
+        if self._line_is_amount_words_currency_artifact(line):
+            return None
         matches = list(self._CURRENCY_RE.finditer(line)) + list(
             self._CURRENCY_PREFIX_RE.finditer(line)
         )
@@ -156,6 +166,7 @@ class ValuationExtractorMixin:
             match
             for match in matches
             if not self._currency_match_is_measurement_unit(line, match)
+            and not self._currency_match_is_artifact(line, match)
         ]
         if matches:
             match = sorted(matches, key=lambda item: item.start())[-1]
@@ -226,6 +237,8 @@ class ValuationExtractorMixin:
         for code_match in self._CURRENCY_CODE_RE.finditer(value):
             if self._currency_match_is_measurement_unit(value, code_match):
                 continue
+            if self._currency_match_is_artifact(value, code_match):
+                continue
             normalized = self._normalize_unpaired_currency_token(
                 code_match.group("currency"),
                 context=value[
@@ -266,6 +279,11 @@ class ValuationExtractorMixin:
         if self._MEASUREMENT_CONTEXT_RE.search(window):
             return True
         return currency in {"KG", "KGM"}
+
+    def _line_is_amount_words_currency_artifact(self, line: str) -> bool:
+        """Return whether a line is an amount-in-words OCR artifact."""
+
+        return bool(self._AMOUNT_WORDS_CURRENCY_ARTIFACT_RE.search(line or ""))
 
     def _currency_match_is_artifact(self, line: str, match: re.Match[str]) -> bool:
         """Return whether a currency-looking token is date/address OCR noise."""

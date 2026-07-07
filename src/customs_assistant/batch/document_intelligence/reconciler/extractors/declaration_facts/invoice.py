@@ -95,7 +95,11 @@ class InvoiceFactExtractorMixin:
             return
         if self._line_has_measurement_context(line) and not amount_text:
             return
-        if not amount_text and currency_hint:
+        if (
+            not amount_text
+            and currency_hint
+            and not self._line_is_amount_words_currency_artifact(line)
+        ):
             bare_amount = self._rightmost_amount_match(line)
             if bare_amount and not self._amount_match_is_column_marker(line, bare_amount):
                 amount_text = f"{bare_amount.group(0)} {currency_hint}"
@@ -104,14 +108,26 @@ class InvoiceFactExtractorMixin:
         currency = self._currency_from_text(amount_text) or currency_hint
         if currency is None:
             return
+        unit_price_aliases = line_item_aliases(language_codes, "unit_price")
+        unit_price_alias_set = {alias.casefold() for alias in unit_price_aliases}
+        goods_value_aliases = [
+            alias
+            for alias in group_aliases(language_codes, "goods_value_labels")
+            if alias.casefold() not in unit_price_alias_set
+        ]
+        has_unit_price_label = self._line_has_any_label(line, unit_price_aliases)
+        has_multiple_currency_amounts = (
+            len(list(self._CURRENCY_RE.finditer(line)))
+            + len(list(self._CURRENCY_PREFIX_RE.finditer(line)))
+            >= 2
+        )
         is_goods_value = self._line_has_any_label(
             line,
             [
-                *group_aliases(language_codes, "goods_value_labels"),
-                *line_item_aliases(language_codes, "unit_price"),
+                *goods_value_aliases,
                 *line_item_aliases(language_codes, "total_price"),
             ],
-        )
+        ) or (has_unit_price_label and has_multiple_currency_amounts)
         is_total = self._line_has_any_label(
             line,
             group_aliases(language_codes, "total_labels"),

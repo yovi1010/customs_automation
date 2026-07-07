@@ -669,11 +669,26 @@
   "valuation_worksheet": {
     "can_approve": false,
     "currency": "USD",
+    "declaration_currency": "BGN",
+    "declaration_exchange_rate": "1.95583",
+    "declaration_exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
     "incoterm": "CIF",
     "lines": [
       {
         "currency": "USD",
         "customs_value": "10048.00",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "19652.18",
+          "duty_amount": "0.00",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "19652.18"
+        },
         "description": "EPS grade A",
         "duty_amount": "0.00",
         "duty_rate": "0",
@@ -683,7 +698,8 @@
         "line_id": "decl-line-001",
         "notes": [
           "invoice_total_as_cif_value=50240.00 USD",
-          "insurance_cap_not_applied"
+          "insurance_cap_not_applied",
+          "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
           {
@@ -702,6 +718,18 @@
       {
         "currency": "USD",
         "customs_value": "10048.00",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "19652.18",
+          "duty_amount": "0.00",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "19652.18"
+        },
         "description": "EPS grade B",
         "duty_amount": "0.00",
         "duty_rate": "0",
@@ -711,7 +739,8 @@
         "line_id": "decl-line-002",
         "notes": [
           "invoice_total_as_cif_value=50240.00 USD",
-          "insurance_cap_not_applied"
+          "insurance_cap_not_applied",
+          "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
           {
@@ -730,6 +759,18 @@
       {
         "currency": "USD",
         "customs_value": "10048.00",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "19652.18",
+          "duty_amount": "0.00",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "19652.18"
+        },
         "description": "EPS grade C",
         "duty_amount": "0.00",
         "duty_rate": "0",
@@ -739,7 +780,8 @@
         "line_id": "decl-line-003",
         "notes": [
           "invoice_total_as_cif_value=50240.00 USD",
-          "insurance_cap_not_applied"
+          "insurance_cap_not_applied",
+          "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
           {
@@ -758,6 +800,18 @@
       {
         "currency": "USD",
         "customs_value": "10048.00",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "19652.18",
+          "duty_amount": "0.00",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "19652.18"
+        },
         "description": "EPS grade D",
         "duty_amount": "0.00",
         "duty_rate": "0",
@@ -767,7 +821,8 @@
         "line_id": "decl-line-004",
         "notes": [
           "invoice_total_as_cif_value=50240.00 USD",
-          "insurance_cap_not_applied"
+          "insurance_cap_not_applied",
+          "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
           {
@@ -786,6 +841,18 @@
       {
         "currency": "USD",
         "customs_value": "10048.00",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "19652.18",
+          "duty_amount": "0.00",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "19652.18"
+        },
         "description": "EPS grade E",
         "duty_amount": "0.00",
         "duty_rate": "0",
@@ -795,7 +862,8 @@
         "line_id": "decl-line-005",
         "notes": [
           "invoice_total_as_cif_value=50240.00 USD",
-          "insurance_cap_not_applied"
+          "insurance_cap_not_applied",
+          "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
           {
@@ -865,8 +933,11 @@
       }
     ],
     "shipment_id": "docbundle-194177913ba7",
+    "total_customs_value_declaration_currency": "98260.90",
     "total_customs_value_eur": "50240.00",
+    "total_duty_amount_declaration_currency": "0.00",
     "total_duty_amount_eur": "0.00",
+    "total_landed_cost_declaration_currency": "98260.90",
     "total_landed_cost_eur": "50240.00"
   }
 }

@@ -1297,6 +1297,7 @@ JSON ONLY. No markdown."""
             freight_internal_eu=val_freight_internal,
             freight_split_detected=val_freight_split,
             insurance_cost=val_insurance,
+            allow_insurance_estimate=False,
             buyer_seller_related=val_related,
             quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
             unit=item.unit,

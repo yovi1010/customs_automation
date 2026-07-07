@@ -130,6 +130,8 @@ class ReconcilerMergingMixin:
                     for record in records
                     if record.document_type == DocumentType.COMMERCIAL_INVOICE
                 ),
+                selected_document_type=explicit_primary_records[0].document_type.value,
+                selected_role=explicit_primary_records[0].role.value,
             )
             return explicit_primary_records[0]
         if len(explicit_primary_records) > 1:
@@ -186,24 +188,33 @@ class ReconcilerMergingMixin:
                 "primary_not_found_weak_ci_requires_review",
                 commercial_invoice_count=len(scored_candidates),
                 evidence_score=round(top_score, 2),
+                selected_document_type=top_record.document_type.value,
+                selected_role=top_record.role.value,
             )
             return None
         if len(scored_candidates) > 1:
-            second_score = scored_candidates[1][0]
-            if second_score >= 6.0 and top_score - second_score <= 1.5:
-                self._emit_primary_selection_event(
-                    "primary_not_found_competing_ci_requires_review",
-                    commercial_invoice_count=len(scored_candidates),
-                    evidence_score=round(top_score, 2),
-                    runner_up_score=round(second_score, 2),
-                )
-                return None
+            second_score, runner_up_record, runner_up_reasons = scored_candidates[1]
+            self._emit_primary_selection_event(
+                "primary_not_found_competing_ci_requires_review",
+                commercial_invoice_count=len(scored_candidates),
+                evidence_score=round(top_score, 2),
+                runner_up_score=round(second_score, 2),
+                evidence_reasons=",".join(top_reasons[:6]),
+                runner_up_reasons=",".join(runner_up_reasons[:6]),
+                selected_document_type=top_record.document_type.value,
+                selected_role=top_record.role.value,
+                runner_up_document_type=runner_up_record.document_type.value,
+                runner_up_role=runner_up_record.role.value,
+            )
+            return None
 
         self._emit_primary_selection_event(
             "primary_selected_evidence_score",
             commercial_invoice_count=len(scored_candidates),
             evidence_score=round(top_score, 2),
             evidence_reasons=",".join(top_reasons[:6]),
+            selected_document_type=top_record.document_type.value,
+            selected_role=top_record.role.value,
         )
         return top_record
 
@@ -511,6 +522,35 @@ class ReconcilerMergingMixin:
                         missing_seen.add(missing)
         return list(merged.values())
 
+    @staticmethod
+    def _goods_candidate_has_authoritative_source(
+        candidate: GoodsLineCandidate,
+        source_types_by_document: dict[str, DocumentType],
+        source_roles_by_document: dict[str, DocumentRole],
+    ) -> bool:
+        """Return whether a candidate can contribute to declaration goods."""
+
+        source_documents = [
+            provenance.source_document
+            for provenance in candidate.provenance
+            if provenance.source_document
+        ]
+        if not source_documents:
+            return source_authority_for_field(
+                "goods.description",
+                candidate.source_document_type,
+                DocumentRole.UNKNOWN,
+            ).selectable
+        return any(
+            source_authority_for_field(
+                "goods.description",
+                source_types_by_document.get(source_document, candidate.source_document_type),
+                source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+                source_document=source_document,
+            ).selectable
+            for source_document in source_documents
+        )
+
     def _merge_valuation_evidence(
         self,
         bundles: list[DocumentBundle],
@@ -526,11 +566,38 @@ class ReconcilerMergingMixin:
             record.filename: record.role for bundle in bundles for record in bundle.documents
         }
         for bundle in bundles:
-            if evidence.goods_value is None and bundle.valuation_evidence.goods_value:
+            if (
+                evidence.goods_value is None
+                and bundle.valuation_evidence.goods_value
+                and self._evidence_fact_is_authoritative(
+                    "valuation.goods_value",
+                    bundle.valuation_evidence.goods_value,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            ):
                 evidence.goods_value = bundle.valuation_evidence.goods_value
-            if evidence.incoterm is None and bundle.valuation_evidence.incoterm:
+            if (
+                evidence.incoterm is None
+                and bundle.valuation_evidence.incoterm
+                and self._evidence_fact_is_authoritative(
+                    "incoterm.incoterm",
+                    bundle.valuation_evidence.incoterm,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            ):
                 evidence.incoterm = bundle.valuation_evidence.incoterm
-            if evidence.named_place is None and bundle.valuation_evidence.named_place:
+            if (
+                evidence.named_place is None
+                and bundle.valuation_evidence.named_place
+                and self._evidence_fact_is_authoritative(
+                    "incoterm.named_place",
+                    bundle.valuation_evidence.named_place,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            ):
                 evidence.named_place = bundle.valuation_evidence.named_place
             evidence.freight_amounts.extend(
                 self._authoritative_evidence_facts(
@@ -553,6 +620,24 @@ class ReconcilerMergingMixin:
                     evidence.missing_fields.append(missing)
                     missing_seen.add(missing)
         return evidence
+
+    @staticmethod
+    def _evidence_fact_is_authoritative(
+        field_key: str,
+        fact: EvidenceFact,
+        source_types_by_document: dict[str, DocumentType],
+        source_roles_by_document: dict[str, DocumentRole],
+    ) -> bool:
+        """Return whether an evidence fact can be consumed authoritatively."""
+
+        source_document = fact.provenance[0].source_document if fact.provenance else ""
+        authority = source_authority_for_field(
+            field_key,
+            source_types_by_document.get(source_document, DocumentType.UNKNOWN),
+            source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+            source_document=source_document,
+        )
+        return authority.selectable
 
     @staticmethod
     def _authoritative_evidence_facts(
@@ -585,15 +670,57 @@ class ReconcilerMergingMixin:
 
         evidence = DocumentOriginEvidence()
         missing_seen: set[str] = set()
+        source_types_by_document = {
+            record.filename: record.document_type for bundle in bundles for record in bundle.documents
+        }
+        source_roles_by_document = {
+            record.filename: record.role for bundle in bundles for record in bundle.documents
+        }
         for bundle in bundles:
             origin = bundle.origin_evidence
-            if evidence.claimed_origin is None and origin.claimed_origin:
+            if (
+                evidence.claimed_origin is None
+                and origin.claimed_origin
+                and self._evidence_fact_is_authoritative(
+                    "country.origin_country",
+                    origin.claimed_origin,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            ):
                 evidence.claimed_origin = origin.claimed_origin
-            if evidence.dispatch_country is None and origin.dispatch_country:
+            if (
+                evidence.dispatch_country is None
+                and origin.dispatch_country
+                and self._evidence_fact_is_authoritative(
+                    "origin.dispatch_country",
+                    origin.dispatch_country,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            ):
                 evidence.dispatch_country = origin.dispatch_country
-            if evidence.proof_type is None and origin.proof_type:
+            if (
+                evidence.proof_type is None
+                and origin.proof_type
+                and self._evidence_fact_is_authoritative(
+                    "origin.proof_type",
+                    origin.proof_type,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            ):
                 evidence.proof_type = origin.proof_type
-            if evidence.supplier_declaration is None and origin.supplier_declaration:
+            if (
+                evidence.supplier_declaration is None
+                and origin.supplier_declaration
+                and self._evidence_fact_is_authoritative(
+                    "origin.supplier_declaration",
+                    origin.supplier_declaration,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            ):
                 evidence.supplier_declaration = origin.supplier_declaration
             evidence.origin_needs_review.extend(origin.origin_needs_review)
             evidence.invalid_country_codes.extend(origin.invalid_country_codes)
@@ -710,7 +837,15 @@ class ReconcilerMergingMixin:
 
         for bundle in bundles:
             declaration = bundle.declaration_facts
-            merged.goods.lines.extend(line.model_copy(deep=True) for line in declaration.goods.lines)
+            merged.goods.lines.extend(
+                line.model_copy(deep=True)
+                for line in declaration.goods.lines
+                if self._declaration_goods_line_has_authoritative_source(
+                    line,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            )
             existing_alternative_keys = {self._declaration_fact_dedup_key(fact) for fact in merged.alternatives}
             for fact in declaration.alternatives:
                 key = self._declaration_fact_dedup_key(fact)
@@ -722,6 +857,31 @@ class ReconcilerMergingMixin:
 
         self._attach_declaration_conflicts(merged, merged.conflicts)
         return merged
+
+    @staticmethod
+    def _declaration_goods_line_has_authoritative_source(
+        line: DeclarationGoodsLine,
+        source_types_by_document: dict[str, DocumentType],
+        source_roles_by_document: dict[str, DocumentRole],
+    ) -> bool:
+        """Return whether at least one goods-line fact has selectable authority."""
+
+        for fact in line.facts():
+            authority = source_authority_for_field(
+                fact.key,
+                source_types_by_document.get(
+                    fact.anchors[0].source_document if fact.anchors else "",
+                    DocumentType.UNKNOWN,
+                ),
+                source_roles_by_document.get(
+                    fact.anchors[0].source_document if fact.anchors else "",
+                    DocumentRole.UNKNOWN,
+                ),
+                source_document=fact.anchors[0].source_document if fact.anchors else "",
+            )
+            if authority.selectable:
+                return True
+        return False
 
     @staticmethod
     def _primary_source_documents_from_scope(

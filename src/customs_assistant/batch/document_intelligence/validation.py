@@ -297,18 +297,27 @@ def _document_family_records(
             ),
         )
         if len(primary_invoice_records) > 1:
-            return primary_invoice_records
+            return [
+                record
+                for record in primary_invoice_records
+                if not _record_has_unconfirmed_material_triage_disagreement(record)
+            ]
         primary_filename = (bundle.primary_goods_document or "").strip()
         if primary_filename:
             selected_primary = [
                 record
                 for record in primary_invoice_records
                 if (record.filename or "").strip() == primary_filename
+                and not _record_has_unconfirmed_material_triage_disagreement(record)
             ]
             if selected_primary:
                 return selected_primary
         if primary_invoice_records:
-            return primary_invoice_records
+            return [
+                record
+                for record in primary_invoice_records
+                if not _record_has_unconfirmed_material_triage_disagreement(record)
+            ]
 
     document_types = set(_PACKET_DOCUMENT_FAMILY_TYPES[key])
     return sorted(
@@ -317,6 +326,8 @@ def _document_family_records(
             for record in records
             if record.document_type in document_types
             and record.role != DocumentRole.IGNORE
+            and (key != "customs_declaration" or record.reviewer_confirmed)
+            and not _record_has_unconfirmed_material_triage_disagreement(record)
         ),
         key=lambda record: (
             (record.filename or "").casefold(),
@@ -330,6 +341,20 @@ def _document_ref(record: DocumentRecord) -> str:
     """Return a stable reviewer-facing document reference."""
 
     return record.filename or record.segment_id or record.title
+
+
+def _record_has_unconfirmed_material_triage_disagreement(record: DocumentRecord) -> bool:
+    """Return whether a record must not satisfy checklist families yet."""
+
+    if record.reviewer_confirmed:
+        return False
+    material_scopes = {"family", "role", "legal_use"}
+    if any(scope in material_scopes for scope in record.triage_disagreement_scope):
+        return True
+    return any(
+        any(scope in material_scopes for scope in audit.disagreement_scope)
+        for audit in record.triage_audits
+    )
 
 
 class DocumentValidationEngine:
@@ -641,6 +666,14 @@ class DocumentValidationEngine:
                     primary_documents=primary_documents,
                 )
             )
+            issues.extend(
+                self._primary_fact_quantity_unit_review_issues(
+                    bundle,
+                    primary_record,
+                    source_document_types=source_document_types,
+                    primary_documents=primary_documents,
+                )
+            )
             return issues
 
         if not any(self._normalized_line_has_declarable_value(line) for line in normalization.lines):
@@ -692,7 +725,159 @@ class DocumentValidationEngine:
                     ),
                 )
             )
+        issues.extend(
+            self._quantity_unit_review_issues(
+                bundle,
+                primary_record,
+                normalization,
+                source_document_types=source_document_types,
+                primary_documents=primary_documents,
+            )
+        )
         return issues
+
+    def _quantity_unit_review_issues(
+        self,
+        bundle: DocumentBundle,
+        primary_record: DocumentRecord,
+        normalization: DeclarationLineNormalizationResult,
+        *,
+        source_document_types: dict[str, DocumentType],
+        primary_documents: set[str],
+    ) -> list[DocumentValidationIssue]:
+        """Return review issues for value-ready lines missing quantity/unit."""
+
+        for line in normalization.lines:
+            description = str(getattr(line, "description", "") or "").strip()
+            value = str(getattr(line, "value", "") or "").strip()
+            quantity = getattr(line, "quantity", None)
+            unit = str(getattr(line, "unit", "") or "").strip()
+            if not description or not value or (quantity is not None and unit):
+                continue
+            supporting_snippets = self._supporting_goods_candidate_snippets(
+                bundle,
+                source_document_types=source_document_types,
+                primary_documents=primary_documents,
+            )
+            if not supporting_snippets:
+                continue
+            snippets = [
+                f"Primary line: {self._normalized_line_summary(line)}",
+                *supporting_snippets,
+            ]
+            return [
+                DocumentValidationIssue(
+                    issue_id="pre_decision_goods_line_quantity_unit_needs_review",
+                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    field_key="goods.quantity",
+                    document=bundle.primary_goods_document or primary_record.filename,
+                    page_range=list(primary_record.page_range),
+                    message=(
+                        "Primary invoice goods line has value evidence but missing "
+                        "quantity or unit evidence."
+                    ),
+                    evidence_snippets=self._dedupe_strings(
+                        snippets,
+                        limit=6,
+                        max_len=180,
+                    ),
+                    suggested_action=(
+                        "Confirm quantity and unit from the primary invoice or promote "
+                        "supporting-document quantity evidence only after confirming it "
+                        "matches the selected goods line."
+                    ),
+                )
+            ]
+        return []
+
+    def _primary_fact_quantity_unit_review_issues(
+        self,
+        bundle: DocumentBundle,
+        primary_record: DocumentRecord,
+        *,
+        source_document_types: dict[str, DocumentType],
+        primary_documents: set[str],
+    ) -> list[DocumentValidationIssue]:
+        """Return quantity/unit review issues from suppressed primary facts."""
+
+        for line in bundle.declaration_facts.goods.lines:
+            source_documents = self._goods_line_source_documents(line)
+            if not source_documents & primary_documents:
+                continue
+            description = self._declaration_fact_value_text(line.description)
+            value = self._declaration_fact_value_text(line.value)
+            quantity = self._declaration_fact_value_text(line.quantity)
+            unit = self._declaration_fact_value_text(line.unit)
+            if not description or not value or (quantity and unit):
+                continue
+            supporting_snippets = self._supporting_goods_candidate_snippets(
+                bundle,
+                source_document_types=source_document_types,
+                primary_documents=primary_documents,
+            )
+            if not supporting_snippets:
+                continue
+            snippets = [
+                f"Primary line: {self._declaration_goods_line_summary(line)}",
+                *supporting_snippets,
+            ]
+            return [
+                DocumentValidationIssue(
+                    issue_id="pre_decision_goods_line_quantity_unit_needs_review",
+                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    field_key="goods.quantity",
+                    document=bundle.primary_goods_document or primary_record.filename,
+                    page_range=list(primary_record.page_range),
+                    message=(
+                        "Primary invoice goods line has value evidence but missing "
+                        "quantity or unit evidence."
+                    ),
+                    evidence_snippets=self._dedupe_strings(
+                        snippets,
+                        limit=6,
+                        max_len=180,
+                    ),
+                    suggested_action=(
+                        "Confirm quantity and unit from the primary invoice or promote "
+                        "supporting-document quantity evidence only after confirming it "
+                        "matches the selected goods line."
+                    ),
+                )
+            ]
+        return []
+
+    @staticmethod
+    def _goods_line_source_documents(line: DeclarationGoodsLine) -> set[str]:
+        """Return source documents anchoring a declaration goods line."""
+
+        return {
+            anchor.source_document
+            for fact in line.facts()
+            for anchor in fact.anchors
+            if anchor.source_document
+        }
+
+    @staticmethod
+    def _declaration_fact_value_text(fact: DeclarationFact | None) -> str:
+        """Return a compact fact value for validation summaries."""
+
+        if fact is None or fact.value is None:
+            return ""
+        return str(fact.value).strip()
+
+    def _declaration_goods_line_summary(self, line: DeclarationGoodsLine) -> str:
+        """Return a bounded reviewer summary for a declaration goods line."""
+
+        parts = [self._declaration_fact_value_text(line.description)]
+        quantity = self._declaration_fact_value_text(line.quantity)
+        unit = self._declaration_fact_value_text(line.unit)
+        if quantity:
+            parts.append(f"qty {quantity}{(' ' + unit) if unit else ''}")
+        value = self._declaration_fact_value_text(line.value)
+        currency = self._declaration_fact_value_text(line.currency)
+        if value:
+            parts.append(f"value {value}{(' ' + currency) if currency else ''}")
+        return " | ".join(part for part in parts if part)[:180]
 
     def _confirmed_primary_invoice_record(
         self,
@@ -1001,6 +1186,8 @@ class DocumentValidationEngine:
 
         issues: list[DocumentValidationIssue] = []
         for index, record in enumerate(records, 1):
+            if record.reviewer_confirmed:
+                continue
             material_audits = [
                 audit
                 for audit in record.triage_audits
