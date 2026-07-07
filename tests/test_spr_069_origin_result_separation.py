@@ -77,6 +77,12 @@ async def test_certificate_country_survives_missing_agreement_selection() -> Non
     assert result.country_of_origin_result.country_code == "DE"
     assert result.country_of_origin_result.status == "present"
     assert result.country_of_origin_result.confidence == ConfidenceLevel.HIGH
+    assert result.non_preferential_origin_country == "DE"
+    assert result.preferential_origin_country is None
+    assert result.preferential_origin_statement == "certificate_of_origin"
+    assert result.preference_claimed is False
+    assert result.preference_available is False
+    assert result.preference_needs_review is False
     assert result.preference_origin_result is not None
     assert result.preference_origin_result.required_evidence == ["agreement_selection"]
     assert "mandatory line context" not in result.explanation
@@ -108,6 +114,9 @@ async def test_invoice_origin_without_proof_keeps_country_with_lower_confidence(
     assert result.country_of_origin_result is not None
     assert result.country_of_origin_result.country_code == "CN"
     assert result.country_of_origin_result.confidence == ConfidenceLevel.LOW
+    assert result.non_preferential_origin_country == "CN"
+    assert result.preference_claimed is False
+    assert result.preference_available is False
     assert result.preference_origin_result is not None
     assert "agreement_selection" in result.preference_origin_result.required_evidence
 
@@ -134,10 +143,17 @@ async def test_atr_customs_union_route_does_not_become_product_origin_proof() ->
 
     assert result.country_of_origin_result is not None
     assert result.country_of_origin_result.country_code == "DE"
+    assert result.non_preferential_origin_country == "DE"
+    assert result.movement_free_circulation_document == "A.TR"
+    assert result.preference_claimed is True
+    assert result.preference_available is False
+    assert result.preference_needs_review is True
     assert result.duty_treatment_result is not None
     assert result.duty_treatment_result.route == "customs_union"
     assert result.duty_treatment_result.status == "requires_review"
     assert result.duty_treatment_result.required_actions == ["manual_treatment_review"]
+    assert result.duty_treatment_result.non_preferential_origin_country == "DE"
+    assert result.duty_treatment_result.movement_free_circulation_document == "A.TR"
     assert result.proof_type == "certificate_of_origin"
     assert result.proof_type != "A.TR"
 
@@ -174,6 +190,9 @@ async def test_missing_origin_country_blocks_country_even_when_agreement_selecte
     assert result.country_of_origin_result is not None
     assert result.country_of_origin_result.country_code is None
     assert result.country_of_origin_result.status == "missing"
+    assert result.preference_claimed is True
+    assert result.preference_available is False
+    assert result.preference_needs_review is True
     assert result.duty_treatment_result is not None
     assert result.duty_treatment_result.route == "preferential_agreement"
     assert result.preference_origin_result is not None

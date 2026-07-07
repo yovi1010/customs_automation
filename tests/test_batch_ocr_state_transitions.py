@@ -390,6 +390,19 @@ def test_ocr_review_submit_gate_runs_after_current_document_confirmation() -> No
     assert "form.requestSubmit()" in body
 
 
+def test_ocr_review_final_submit_gate_resets_after_htmx_failure() -> None:
+    """A failed final HTMX submit should not leave the finish button inert."""
+
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+
+    assert "window.resetBatchOcrFinalSubmitGate" in main_source
+    assert "__batchOcrFinalSubmitResetHandlersRegistered" in main_source
+    assert "htmx:responseError" in main_source
+    assert "htmx:sendError" in main_source
+    assert "verification-container" in main_source
+    assert "__batchOcrAllowFinalSubmit = false" in main_source
+
+
 def test_partial_ocr_document_confirmation_blocks_final_handoff() -> None:
     """A 12-document OCR review must not advance after only two confirmations."""
 
@@ -448,8 +461,8 @@ def test_complete_ocr_document_confirmation_allows_final_handoff() -> None:
     )
 
 
-def test_segment_inputs_preserve_file_level_primary_invoice_selection() -> None:
-    """Segmented OCR documents must keep the upload-time primary invoice choice."""
+def test_segment_inputs_mark_file_level_primary_as_tentative() -> None:
+    """Segmented OCR documents should keep upload primary as a hint only."""
 
     segments = build_document_page_segments(
         file_id=32,
@@ -476,12 +489,13 @@ def test_segment_inputs_preserve_file_level_primary_invoice_selection() -> None:
 
     assert len(inputs) == 1
     assert inputs[0].filename == "commercial_invoice.pdf#pages=1"
-    assert inputs[0].is_primary is True
+    assert inputs[0].is_primary is False
+    assert inputs[0].tentative_primary is True
     assert inputs[0].confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE
 
 
-def test_non_primary_invoice_segment_demotes_when_primary_file_selected_elsewhere() -> None:
-    """Auto-detected invoice segments must not override another reviewer-selected primary file."""
+def test_non_primary_invoice_segment_stays_candidate_when_primary_file_selected_elsewhere() -> None:
+    """Upload-order primary elsewhere must not erase invoice evidence."""
 
     triage_result = DocumentTriageResult(
         filename="e_faktura.pdf",
@@ -510,9 +524,10 @@ def test_non_primary_invoice_segment_demotes_when_primary_file_selected_elsewher
 
     assert len(segments) == 1
     assert segments[0].document_type == DocumentType.COMMERCIAL_INVOICE
-    assert segments[0].role == DocumentRole.SUPPORTING_VALUATION
+    assert segments[0].role == DocumentRole.PRIMARY_GOODS_INVOICE
     assert segments[0].is_primary is False
-    assert inputs[0].confirmed_role == DocumentRole.SUPPORTING_VALUATION
+    assert segments[0].tentative_primary is False
+    assert inputs[0].confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE
     assert inputs[0].is_primary is False
 
     html = to_xml(
@@ -526,8 +541,8 @@ def test_non_primary_invoice_segment_demotes_when_primary_file_selected_elsewher
         )
     )
 
-    assert 'value="supporting_valuation" selected' in html
-    assert 'value="primary_goods_invoice" selected' not in html
+    assert 'value="primary_goods_invoice" selected' in html
+    assert 'name="field_segment_1_primary" value=""' in html
 
 
 def test_process_confirmed_route_blocks_when_ocr_documents_remain_pending(monkeypatch) -> None:

@@ -338,6 +338,13 @@ class DocumentReconciler(
         "$": "USD",
         "euro": "EUR",
         "euros": "EUR",
+        "евро": "EUR",
+        "usdollar": "USD",
+        "usdollars": "USD",
+        "us dollar": "USD",
+        "us dollars": "USD",
+        "u.s. dollar": "USD",
+        "u.s. dollars": "USD",
         "yuan": "CNY",
         "renminbi": "CNY",
         "yen": "JPY",
@@ -1230,11 +1237,25 @@ class DocumentReconciler(
             return DocumentBundle(bundle_id=self._bundle_id([]))
 
         document_records = [record for bundle in child_bundles for record in bundle.documents]
-        primary_record = self._select_primary_document(document_records, documents)
+        primary_record = self._select_primary_document(
+            document_records,
+            documents,
+            child_bundles,
+        )
+        if primary_record is not None and primary_record.role != DocumentRole.PRIMARY_GOODS_INVOICE:
+            primary_record.role = DocumentRole.PRIMARY_GOODS_INVOICE
+            primary_record.usable_for = document_evidence_uses(
+                primary_record.document_type,
+                primary_record.role,
+            )
         self._demote_auto_primary_documents_after_explicit_selection(
             document_records,
             primary_record,
             documents,
+        )
+        primary_invoice_scope = self._build_primary_invoice_scope(
+            document_records,
+            primary_record,
         )
         supporting_documents = [
             record.filename
@@ -1246,7 +1267,10 @@ class DocumentReconciler(
         valuation_evidence = self._merge_valuation_evidence(child_bundles)
         origin_evidence = self._merge_origin_evidence(child_bundles)
         transport_evidence = self._merge_transport_evidence(child_bundles)
-        declaration_facts = self._merge_declaration_facts(child_bundles)
+        declaration_facts = self._merge_declaration_facts(
+            child_bundles,
+            primary_invoice_scope=primary_invoice_scope,
+        )
         self._sync_evidence_from_declaration_facts(
             declaration_facts,
             valuation_evidence=valuation_evidence,
@@ -1304,6 +1328,7 @@ class DocumentReconciler(
             documents=document_records,
             document_links=document_links,
             primary_goods_document=primary_record.filename if primary_record else None,
+            primary_invoice_scope=primary_invoice_scope,
             supporting_documents=supporting_documents,
             goods_candidates=all_goods,
             merged_goods_candidates=merged_goods,
@@ -1324,18 +1349,14 @@ class DocumentReconciler(
         primary_record: DocumentRecord | None,
         inputs: list[DocumentInput],
     ) -> None:
-        """Keep exactly one reviewer-selected primary invoice in bundle records.
+        """Keep exactly one selected primary invoice in bundle records.
 
-        Automatic triage treats commercial invoices as primary candidates. When
-        the reviewer has selected exactly one primary invoice, that explicit
-        choice should control downstream validation while other commercial
-        invoices remain reviewable support evidence.
+        Automatic triage treats commercial invoices as primary candidates. Once
+        evidence-based selection chooses one record, other commercial invoices
+        remain reviewable support evidence instead of competing primaries.
         """
 
-        explicit_primary_names = {
-            document.filename for document in inputs if document.is_primary
-        }
-        if primary_record is None or len(explicit_primary_names) != 1:
+        if primary_record is None:
             return
 
         demoted_count = 0
@@ -1355,9 +1376,9 @@ class DocumentReconciler(
 
         if demoted_count:
             logger.info(
-                "document_reconciler.auto_primary_roles_demoted_by_explicit_choice",
+                "document_reconciler.auto_primary_roles_demoted_by_primary_selection",
                 extra={
-                    "event": "auto_primary_roles_demoted_by_explicit_choice",
+                    "event": "auto_primary_roles_demoted_by_primary_selection",
                     "demoted_count": demoted_count,
                 },
             )

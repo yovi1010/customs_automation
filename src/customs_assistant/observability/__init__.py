@@ -76,6 +76,7 @@ from customs_assistant.observability.operations import (
 )
 from customs_assistant.observability.redaction import (
     REDACTED,
+    redact_long_text,
     redact_mapping,
     redact_text,
     redact_value,
@@ -187,6 +188,7 @@ __all__ = [
     "record_metric_count",
     "record_metric_sequence",
     "record_metric_tag",
+    "redact_long_text",
     "redact_mapping",
     "redact_text",
     "redact_value",

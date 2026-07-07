@@ -55,6 +55,7 @@ from customs_assistant.valuation.models import ProvisionalValuation, TransportIn
 class JobStatus(StrEnum):
     PROCESSING = "processing"
     COMPLETE = "complete"
+    BLOCKED_BEFORE_DECISION = "blocked_before_decision"
     ERROR = "error"
 
 class ItemStatus(StrEnum):

@@ -6,10 +6,12 @@ import pytest
 
 from customs_assistant.batch.document_intelligence import (
     CountryDeclarationFacts,
+    CurrencyDeclarationFacts,
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
     DeclarationGoodsLine,
+    DeclarationSourceAnchor,
     DocumentBundle,
     DocumentRecord,
     DocumentRole,
@@ -61,6 +63,30 @@ def _fact(
     """Return a declaration fact."""
 
     return DeclarationFact(key=key, category=category, value=value)
+
+
+def _anchored_fact(
+    key: str,
+    category: DeclarationFactCategory,
+    value: object,
+    *,
+    source_document: str,
+    source_document_type: DocumentType,
+) -> DeclarationFact:
+    """Return a declaration fact with a source document anchor."""
+
+    return DeclarationFact(
+        key=key,
+        category=category,
+        value=value,
+        anchors=[
+            DeclarationSourceAnchor(
+                source_document=source_document,
+                field_path=key,
+                source_document_type=source_document_type,
+            )
+        ],
+    )
 
 
 def _triage_decision(
@@ -191,6 +217,152 @@ def test_validation_blocks_when_no_confirmed_primary_invoice_exists() -> None:
     assert report.can_process is False
     assert report.requires_primary_invoice_confirmation is True
     assert any(issue.issue_id == "missing_primary_goods_invoice" for issue in report.issues)
+
+
+def test_pre_decision_blocks_selected_primary_invoice_without_goods_line() -> None:
+    """A selected primary invoice cannot proceed without normalized goods lines."""
+
+    bundle = _valid_primary_bundle()
+
+    report = DocumentValidationEngine().validate_pre_decision(bundle)
+
+    assert report.status == DocumentValidationStatus.BLOCKED
+    assert report.can_process is False
+    issue = next(
+        issue
+        for issue in report.issues
+        if issue.issue_id == "pre_decision_no_normalized_goods_lines"
+    )
+    assert issue.field_key == "goods.line_items"
+    assert issue.document == "ci.pdf"
+    assert "re-run OCR" in issue.suggested_action
+
+
+def test_pre_decision_shows_supporting_goods_candidates_for_reviewer_rescue() -> None:
+    """Supporting line-like rows should be shown as promotion candidates."""
+
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record(
+                "ci.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            _record(
+                "packing.pdf",
+                DocumentType.PACKING_LIST,
+                DocumentRole.SUPPORTING_PACKING,
+            ),
+        ],
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                total_amount=_fact("invoice.total_amount", DeclarationFactCategory.INVOICE, "100.00")
+            ),
+            currencies=CurrencyDeclarationFacts(
+                transaction_currency=_fact(
+                    "currency.transaction_currency",
+                    DeclarationFactCategory.CURRENCY,
+                    "EUR",
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    DeclarationGoodsLine(
+                        line_id="support-1",
+                        description=_anchored_fact(
+                            "goods[1].description",
+                            DeclarationFactCategory.GOODS,
+                            "Synthetic resin grade A",
+                            source_document="packing.pdf",
+                            source_document_type=DocumentType.PACKING_LIST,
+                        ),
+                        quantity=_anchored_fact(
+                            "goods[1].quantity",
+                            DeclarationFactCategory.GOODS,
+                            "1000",
+                            source_document="packing.pdf",
+                            source_document_type=DocumentType.PACKING_LIST,
+                        ),
+                        unit=_anchored_fact(
+                            "goods[1].unit",
+                            DeclarationFactCategory.GOODS,
+                            "KG",
+                            source_document="packing.pdf",
+                            source_document_type=DocumentType.PACKING_LIST,
+                        ),
+                        source_document_type=DocumentType.PACKING_LIST,
+                    )
+                ]
+            ),
+        ),
+    )
+
+    report = DocumentValidationEngine().validate_pre_decision(bundle)
+
+    issue = next(
+        issue
+        for issue in report.issues
+        if issue.issue_id == "pre_decision_no_normalized_goods_lines"
+    )
+    assert report.can_process is False
+    assert "supporting-document candidates" in issue.message
+    assert "promote a candidate goods line" in issue.suggested_action
+    assert issue.evidence_snippets == [
+        "Candidate from packing.pdf (packing_list): Synthetic resin grade A | qty 1000 KG"
+    ]
+
+
+def test_pre_decision_allows_valid_primary_invoice_line() -> None:
+    """A primary invoice line with description and value can proceed."""
+
+    bundle = _valid_primary_bundle(
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                total_amount=_fact("invoice.total_amount", DeclarationFactCategory.INVOICE, "100.00")
+            ),
+            currencies=CurrencyDeclarationFacts(
+                transaction_currency=_fact(
+                    "currency.transaction_currency",
+                    DeclarationFactCategory.CURRENCY,
+                    "EUR",
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    DeclarationGoodsLine(
+                        line_id="invoice-1",
+                        description=_anchored_fact(
+                            "goods[1].description",
+                            DeclarationFactCategory.GOODS,
+                            "Synthetic resin grade A",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        value=_anchored_fact(
+                            "goods[1].value",
+                            DeclarationFactCategory.GOODS,
+                            "100.00",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        currency=_anchored_fact(
+                            "goods[1].currency",
+                            DeclarationFactCategory.CURRENCY,
+                            "EUR",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                    )
+                ]
+            ),
+        ),
+    )
+
+    report = DocumentValidationEngine().validate_pre_decision(bundle)
+
+    assert report.can_process is True
+    assert not any(issue.issue_id.startswith("pre_decision_") for issue in report.issues)
 
 
 def test_validation_blocks_service_invoice_marked_primary() -> None:

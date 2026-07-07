@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
+    DeclarationGoodsLine,
     DocumentBundle,
     DocumentRecord,
     DocumentRole,
@@ -29,6 +30,10 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from customs_assistant.batch.declaration_lines import (
+        DeclarationLineNormalizationResult,
+    )
 
 
 class DocumentValidationStatus(StrEnum):
@@ -138,6 +143,9 @@ _PACKET_DOCUMENT_FAMILY_TYPES: dict[str, tuple[DocumentType, ...]] = {
     "technical_sheet": (
         DocumentType.TECHNICAL_SHEET,
         DocumentType.BILL_OF_MATERIALS,
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        DocumentType.CERTIFICATE_OF_QUALITY,
+        DocumentType.INSPECTION_CERTIFICATE,
     ),
 }
 _MISSING_DOCUMENT_ACTIONS: dict[str, str] = {
@@ -337,13 +345,20 @@ class DocumentValidationEngine:
         "extraction_profile": "extraction profile",
     }
     _PRIMARY_DISALLOWED_TYPES = {
+        DocumentType.CREDIT_NOTE,
         DocumentType.FREIGHT_INVOICE,
         DocumentType.SERVICE_INVOICE,
+        DocumentType.INSURANCE_CERTIFICATE,
         DocumentType.PAYMENT_ORDER,
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
         DocumentType.TRANSIT_DECLARATION,
         DocumentType.TRANSIT_ITEM_LIST,
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        DocumentType.CERTIFICATE_OF_QUALITY,
+        DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.RULES_OR_GUIDANCE,
+        DocumentType.INSTRUCTION_PAGE,
         DocumentType.OTHER,
         DocumentType.UNKNOWN,
     }
@@ -353,6 +368,8 @@ class DocumentValidationEngine:
         DocumentType.NON_MANIPULATION_STATEMENT,
         DocumentType.PROOF_OF_ORIGIN,
         DocumentType.CERTIFICATE,
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        DocumentType.CERTIFICATE_OF_QUALITY,
         DocumentType.INSPECTION_CERTIFICATE,
     }
 
@@ -405,6 +422,54 @@ class DocumentValidationEngine:
             )
         )
         return self._report_from_issues(issues, document_checklist=document_checklist)
+
+    def validate_pre_decision(
+        self,
+        bundle: DocumentBundle,
+        *,
+        existing_report: DocumentValidationReport | None = None,
+    ) -> DocumentValidationReport:
+        """Validate packet readiness immediately before decision processing.
+
+        Args:
+            bundle: Reconciled shipment document bundle after extraction.
+            existing_report: Optional report from earlier bundle validation.
+
+        Returns:
+            Validation report augmented with deterministic processability
+            blockers for unsafe zero-line or missing-value packets.
+        """
+
+        report = existing_report or self.validate(bundle)
+        return self.with_pre_decision_issues(report, bundle)
+
+    def with_pre_decision_issues(
+        self,
+        report: DocumentValidationReport,
+        bundle: DocumentBundle,
+    ) -> DocumentValidationReport:
+        """Return ``report`` augmented with pre-decision processability issues.
+
+        Args:
+            report: Existing validation report to preserve.
+            bundle: Reconciled shipment document bundle after extraction.
+
+        Returns:
+            A report with any missing pre-decision blockers merged and
+            aggregate status fields recalculated.
+        """
+
+        issues = list(report.issues)
+        seen_issue_ids = {issue.issue_id for issue in issues}
+        for issue in self._pre_decision_readiness_issues(bundle):
+            if issue.issue_id in seen_issue_ids:
+                continue
+            issues.append(issue)
+            seen_issue_ids.add(issue.issue_id)
+        return self._report_from_issues(
+            issues,
+            document_checklist=report.document_checklist,
+        )
 
     def _document_checklist_issues(
         self,
@@ -483,9 +548,29 @@ class DocumentValidationEngine:
                     issue_id="multiple_primary_goods_invoices",
                     severity=DocumentValidationSeverity.BLOCKING,
                     field_key="document.primary_goods_document",
-                    message="Multiple primary commercial invoice segments are selected.",
+                    message="Multiple plausible primary commercial invoice segments need reviewer selection.",
                     evidence_snippets=[document.filename for document in commercial_primary_records],
                     suggested_action="Keep one primary invoice and set the others to supporting or ignore.",
+                )
+            )
+        if (
+            confirmed_primary_records
+            and not self._primary_invoice_has_goods_value_table(bundle)
+            and not self._has_explicit_invoice_value_missing_review(bundle)
+        ):
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id="primary_invoice_missing_goods_value_table",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="document.primary_goods_document",
+                    document=bundle.primary_goods_document,
+                    page_range=list(confirmed_primary_records[0].page_range),
+                    message=(
+                        "Selected primary commercial invoice does not contain a usable goods/value table."
+                    ),
+                    suggested_action=(
+                        "Select the commercial invoice page with seller, buyer, goods rows, quantities, and values."
+                    ),
                 )
             )
         for record in primary_role_records:
@@ -505,6 +590,411 @@ class DocumentValidationEngine:
                     )
                 )
         return issues
+
+    @staticmethod
+    def _has_explicit_invoice_value_missing_review(bundle: DocumentBundle) -> bool:
+        """Return whether missing value evidence is already surfaced for review."""
+
+        value_missing_keys = {
+            "commercial_invoice_value",
+            "invoice_total",
+            "invoice.goods_value",
+            "invoice.total_amount",
+        }
+        missing = {str(field) for field in bundle.missing_information}
+        missing.update(str(field) for field in bundle.valuation_evidence.missing_fields)
+        missing.update(
+            warning.field_key
+            for warning in bundle.declaration_facts.missing_source_warnings
+        )
+        return bool(missing & value_missing_keys)
+
+    def _pre_decision_readiness_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[DocumentValidationIssue]:
+        """Return blockers that must stop a packet before decision processing."""
+
+        primary_record = self._confirmed_primary_invoice_record(bundle)
+        if primary_record is None:
+            return []
+
+        source_document_types = {
+            document.filename: document.document_type
+            for document in bundle.documents
+            if document.filename
+        }
+        primary_documents = self._primary_invoice_documents(bundle)
+        normalization = self._normalize_primary_declaration_lines(
+            bundle,
+            source_document_types=source_document_types,
+            primary_documents=primary_documents,
+        )
+
+        issues: list[DocumentValidationIssue] = []
+        if not normalization.lines:
+            issues.append(
+                self._pre_decision_no_lines_issue(
+                    bundle,
+                    primary_record,
+                    source_document_types=source_document_types,
+                    primary_documents=primary_documents,
+                )
+            )
+            return issues
+
+        if not any(self._normalized_line_has_declarable_value(line) for line in normalization.lines):
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id="pre_decision_goods_line_missing_quantity_or_value",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=bundle.primary_goods_document or primary_record.filename,
+                    page_range=list(primary_record.page_range),
+                    message=(
+                        "Primary invoice goods lines are present but none has a usable "
+                        "product description plus quantity or line value."
+                    ),
+                    evidence_snippets=[
+                        self._normalized_line_summary(line)
+                        for line in normalization.lines[:3]
+                    ],
+                    suggested_action=(
+                        "Promote candidate goods line details only after confirming the "
+                        "primary invoice row, or re-run OCR and correct the invoice table "
+                        "before processing."
+                    ),
+                )
+            )
+
+        if (
+            not self._primary_invoice_value_and_currency_known(
+                bundle,
+                primary_documents=primary_documents,
+            )
+            and not self._has_explicit_invoice_value_missing_review(bundle)
+        ):
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id="pre_decision_invoice_value_currency_missing",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="invoice.total_amount",
+                    document=bundle.primary_goods_document or primary_record.filename,
+                    page_range=list(primary_record.page_range),
+                    message=(
+                        "Primary invoice total amount and transaction currency are not "
+                        "ready for declaration valuation."
+                    ),
+                    suggested_action=(
+                        "Confirm the invoice total and currency, accept credit note "
+                        "adjustments where applicable, or mark freight split unavailable "
+                        "only after recording the valuation assumption."
+                    ),
+                )
+            )
+        return issues
+
+    def _confirmed_primary_invoice_record(
+        self,
+        bundle: DocumentBundle,
+    ) -> DocumentRecord | None:
+        """Return the selected primary commercial invoice record, if valid."""
+
+        primary_document = (bundle.primary_goods_document or "").strip()
+        if not primary_document:
+            return None
+        return next(
+            (
+                document
+                for document in bundle.documents
+                if document.filename == primary_document
+                and document.document_type == DocumentType.COMMERCIAL_INVOICE
+                and document.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ),
+            None,
+        )
+
+    def _primary_invoice_documents(self, bundle: DocumentBundle) -> set[str]:
+        """Return selected commercial-invoice scope document names."""
+
+        primary_documents = set(
+            bundle.primary_invoice_scope_documents(include_adjustments=False)
+        )
+        if bundle.primary_goods_document:
+            primary_documents.add(bundle.primary_goods_document)
+        return {document for document in primary_documents if document}
+
+    def _normalize_primary_declaration_lines(
+        self,
+        bundle: DocumentBundle,
+        *,
+        source_document_types: dict[str, DocumentType],
+        primary_documents: set[str],
+    ) -> DeclarationLineNormalizationResult:
+        """Normalize lines using the same primary-invoice scope as the pipeline."""
+
+        from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+
+        return normalize_declaration_lines(
+            bundle.declaration_facts,
+            source_document_types=source_document_types,
+            primary_goods_document=bundle.primary_goods_document,
+            primary_invoice_scope_documents=sorted(primary_documents),
+            document_links=bundle.document_links,
+        )
+
+    def _pre_decision_no_lines_issue(
+        self,
+        bundle: DocumentBundle,
+        primary_record: DocumentRecord,
+        *,
+        source_document_types: dict[str, DocumentType],
+        primary_documents: set[str],
+    ) -> DocumentValidationIssue:
+        """Build the zero-line blocker with optional supporting rescue hints."""
+
+        rescue_snippets = self._supporting_goods_candidate_snippets(
+            bundle,
+            source_document_types=source_document_types,
+            primary_documents=primary_documents,
+        )
+        if rescue_snippets:
+            message = (
+                "Primary commercial invoice did not yield declaration goods lines; "
+                "supporting-document candidates require reviewer promotion before processing."
+            )
+            suggested_action = (
+                "Select primary invoice scope, promote a candidate goods line only "
+                "after confirming it belongs to the primary commercial invoice, or "
+                "re-run OCR for the invoice page."
+            )
+        else:
+            message = (
+                "Primary commercial invoice did not yield declaration goods lines."
+            )
+            suggested_action = (
+                "Select primary invoice scope, re-run OCR for unreadable invoice "
+                "pages, or add/promote a goods line before processing."
+            )
+        return DocumentValidationIssue(
+            issue_id="pre_decision_no_normalized_goods_lines",
+            severity=DocumentValidationSeverity.BLOCKING,
+            field_key="goods.line_items",
+            document=bundle.primary_goods_document or primary_record.filename,
+            page_range=list(primary_record.page_range),
+            message=message,
+            evidence_snippets=rescue_snippets,
+            suggested_action=suggested_action,
+        )
+
+    def _supporting_goods_candidate_snippets(
+        self,
+        bundle: DocumentBundle,
+        *,
+        source_document_types: dict[str, DocumentType],
+        primary_documents: set[str],
+    ) -> list[str]:
+        """Return sanitized supporting-line summaries for reviewer rescue."""
+
+        from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+
+        all_lines = normalize_declaration_lines(
+            bundle.declaration_facts,
+            source_document_types={},
+            document_links=bundle.document_links,
+        ).lines
+        snippets: list[str] = []
+        for line in all_lines:
+            source_documents = {
+                reference.source_document
+                for reference in line.document_references
+                if reference.source_document
+            }
+            if source_documents & primary_documents:
+                continue
+            if not self._normalized_line_has_declarable_value(line):
+                continue
+            document = self._supporting_line_document(
+                line,
+                source_documents=source_documents,
+                source_document_types=source_document_types,
+            )
+            snippets.append(
+                f"Candidate from {document}: {self._normalized_line_summary(line)}"
+            )
+            if len(snippets) >= 5:
+                break
+        return self._dedupe_strings(snippets, limit=5, max_len=180)
+
+    def _supporting_line_document(
+        self,
+        line: object,
+        *,
+        source_documents: set[str],
+        source_document_types: dict[str, DocumentType],
+    ) -> str:
+        """Return a compact non-primary source label for a rescue candidate."""
+
+        for document in sorted(source_documents):
+            document_type = source_document_types.get(document)
+            if document_type and document_type != DocumentType.COMMERCIAL_INVOICE:
+                return f"{document} ({document_type.value})"
+        if source_documents:
+            return sorted(source_documents)[0]
+        return "supporting document"
+
+    def _normalized_line_has_declarable_value(self, line: object) -> bool:
+        """Return whether a normalized line is safe to send to decisions."""
+
+        description = str(getattr(line, "description", "") or "").strip()
+        quantity = getattr(line, "quantity", None)
+        value = str(getattr(line, "value", "") or "").strip()
+        return bool(description and (quantity is not None or value))
+
+    def _normalized_line_summary(self, line: object) -> str:
+        """Return a bounded, reviewer-facing normalized-line summary."""
+
+        parts = [str(getattr(line, "description", "") or "").strip()]
+        quantity = getattr(line, "quantity", None)
+        unit = str(getattr(line, "unit", "") or "").strip()
+        if quantity is not None:
+            parts.append(f"qty {quantity:g}{(' ' + unit) if unit else ''}")
+        value = str(getattr(line, "value", "") or "").strip()
+        currency = str(getattr(line, "currency", "") or "").strip()
+        if value:
+            parts.append(f"value {value}{(' ' + currency) if currency else ''}")
+        return " | ".join(part for part in parts if part)[:180]
+
+    def _primary_invoice_value_and_currency_known(
+        self,
+        bundle: DocumentBundle,
+        *,
+        primary_documents: set[str],
+    ) -> bool:
+        """Return whether primary invoice value and currency are both evidenced."""
+
+        invoice = bundle.declaration_facts.invoice
+        amount_facts = [invoice.total_amount, invoice.goods_value]
+        amount_known = any(
+            self._amount_fact_has_visible_number(fact)
+            and self._fact_has_allowed_source(fact, primary_documents)
+            for fact in amount_facts
+        )
+        currency_known = self._primary_invoice_currency_known(
+            bundle,
+            primary_documents=primary_documents,
+            amount_facts=amount_facts,
+        )
+        return amount_known and currency_known
+
+    def _amount_fact_has_visible_number(self, fact: DeclarationFact | None) -> bool:
+        """Return whether an amount fact contains a parseable or visible amount."""
+
+        if self._decimal_from_fact(fact) is not None:
+            return True
+        text = self._fact_text(fact)
+        return bool(text and any(character.isdigit() for character in text))
+
+    def _primary_invoice_currency_known(
+        self,
+        bundle: DocumentBundle,
+        *,
+        primary_documents: set[str],
+        amount_facts: list[DeclarationFact | None],
+    ) -> bool:
+        """Return whether transaction currency is evidenced by primary facts."""
+
+        currency_fact = bundle.declaration_facts.currencies.transaction_currency
+        if self._fact_text(currency_fact) and self._fact_has_allowed_source(
+            currency_fact,
+            primary_documents,
+        ):
+            return True
+        for amount_fact in amount_facts:
+            if not self._fact_has_allowed_source(amount_fact, primary_documents):
+                continue
+            currency = self._currency_from_amount_fact(amount_fact)
+            if currency:
+                return True
+        for line in bundle.declaration_facts.goods.lines:
+            if not self._line_has_allowed_source(line, primary_documents):
+                continue
+            if self._fact_text(line.currency):
+                return True
+        return False
+
+    def _currency_from_amount_fact(self, fact: DeclarationFact | None) -> str:
+        """Return a currency token embedded in an amount fact, when present."""
+
+        if fact is None or not isinstance(fact.value, dict):
+            return ""
+        for key in ("currency", "currency_code", "code"):
+            value = fact.value.get(key)
+            if value:
+                return str(value).strip().upper()
+        return ""
+
+    def _primary_invoice_has_goods_value_table(self, bundle: DocumentBundle) -> bool:
+        """Return whether selected primary scope has goods and value evidence."""
+
+        primary_documents = set(
+            bundle.primary_invoice_scope_documents(include_adjustments=False)
+        )
+        if bundle.primary_goods_document:
+            primary_documents.add(bundle.primary_goods_document)
+        if not primary_documents:
+            return False
+        for goods_line in bundle.declaration_facts.goods.lines:
+            if goods_line.description is None:
+                continue
+            if goods_line.value is None and goods_line.quantity is None:
+                continue
+            if self._line_has_allowed_source(goods_line, primary_documents):
+                return True
+        invoice = bundle.declaration_facts.invoice
+        has_invoice_value = any(
+            self._fact_has_allowed_source(fact, primary_documents)
+            for fact in (invoice.goods_value, invoice.total_amount)
+        )
+        has_goods_candidate = any(
+            any(
+                provenance.source_document in primary_documents
+                for provenance in candidate.provenance
+            )
+            for candidate in (bundle.merged_goods_candidates or bundle.goods_candidates)
+        )
+        return has_invoice_value or has_goods_candidate
+
+    def _line_has_allowed_source(
+        self,
+        goods_line: DeclarationGoodsLine,
+        primary_documents: set[str],
+    ) -> bool:
+        """Return whether a goods line is anchored to the selected invoice."""
+
+        source_documents = {
+            anchor.source_document
+            for fact in goods_line.facts()
+            for anchor in fact.anchors
+            if anchor.source_document
+        }
+        return not source_documents or bool(source_documents & primary_documents)
+
+    def _fact_has_allowed_source(
+        self,
+        fact: DeclarationFact | None,
+        primary_documents: set[str],
+    ) -> bool:
+        """Return whether a fact is anchored to the selected invoice."""
+
+        if fact is None:
+            return False
+        source_documents = {
+            anchor.source_document
+            for anchor in fact.anchors
+            if anchor.source_document
+        }
+        return not source_documents or bool(source_documents & primary_documents)
 
     def _triage_disagreement_issues(self, records: list[DocumentRecord]) -> list[DocumentValidationIssue]:
         """Return review issues for material triage disagreements."""
@@ -662,7 +1152,15 @@ class DocumentValidationEngine:
 
         issues: list[DocumentValidationIssue] = []
         for record in records:
-            if record.page_source_summary in {"mistral_ocr", "mixed", "manual", "unsupported"}:
+            if record.page_source_summary in {
+                "mistral_ocr",
+                "ocr",
+                "hybrid",
+                "review_override",
+                "mixed",
+                "manual",
+                "unsupported",
+            }:
                 issues.append(
                     DocumentValidationIssue(
                         issue_id=f"ocr_routing_review:{record.filename}",

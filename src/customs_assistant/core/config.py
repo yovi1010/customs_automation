@@ -29,6 +29,14 @@ class ECJSearchMode(StrEnum):
     LLM = "llm"      # Uses LLM web search - expensive, real-time
 
 
+class LogContentMode(StrEnum):
+    """How much document/prompt content may be emitted to logs."""
+
+    DEFAULT = "default"
+    SAFE_DEBUG = "safe_debug"
+    LOCAL_FORENSIC_DEBUG = "local_forensic_debug"
+
+
 class EmbeddingProvider(StrEnum):
     """Supported embedding providers for local/vector indexes."""
 
@@ -229,6 +237,16 @@ def _env_int(name: str, default: int) -> int:
     """
 
     return int(os.getenv(name, str(default)))
+
+
+def _env_log_content_mode() -> LogContentMode:
+    """Read the configured log-content mode with a safe fallback."""
+
+    raw = (os.getenv("CUSTOMS_LOG_CONTENT_MODE") or LogContentMode.DEFAULT.value).strip().lower()
+    try:
+        return LogContentMode(raw)
+    except ValueError:
+        return LogContentMode.DEFAULT
 
 
 def _env_optional_int(name: str) -> int | None:
@@ -603,7 +621,16 @@ class CustomsConfig(BaseModel):
 
     # Logging
     log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
-    log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", "logs"))
+    log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", ""))
+    log_content_mode: LogContentMode = Field(default_factory=_env_log_content_mode)
+    local_forensic_debug_enabled: bool = Field(
+        default_factory=lambda: _env_bool("CUSTOMS_LOCAL_FORENSIC_DEBUG", False)
+    )
+    safe_debug_snippet_chars: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_SAFE_DEBUG_SNIPPET_CHARS", 160),
+        ge=40,
+        le=1000,
+    )
 
     # Observability
     observability_enabled: bool = Field(

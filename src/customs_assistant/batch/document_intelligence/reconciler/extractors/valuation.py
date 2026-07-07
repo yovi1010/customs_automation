@@ -72,6 +72,21 @@ class ValuationExtractorMixin:
         r"cases?|boxes?|colli|kolli|quantity|qty|miktar|количество|тегло)\b",
         flags=re.IGNORECASE,
     )
+    _STANDALONE_CURRENCY_CONTEXT_RE = re.compile(
+        r"\b(?:currency|curr\.?|ccy|amount|total|invoice\s+total|grand\s+total|"
+        r"goods\s+value|value|price|unit\s+price|line\s+total|subtotal|"
+        r"валута|стойност|сума|общо)\b",
+        flags=re.IGNORECASE,
+    )
+    _EXPLICIT_CURRENCY_LABEL_RE = re.compile(
+        r"\b(?:currency|curr\.?|ccy|invoice\s+currency|transaction\s+currency|валута)\b",
+        flags=re.IGNORECASE,
+    )
+    _CURRENCY_ARTIFACT_CONTEXT_RE = re.compile(
+        r"\b(?:date|дата|tarih|datum|fecha|data|address|street|road|"
+        r"mah\.?|mahallesi|caddesi|sok\.?|sokak|no\.?|nr\.?)\b",
+        flags=re.IGNORECASE,
+    )
 
     def _extract_freight_amounts(
         self,
@@ -148,6 +163,9 @@ class ValuationExtractorMixin:
                 f"{match.group('amount')} "
                 f"{self._normalize_currency_token(match.group('currency'))}"
             )
+        context_amount = self._amount_text_from_context_currency(line)
+        if context_amount:
+            return context_amount
         return None
 
     def _parse_decimal_amount(self, value: str) -> float | None:
@@ -194,17 +212,46 @@ class ValuationExtractorMixin:
         """Return the first currency code found in text."""
 
         for suffix_match in self._CURRENCY_RE.finditer(value):
-            if not self._currency_match_is_measurement_unit(value, suffix_match):
+            if not self._currency_match_is_measurement_unit(
+                value,
+                suffix_match,
+            ) and not self._currency_match_is_artifact(value, suffix_match):
                 return self._normalize_currency_token(suffix_match.group("currency"))
         for prefix_match in self._CURRENCY_PREFIX_RE.finditer(value):
-            if not self._currency_match_is_measurement_unit(value, prefix_match):
+            if not self._currency_match_is_measurement_unit(
+                value,
+                prefix_match,
+            ) and not self._currency_match_is_artifact(value, prefix_match):
                 return self._normalize_currency_token(prefix_match.group("currency"))
         for code_match in self._CURRENCY_CODE_RE.finditer(value):
             if self._currency_match_is_measurement_unit(value, code_match):
                 continue
-            normalized = self._normalize_unpaired_currency_token(code_match.group("currency"))
+            normalized = self._normalize_unpaired_currency_token(
+                code_match.group("currency"),
+                context=value[
+                    max(0, code_match.start() - 64) : min(
+                        len(value),
+                        code_match.end() + 64,
+                    )
+                ],
+            )
             if normalized:
                 return normalized
+        return None
+
+    def _amount_text_from_context_currency(self, line: str) -> str | None:
+        """Return amount text when a nearby header/name supplies currency."""
+
+        for amount_match in reversed(list(re.finditer(self._AMOUNT_PATTERN, line or ""))):
+            window = line[
+                max(0, amount_match.start() - 64) : min(
+                    len(line),
+                    amount_match.end() + 64,
+                )
+            ]
+            currency = self._currency_from_text(window)
+            if currency:
+                return f"{amount_match.group(0)} {currency}"
         return None
 
     def _currency_match_is_measurement_unit(self, line: str, match: re.Match[str]) -> bool:
@@ -220,6 +267,17 @@ class ValuationExtractorMixin:
             return True
         return currency in {"KG", "KGM"}
 
+    def _currency_match_is_artifact(self, line: str, match: re.Match[str]) -> bool:
+        """Return whether a currency-looking token is date/address OCR noise."""
+
+        start = max(0, match.start() - 64)
+        end = min(len(line), match.end() + 64)
+        window = line[start:end]
+        return bool(
+            self._CURRENCY_ARTIFACT_CONTEXT_RE.search(window)
+            and not self._EXPLICIT_CURRENCY_LABEL_RE.search(window)
+        )
+
     def _line_has_measurement_context(self, line: str) -> bool:
         """Return whether a line appears to describe quantity, package, or weight."""
 
@@ -228,16 +286,34 @@ class ValuationExtractorMixin:
     def _normalize_currency_token(self, token: str) -> str:
         """Normalize a currency code, symbol, or name to an ISO-like code."""
 
-        cleaned = token.strip()
+        cleaned = token.strip().replace("%20", " ")
         for alias, code in self._CURRENCY_ALIAS_CODES.items():
             if cleaned.casefold() == alias.casefold():
                 return code
         return cleaned.upper()
 
-    def _normalize_unpaired_currency_token(self, token: str) -> str | None:
+    def _normalize_unpaired_currency_token(
+        self,
+        token: str,
+        *,
+        context: str = "",
+    ) -> str | None:
         """Normalize standalone currency text while avoiding word false positives."""
 
         normalized = self._normalize_currency_token(token)
         if normalized in self._AMBIGUOUS_UNPAIRED_CURRENCY_CODES:
             return None
+        if context:
+            compact_context = re.sub(r"\s+", " ", context).strip(" ,.;:()")
+            compact_token = token.strip(" ,.;:()")
+            if compact_context.casefold() != compact_token.casefold():
+                if self._CURRENCY_ARTIFACT_CONTEXT_RE.search(
+                    context,
+                ) and not self._EXPLICIT_CURRENCY_LABEL_RE.search(context):
+                    return None
+                if not (
+                    self._STANDALONE_CURRENCY_CONTEXT_RE.search(context)
+                    or re.search(self._AMOUNT_PATTERN, context)
+                ):
+                    return None
         return normalized

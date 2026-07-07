@@ -1,0 +1,258 @@
+{
+  "blocking_review_issues": {
+    "line_missing_information": [
+      {
+        "line_id": "decl-line-001",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "agreement_selection",
+          "decl-line-001:cascade_blocker:1"
+        ],
+        "status": "requires_input"
+      }
+    ],
+    "validation": []
+  },
+  "classification_workbench_candidates": [
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Phosphoric acid and polyphosphoric acids",
+          "rank": 1,
+          "reasoning": "Rejected by TARIC child evidence gate: 8-digit/CN heading padded with 00 is incomplete because sibling 10-digit TARIC splits are available.",
+          "selected": false,
+          "source": "model_primary",
+          "taric_code": "2809200000"
+        },
+        {
+          "description": "Phosphoric acid and polyphosphoric acids",
+          "rank": 2,
+          "reasoning": "Added by TARIC child evidence gate from phosphoric acid concentration/CAS evidence. Selected by TARIC child evidence gate: phosphoric acid concentration/CAS evidence supports specific child 2809200010.",
+          "selected": true,
+          "source": "deterministic_rule",
+          "taric_code": "2809200010"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-001",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "2809200010"
+    }
+  ],
+  "document_types_roles": [
+    {
+      "document_type": "commercial_invoice",
+      "filename": "SET_8_synthetic_packet.pdf#pages=1",
+      "is_primary": true,
+      "page_range": [
+        1
+      ],
+      "role": "primary_goods_invoice",
+      "triage_confidence": 0.92,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "commercial",
+        "invoice"
+      ],
+      "triage_final_reason": ""
+    }
+  ],
+  "duty_treatment": [
+    {
+      "duty_amount": 2302.25,
+      "duty_due_final": "2302.25",
+      "duty_due_provisional": null,
+      "duty_rate": 5.5,
+      "duty_rate_mfn": "5.5",
+      "duty_rate_preferential": null,
+      "line_id": "decl-line-001",
+      "movement_free_circulation_document": "A.TR",
+      "non_preferential_origin_country": "CN",
+      "preference_available": false,
+      "preference_claimed": false,
+      "preference_needs_review": false,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "ordinary_duty",
+      "status": "selected",
+      "treatment_basis": "MFN_DUTY",
+      "why_not_preferential": null
+    }
+  ],
+  "extracted_invoice_facts": {
+    "destination_country": "Bulgaria",
+    "dispatch_country": "China",
+    "freight_amounts": [],
+    "freight_currency": null,
+    "goods_value": "41,859.00 USD",
+    "incoterm": "CIF",
+    "incoterm_named_place": "Varna",
+    "invoice_date": {
+      "parsed_date": "2026-03-12",
+      "raw_date": "2026-03-12",
+      "requires_confirmation": false,
+      "status": "parsed"
+    },
+    "invoice_number": "INV-SET8",
+    "origin_country": "China",
+    "origin_proof_type": null,
+    "total_amount": "41,859.00 USD",
+    "transaction_currency": "USD"
+  },
+  "goods_line_candidates": [
+    {
+      "currency": "USD",
+      "description": "phosphoric acid 85%",
+      "hs_code": null,
+      "line_id": "goods-001",
+      "origin_country": null,
+      "quantity": "54000",
+      "source_document_type": "commercial_invoice",
+      "unit": "KG",
+      "value": "41859.0 USD"
+    }
+  ],
+  "job_status": "complete",
+  "normalized_declaration_lines": [
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "phosphoric acid 85%",
+      "hs_code": "2809200010",
+      "line_id": "decl-line-001",
+      "origin_country": "CN",
+      "quantity": 54000.0,
+      "source_line_id": "goods-001",
+      "unit": "KG",
+      "value": "41859.0 USD"
+    }
+  ],
+  "origin_result": [
+    {
+      "agreement_slug": null,
+      "blocking_reasons": [
+        "Select a preferential agreement, choose A.TR customs-union treatment, or mark no preferential claim. A generic certificate of origin supports country origin only; it does not prove preferential origin by itself.",
+        "Missing origin evidence: agreement_selection"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "ordinary_duty",
+      "duty_treatment_status": "not_selected",
+      "finality": "requires_input",
+      "line_id": "decl-line-001",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "CN",
+      "preference_available": false,
+      "preference_claimed": false,
+      "preference_eligible": null,
+      "preference_needs_review": false,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "agreement_selection"
+      ],
+      "source_country": "CN",
+      "status": "missing_evidence",
+      "taric_code": "2809200010"
+    }
+  ],
+  "packet_id": "SET_8",
+  "primary_invoice_segments": [
+    {
+      "included_segments": [
+        {
+          "document_type": "commercial_invoice",
+          "filename": "SET_8_synthetic_packet.pdf#pages=1",
+          "included_for": "primary_invoice",
+          "page_range": [
+            1
+          ],
+          "parent_filename": "SET_8_synthetic_packet.pdf",
+          "role": "primary_goods_invoice"
+        }
+      ],
+      "parent_filename": "SET_8_synthetic_packet.pdf",
+      "selected_primary_document": "SET_8_synthetic_packet.pdf#pages=1"
+    }
+  ],
+  "selected_taric": [
+    {
+      "description": "phosphoric acid 85%",
+      "line_id": "decl-line-001",
+      "taric_code": "2809200010"
+    }
+  ],
+  "taric_enrichment_state": [
+    {
+      "alternative_candidate_codes": [
+        "2809200000"
+      ],
+      "blocking_action_count": 0,
+      "failure_reason": "",
+      "line_id": "decl-line-001",
+      "mfn_duty_rate": 5.5,
+      "status": "provisional_not_approved",
+      "taric_code": "2809200010"
+    }
+  ],
+  "valuation_worksheet": {
+    "can_approve": false,
+    "currency": "USD",
+    "incoterm": "CIF",
+    "lines": [
+      {
+        "currency": "USD",
+        "customs_value": "41859.00",
+        "description": "phosphoric acid 85%",
+        "duty_amount": "2302.25",
+        "duty_rate": "5.5",
+        "duty_status": "calculated",
+        "exchange_rate_used": null,
+        "finality": "final",
+        "line_id": "decl-line-001",
+        "notes": [
+          "packaging_note_not_classified_as_goods_line"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-001:cascade_blocker:1",
+            "blocking": true,
+            "field_path": null
+          },
+          {
+            "action_id": "decl-line-001:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "41859.00"
+      }
+    ],
+    "review_actions": [
+      {
+        "action_id": "decl-line-001:cascade_blocker:1",
+        "blocking": true,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-001:cascade_review_required",
+        "blocking": false,
+        "field_path": null
+      }
+    ],
+    "shipment_id": "docbundle-80ac9019246b",
+    "total_customs_value_eur": "41859.00",
+    "total_duty_amount_eur": "2302.25",
+    "total_landed_cost_eur": "44161.25"
+  }
+}

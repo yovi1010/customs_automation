@@ -1206,6 +1206,41 @@ window.setBatchOcrConfirmBusy = function(isBusy) {
     }
 };
 
+function batchOcrFinalSubmitEventMatches(event) {
+    var detailElt = event && event.detail && event.detail.elt ? event.detail.elt : null;
+    var target = detailElt || (event ? event.target : null);
+    if (!target) return true;
+    if (target.id === 'verification-container' || target.id === 'batch-ocr-confirm-btn') return true;
+    return !!(target.closest && target.closest('#verification-container'));
+}
+
+window.resetBatchOcrFinalSubmitGate = function() {
+    window.__batchOcrAllowFinalSubmit = false;
+    window.__batchOcrFinalSubmitInFlight = false;
+    window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(false);
+};
+
+if (!window.__batchOcrFinalSubmitResetHandlersRegistered) {
+    window.__batchOcrFinalSubmitResetHandlersRegistered = true;
+    document.addEventListener('htmx:responseError', function(event) {
+        if (batchOcrFinalSubmitEventMatches(event)) window.resetBatchOcrFinalSubmitGate();
+    });
+    document.addEventListener('htmx:sendError', function(event) {
+        if (batchOcrFinalSubmitEventMatches(event)) window.resetBatchOcrFinalSubmitGate();
+    });
+    document.addEventListener('htmx:afterRequest', function(event) {
+        if (
+            window.__batchOcrFinalSubmitInFlight &&
+            event &&
+            event.detail &&
+            event.detail.failed &&
+            batchOcrFinalSubmitEventMatches(event)
+        ) {
+            window.resetBatchOcrFinalSubmitGate();
+        }
+    });
+}
+
 window.showBatchOcrConfirmApproved = function(callback) {
     var button = document.getElementById('batch-ocr-confirm-btn');
     var text = document.getElementById('batch-ocr-confirm-text');
@@ -1608,6 +1643,59 @@ def _segment_review_fields_for_file(
     return fields
 
 
+def _review_override_page_result(text: str) -> OcrPageResult:
+    """Return a sanitized page result for reviewer-corrected OCR text."""
+
+    return OcrPageResult(
+        page_number=1,
+        source="review_override",
+        text=text,
+        quality_score=0.9 if text.strip() else 0.0,
+        preprocessing_actions=["reviewer_ocr_text_override"],
+        source_decision="review_override",
+        debug_metadata={
+            "selected_source_decision": "review_override",
+            "review_override_text_chars": len(text),
+        },
+    )
+
+
+def _cached_page_text_for_compare(
+    page_texts: list[str],
+    page_results: list[OcrPageResult],
+) -> str:
+    """Return normalized cached page text for stale-cache checks."""
+
+    if page_texts:
+        return normalize_ocr_review_text("\n\n".join(page_texts))
+    if page_results:
+        return normalize_ocr_review_text("\n\n".join(result.text for result in page_results))
+    return ""
+
+
+def _active_text_overrides_page_cache(
+    *,
+    file_id: int,
+    active_file_id: int | None,
+    normalized_text: str,
+    page_texts: list[str],
+    page_results: list[OcrPageResult],
+) -> bool:
+    """Return whether reviewer text should replace stale page cache."""
+
+    if file_id != active_file_id or not normalized_text:
+        return False
+    cached_text = _cached_page_text_for_compare(page_texts, page_results)
+    return bool(cached_text and cached_text != normalized_text)
+
+
+def _persist_review_override_page_cache(file_id: int, text: str) -> None:
+    """Persist reviewer-corrected OCR into the page-result cache."""
+
+    _ocr_page_text_cache.pop(file_id, None)
+    _ocr_page_result_cache[file_id] = [_review_override_page_result(text)]
+
+
 def _segment_inputs_from_verified_context(
     files: list[dict],
     active_file_id: int | None,
@@ -1656,8 +1744,25 @@ def _segment_inputs_from_verified_context(
             (ocr_page_result_cache or {}).get(file_id)
             or []
         )
-        if page_results and not page_texts:
+        if (
+            page_results
+            and not page_texts
+            and not any(
+                getattr(page_result, "source_decision", "") == "review_override"
+                or page_result.source == "review_override"
+                for page_result in page_results
+            )
+        ):
             page_texts = [page_result.text for page_result in page_results]
+        if _active_text_overrides_page_cache(
+            file_id=file_id,
+            active_file_id=active_file_id,
+            normalized_text=normalized_text,
+            page_texts=page_texts,
+            page_results=page_results,
+        ):
+            page_texts = []
+            page_results = [_review_override_page_result(normalized_text)]
         triage_result = triage_cache.get(file_id)
         if page_texts or (triage_result and triage_result.groups):
             segments = build_document_page_segments(
@@ -1680,7 +1785,8 @@ def _segment_inputs_from_verified_context(
                 filename=str(file_record["filename"]),
                 text=normalized_text,
                 file_id=file_id,
-                is_primary=bool(file_record.get("is_primary")),
+                is_primary=False,
+                tentative_primary=bool(file_record.get("is_primary")),
                 source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
             )
         )
@@ -1871,8 +1977,8 @@ def _document_inputs_from_verified_context(
                 filename=str(file_record["filename"]),
                 text=normalized_text,
                 file_id=file_id,
-                is_primary=bool(file_record.get("is_primary"))
-                or confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE,
+                is_primary=confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE,
+                tentative_primary=bool(file_record.get("is_primary")),
                 source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
                 confirmed_document_type=confirmed_document_type,
                 confirmed_role=confirmed_role,
@@ -2083,6 +2189,7 @@ def _build_verified_documents_context(
                 f"type={document_input.confirmed_document_type or 'auto'}; "
                 f"role={document_input.confirmed_role or 'auto'}; "
                 f"primary={document_input.is_primary}; "
+                f"tentative_primary={document_input.tentative_primary}; "
                 f"source={document_input.page_source_summary or 'unknown'}; "
                 f"quality={document_input.quality_score if document_input.quality_score is not None else 'unknown'}"
             )
@@ -2202,6 +2309,7 @@ def _primary_verified_invoice_text(
         )
 
     primary_name = shipment_bundle.primary_goods_document
+    primary_scope_names = shipment_bundle.primary_invoice_scope_documents()
     if primary_name:
         if ocr_page_text_cache is not None and triage_cache is not None and form is not None:
             segment_inputs, segment_text_by_filename = _segment_inputs_from_verified_context(
@@ -2215,16 +2323,16 @@ def _primary_verified_invoice_text(
                 review_state or {},
                 form,
             )
-            segment_text = segment_text_by_filename.get(primary_name)
-            segment_input = next(
-                (
-                    document_input
-                    for document_input in segment_inputs
-                    if document_input.filename == primary_name
-                ),
-                None,
-            )
-            if segment_text:
+            segment_inputs_by_filename = {
+                document_input.filename: document_input
+                for document_input in segment_inputs
+            }
+            scoped_sections: list[str] = []
+            for scoped_name in primary_scope_names or [primary_name]:
+                segment_text = segment_text_by_filename.get(scoped_name)
+                if not segment_text:
+                    continue
+                segment_input = segment_inputs_by_filename.get(scoped_name)
                 source_file_id = segment_input.source_file_id if segment_input else None
                 summary_lines = (
                     _field_summary_lines_from_mapping(
@@ -2236,15 +2344,23 @@ def _primary_verified_invoice_text(
                 if not summary_lines and source_file_id == active_file_id and submitted_summary:
                     summary_lines = submitted_summary
                 if summary_lines:
-                    return (
-                        f"--- {primary_name} ---\n"
+                    scoped_sections.append(
+                        f"--- {scoped_name} ---\n"
                         f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
                         f"LINE ITEMS / RAW CONTENT:\n{segment_text}"
                     )
-                return f"--- {primary_name} ---\n{segment_text}"
+                else:
+                    scoped_sections.append(f"--- {scoped_name} ---\n{segment_text}")
+            if scoped_sections:
+                return "\n\n".join(scoped_sections)
+        scoped_file_sections: list[str] = []
         for file_record in files:
-            if str(file_record["filename"]) == primary_name:
-                return verified_primary_context(file_record)
+            if str(file_record["filename"]) in (primary_scope_names or [primary_name]):
+                context = verified_primary_context(file_record)
+                if context:
+                    scoped_file_sections.append(context)
+        if scoped_file_sections:
+            return "\n\n".join(scoped_file_sections)
 
     user_primary = next(
         (file_record for file_record in files if file_record.get("is_primary")),
@@ -3997,7 +4113,7 @@ def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
 
     error_text = (job.error or "").casefold()
     return (
-        job.status == JobStatus.ERROR
+        job.status in {JobStatus.ERROR, JobStatus.BLOCKED_BEFORE_DECISION}
         and job.document_bundle is not None
         and not job.items
         and job.total_items == 0
@@ -4448,8 +4564,7 @@ async def post(request, session):
         previous_text = _ocr_cache.get(active_file_id)
         _ocr_cache[active_file_id] = ocr_text
         if previous_text is not None and previous_text != ocr_text:
-            _ocr_page_text_cache.pop(active_file_id, None)
-            _ocr_page_result_cache.pop(active_file_id, None)
+            _persist_review_override_page_cache(active_file_id, ocr_text)
         _document_bundle_cache.pop(active_file_id, None)
         _session_file_map[active_file_id] = session_id
     for file_record in files:
@@ -4620,8 +4735,7 @@ async def post(request, session):
         )
     if file_id is not None:
         _ocr_cache[file_id] = ocr_text
-        _ocr_page_text_cache.pop(file_id, None)
-        _ocr_page_result_cache.pop(file_id, None)
+        _persist_review_override_page_cache(file_id, ocr_text)
         _session_file_map[file_id] = session.get("session_id") or ""
     session_id = session.get("session_id") or ""
     session_files = list(get_session_batch_files(session_id))
@@ -4672,8 +4786,7 @@ async def post(request, session):
         or ""
     )
     _ocr_cache[file_id] = raw_text
-    _ocr_page_text_cache.pop(file_id, None)
-    _ocr_page_result_cache.pop(file_id, None)
+    _persist_review_override_page_cache(file_id, raw_text)
     _document_bundle_cache.pop(file_id, None)
     _session_file_map[file_id] = session_id
     return Response(status_code=204)
@@ -4734,6 +4847,8 @@ def get(job_id: str, session=None):
 
     if job.status == JobStatus.COMPLETE:
         _emit_first_draft_analytics(job, _session_id_from_mapping(session))
+        return ProgressiveReviewTable(job_id, job)
+    elif job.status == JobStatus.BLOCKED_BEFORE_DECISION:
         return ProgressiveReviewTable(job_id, job)
     elif job.status == JobStatus.ERROR:
         if _is_no_normalized_lines_batch_error(job):
@@ -4957,7 +5072,11 @@ async def get(job_id: str):
                     last_processed_count = current_processed
 
                 # Check completion
-                if current_job.status in [JobStatus.COMPLETE, JobStatus.ERROR]:
+                if current_job.status in [
+                    JobStatus.COMPLETE,
+                    JobStatus.BLOCKED_BEFORE_DECISION,
+                    JobStatus.ERROR,
+                ]:
                     yield f"event: complete\ndata: {json.dumps({'status': current_job.status.value, 'total': current_job.total_items, 'processed': current_job.processed_items})}\n\n"
                     break
 

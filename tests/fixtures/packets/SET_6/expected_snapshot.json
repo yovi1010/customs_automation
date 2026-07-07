@@ -1,0 +1,309 @@
+{
+  "blocking_review_issues": {
+    "line_missing_information": [
+      {
+        "line_id": "decl-line-001",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "decl-line-001:cascade_blocker:1"
+        ],
+        "status": "requires_input"
+      }
+    ],
+    "validation": [
+      {
+        "document": "SET_6_synthetic_packet.pdf#pages=1",
+        "field_key": "ocr.routing",
+        "issue_id": "ocr_routing_review:SET_6_synthetic_packet.pdf#pages=1",
+        "severity": "review_required"
+      },
+      {
+        "document": "SET_6_synthetic_packet.pdf#pages=1",
+        "field_key": "invoice.goods_value",
+        "issue_id": "bundle_conflict:1",
+        "severity": "review_required"
+      },
+      {
+        "document": "SET_6_synthetic_packet.pdf#pages=1",
+        "field_key": "origin.proof_type",
+        "issue_id": "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
+        "severity": "review_required"
+      }
+    ]
+  },
+  "classification_workbench_candidates": [
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Soap in other forms",
+          "rank": 1,
+          "selected": true,
+          "source": "model_primary",
+          "taric_code": "3401201000"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-001",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "3401201000"
+    }
+  ],
+  "document_types_roles": [
+    {
+      "document_type": "commercial_invoice",
+      "filename": "SET_6_synthetic_packet.pdf#pages=1",
+      "is_primary": true,
+      "page_range": [
+        1
+      ],
+      "role": "primary_goods_invoice",
+      "triage_confidence": 0.92,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "commercial",
+        "invoice"
+      ],
+      "triage_final_reason": ""
+    },
+    {
+      "document_type": "credit_note",
+      "filename": "SET_6_synthetic_packet.pdf#pages=2",
+      "is_primary": false,
+      "page_range": [
+        2
+      ],
+      "role": "supporting_valuation",
+      "triage_confidence": 0.84,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "credit",
+        "note"
+      ],
+      "triage_final_reason": ""
+    },
+    {
+      "document_type": "atr_movement_certificate",
+      "filename": "SET_6_synthetic_packet.pdf#pages=3",
+      "is_primary": false,
+      "page_range": [
+        3
+      ],
+      "role": "supporting_origin",
+      "triage_confidence": 0.82,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "a.tr",
+        "movement",
+        "certificate"
+      ],
+      "triage_final_reason": ""
+    }
+  ],
+  "duty_treatment": [
+    {
+      "duty_amount": 0.0,
+      "duty_due_final": "0.00",
+      "duty_due_provisional": "0.00",
+      "duty_rate": 0.0,
+      "duty_rate_mfn": "0.0",
+      "duty_rate_preferential": "0",
+      "line_id": "decl-line-001",
+      "movement_free_circulation_document": "A.TR",
+      "non_preferential_origin_country": "TR",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "customs_union",
+      "status": "selected",
+      "treatment_basis": "EU_TR_CUSTOMS_UNION_ATR",
+      "why_not_preferential": "Preferential origin was not used; A.TR movement/free-circulation treatment was evaluated separately from product origin."
+    }
+  ],
+  "extracted_invoice_facts": {
+    "destination_country": "Bulgaria",
+    "dispatch_country": "Turkey",
+    "freight_amounts": [],
+    "freight_currency": null,
+    "goods_value": "18,581.20 USD",
+    "incoterm": "CIF",
+    "incoterm_named_place": "Sofia",
+    "invoice_date": {
+      "parsed_date": "2026-02-10",
+      "raw_date": "2026-02-10",
+      "requires_confirmation": false,
+      "status": "parsed"
+    },
+    "invoice_number": "INV-SET6",
+    "origin_country": "Turkey",
+    "origin_proof_type": "A.TR",
+    "total_amount": "18,581.20 USD",
+    "transaction_currency": "USD"
+  },
+  "goods_line_candidates": [
+    {
+      "currency": "USD",
+      "description": "Soap Noodles 80/20",
+      "hs_code": null,
+      "line_id": "goods-001",
+      "origin_country": null,
+      "quantity": "24000",
+      "source_document_type": "commercial_invoice",
+      "unit": "KG",
+      "value": "18581.2 USD"
+    }
+  ],
+  "job_status": "complete",
+  "normalized_declaration_lines": [
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "Soap Noodles 80/20",
+      "hs_code": "3401201000",
+      "line_id": "decl-line-001",
+      "origin_country": "TR",
+      "quantity": 24000.0,
+      "source_line_id": "goods-001",
+      "unit": "KG",
+      "value": "18581.2 USD"
+    }
+  ],
+  "origin_result": [
+    {
+      "agreement_slug": null,
+      "blocking_reasons": [
+        "Select a preferential agreement, choose A.TR customs-union treatment, or mark no preferential claim. A generic certificate of origin supports country origin only; it does not prove preferential origin by itself.",
+        "Missing origin evidence: agreement_selection"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "customs_union",
+      "duty_treatment_status": "requires_review",
+      "finality": "requires_input",
+      "line_id": "decl-line-001",
+      "movement_free_circulation_document": "A.TR",
+      "non_preferential_origin_country": "TR",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_eligible": null,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "agreement_selection"
+      ],
+      "source_country": "TR",
+      "status": "missing_evidence",
+      "taric_code": "3401201000"
+    }
+  ],
+  "packet_id": "SET_6",
+  "primary_invoice_segments": [
+    {
+      "included_segments": [
+        {
+          "document_type": "commercial_invoice",
+          "filename": "SET_6_synthetic_packet.pdf#pages=1",
+          "included_for": "primary_invoice",
+          "page_range": [
+            1
+          ],
+          "parent_filename": "SET_6_synthetic_packet.pdf",
+          "role": "primary_goods_invoice"
+        },
+        {
+          "document_type": "credit_note",
+          "filename": "SET_6_synthetic_packet.pdf#pages=2",
+          "included_for": "valuation_adjustment",
+          "page_range": [
+            2
+          ],
+          "parent_filename": "SET_6_synthetic_packet.pdf",
+          "role": "supporting_valuation"
+        }
+      ],
+      "parent_filename": "SET_6_synthetic_packet.pdf",
+      "selected_primary_document": "SET_6_synthetic_packet.pdf#pages=1"
+    }
+  ],
+  "selected_taric": [
+    {
+      "description": "Soap Noodles 80/20",
+      "line_id": "decl-line-001",
+      "taric_code": "3401201000"
+    }
+  ],
+  "taric_enrichment_state": [
+    {
+      "alternative_candidate_codes": [],
+      "blocking_action_count": 0,
+      "failure_reason": "",
+      "line_id": "decl-line-001",
+      "mfn_duty_rate": 0.0,
+      "status": "provisional_not_approved",
+      "taric_code": "3401201000"
+    }
+  ],
+  "valuation_worksheet": {
+    "can_approve": false,
+    "currency": "USD",
+    "incoterm": "CIF",
+    "lines": [
+      {
+        "currency": "USD",
+        "customs_value": "18581.20",
+        "description": "Soap Noodles 80/20",
+        "duty_amount": "0.00",
+        "duty_rate": "0",
+        "duty_status": "calculated",
+        "exchange_rate_used": null,
+        "finality": "final",
+        "line_id": "decl-line-001",
+        "notes": [
+          "credit_note_applied=118.80 USD",
+          "cif_invoice_value_after_credit_note=18581.20 USD"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-001:cascade_blocker:1",
+            "blocking": true,
+            "field_path": null
+          },
+          {
+            "action_id": "decl-line-001:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "18581.20"
+      }
+    ],
+    "review_actions": [
+      {
+        "action_id": "decl-line-001:cascade_blocker:1",
+        "blocking": true,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-001:cascade_review_required",
+        "blocking": false,
+        "field_path": null
+      }
+    ],
+    "shipment_id": "docbundle-36b9cde61421",
+    "total_customs_value_eur": "18581.20",
+    "total_duty_amount_eur": "0.00",
+    "total_landed_cost_eur": "18581.20"
+  }
+}

@@ -483,6 +483,7 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
         cmr_signals=(
             "cmr",
             "c.m.r.",
+            "international consignment note",
             "road consignment note",
             "frachtbrief",
             "internationaler frachtbrief",

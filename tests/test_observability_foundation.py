@@ -15,6 +15,7 @@ from customs_assistant.observability import (
     build_event,
     emit_event,
     health_registry,
+    redact_long_text,
     redact_mapping,
     redact_text,
 )
@@ -45,7 +46,8 @@ def test_redact_text_masks_sensitive_free_text() -> None:
 
     redacted = redact_text(
         "Acme Imports Ltd invoice value 50000 EUR for broker@example.com "
-        "with api_key=sk-test-1234567890abcdef and supplier=Hidden Factory"
+        "with api_key=sk-test-1234567890abcdef and supplier=Hidden Factory "
+        "IBAN BG80BNBG96611020345678 phone +359 88 123 4567 VAT BG123456789"
     )
 
     assert "Acme Imports" not in redacted
@@ -53,7 +55,21 @@ def test_redact_text_masks_sensitive_free_text() -> None:
     assert "broker@example.com" not in redacted
     assert "sk-test" not in redacted
     assert "Hidden Factory" not in redacted
+    assert "BG80BNBG96611020345678" not in redacted
+    assert "+359 88 123 4567" not in redacted
+    assert "BG123456789" not in redacted
     assert REDACTED in redacted
+
+
+def test_redact_long_text_summarizes_ocr_payloads() -> None:
+    """Long OCR/prompt payloads should collapse to length/hash metadata."""
+
+    raw = "OCR text " + ("private invoice line Soap Noodles 80/20 " * 40)
+    redacted = redact_long_text(raw, label="ocr_text", threshold=80)
+
+    assert redacted.startswith("[redacted_ocr_text length=")
+    assert "sha256=" in redacted
+    assert "Soap Noodles" not in redacted
 
 
 def test_build_event_uses_config_and_context_without_raw_metadata() -> None:

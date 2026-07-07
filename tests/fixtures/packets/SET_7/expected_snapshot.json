@@ -1,0 +1,872 @@
+{
+  "blocking_review_issues": {
+    "line_missing_information": [
+      {
+        "line_id": "decl-line-001",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "product_specific_rule",
+          "decl-line-001:cascade_blocker:1"
+        ],
+        "status": "requires_input"
+      },
+      {
+        "line_id": "decl-line-002",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "product_specific_rule",
+          "decl-line-002:cascade_blocker:1"
+        ],
+        "status": "requires_input"
+      },
+      {
+        "line_id": "decl-line-003",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "product_specific_rule",
+          "decl-line-003:cascade_blocker:1"
+        ],
+        "status": "requires_input"
+      },
+      {
+        "line_id": "decl-line-004",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "product_specific_rule",
+          "decl-line-004:cascade_blocker:1"
+        ],
+        "status": "requires_input"
+      },
+      {
+        "line_id": "decl-line-005",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "product_specific_rule",
+          "decl-line-005:cascade_blocker:1"
+        ],
+        "status": "requires_input"
+      }
+    ],
+    "validation": []
+  },
+  "classification_workbench_candidates": [
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Expandable polystyrene, in primary forms",
+          "rank": 1,
+          "selected": true,
+          "source": "model_primary",
+          "taric_code": "3903110000"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-001",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "3903110000"
+    },
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Expandable polystyrene, in primary forms",
+          "rank": 1,
+          "selected": true,
+          "source": "model_primary",
+          "taric_code": "3903110000"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-002",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "3903110000"
+    },
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Expandable polystyrene, in primary forms",
+          "rank": 1,
+          "selected": true,
+          "source": "model_primary",
+          "taric_code": "3903110000"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-003",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "3903110000"
+    },
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Expandable polystyrene, in primary forms",
+          "rank": 1,
+          "selected": true,
+          "source": "model_primary",
+          "taric_code": "3903110000"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-004",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "3903110000"
+    },
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Expandable polystyrene, in primary forms",
+          "rank": 1,
+          "selected": true,
+          "source": "model_primary",
+          "taric_code": "3903110000"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-005",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "3903110000"
+    }
+  ],
+  "document_types_roles": [
+    {
+      "document_type": "commercial_invoice",
+      "filename": "SET_7_synthetic_packet.pdf#pages=1",
+      "is_primary": true,
+      "page_range": [
+        1
+      ],
+      "role": "primary_goods_invoice",
+      "triage_confidence": 0.92,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "commercial",
+        "invoice"
+      ],
+      "triage_final_reason": ""
+    }
+  ],
+  "duty_treatment": [
+    {
+      "duty_amount": 0.0,
+      "duty_due_final": "0.00",
+      "duty_due_provisional": null,
+      "duty_rate": 0.0,
+      "duty_rate_mfn": "0.0",
+      "duty_rate_preferential": null,
+      "line_id": "decl-line-001",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "ordinary_duty",
+      "status": "selected",
+      "treatment_basis": "MFN_DUTY",
+      "why_not_preferential": null
+    },
+    {
+      "duty_amount": 0.0,
+      "duty_due_final": "0.00",
+      "duty_due_provisional": null,
+      "duty_rate": 0.0,
+      "duty_rate_mfn": "0.0",
+      "duty_rate_preferential": null,
+      "line_id": "decl-line-002",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "ordinary_duty",
+      "status": "selected",
+      "treatment_basis": "MFN_DUTY",
+      "why_not_preferential": null
+    },
+    {
+      "duty_amount": 0.0,
+      "duty_due_final": "0.00",
+      "duty_due_provisional": null,
+      "duty_rate": 0.0,
+      "duty_rate_mfn": "0.0",
+      "duty_rate_preferential": null,
+      "line_id": "decl-line-003",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "ordinary_duty",
+      "status": "selected",
+      "treatment_basis": "MFN_DUTY",
+      "why_not_preferential": null
+    },
+    {
+      "duty_amount": 0.0,
+      "duty_due_final": "0.00",
+      "duty_due_provisional": null,
+      "duty_rate": 0.0,
+      "duty_rate_mfn": "0.0",
+      "duty_rate_preferential": null,
+      "line_id": "decl-line-004",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "ordinary_duty",
+      "status": "selected",
+      "treatment_basis": "MFN_DUTY",
+      "why_not_preferential": null
+    },
+    {
+      "duty_amount": 0.0,
+      "duty_due_final": "0.00",
+      "duty_due_provisional": null,
+      "duty_rate": 0.0,
+      "duty_rate_mfn": "0.0",
+      "duty_rate_preferential": null,
+      "line_id": "decl-line-005",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "ordinary_duty",
+      "status": "selected",
+      "treatment_basis": "MFN_DUTY",
+      "why_not_preferential": null
+    }
+  ],
+  "extracted_invoice_facts": {
+    "destination_country": "Bulgaria",
+    "dispatch_country": "Mexico",
+    "freight_amounts": [],
+    "freight_currency": null,
+    "goods_value": null,
+    "incoterm": "CIF",
+    "incoterm_named_place": "Sofia",
+    "invoice_date": {
+      "parsed_date": "2026-02-15",
+      "raw_date": "2026-02-15",
+      "requires_confirmation": false,
+      "status": "parsed"
+    },
+    "invoice_number": "INV-SET7",
+    "origin_country": "Mexico",
+    "origin_proof_type": null,
+    "total_amount": "50,240.00 USD",
+    "transaction_currency": "USD"
+  },
+  "goods_line_candidates": [
+    {
+      "currency": "USD",
+      "description": "EPS grade A",
+      "hs_code": null,
+      "line_id": "goods-001",
+      "origin_country": null,
+      "quantity": "10000",
+      "source_document_type": "commercial_invoice",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "currency": "USD",
+      "description": "EPS grade B",
+      "hs_code": null,
+      "line_id": "goods-002",
+      "origin_country": null,
+      "quantity": "10000",
+      "source_document_type": "commercial_invoice",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "currency": "USD",
+      "description": "EPS grade C",
+      "hs_code": null,
+      "line_id": "goods-003",
+      "origin_country": null,
+      "quantity": "10000",
+      "source_document_type": "commercial_invoice",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "currency": "USD",
+      "description": "EPS grade D",
+      "hs_code": null,
+      "line_id": "goods-004",
+      "origin_country": null,
+      "quantity": "10000",
+      "source_document_type": "commercial_invoice",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "currency": "USD",
+      "description": "EPS grade E",
+      "hs_code": null,
+      "line_id": "goods-005",
+      "origin_country": null,
+      "quantity": "10000",
+      "source_document_type": "commercial_invoice",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    }
+  ],
+  "job_status": "complete",
+  "normalized_declaration_lines": [
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "EPS grade A",
+      "hs_code": "3903110000",
+      "line_id": "decl-line-001",
+      "origin_country": "MX",
+      "quantity": 10000.0,
+      "source_line_id": "goods-001",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "EPS grade B",
+      "hs_code": "3903110000",
+      "line_id": "decl-line-002",
+      "origin_country": "MX",
+      "quantity": 10000.0,
+      "source_line_id": "goods-002",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "EPS grade C",
+      "hs_code": "3903110000",
+      "line_id": "decl-line-003",
+      "origin_country": "MX",
+      "quantity": 10000.0,
+      "source_line_id": "goods-003",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "EPS grade D",
+      "hs_code": "3903110000",
+      "line_id": "decl-line-004",
+      "origin_country": "MX",
+      "quantity": 10000.0,
+      "source_line_id": "goods-004",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    },
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "EPS grade E",
+      "hs_code": "3903110000",
+      "line_id": "decl-line-005",
+      "origin_country": "MX",
+      "quantity": 10000.0,
+      "source_line_id": "goods-005",
+      "unit": "KG",
+      "value": "10048.0 USD"
+    }
+  ],
+  "origin_result": [
+    {
+      "agreement_slug": "eu_mexico",
+      "blocking_reasons": [
+        "No product-specific rule matched the declaration TARIC code and selected agreement.",
+        "Missing origin evidence: product_specific_rule"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "preferential_agreement",
+      "duty_treatment_status": "selected",
+      "finality": "requires_input",
+      "line_id": "decl-line-001",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_eligible": null,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "product_specific_rule"
+      ],
+      "source_country": "MX",
+      "status": "missing_evidence",
+      "taric_code": "3903110000"
+    },
+    {
+      "agreement_slug": "eu_mexico",
+      "blocking_reasons": [
+        "No product-specific rule matched the declaration TARIC code and selected agreement.",
+        "Missing origin evidence: product_specific_rule"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "preferential_agreement",
+      "duty_treatment_status": "selected",
+      "finality": "requires_input",
+      "line_id": "decl-line-002",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_eligible": null,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "product_specific_rule"
+      ],
+      "source_country": "MX",
+      "status": "missing_evidence",
+      "taric_code": "3903110000"
+    },
+    {
+      "agreement_slug": "eu_mexico",
+      "blocking_reasons": [
+        "No product-specific rule matched the declaration TARIC code and selected agreement.",
+        "Missing origin evidence: product_specific_rule"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "preferential_agreement",
+      "duty_treatment_status": "selected",
+      "finality": "requires_input",
+      "line_id": "decl-line-003",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_eligible": null,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "product_specific_rule"
+      ],
+      "source_country": "MX",
+      "status": "missing_evidence",
+      "taric_code": "3903110000"
+    },
+    {
+      "agreement_slug": "eu_mexico",
+      "blocking_reasons": [
+        "No product-specific rule matched the declaration TARIC code and selected agreement.",
+        "Missing origin evidence: product_specific_rule"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "preferential_agreement",
+      "duty_treatment_status": "selected",
+      "finality": "requires_input",
+      "line_id": "decl-line-004",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_eligible": null,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "product_specific_rule"
+      ],
+      "source_country": "MX",
+      "status": "missing_evidence",
+      "taric_code": "3903110000"
+    },
+    {
+      "agreement_slug": "eu_mexico",
+      "blocking_reasons": [
+        "No product-specific rule matched the declaration TARIC code and selected agreement.",
+        "Missing origin evidence: product_specific_rule"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "preferential_agreement",
+      "duty_treatment_status": "selected",
+      "finality": "requires_input",
+      "line_id": "decl-line-005",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "MX",
+      "preference_available": false,
+      "preference_claimed": true,
+      "preference_eligible": null,
+      "preference_needs_review": true,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "product_specific_rule"
+      ],
+      "source_country": "MX",
+      "status": "missing_evidence",
+      "taric_code": "3903110000"
+    }
+  ],
+  "packet_id": "SET_7",
+  "primary_invoice_segments": [
+    {
+      "included_segments": [
+        {
+          "document_type": "commercial_invoice",
+          "filename": "SET_7_synthetic_packet.pdf#pages=1",
+          "included_for": "primary_invoice",
+          "page_range": [
+            1
+          ],
+          "parent_filename": "SET_7_synthetic_packet.pdf",
+          "role": "primary_goods_invoice"
+        }
+      ],
+      "parent_filename": "SET_7_synthetic_packet.pdf",
+      "selected_primary_document": "SET_7_synthetic_packet.pdf#pages=1"
+    }
+  ],
+  "selected_taric": [
+    {
+      "description": "EPS grade A",
+      "line_id": "decl-line-001",
+      "taric_code": "3903110000"
+    },
+    {
+      "description": "EPS grade B",
+      "line_id": "decl-line-002",
+      "taric_code": "3903110000"
+    },
+    {
+      "description": "EPS grade C",
+      "line_id": "decl-line-003",
+      "taric_code": "3903110000"
+    },
+    {
+      "description": "EPS grade D",
+      "line_id": "decl-line-004",
+      "taric_code": "3903110000"
+    },
+    {
+      "description": "EPS grade E",
+      "line_id": "decl-line-005",
+      "taric_code": "3903110000"
+    }
+  ],
+  "taric_enrichment_state": [
+    {
+      "alternative_candidate_codes": [],
+      "blocking_action_count": 0,
+      "failure_reason": "",
+      "line_id": "decl-line-001",
+      "mfn_duty_rate": 0.0,
+      "status": "provisional_not_approved",
+      "taric_code": "3903110000"
+    },
+    {
+      "alternative_candidate_codes": [],
+      "blocking_action_count": 0,
+      "failure_reason": "",
+      "line_id": "decl-line-002",
+      "mfn_duty_rate": 0.0,
+      "status": "provisional_not_approved",
+      "taric_code": "3903110000"
+    },
+    {
+      "alternative_candidate_codes": [],
+      "blocking_action_count": 0,
+      "failure_reason": "",
+      "line_id": "decl-line-003",
+      "mfn_duty_rate": 0.0,
+      "status": "provisional_not_approved",
+      "taric_code": "3903110000"
+    },
+    {
+      "alternative_candidate_codes": [],
+      "blocking_action_count": 0,
+      "failure_reason": "",
+      "line_id": "decl-line-004",
+      "mfn_duty_rate": 0.0,
+      "status": "provisional_not_approved",
+      "taric_code": "3903110000"
+    },
+    {
+      "alternative_candidate_codes": [],
+      "blocking_action_count": 0,
+      "failure_reason": "",
+      "line_id": "decl-line-005",
+      "mfn_duty_rate": 0.0,
+      "status": "provisional_not_approved",
+      "taric_code": "3903110000"
+    }
+  ],
+  "valuation_worksheet": {
+    "can_approve": false,
+    "currency": "USD",
+    "incoterm": "CIF",
+    "lines": [
+      {
+        "currency": "USD",
+        "customs_value": "10048.00",
+        "description": "EPS grade A",
+        "duty_amount": "0.00",
+        "duty_rate": "0",
+        "duty_status": "calculated",
+        "exchange_rate_used": null,
+        "finality": "final",
+        "line_id": "decl-line-001",
+        "notes": [
+          "invoice_total_as_cif_value=50240.00 USD",
+          "insurance_cap_not_applied"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-001:cascade_blocker:1",
+            "blocking": true,
+            "field_path": null
+          },
+          {
+            "action_id": "decl-line-001:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "10048.00"
+      },
+      {
+        "currency": "USD",
+        "customs_value": "10048.00",
+        "description": "EPS grade B",
+        "duty_amount": "0.00",
+        "duty_rate": "0",
+        "duty_status": "calculated",
+        "exchange_rate_used": null,
+        "finality": "final",
+        "line_id": "decl-line-002",
+        "notes": [
+          "invoice_total_as_cif_value=50240.00 USD",
+          "insurance_cap_not_applied"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-002:cascade_blocker:1",
+            "blocking": true,
+            "field_path": null
+          },
+          {
+            "action_id": "decl-line-002:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "10048.00"
+      },
+      {
+        "currency": "USD",
+        "customs_value": "10048.00",
+        "description": "EPS grade C",
+        "duty_amount": "0.00",
+        "duty_rate": "0",
+        "duty_status": "calculated",
+        "exchange_rate_used": null,
+        "finality": "final",
+        "line_id": "decl-line-003",
+        "notes": [
+          "invoice_total_as_cif_value=50240.00 USD",
+          "insurance_cap_not_applied"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-003:cascade_blocker:1",
+            "blocking": true,
+            "field_path": null
+          },
+          {
+            "action_id": "decl-line-003:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "10048.00"
+      },
+      {
+        "currency": "USD",
+        "customs_value": "10048.00",
+        "description": "EPS grade D",
+        "duty_amount": "0.00",
+        "duty_rate": "0",
+        "duty_status": "calculated",
+        "exchange_rate_used": null,
+        "finality": "final",
+        "line_id": "decl-line-004",
+        "notes": [
+          "invoice_total_as_cif_value=50240.00 USD",
+          "insurance_cap_not_applied"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-004:cascade_blocker:1",
+            "blocking": true,
+            "field_path": null
+          },
+          {
+            "action_id": "decl-line-004:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "10048.00"
+      },
+      {
+        "currency": "USD",
+        "customs_value": "10048.00",
+        "description": "EPS grade E",
+        "duty_amount": "0.00",
+        "duty_rate": "0",
+        "duty_status": "calculated",
+        "exchange_rate_used": null,
+        "finality": "final",
+        "line_id": "decl-line-005",
+        "notes": [
+          "invoice_total_as_cif_value=50240.00 USD",
+          "insurance_cap_not_applied"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-005:cascade_blocker:1",
+            "blocking": true,
+            "field_path": null
+          },
+          {
+            "action_id": "decl-line-005:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "10048.00"
+      }
+    ],
+    "review_actions": [
+      {
+        "action_id": "decl-line-001:cascade_blocker:1",
+        "blocking": true,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-001:cascade_review_required",
+        "blocking": false,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-002:cascade_blocker:1",
+        "blocking": true,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-002:cascade_review_required",
+        "blocking": false,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-003:cascade_blocker:1",
+        "blocking": true,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-003:cascade_review_required",
+        "blocking": false,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-004:cascade_blocker:1",
+        "blocking": true,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-004:cascade_review_required",
+        "blocking": false,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-005:cascade_blocker:1",
+        "blocking": true,
+        "field_path": null
+      },
+      {
+        "action_id": "decl-line-005:cascade_review_required",
+        "blocking": false,
+        "field_path": null
+      }
+    ],
+    "shipment_id": "docbundle-194177913ba7",
+    "total_customs_value_eur": "50240.00",
+    "total_duty_amount_eur": "0.00",
+    "total_landed_cost_eur": "50240.00"
+  }
+}

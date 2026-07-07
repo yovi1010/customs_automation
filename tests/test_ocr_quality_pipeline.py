@@ -100,6 +100,40 @@ def test_pdf_intake_routes_reliable_text_page_to_embedded_text() -> None:
     assert plan.routing_summary.embedded_text_pages == 1
 
 
+def test_pdf_intake_routes_dense_mojibake_embedded_text_to_ocr() -> None:
+    """High-volume corrupt embedded text should not bypass rendered OCR."""
+
+    corrupt_line = (
+        "Ã�Â¤Â¿Â±Â§ Â�Â�Â� ÐƒÐƒÐƒ ǣǣǣ "
+        "xqzv qzxqv zzzqx 111 222 ###"
+    )
+    plan = OcrIntakePlanner().plan_document(
+        _text_pdf("\n".join([corrupt_line] * 10)),
+        "pdf",
+    )
+
+    assert plan.page_plans[0].selected_source == OcrSelectedSource.MISTRAL_OCR
+    assert OcrPageQualityIssue.GARBAGE_TEXT in plan.page_plans[0].issues
+    assert plan.routing_summary.mistral_ocr_pages == 1
+
+
+def test_page_quality_flags_dense_mojibake_embedded_text() -> None:
+    """Quality reports should expose garbage embedded-text findings."""
+
+    page_result = OcrPageResult(
+        page_number=1,
+        source="embedded_text",
+        text="\n".join(["Ã�Â¤Â¿Â±Â§ Â�Â�Â� ÐƒÐƒÐƒ xqzv qzxqv 111 ###"] * 8),
+        quality_score=0.93,
+    )
+
+    report = detect_page_quality_issues(page_result=page_result)
+
+    assert OcrPageQualityIssue.GARBAGE_TEXT in report.issues
+    assert report.quality_score is not None
+    assert report.quality_score <= 0.35
+
+
 @pytest.mark.skipif(not HAS_FITZ, reason="PyMuPDF is required for blank rendered-page detection.")
 def test_pdf_intake_marks_blank_page_empty() -> None:
     """A rendered blank page should be explicit manual-review empty content."""
@@ -303,6 +337,52 @@ async def test_preview_routing_preserves_order_and_per_page_sources(monkeypatch:
     assert [page.source for page in result.page_results] == ["embedded_text", "mistral_ocr"]
     assert result.routing_summary is not None
     assert result.routing_summary.mixed_sources is True
+
+
+@pytest.mark.asyncio
+async def test_preview_routing_uses_ocr_when_embedded_text_is_mojibake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A visually readable invoice with corrupt embedded text should use OCR text."""
+
+    async def fake_mistral(
+        self: DocumentExtractor,
+        content: bytes,
+        max_retries: int = 3,
+        file_type: str = "pdf",
+        mime_type: str | None = None,
+    ) -> OcrResult:
+        return OcrResult(
+            text=(
+                "Commercial Invoice\n"
+                "Soap Noodles 80/20 22000 kg 18,581.20 USD\n"
+                "Country of origin Turkey"
+            ),
+            source="mistral_ocr",
+            provider="mistral",
+            success=True,
+            attempts=1,
+            pages=1,
+            page_texts=[
+                "Commercial Invoice\n"
+                "Soap Noodles 80/20 22000 kg 18,581.20 USD\n"
+                "Country of origin Turkey"
+            ],
+        )
+
+    monkeypatch.setattr(DocumentExtractor, "_extract_with_mistral_ocr_result", fake_mistral)
+    corrupt_line = "Ã�Â¤Â¿Â±Â§ Â�Â�Â� ÐƒÐƒÐƒ xqzv qzxqv zzzqx 111 222 ###"
+
+    result = await DocumentExtractor().extract_ocr_preview_result(
+        _text_pdf("\n".join([corrupt_line] * 10)),
+        "pdf",
+    )
+
+    assert result.success is True
+    assert "Soap Noodles 80/20" in result.text
+    assert result.page_results[0].source in {"mistral_ocr", "hybrid"}
+    assert OcrPageQualityIssue.GARBAGE_TEXT in result.page_results[0].issues
+    assert any("embedded_text_rejected" in action for action in result.page_results[0].preprocessing_actions)
 
 
 @pytest.mark.asyncio

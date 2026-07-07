@@ -177,8 +177,11 @@ def route_packet_review_issue(issue: DocumentValidationIssue) -> PacketReviewIss
 
     if (
         issue_id in _PRIMARY_INVOICE_ISSUE_IDS
+        or issue_id.startswith("pre_decision_no_normalized_goods_lines")
+        or issue_id.startswith("pre_decision_goods_line_")
         or issue_id.startswith("invalid_primary_type:")
         or field_key == "document.primary_goods_document"
+        or field_key == "goods.line_items"
     ):
         return PacketReviewIssueSection.PRIMARY_INVOICE
 

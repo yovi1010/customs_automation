@@ -1228,7 +1228,18 @@ class GoodsExtractorMixin:
             quantity_match = self._rightmost_quantity_unit_match(working)
             if quantity_match is not None:
                 working = f"{working[:quantity_match.start()]} {working[quantity_match.end():]}".strip()
-        elif has_quantity:
+        else:
+            unit_quantity_match = self._rightmost_unit_quantity_match(working)
+            if unit_quantity_match is not None and any(
+                char.isalpha() for char in working[: unit_quantity_match.start()]
+            ):
+                unit = unit_quantity_match.group("unit")
+                quantity = self._parse_quantity_amount(unit_quantity_match.group("qty"), unit)
+                working = (
+                    f"{working[:unit_quantity_match.start()]} "
+                    f"{working[unit_quantity_match.end():]}"
+                ).strip()
+        if quantity is None and has_quantity:
             quantity_match = self._rightmost_amount_match(working)
             if quantity_match is not None and any(char.isalpha() for char in working[: quantity_match.start()]):
                 quantity = self._numeric_amount_from_text(quantity_match.group(0))
@@ -1796,6 +1807,23 @@ class GoodsExtractorMixin:
         )
         return matches[-1] if matches else None
 
+    @staticmethod
+    def _rightmost_unit_quantity_match(text: str) -> re.Match[str] | None:
+        """Return the rightmost unit/quantity pair from text."""
+
+        unit_pattern = (
+            r"pcs?|pieces?|units?|kg|kgs|g|grammes?|grams?|l|litres?|liters?|"
+            r"mt|tonnes?|tons?|boxes|cartons?|sets?|pairs?|dozen|m2|m3"
+        )
+        matches = list(
+            re.finditer(
+                rf"\b(?P<unit>{unit_pattern})\s*(?P<qty>\d+(?:[.,]\d+)?)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        return matches[-1] if matches else None
+
     def _parse_quantity_amount(self, value: str, unit: str) -> float | None:
         """Parse quantity text, allowing metric-ton decimal precision."""
 
@@ -1843,6 +1871,8 @@ class GoodsExtractorMixin:
             return True
         if re.match(r"^(?:total|toplam|summe|общо)(?:\b|[\s/:.-])", lowered):
             return True
+        if re.match(r"^only\s+.+\b(?:eur|euro|usd|gbp|cad|try)\b", lowered):
+            return True
         blocked_terms = (
             "application and on the certificate",
             "subtotal",
@@ -1882,6 +1912,8 @@ class GoodsExtractorMixin:
             "insurance",
             "bank",
             "payment",
+            "payment conditions",
+            "shipment conditions",
             "seller",
             "buyer",
             "bill to",

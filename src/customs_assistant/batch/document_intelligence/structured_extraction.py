@@ -76,6 +76,44 @@ tax-inclusive amounts are present.
 """
 
 _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_CURRENCY_EVIDENCE_WINDOW = 48
+_CURRENCY_CODES = frozenset(
+    {
+        "AUD",
+        "BGN",
+        "CAD",
+        "CHF",
+        "CNY",
+        "EUR",
+        "GBP",
+        "JPY",
+        "KGS",
+        "MXN",
+        "PEN",
+        "TRY",
+        "USD",
+        "ZAR",
+    }
+)
+_CURRENCY_CODE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z])(?P<code>"
+    + "|".join(sorted(_CURRENCY_CODES))
+    + r")(?![A-Za-z])",
+    flags=re.IGNORECASE,
+)
+_CURRENCY_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"€|\beuros?\b|\bевро\b", flags=re.IGNORECASE), "EUR", "visible currency name/symbol"),
+    (
+        re.compile(
+            r"\b(?:usdollars?|us\s*dollars?|u\.?\s*s\.?\s*dollars?|dollars?)\b|US\$|\$",
+            flags=re.IGNORECASE,
+        ),
+        "USD",
+        "visible currency name/symbol",
+    ),
+    (re.compile(r"£|\b(?:pounds?|sterling)\b", flags=re.IGNORECASE), "GBP", "visible currency name/symbol"),
+    (re.compile(r"\bлв\.?\b|\b(?:lev|leva)\b", flags=re.IGNORECASE), "BGN", "visible currency name/symbol"),
+)
 _INCOTERM_RE = re.compile(
     r"^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DAT|DDP)$",
     flags=re.IGNORECASE,
@@ -110,6 +148,23 @@ _MONEY_BUSINESS_CONTEXT_RE = re.compile(
     r"invoice|commercial|total|amount|value|price|subtotal|goods\s+value|"
     r"mal\s*/\s*hizmet|tutar|bedel|toplam|стойност|сума"
     r")\b",
+    flags=re.IGNORECASE,
+)
+_CURRENCY_LABEL_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"currency|curr\.?|ccy|invoice\s+currency|transaction\s+currency|"
+    r"amount|total|invoice\s+total|grand\s+total|goods\s+value|"
+    r"value|price|unit\s+price|line\s+total|subtotal|"
+    r"валута|стойност|сума|общо"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_CURRENCY_EXPLICIT_LABEL_CONTEXT_RE = re.compile(
+    r"\b(?:currency|curr\.?|ccy|invoice\s+currency|transaction\s+currency|валута)\b",
+    flags=re.IGNORECASE,
+)
+_DATE_LABEL_CONTEXT_RE = re.compile(
+    r"\b(?:date|дата|tarih|datum|fecha|data)\b",
     flags=re.IGNORECASE,
 )
 _INCOTERM_CONTEXT_RE = re.compile(
@@ -202,9 +257,13 @@ _LINE_COMMON_CURRENCY_CODES = frozenset(
         "CHF",
         "TRY",
         "CAD",
+        "AUD",
         "CNY",
         "JPY",
         "KGS",
+        "MXN",
+        "PEN",
+        "ZAR",
     }
 )
 _FREIGHT_AMOUNT_LABEL_RE = re.compile(
@@ -301,6 +360,14 @@ def _normalize_amount_token(token: str) -> str:
 
 
 @dataclass(frozen=True)
+class CurrencyEvidence:
+    """Visible currency evidence found in a bounded source context."""
+
+    code: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class SourceAnchorMatch:
     """Deterministic result for OCR/source-anchor validation."""
 
@@ -330,6 +397,123 @@ class MaterialVerificationCandidate:
     low_confidence: bool
     needs_review: bool
     line_index: int | None = None
+
+
+def _currency_source_text(text: str) -> str:
+    """Return OCR text normalized for currency-token matching."""
+
+    return re.sub(
+        r"\s+",
+        " ",
+        (text or "")
+        .replace("\u00a0", " ")
+        .replace("\u202f", " ")
+        .replace("%20", " "),
+    ).strip()
+
+
+def _currency_match_window(text: str, start: int, end: int) -> str:
+    """Return bounded context around a currency-like token."""
+
+    return text[
+        max(0, start - _CURRENCY_EVIDENCE_WINDOW) : min(
+            len(text),
+            end + _CURRENCY_EVIDENCE_WINDOW,
+        )
+    ]
+
+
+def _currency_evidence_is_artifact(text: str, start: int, end: int) -> bool:
+    """Return whether a currency-looking token is address/date noise."""
+
+    window = _currency_match_window(text, start, end)
+    local_start = start - max(0, start - _CURRENCY_EVIDENCE_WINDOW)
+    local_end = local_start + (end - start)
+    context_without_token = f"{window[:local_start]} {window[local_end:]}"
+    if _ADDRESS_CONTEXT_RE.search(
+        context_without_token,
+    ) and not _CURRENCY_EXPLICIT_LABEL_CONTEXT_RE.search(window):
+        return True
+    return bool(
+        _DATE_LABEL_CONTEXT_RE.search(context_without_token)
+        and not _CURRENCY_EXPLICIT_LABEL_CONTEXT_RE.search(window)
+    )
+
+
+def _currency_evidence_has_context(text: str, start: int, end: int) -> bool:
+    """Return whether a standalone currency token has amount/header context."""
+
+    compact = text.strip(" ,.;:()")
+    token = text[start:end].strip(" ,.;:()")
+    if compact.casefold() == token.casefold():
+        return True
+    window = _currency_match_window(text, start, end)
+    return bool(_AMOUNT_TOKEN_RE.search(window) or _CURRENCY_LABEL_CONTEXT_RE.search(window))
+
+
+def _iter_currency_evidence(text: str) -> list[tuple[int, int, CurrencyEvidence]]:
+    """Return visible currency evidence candidates in source order."""
+
+    source = _currency_source_text(text)
+    if not source:
+        return []
+    matches: list[tuple[int, int, CurrencyEvidence]] = []
+    for pattern, code, reason in _CURRENCY_ALIAS_PATTERNS:
+        for match in pattern.finditer(source):
+            matches.append((match.start(), match.end(), CurrencyEvidence(code, reason)))
+    for match in _CURRENCY_CODE_TOKEN_RE.finditer(source):
+        matches.append(
+            (
+                match.start(),
+                match.end(),
+                CurrencyEvidence(match.group("code").upper(), "visible ISO currency code"),
+            )
+        )
+    return sorted(matches, key=lambda item: (item[0], item[1]))
+
+
+def _currency_evidence_from_text(
+    text: str,
+    *,
+    expected: str | None = None,
+    require_context: bool = False,
+) -> CurrencyEvidence | None:
+    """Return the first source-backed currency evidence in text."""
+
+    source = _currency_source_text(text)
+    expected_code = (expected or "").strip().upper()
+    for start, end, evidence in _iter_currency_evidence(source):
+        if expected_code and evidence.code != expected_code:
+            continue
+        if _currency_evidence_is_artifact(source, start, end):
+            continue
+        if require_context and not _currency_evidence_has_context(source, start, end):
+            continue
+        return evidence
+    return None
+
+
+def _schema_currency_evidence(
+    raw_value: CustomsMetadataValue,
+    source_excerpt: str,
+) -> CurrencyEvidence | None:
+    """Return currency evidence supported by the cited source excerpt."""
+
+    raw_evidence = _currency_evidence_from_text(str(raw_value or ""))
+    if source_excerpt:
+        if raw_evidence is not None:
+            source_match = _currency_evidence_from_text(
+                source_excerpt,
+                expected=raw_evidence.code,
+                require_context=True,
+            )
+            if source_match is not None:
+                return source_match
+        source_any = _currency_evidence_from_text(source_excerpt, require_context=True)
+        if source_any is not None and raw_evidence is None:
+            return source_any
+        return None
+    return raw_evidence
 
 
 class SourceAnchorMatcher:
@@ -450,11 +634,16 @@ class SourceAnchorMatcher:
         if amount is None:
             return SourceAnchorMatch(False, "source_anchor_missing")
         currency = self._currency_from_text(str(value.value)) or self._currency_from_text(value.source_excerpt)
-        for row in self.rows:
+        for index, row in enumerate(self.rows):
             if not self._row_has_amount(row, amount):
                 continue
-            if currency and currency not in row.upper():
-                continue
+            if currency:
+                window = self._nearby_row_window(index)
+                if not self._text_has_currency_evidence(row, currency) and not self._text_has_currency_evidence(
+                    window,
+                    currency,
+                ):
+                    continue
             return SourceAnchorMatch(True, "source_anchor_token_match", row)
         return SourceAnchorMatch(False, "source_anchor_missing")
 
@@ -473,8 +662,13 @@ class SourceAnchorMatcher:
         for index, row in enumerate(self.rows):
             if not self._row_has_amount(row, amount):
                 continue
-            if currency and currency not in row.upper():
-                continue
+            if currency:
+                window = self._nearby_row_window(index)
+                if not self._text_has_currency_evidence(row, currency) and not self._text_has_currency_evidence(
+                    window,
+                    currency,
+                ):
+                    continue
             if _FREIGHT_AMOUNT_LABEL_RE.search(row):
                 return SourceAnchorMatch(True, "source_anchor_token_match", row)
             window = self._nearby_row_window(index)
@@ -503,12 +697,21 @@ class SourceAnchorMatcher:
     def _currency_from_text(text: str) -> str | None:
         """Return a visible currency code from source text."""
 
-        match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b|[€£$]", text or "", flags=re.IGNORECASE)
-        if match is None:
-            return None
-        symbol_map = {"€": "EUR", "£": "GBP", "$": "USD"}
-        token = match.group(0).strip().upper()
-        return symbol_map.get(token, token)
+        evidence = _currency_evidence_from_text(text or "")
+        return evidence.code if evidence is not None else None
+
+    @staticmethod
+    def _text_has_currency_evidence(text: str, currency: str) -> bool:
+        """Return whether text visibly supports the expected currency."""
+
+        return (
+            _currency_evidence_from_text(
+                text,
+                expected=currency,
+                require_context=True,
+            )
+            is not None
+        )
 
     @classmethod
     def _source_rows(cls, text: str) -> list[str]:
@@ -1351,7 +1554,7 @@ class DocumentObjectExtractionAgent:
         """Return visible money text normalized to amount-currency order."""
 
         prefix = re.search(
-            r"(?P<currency>EUR|USD|GBP|BGN|CHF|TRY|€|£|\$)\s*(?P<amount>\d[\d\s.,]*\d)",
+            r"(?P<currency>EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|ZAR|PEN|€|£|\$)\s*(?P<amount>\d[\d\s.,]*\d)",
             text,
             flags=re.IGNORECASE,
         )
@@ -1359,28 +1562,39 @@ class DocumentObjectExtractionAgent:
             currency = DocumentObjectExtractionAgent._normalize_layout_currency(prefix.group("currency"))
             return f"{prefix.group('amount').strip()} {currency}"
         suffix = re.search(
-            r"(?P<amount>\d[\d\s.,]*\d)\s*(?P<currency>EUR|USD|GBP|BGN|CHF|TRY|€|£|\$)",
+            r"(?P<amount>\d[\d\s.,]*\d)\s*(?P<currency>EUR|USD|GBP|BGN|CHF|TRY|CAD|AUD|ZAR|PEN|€|£|\$)",
             text,
             flags=re.IGNORECASE,
         )
         if suffix:
             currency = DocumentObjectExtractionAgent._normalize_layout_currency(suffix.group("currency"))
             return f"{suffix.group('amount').strip()} {currency}"
+        for amount_match in _AMOUNT_TOKEN_RE.finditer(text or ""):
+            start, end = amount_match.span()
+            window = text[
+                max(0, start - _CURRENCY_EVIDENCE_WINDOW) : min(
+                    len(text),
+                    end + _CURRENCY_EVIDENCE_WINDOW,
+                )
+            ]
+            evidence = _currency_evidence_from_text(window, require_context=True)
+            if evidence is not None:
+                return f"{amount_match.group(0).strip()} {evidence.code}"
         return None
 
     @staticmethod
     def _currency_from_layout_text(text: str) -> str | None:
         """Return a currency code from text."""
 
-        match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b|[€£$]", text, flags=re.IGNORECASE)
-        return DocumentObjectExtractionAgent._normalize_layout_currency(match.group(0)) if match else None
+        evidence = _currency_evidence_from_text(text or "")
+        return evidence.code if evidence is not None else None
 
     @staticmethod
     def _normalize_layout_currency(token: str) -> str:
         """Normalize a visible currency token."""
 
-        symbol_map = {"€": "EUR", "£": "GBP", "$": "USD"}
-        return symbol_map.get(token.strip(), token.strip().upper())
+        evidence = _currency_evidence_from_text(token or "")
+        return evidence.code if evidence is not None else token.strip().upper()
 
     def _parse_layout_decimal(self, text: str) -> float | None:
         """Parse a localized layout money or number token."""
@@ -2794,9 +3008,8 @@ OCR text:
         if value in (None, ""):
             return None
         text = str(value).strip()
-        if _ISO_CURRENCY_RE.match(text):
-            return text.upper()
-        return self._currency_from_layout_text(text)
+        evidence = _currency_evidence_from_text(text)
+        return evidence.code if evidence is not None else None
 
     @staticmethod
     def _coerced_bool(value: object) -> bool | None:
@@ -3113,17 +3326,22 @@ OCR text:
     def _normalize_log_currency(value: str) -> str:
         """Normalize common currency labels for validation diagnostics."""
 
+        evidence = _currency_evidence_from_text(value)
+        if evidence is not None:
+            return evidence.code
         normalized = value.strip().upper()
         currency_aliases = {
             "€": "EUR",
             "EURO": "EUR",
             "EUROS": "EUR",
+            "ЕВРО": "EUR",
             "£": "GBP",
             "POUND": "GBP",
             "POUNDS": "GBP",
             "$": "USD",
             "DOLLAR": "USD",
             "DOLLARS": "USD",
+            "USDOLLARS": "USD",
         }
         return currency_aliases.get(normalized, normalized)
 
@@ -3260,6 +3478,10 @@ OCR text:
                     source_match,
                     filename=filename,
                 )
+            currency_issue = self._currency_context_issue(value, spec)
+            if currency_issue is not None:
+                issues.append(currency_issue)
+                continue
             if not self._value_matches_type(value.value, spec.field_type):
                 issues.append(
                     SchemaValidationIssue(
@@ -3276,6 +3498,29 @@ OCR text:
                 continue
             valid.append(value)
         return valid, issues, alternatives
+
+    def _currency_context_issue(
+        self,
+        value: SchemaFieldValue,
+        spec: ReviewFieldSpec,
+    ) -> SchemaValidationIssue | None:
+        """Normalize or reject currency values using cited source evidence."""
+
+        if spec.field_type != ReviewFieldType.CURRENCY:
+            return None
+        evidence = _schema_currency_evidence(value.value, value.source_excerpt)
+        if evidence is None:
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message=(
+                    "Currency must be visible as a valid currency in a currency label, "
+                    "amount row, or table header."
+                ),
+                severity="review_required",
+                source_excerpt=value.source_excerpt,
+            )
+        value.value = evidence.code
+        return None
 
     @staticmethod
     def _apply_field_source_anchor(
@@ -3528,6 +3773,10 @@ OCR text:
                     )
                 )
                 continue
+            currency_issue = self._line_item_currency_context_issue(item, line_index=index)
+            if currency_issue is not None:
+                issues.append(currency_issue)
+                continue
             semantic_issue = self._line_item_money_semantic_issue(item, line_index=index)
             if semantic_issue is not None:
                 issues.append(semantic_issue)
@@ -3568,6 +3817,36 @@ OCR text:
         return SchemaValidationIssue(
             field_key="goods.description",
             message="Line item appears to be freight, shipping, insurance, or another charge row.",
+            severity="review_required",
+            source_excerpt=item.source_excerpt,
+            line_index=line_index,
+        )
+
+    def _line_item_currency_context_issue(
+        self,
+        item: SchemaLineItem,
+        *,
+        line_index: int,
+    ) -> SchemaValidationIssue | None:
+        """Return an issue when row evidence contradicts the selected currency."""
+
+        if not item.currency:
+            return None
+        expected = item.currency.strip().upper()
+        source_evidence = _currency_evidence_from_text(
+            item.source_excerpt,
+            expected=expected,
+            require_context=True,
+        )
+        if source_evidence is not None:
+            item.currency = source_evidence.code
+            return None
+        any_currency = _currency_evidence_from_text(item.source_excerpt, require_context=True)
+        if any_currency is None:
+            return None
+        return SchemaValidationIssue(
+            field_key="goods.currency",
+            message="Line item currency is not supported by the cited source row.",
             severity="review_required",
             source_excerpt=item.source_excerpt,
             line_index=line_index,
@@ -3768,13 +4047,15 @@ OCR text:
         expected_currency = (currency or "").strip().upper()
         for match in _LINE_CURRENCY_TOKEN_RE.finditer(context or ""):
             token = self._normalize_layout_currency(match.group(0))
-            if token in {"€", "£", "$", "¥"}:
-                return True
             if token not in _LINE_COMMON_CURRENCY_CODES:
                 continue
             if token == "KGS" and self._context_uses_kgs_as_weight(context):
                 continue
-            if not expected_currency or token == expected_currency or token != "KGS":
+            if expected_currency:
+                if token == expected_currency:
+                    return True
+                continue
+            if token != "KGS":
                 return True
         return False
 
@@ -4078,7 +4359,12 @@ OCR text:
     ) -> None:
         """Set one missing fact/evidence value in the bundle."""
 
-        normalized_value = self._normalized_schema_value(value.value, spec, bundle)
+        normalized_value = self._normalized_schema_value(
+            value.value,
+            spec,
+            bundle,
+            source_excerpt=value.source_excerpt,
+        )
         fact = self._fact_from_schema_value(
             value.model_copy(update={"value": normalized_value}),
             spec=spec,
@@ -4254,6 +4540,7 @@ OCR text:
                 line_number=provenance.line_number,
                 row_number=provenance.line_number,
                 confidence=min(provenance.confidence, confidence, value.confidence),
+                authority_reason=self._currency_authority_reason(value, spec),
             )
             for provenance in value.source_provenance
         ]
@@ -4265,8 +4552,16 @@ OCR text:
                     field_path=spec.key,
                     excerpt=value.source_excerpt[:240],
                     confidence=min(value.confidence, confidence),
+                    authority_reason=self._currency_authority_reason(value, spec),
                 )
             ]
+        notes = (
+            "Extracted by schema-aware OCR review normalizer."
+            if selected
+            else "Alternative schema-aware OCR candidate."
+        )
+        if spec.field_type == ReviewFieldType.CURRENCY:
+            notes = f"{notes} Currency normalized from visible source evidence."
         return DeclarationFact(
             key=spec.key,
             category=self._category_for_key(spec.key),
@@ -4276,12 +4571,22 @@ OCR text:
             anchors=anchors,
             material=spec.material,
             requires_confirmation=selected and spec.material,
-            notes=(
-                "Extracted by schema-aware OCR review normalizer."
-                if selected
-                else "Alternative schema-aware OCR candidate."
-            ),
+            notes=notes,
         )
+
+    @staticmethod
+    def _currency_authority_reason(
+        value: SchemaFieldValue,
+        spec: ReviewFieldSpec,
+    ) -> str:
+        """Return source-authority text for normalized currency facts."""
+
+        if spec.field_type != ReviewFieldType.CURRENCY:
+            return ""
+        evidence = _schema_currency_evidence(value.value, value.source_excerpt)
+        if evidence is None:
+            return "Currency normalized from schema value after source validation."
+        return f"Currency normalized from {evidence.reason}."
 
     def _candidate_from_item(
         self,
@@ -4408,6 +4713,11 @@ OCR text:
                 line_number=provenance.line_number,
                 row_number=provenance.line_number,
                 confidence=min(provenance.confidence, calibrated_confidence),
+                authority_reason=(
+                    "Currency normalized from visible line-item source evidence."
+                    if field_path.endswith("currency")
+                    else ""
+                ),
             )
             for provenance in item.source_provenance
         ]
@@ -4420,6 +4730,11 @@ OCR text:
                 field_path=field_path,
                 excerpt=(item.source_excerpt or item.description)[:240],
                 confidence=calibrated_confidence,
+                authority_reason=(
+                    "Currency normalized from visible line-item source evidence."
+                    if field_path.endswith("currency")
+                    else ""
+                ),
             )
         ]
 
@@ -4760,6 +5075,8 @@ OCR text:
         value: CustomsMetadataValue,
         spec: ReviewFieldSpec,
         bundle: DocumentBundle,
+        *,
+        source_excerpt: str = "",
     ) -> CustomsMetadataValue:
         """Normalize amount values with detected currency when possible."""
 
@@ -4769,15 +5086,44 @@ OCR text:
             return self._normalized_origin_proof_type(value)
         if spec.key == "reference.transport_reference":
             return " ".join(str(value).split()).strip()
+        if spec.field_type == ReviewFieldType.CURRENCY:
+            evidence = _schema_currency_evidence(value, source_excerpt)
+            return evidence.code if evidence is not None else value
         if spec.field_type != ReviewFieldType.MONEY:
             return value
         text = " ".join(str(value).split()).strip()
+        normalized_money = self._normalized_money_with_visible_currency(
+            text,
+            source_excerpt,
+        )
+        if normalized_money is not None:
+            return normalized_money
         if re.search(r"\b[A-Z]{3}\b", text):
             return text
         currency = self._bundle_currency(bundle)
         if currency and self._parse_decimal(text) is not None:
             return f"{text} {currency}"
         return text
+
+    def _normalized_money_with_visible_currency(
+        self,
+        value_text: str,
+        source_excerpt: str,
+    ) -> str | None:
+        """Return normalized amount/currency text for named currency evidence."""
+
+        if re.search(r"\b[A-Z]{3}\b", value_text):
+            return None
+        amount = self._parse_decimal(value_text) or self._parse_decimal(source_excerpt)
+        if amount is None:
+            return None
+        evidence = _currency_evidence_from_text(value_text) or _currency_evidence_from_text(
+            source_excerpt,
+            require_context=True,
+        )
+        if evidence is None:
+            return None
+        return f"{amount:.2f} {evidence.code}"
 
     @staticmethod
     def _normalized_origin_proof_type(value: CustomsMetadataValue) -> CustomsMetadataValue:
@@ -4820,7 +5166,7 @@ OCR text:
             case ReviewFieldType.MONEY:
                 return self._parse_decimal(text) is not None
             case ReviewFieldType.CURRENCY:
-                return bool(_ISO_CURRENCY_RE.match(text))
+                return self._coerced_currency(text) is not None
             case ReviewFieldType.COUNTRY:
                 return bool(_COUNTRY_HINT_RE.match(text))
             case ReviewFieldType.INCOTERM:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 from pydantic import BaseModel, Field
 
 from customs_assistant.batch.document_intelligence.conflicts import (
@@ -16,6 +18,8 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.source_priority import (
     policy_explanation,
+    SourceAuthorityDecision,
+    source_authority_for_field,
     source_rank,
 )
 from customs_assistant.core.models import EvidenceConflict
@@ -42,6 +46,8 @@ def merge_declaration_fact_candidates(
     candidates: list[DeclarationFact],
     source_types_by_document: dict[str, DocumentType],
     source_roles_by_document: dict[str, DocumentRole] | None = None,
+    *,
+    primary_source_documents: set[str] | None = None,
 ) -> FactMergeResult:
     """Select one fact deterministically using field-specific source priority.
 
@@ -52,6 +58,8 @@ def merge_declaration_fact_candidates(
         source_roles_by_document: Optional document role lookup keyed by
             source filename, used to avoid false conflicts between a primary
             goods invoice and legitimate supporting-document identifiers.
+        primary_source_documents: Source documents in the selected primary
+            commercial invoice scope.
 
     Returns:
         Merge result containing selected fact, alternatives, and conflict state.
@@ -60,12 +68,57 @@ def merge_declaration_fact_candidates(
     if not candidates:
         return FactMergeResult()
 
+    roles_by_document = source_roles_by_document or {}
+    primary_documents = primary_source_documents or set()
+    candidate_copies = [
+        _fact_with_authority_metadata(
+            field_key,
+            candidate.model_copy(deep=True),
+            source_types_by_document,
+            roles_by_document,
+            primary_documents,
+        )
+        for candidate in candidates
+    ]
+    selectable_candidates = [
+        candidate
+        for candidate in candidate_copies
+        if _source_authority_for_fact(
+            field_key,
+            candidate,
+            source_types_by_document,
+            roles_by_document,
+            primary_documents,
+        ).selectable
+    ]
     ranked = sorted(
-        (candidate.model_copy(deep=True) for candidate in candidates),
+        selectable_candidates,
         key=lambda fact: _fact_sort_key(field_key, fact, source_types_by_document),
     )
+    if not ranked:
+        return FactMergeResult(
+            rejected_alternatives=sorted(
+                candidate_copies,
+                key=lambda fact: _fact_sort_key(field_key, fact, source_types_by_document),
+            ),
+            source_priority_explanation=(
+                f"No authoritative source was available for {field_key}; "
+                "candidate facts were retained for audit."
+            ),
+        )
     selected = ranked[0]
-    alternatives = ranked[1:]
+    selectable_ids = {id(candidate) for candidate in selectable_candidates}
+    alternatives = [
+        *ranked[1:],
+        *sorted(
+            [
+                candidate
+                for candidate in candidate_copies
+                if id(candidate) not in selectable_ids
+            ],
+            key=lambda fact: _fact_sort_key(field_key, fact, source_types_by_document),
+        ),
+    ]
     _merge_same_value_anchors(selected, alternatives)
 
     selected_type = _fact_document_type(selected, source_types_by_document)
@@ -75,10 +128,23 @@ def merge_declaration_fact_candidates(
     conflict = _build_conflict(
         field_key=field_key,
         selected=selected,
-        candidates=ranked,
+        candidates=sorted(
+            [
+                candidate
+                for candidate in candidate_copies
+                if _candidate_participates_in_conflict(
+                    field_key,
+                    candidate,
+                    source_types_by_document,
+                    roles_by_document,
+                    primary_documents,
+                )
+            ],
+            key=lambda fact: _fact_sort_key(field_key, fact, source_types_by_document),
+        ),
         explanation=explanation,
         source_types_by_document=source_types_by_document,
-        source_roles_by_document=source_roles_by_document or {},
+        source_roles_by_document=roles_by_document,
     )
     if conflict is not None:
         selected.requires_confirmation = True
@@ -109,6 +175,81 @@ def _fact_sort_key(
         _normalized_value(fact),
         document_name,
     )
+
+
+def _fact_with_authority_metadata(
+    field_key: str,
+    fact: DeclarationFact,
+    source_types_by_document: dict[str, DocumentType],
+    source_roles_by_document: dict[str, DocumentRole],
+    primary_source_documents: set[str],
+) -> DeclarationFact:
+    """Attach source authority metadata to a fact's anchors and notes."""
+
+    source_document = _fact_document_name(fact)
+    document_type = _fact_document_type(fact, source_types_by_document)
+    document_role = source_roles_by_document.get(source_document, DocumentRole.UNKNOWN)
+    decision = source_authority_for_field(
+        field_key,
+        document_type,
+        document_role,
+        source_document=source_document,
+        primary_source_documents=primary_source_documents,
+    )
+    for anchor in fact.anchors:
+        anchor.source_document_type = document_type
+        anchor.source_role = document_role
+        if anchor.excerpt and not anchor.excerpt_hash:
+            anchor.excerpt_hash = hashlib.sha256(anchor.excerpt.encode("utf-8")).hexdigest()[:16]
+        anchor.authority_reason = decision.reason
+    if decision.severity != "selected":
+        fact.notes = _append_note(
+            fact.notes,
+            f"{decision.severity}: {decision.reason}",
+        )
+        if decision.severity == "review":
+            fact.requires_confirmation = True
+    elif decision.reason:
+        fact.notes = _append_note(fact.notes, decision.reason)
+    return fact
+
+
+def _source_authority_for_fact(
+    field_key: str,
+    fact: DeclarationFact,
+    source_types_by_document: dict[str, DocumentType],
+    source_roles_by_document: dict[str, DocumentRole],
+    primary_source_documents: set[str],
+) -> SourceAuthorityDecision:
+    """Return source authority for one candidate fact."""
+
+    source_document = _fact_document_name(fact)
+    return source_authority_for_field(
+        field_key,
+        _fact_document_type(fact, source_types_by_document),
+        source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+        source_document=source_document,
+        primary_source_documents=primary_source_documents,
+    )
+
+
+def _candidate_participates_in_conflict(
+    field_key: str,
+    fact: DeclarationFact,
+    source_types_by_document: dict[str, DocumentType],
+    source_roles_by_document: dict[str, DocumentRole],
+    primary_source_documents: set[str],
+) -> bool:
+    """Return whether a candidate should create a merge conflict."""
+
+    authority = _source_authority_for_fact(
+        field_key,
+        fact,
+        source_types_by_document,
+        source_roles_by_document,
+        primary_source_documents,
+    )
+    return authority.selectable or authority.severity == "review"
 
 
 def _fact_document_type(

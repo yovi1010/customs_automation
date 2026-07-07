@@ -913,39 +913,51 @@ class PartyFactExtractorMixin:
         if bundle.parties.seller is not None and bundle.parties.buyer is not None:
             return
         header_blocks = self._header_address_blocks(normalized_text, language_codes)
-        if not header_blocks:
+        body_blocks = self._invoice_body_address_blocks(normalized_text, language_codes)
+        if not header_blocks and not body_blocks:
             return
         seller_block: list[str] | None = None
-        if bundle.parties.seller is None and len(header_blocks) >= 2:
-            seller_block = header_blocks[0]
-            bundle.parties.seller = self._make_declaration_fact(
-                key="party.seller",
-                category=DeclarationFactCategory.PARTY,
-                value=self._compact_party_block(seller_block),
-                label="Seller",
-                filename=filename,
-                source_type=source_type,
-                line=" ".join(seller_block),
-                line_number=self._block_line_number(normalized_text, seller_block),
-                confidence=min(reconciler_confidence("party_fact"), 0.68),
-                material=True,
-                requires_confirmation=True,
-            )
+        if bundle.parties.seller is None:
+            if len(header_blocks) >= 2:
+                seller_block = header_blocks[0]
+            elif len(header_blocks) == 1 and self._looks_like_invoice_document(
+                normalized_text,
+                language_codes,
+            ):
+                seller_block = header_blocks[0]
+            if seller_block is not None:
+                bundle.parties.seller = self._make_declaration_fact(
+                    key="party.seller",
+                    category=DeclarationFactCategory.PARTY,
+                    value=self._compact_party_block(seller_block),
+                    label="Seller",
+                    filename=filename,
+                    source_type=source_type,
+                    line=" ".join(seller_block),
+                    line_number=self._block_line_number(normalized_text, seller_block),
+                    confidence=min(reconciler_confidence("party_fact"), 0.68),
+                    material=True,
+                    requires_confirmation=True,
+                )
         if bundle.parties.buyer is None:
-            buyer_block = self._buyer_header_block(header_blocks, seller_block)
-            bundle.parties.buyer = self._make_declaration_fact(
-                key="party.buyer",
-                category=DeclarationFactCategory.PARTY,
-                value=self._compact_party_block(buyer_block),
-                label="Buyer",
-                filename=filename,
-                source_type=source_type,
-                line=" ".join(buyer_block),
-                line_number=self._block_line_number(normalized_text, buyer_block),
-                confidence=min(reconciler_confidence("party_fact"), 0.68),
-                material=True,
-                requires_confirmation=True,
-            )
+            buyer_candidates = [*header_blocks, *body_blocks]
+            if seller_block is not None and len(buyer_candidates) == 1:
+                return
+            buyer_block = self._buyer_header_block(buyer_candidates, seller_block)
+            if buyer_block != seller_block:
+                bundle.parties.buyer = self._make_declaration_fact(
+                    key="party.buyer",
+                    category=DeclarationFactCategory.PARTY,
+                    value=self._compact_party_block(buyer_block),
+                    label="Buyer",
+                    filename=filename,
+                    source_type=source_type,
+                    line=" ".join(buyer_block),
+                    line_number=self._block_line_number(normalized_text, buyer_block),
+                    confidence=min(reconciler_confidence("party_fact"), 0.68),
+                    material=True,
+                    requires_confirmation=True,
+                )
 
     def _sync_invoice_party_aliases(
         self,
@@ -1104,6 +1116,91 @@ class PartyFactExtractorMixin:
         if current:
             blocks.append(current)
         return [block for block in blocks if self._looks_like_party_address_block(block)]
+
+    def _invoice_body_address_blocks(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> list[list[str]]:
+        """Return plausible recipient blocks after an invoice title/header."""
+
+        lines = [line.strip() for line in normalized_text.splitlines()]
+        heading_aliases = group_aliases(language_codes, "invoice_heading")
+        heading_index = next(
+            (
+                index
+                for index, line in enumerate(lines)
+                if line and self._line_has_any_label(line, heading_aliases)
+            ),
+            None,
+        )
+        if heading_index is None:
+            return []
+
+        blocks: list[list[str]] = []
+        current: list[str] = []
+        for line in lines[heading_index + 1 : heading_index + 14]:
+            if not line or line.startswith("#"):
+                if current:
+                    blocks.append(current)
+                    current = []
+                continue
+            if self._invoice_body_party_metadata_line(line):
+                if current:
+                    blocks.append(current)
+                    current = []
+                continue
+            if self._invoice_body_party_stop_line(line):
+                if current:
+                    blocks.append(current)
+                break
+            trimmed, stop_after_line = self._trim_party_line_at_embedded_stop(line)
+            if trimmed:
+                current.append(trimmed)
+            if stop_after_line:
+                blocks.append(current)
+                break
+        else:
+            if current:
+                blocks.append(current)
+
+        return [block for block in blocks if self._looks_like_party_address_block(block)]
+
+    @staticmethod
+    def _invoice_body_party_metadata_line(line: str) -> bool:
+        """Return whether a line is invoice header metadata, not a party."""
+
+        normalized = line.casefold().strip(" ,.;:#№-")
+        if normalized in {"date", "datum", "tarih", "tarihi", "nr", "no", "number"}:
+            return True
+        date_parse = parse_trade_document_date(line)
+        if date_parse.status in {
+            TradeDocumentDateStatus.PARSED,
+            TradeDocumentDateStatus.AMBIGUOUS,
+        } and len(line.split()) <= 4:
+            return True
+        return bool(
+            re.fullmatch(r"[A-Z0-9][A-Z0-9./-]{3,}", line.strip(), re.IGNORECASE)
+            and any(char.isdigit() for char in line)
+        )
+
+    def _invoice_body_party_stop_line(self, line: str) -> bool:
+        """Return whether invoice body parsing has reached non-party content."""
+
+        lowered = line.casefold().strip()
+        if self._PARTY_BLOCK_STOP_RE.search(line):
+            return True
+        if re.search(r"\bdescription\b", lowered) and re.search(
+            r"\b(?:unit|quantity|qty|unit\s+price|total)\b",
+            lowered,
+        ):
+            return True
+        return bool(
+            re.match(
+                r"^(?:payment|shipment|delivery|terms|subtotal|total|bank|only\s+)",
+                lowered,
+            )
+        )
 
     def _looks_like_party_address_block(self, block: list[str]) -> bool:
         """Return whether a header block looks like a company/address block."""

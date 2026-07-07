@@ -33,6 +33,11 @@ class DutyTreatmentResolverInput(BaseModel):
         proof_types: Proof/treatment documents detected for the shipment.
         selected_agreement: Selected preferential agreement or customs-union regime.
         preference_eligible: Whether preferential-origin evidence is filing-ready.
+        preferential_origin_country: Preferential-origin country, when separately known.
+        preferential_origin_statement: Preferential-origin statement/proof, when present.
+        preference_claimed: Explicit reviewer/document claim flag.
+        preference_available: Explicit availability flag from origin/preference checks.
+        preference_needs_review: Explicit review flag from origin/preference checks.
         customs_value: Customs value used to calculate duty amount.
         default_duty_rate: Tariff/default duty rate from existing valuation.
         taric_measure_type_id: Official TARIC measure type selected for the duty rate.
@@ -50,6 +55,11 @@ class DutyTreatmentResolverInput(BaseModel):
     proof_types: list[str] = Field(default_factory=list)
     selected_agreement: str | None = None
     preference_eligible: bool = False
+    preferential_origin_country: str | None = None
+    preferential_origin_statement: str | None = None
+    preference_claimed: bool | None = None
+    preference_available: bool | None = None
+    preference_needs_review: bool | None = None
     customs_value: Decimal | None = None
     default_duty_rate: Decimal | None = None
     taric_measure_type_id: int | None = None
@@ -95,6 +105,11 @@ def resolve_duty_treatment(
                 "Preferential origin was not used; A.TR movement/free-circulation "
                 "treatment was evaluated separately from product origin."
             ),
+            **_separated_treatment_fields(
+                request,
+                duty_rate_preferential=Decimal("0"),
+                duty_due_final=_duty_amount(request.customs_value, Decimal("0")),
+            ),
         )
 
     if _has_atr(request.proof_types) and _is_turkiye(request.dispatch_country):
@@ -103,27 +118,48 @@ def resolve_duty_treatment(
             "no official zero-rate TARIC customs-union duty measure was selected."
         )
         if request.default_duty_rate is None:
-            return _manual_review_result(
-                request,
+            evidence = _evidence_used(request, extra=["A.TR/free-circulation evidence"])
+            return DutyTreatmentResult(
+                line_id=request.line_id,
+                route="customs_union",
+                status="requires_review",
+                treatment_name="EU-Turkiye customs union (A.TR) candidate",
+                duty_rate=None,
+                duty_amount=None,
                 treatment_basis=DUTY_TREATMENT_REVIEW,
-                reason=f"{reason} Default duty rate is unresolved.",
+                measure_source=request.measure_source,
+                evidence=evidence,
+                evidence_used=evidence,
+                required_actions=["duty_treatment_review", "manual_treatment_review"],
+                notes=[f"{reason} Default duty rate is unresolved."],
+                review_required=True,
+                why_not_preferential=f"{reason} Default duty rate is unresolved.",
+                **_separated_treatment_fields(
+                    request,
+                    duty_rate_preferential=Decimal("0"),
+                ),
             )
         evidence = _evidence_used(request, extra=["A.TR/free-circulation evidence"])
         return DutyTreatmentResult(
             line_id=request.line_id,
-            route="manual_review",
+            route="customs_union",
             status="requires_review",
-            treatment_name="A.TR duty treatment manual review",
+            treatment_name="EU-Turkiye customs union (A.TR) candidate",
             duty_rate=request.default_duty_rate,
             duty_amount=_duty_amount(request.customs_value, request.default_duty_rate),
             treatment_basis=DUTY_TREATMENT_REVIEW,
             measure_source=request.measure_source,
             evidence=evidence,
             evidence_used=evidence,
-            required_actions=["duty_treatment_review"],
+            required_actions=["duty_treatment_review", "manual_treatment_review"],
             notes=[reason],
             review_required=True,
             why_not_preferential=reason,
+            **_separated_treatment_fields(
+                request,
+                duty_rate_preferential=Decimal("0"),
+                duty_due_provisional=_duty_amount(request.customs_value, request.default_duty_rate),
+            ),
         )
 
     if request.selected_agreement and request.preference_eligible:
@@ -146,6 +182,11 @@ def resolve_duty_treatment(
             evidence_used=evidence,
             review_required=False,
             why_not_preferential=None,
+            **_separated_treatment_fields(
+                request,
+                duty_rate_preferential=Decimal("0"),
+                duty_due_final=_duty_amount(request.customs_value, Decimal("0")),
+            ),
         )
 
     if _is_turkiye(request.dispatch_country):
@@ -172,6 +213,10 @@ def resolve_duty_treatment(
             notes=[reason],
             review_required=True,
             why_not_preferential=reason,
+            **_separated_treatment_fields(
+                request,
+                duty_due_provisional=_duty_amount(request.customs_value, request.default_duty_rate),
+            ),
         )
 
     if request.default_duty_rate is None:
@@ -194,6 +239,10 @@ def resolve_duty_treatment(
         evidence=evidence,
         evidence_used=evidence,
         review_required=False,
+        **_separated_treatment_fields(
+            request,
+            duty_due_final=_duty_amount(request.customs_value, request.default_duty_rate),
+        ),
     )
 
 
@@ -219,6 +268,7 @@ def _manual_review_result(
         notes=[reason],
         review_required=True,
         why_not_preferential=reason,
+        **_separated_treatment_fields(request),
     )
 
 
@@ -256,6 +306,79 @@ def _duty_amount(customs_value: Decimal | None, duty_rate: Decimal | None) -> De
         Decimal("0.01"),
         rounding=ROUND_HALF_UP,
     )
+
+
+def _separated_treatment_fields(
+    request: DutyTreatmentResolverInput,
+    *,
+    duty_rate_preferential: Decimal | None = None,
+    duty_due_provisional: Decimal | None = None,
+    duty_due_final: Decimal | None = None,
+) -> dict[str, object]:
+    non_preferential_origin = _normalized_country_or_value(request.non_preferential_origin)
+    preference_available = (
+        request.preference_available
+        if request.preference_available is not None
+        else request.preference_eligible
+    )
+    preference_claimed = (
+        request.preference_claimed
+        if request.preference_claimed is not None
+        else bool(request.selected_agreement or _has_atr(request.proof_types))
+    )
+    preference_needs_review = (
+        request.preference_needs_review
+        if request.preference_needs_review is not None
+        else bool(preference_claimed and not preference_available)
+    )
+    preferential_origin = _normalized_country_or_value(request.preferential_origin_country)
+    if preferential_origin is None and preference_available:
+        preferential_origin = non_preferential_origin
+    return {
+        "non_preferential_origin_country": non_preferential_origin,
+        "preferential_origin_country": preferential_origin,
+        "preferential_origin_statement": (
+            request.preferential_origin_statement
+            or _preferential_statement_from_proofs(request.proof_types)
+        ),
+        "movement_free_circulation_document": "A.TR" if _has_atr(request.proof_types) else None,
+        "preference_claimed": bool(preference_claimed),
+        "preference_available": bool(preference_available),
+        "preference_needs_review": bool(preference_needs_review),
+        "duty_rate_mfn": request.default_duty_rate,
+        "duty_rate_preferential": duty_rate_preferential,
+        "duty_due_provisional": duty_due_provisional,
+        "duty_due_final": duty_due_final,
+    }
+
+
+def _preferential_statement_from_proofs(proof_types: list[str]) -> str | None:
+    for proof in proof_types:
+        if proof and _is_preferential_statement_proof(proof):
+            return proof
+    return None
+
+
+def _is_preferential_statement_proof(value: str) -> bool:
+    return _proof_key(value) in {
+        "statementonorigin",
+        "originstatement",
+        "origindeclaration",
+        "declarationoforigin",
+        "eur1",
+        "eurmed",
+        "forma",
+        "rex",
+        "supplierdeclaration",
+        "longtermsupplierdeclaration",
+        "proofoforigin",
+    }
+
+
+def _normalized_country_or_value(value: str | None) -> str | None:
+    if not value:
+        return None
+    return normalize_country_code(value) or value
 
 
 def _evidence_used(

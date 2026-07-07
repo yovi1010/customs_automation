@@ -13,6 +13,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageResult,
     DocumentType,
 )
+from customs_assistant.batch.ocr_quality import ocr_source_decision
 from customs_assistant.batch.text_normalization import normalize_ocr_text
 
 if TYPE_CHECKING:
@@ -64,13 +65,6 @@ def build_document_page_segments(
     groups = _base_groups(filename, normalized_pages, normalized_full_text, triage_result)
     fields = review_fields or {}
     segments: list[DocumentPageSegment] = []
-    has_review_primary = any(
-        str(key).startswith("field_segment_")
-        and str(key).endswith("_primary")
-        and str(value or "").strip().casefold() in _TRUTHY_VALUES
-        for key, value in fields.items()
-    )
-    file_primary_assigned = False
 
     for index, group in enumerate(groups, 1):
         page_range = _review_page_range(fields, index, group.page_range, page_count)
@@ -80,32 +74,25 @@ def build_document_page_segments(
         role = _review_role(fields, index, detected_role)
         ignored = _review_flag(fields, index, "ignore")
         selected_primary = _review_flag(fields, index, "primary")
-        if (
-            primary_file_selected_elsewhere
-            and not file_is_primary
-            and not selected_primary
-            and document_type == DocumentType.COMMERCIAL_INVOICE
-            and role == DocumentRole.PRIMARY_GOODS_INVOICE
-        ):
-            role = DocumentRole.SUPPORTING_VALUATION
         if ignored:
             role = DocumentRole.IGNORE
-        inherited_file_primary = (
-            file_is_primary
-            and not has_review_primary
-            and not file_primary_assigned
-            and not ignored
-            and document_type == DocumentType.COMMERCIAL_INVOICE
-            and role == DocumentRole.PRIMARY_GOODS_INVOICE
-        )
         is_primary = (
-            (selected_primary or inherited_file_primary)
+            selected_primary
             and not ignored
             and document_type == DocumentType.COMMERCIAL_INVOICE
             and role == DocumentRole.PRIMARY_GOODS_INVOICE
         )
-        if is_primary:
-            file_primary_assigned = True
+        tentative_primary = file_is_primary and not selected_primary and not ignored
+        reviewer_confirmed = _segment_reviewer_confirmed(
+            fields,
+            index,
+            detected_type=detected_type,
+            detected_role=detected_role,
+            detected_page_range=group.page_range,
+            page_range=page_range,
+            selected_primary=selected_primary,
+            ignored=ignored,
+        )
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
         text = _segment_text(page_range, normalized_pages, normalized_full_text)
@@ -116,7 +103,15 @@ def build_document_page_segments(
         needs_review = (
             group.needs_human_review
             or bool(quality_warnings)
-            or source_summary in {"mistral_ocr", "mixed", "manual", "unsupported"}
+            or source_summary in {
+                "mistral_ocr",
+                "ocr",
+                "hybrid",
+                "review_override",
+                "mixed",
+                "manual",
+                "unsupported",
+            }
         )
         segments.append(
             DocumentPageSegment(
@@ -132,6 +127,8 @@ def build_document_page_segments(
                 evidence_snippets=list(group.evidence_snippets),
                 needs_human_review=needs_review,
                 is_primary=is_primary,
+                tentative_primary=tentative_primary,
+                reviewer_confirmed=reviewer_confirmed,
                 ignored=ignored,
                 page_source_summary=source_summary,
                 quality_warnings=quality_warnings,
@@ -169,6 +166,7 @@ def document_inputs_from_page_segments(
                 text=segment.text,
                 file_id=segment.source_file_id,
                 is_primary=segment.is_primary,
+                tentative_primary=segment.tentative_primary,
                 source_type="ocr_segment",
                 source_file_id=segment.source_file_id,
                 parent_filename=segment.parent_filename,
@@ -176,7 +174,7 @@ def document_inputs_from_page_segments(
                 page_range=list(segment.page_range),
                 confirmed_document_type=segment.document_type,
                 confirmed_role=segment.role,
-                reviewer_confirmed=segment.is_primary or segment.needs_human_review,
+                reviewer_confirmed=segment.reviewer_confirmed,
                 page_source_summary=segment.page_source_summary,
                 quality_warnings=list(segment.quality_warnings),
                 quality_score=segment.quality_score,
@@ -289,6 +287,41 @@ def _review_flag(fields: Mapping[str, object], index: int, suffix: str) -> bool:
     return str(raw_value or "").strip().casefold() in _TRUTHY_VALUES
 
 
+def _segment_reviewer_confirmed(
+    fields: Mapping[str, object],
+    index: int,
+    *,
+    detected_type: DocumentType,
+    detected_role: DocumentRole,
+    detected_page_range: Sequence[int],
+    page_range: Sequence[int],
+    selected_primary: bool,
+    ignored: bool,
+) -> bool:
+    """Return whether posted segment fields represent an explicit correction."""
+
+    if selected_primary or ignored:
+        return True
+    raw_type = _field_value(fields, index, "document_type")
+    if raw_type not in (None, ""):
+        try:
+            if DocumentType(str(raw_type)) != detected_type:
+                return True
+        except ValueError:
+            return True
+    raw_role = _field_value(fields, index, "role")
+    if raw_role not in (None, ""):
+        try:
+            if DocumentRole(str(raw_role)) != detected_role:
+                return True
+        except ValueError:
+            return True
+    raw_page_range = _field_value(fields, index, "page_range")
+    if raw_page_range not in (None, "") and list(page_range) != list(detected_page_range):
+        return True
+    return False
+
+
 def _field_value(
     fields: Mapping[str, object],
     index: int,
@@ -386,7 +419,13 @@ def _segment_quality_metadata(
     ]
     if not selected:
         return "", [], None
-    sources = sorted({result.source or "unknown" for result in selected})
+    sources = sorted(
+        {
+            ocr_source_decision(result.source, getattr(result, "source_decision", ""))
+            or "unknown"
+            for result in selected
+        }
+    )
     source_summary = sources[0] if len(sources) == 1 else "mixed"
     warnings: list[str] = []
     for result in selected:

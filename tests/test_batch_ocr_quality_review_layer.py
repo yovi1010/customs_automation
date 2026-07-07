@@ -241,7 +241,7 @@ def test_page_quality_warnings_carry_into_document_segments() -> None:
     )
 
     assert len(segments) == 1
-    assert segments[0].page_source_summary == "mistral_ocr"
+    assert segments[0].page_source_summary == "ocr"
     assert segments[0].quality_score == 0.38
     assert "Page 1: low contrast" in segments[0].quality_warnings
     assert "Page 1: table fragmented" in segments[0].quality_warnings

@@ -32,9 +32,14 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    PrimaryInvoiceScope,
+    PrimaryInvoiceScopeSegment,
     TransportEvidence,
     ValuationEvidence,
     document_evidence_uses,
+)
+from customs_assistant.batch.document_intelligence.source_priority import (
+    source_authority_for_field,
 )
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
@@ -92,8 +97,122 @@ class ReconcilerMergingMixin:
         self,
         records: list[DocumentRecord],
         inputs: list[DocumentInput],
+        child_bundles: Sequence[DocumentBundle] | None = None,
     ) -> DocumentRecord | None:
         """Select the best primary commercial goods document."""
+
+        if child_bundles is None:
+            return self._select_primary_document_legacy(records, inputs)
+
+        inputs_by_filename = {document.filename: document for document in inputs}
+        bundles_by_filename = {
+            record.filename: bundle
+            for bundle in child_bundles
+            for record in bundle.documents[:1]
+        }
+        explicit_primary_names = {
+            document.filename
+            for document in inputs
+            if document.is_primary
+        }
+        explicit_primary_records = [
+            record
+            for record in records
+            if record.filename in explicit_primary_names
+            and record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        ]
+        if len(explicit_primary_records) == 1:
+            self._emit_primary_selection_event(
+                "primary_selected_explicit_user_choice",
+                commercial_invoice_count=sum(
+                    1
+                    for record in records
+                    if record.document_type == DocumentType.COMMERCIAL_INVOICE
+                ),
+            )
+            return explicit_primary_records[0]
+        if len(explicit_primary_records) > 1:
+            self._emit_primary_selection_event(
+                "primary_not_found_multiple_explicit_ci_requires_review",
+                commercial_invoice_count=len(explicit_primary_records),
+            )
+            return None
+        if explicit_primary_names:
+            explicit_record = next(
+                (record for record in records if record.filename in explicit_primary_names),
+                None,
+            )
+            self._emit_primary_selection_event(
+                "primary_not_found_non_commercial_marked",
+                commercial_invoice_count=0,
+                selected_role=explicit_record.role.value if explicit_record else "",
+                selected_document_type=explicit_record.document_type.value if explicit_record else "",
+            )
+            return None
+
+        scored_candidates: list[tuple[float, DocumentRecord, list[str]]] = []
+        for record in records:
+            if not self._record_can_be_primary_invoice_candidate(
+                record,
+                inputs_by_filename.get(record.filename),
+            ):
+                continue
+            score, reasons = self._primary_invoice_evidence_score(
+                record,
+                inputs_by_filename.get(record.filename),
+                bundles_by_filename.get(record.filename),
+            )
+            scored_candidates.append((score, record, reasons))
+
+        if not scored_candidates:
+            self._emit_primary_selection_event(
+                "primary_not_found_missing_ci",
+                commercial_invoice_count=0,
+            )
+            return None
+
+        scored_candidates.sort(
+            key=lambda item: (
+                item[0],
+                item[1].confidence,
+                -self._primary_record_page_start(item[1]),
+            ),
+            reverse=True,
+        )
+        top_score, top_record, top_reasons = scored_candidates[0]
+        if top_score < 6.0:
+            self._emit_primary_selection_event(
+                "primary_not_found_weak_ci_requires_review",
+                commercial_invoice_count=len(scored_candidates),
+                evidence_score=round(top_score, 2),
+            )
+            return None
+        if len(scored_candidates) > 1:
+            second_score = scored_candidates[1][0]
+            if second_score >= 6.0 and top_score - second_score <= 1.5:
+                self._emit_primary_selection_event(
+                    "primary_not_found_competing_ci_requires_review",
+                    commercial_invoice_count=len(scored_candidates),
+                    evidence_score=round(top_score, 2),
+                    runner_up_score=round(second_score, 2),
+                )
+                return None
+
+        self._emit_primary_selection_event(
+            "primary_selected_evidence_score",
+            commercial_invoice_count=len(scored_candidates),
+            evidence_score=round(top_score, 2),
+            evidence_reasons=",".join(top_reasons[:6]),
+        )
+        return top_record
+
+    def _select_primary_document_legacy(
+        self,
+        records: list[DocumentRecord],
+        inputs: list[DocumentInput],
+    ) -> DocumentRecord | None:
+        """Select a primary document for direct legacy helper calls."""
 
         commercial = [
             record
@@ -144,6 +263,201 @@ class ReconcilerMergingMixin:
             commercial_invoice_count=0,
         )
         return None
+
+    @staticmethod
+    def _record_can_be_primary_invoice_candidate(
+        record: DocumentRecord,
+        document_input: DocumentInput | None,
+    ) -> bool:
+        """Return whether a document may compete for primary invoice selection."""
+
+        if record.document_type != DocumentType.COMMERCIAL_INVOICE:
+            return False
+        if record.role == DocumentRole.IGNORE:
+            return False
+        if (
+            document_input is not None
+            and document_input.reviewer_confirmed
+            and record.role != DocumentRole.PRIMARY_GOODS_INVOICE
+        ):
+            return False
+        return True
+
+    def _primary_invoice_evidence_score(
+        self,
+        record: DocumentRecord,
+        document_input: DocumentInput | None,
+        bundle: DocumentBundle | None,
+    ) -> tuple[float, list[str]]:
+        """Return deterministic evidence score and short reason tags."""
+
+        text = normalize_ocr_text(document_input.text if document_input else "").normalized_text
+        title_text = f"{record.title}\n{text}".casefold()
+        score = 0.0
+        reasons: list[str] = []
+
+        if self._has_primary_invoice_title_signal(record, title_text):
+            score += 2.0
+            reasons.append("title")
+        if record.role == DocumentRole.PRIMARY_GOODS_INVOICE:
+            score += 1.0
+            reasons.append("primary_role")
+        if document_input is not None and document_input.tentative_primary:
+            score += 0.25
+            reasons.append("tentative_primary")
+        if self._has_non_primary_invoice_title_signal(title_text):
+            score -= 5.0
+            reasons.append("non_primary_title")
+
+        if bundle is None:
+            return max(score, 0.0), reasons
+
+        parties = bundle.declaration_facts.parties
+        if parties.seller is not None and parties.buyer is not None:
+            score += 3.0
+            reasons.append("seller_buyer")
+        elif parties.seller is not None or parties.buyer is not None:
+            score += 1.0
+            reasons.append("one_party")
+
+        invoice = bundle.declaration_facts.invoice
+        if invoice.invoice_number is not None:
+            score += 1.0
+            reasons.append("invoice_number")
+        if invoice.invoice_date is not None:
+            score += 1.0
+            reasons.append("invoice_date")
+        if bundle.declaration_facts.incoterms.incoterm is not None:
+            score += 1.0
+            reasons.append("incoterm")
+        if invoice.goods_value is not None:
+            score += 2.0
+            reasons.append("goods_value")
+        if invoice.total_amount is not None:
+            score += 1.5
+            reasons.append("total_amount")
+        if bundle.goods_candidates or bundle.declaration_facts.goods.lines:
+            score += 3.0
+            reasons.append("goods_lines")
+        elif self._has_goods_table_text_signal(title_text):
+            score += 1.5
+            reasons.append("goods_table_text")
+
+        return max(score, 0.0), reasons
+
+    @staticmethod
+    def _has_primary_invoice_title_signal(
+        record: DocumentRecord,
+        text: str,
+    ) -> bool:
+        """Return whether title/text contains a commercial invoice heading."""
+
+        return (
+            "commercial invoice" in text
+            or "invoice" in (record.title or "").casefold()
+            or "faktura" in text
+            or "facture commerciale" in text
+        )
+
+    @staticmethod
+    def _has_non_primary_invoice_title_signal(text: str) -> bool:
+        """Return whether title/text has a disqualifying support-doc heading."""
+
+        return bool(
+            re.search(
+                r"\b("
+                r"certificate\s+of\s+analysis|certificate\s+of\s+quality|"
+                r"freight\s+invoice|insurance\s+certificate|service\s+invoice|"
+                r"packing\s+list|bill\s+of\s+lading|a\.?\s*t\.?\s*r\.?"
+                r")\b",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
+
+    @staticmethod
+    def _has_goods_table_text_signal(text: str) -> bool:
+        """Return whether text has a plausible goods/value table header."""
+
+        has_goods_label = bool(
+            re.search(r"\b(description|product|goods|commodity|item)\b", text, re.IGNORECASE)
+        )
+        has_quantity = bool(re.search(r"\b(quantity|qty|net\s+weight|kg|pcs)\b", text, re.IGNORECASE))
+        has_amount = bool(
+            re.search(
+                r"\b(unit\s+price|amount|total|goods\s+value|value|eur|usd|bgn)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        return has_goods_label and has_quantity and has_amount
+
+    @staticmethod
+    def _primary_record_page_start(record: DocumentRecord) -> int:
+        """Return page start for deterministic primary-candidate ordering."""
+
+        return min(record.page_range) if record.page_range else 10_000
+
+    def _build_primary_invoice_scope(
+        self,
+        records: list[DocumentRecord],
+        primary_record: DocumentRecord | None,
+    ) -> PrimaryInvoiceScope | None:
+        """Return the selected primary invoice scope for same-parent segments."""
+
+        if primary_record is None:
+            return None
+        parent_filename = primary_record.parent_filename or primary_record.filename
+        source_file_id = primary_record.source_file_id
+        included: list[PrimaryInvoiceScopeSegment] = []
+        for record in records:
+            if record.role == DocumentRole.IGNORE:
+                continue
+            if record.document_type not in {
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentType.CREDIT_NOTE,
+            }:
+                continue
+            same_parent = (
+                record.filename == primary_record.filename
+                or (
+                    parent_filename
+                    and (record.parent_filename or record.filename) == parent_filename
+                )
+                or (
+                    source_file_id is not None
+                    and record.source_file_id == source_file_id
+                )
+            )
+            if not same_parent:
+                continue
+            if record.filename == primary_record.filename:
+                included_for = "primary_invoice"
+            elif record.document_type == DocumentType.CREDIT_NOTE:
+                included_for = "valuation_adjustment"
+            else:
+                included_for = "invoice_continuation"
+            included.append(
+                PrimaryInvoiceScopeSegment(
+                    filename=record.filename,
+                    parent_filename=record.parent_filename or parent_filename,
+                    page_range=list(record.page_range),
+                    document_type=record.document_type,
+                    role=record.role,
+                    included_for=included_for,
+                )
+            )
+        included.sort(
+            key=lambda segment: (
+                min(segment.page_range) if segment.page_range else 10_000,
+                segment.filename,
+            )
+        )
+        return PrimaryInvoiceScope(
+            parent_filename=parent_filename,
+            selected_primary_document=primary_record.filename,
+            included_segments=included,
+        )
 
     def _emit_primary_selection_event(
         self,
@@ -205,6 +519,12 @@ class ReconcilerMergingMixin:
 
         evidence = ValuationEvidence()
         missing_seen: set[str] = set()
+        source_types_by_document = {
+            record.filename: record.document_type for bundle in bundles for record in bundle.documents
+        }
+        source_roles_by_document = {
+            record.filename: record.role for bundle in bundles for record in bundle.documents
+        }
         for bundle in bundles:
             if evidence.goods_value is None and bundle.valuation_evidence.goods_value:
                 evidence.goods_value = bundle.valuation_evidence.goods_value
@@ -212,13 +532,50 @@ class ReconcilerMergingMixin:
                 evidence.incoterm = bundle.valuation_evidence.incoterm
             if evidence.named_place is None and bundle.valuation_evidence.named_place:
                 evidence.named_place = bundle.valuation_evidence.named_place
-            evidence.freight_amounts.extend(bundle.valuation_evidence.freight_amounts)
-            evidence.insurance_amounts.extend(bundle.valuation_evidence.insurance_amounts)
+            evidence.freight_amounts.extend(
+                self._authoritative_evidence_facts(
+                    "valuation.freight_amount",
+                    bundle.valuation_evidence.freight_amounts,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            )
+            evidence.insurance_amounts.extend(
+                self._authoritative_evidence_facts(
+                    "valuation.insurance_amount",
+                    bundle.valuation_evidence.insurance_amounts,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            )
             for missing in bundle.valuation_evidence.missing_fields:
                 if missing not in missing_seen:
                     evidence.missing_fields.append(missing)
                     missing_seen.add(missing)
         return evidence
+
+    @staticmethod
+    def _authoritative_evidence_facts(
+        field_key: str,
+        facts: list[EvidenceFact],
+        source_types_by_document: dict[str, DocumentType],
+        source_roles_by_document: dict[str, DocumentRole],
+    ) -> list[EvidenceFact]:
+        """Return evidence facts supplied by authoritative document types."""
+
+        authoritative: list[EvidenceFact] = []
+        for fact in facts:
+            source_document = fact.provenance[0].source_document if fact.provenance else ""
+            authority = source_authority_for_field(
+                field_key,
+                source_types_by_document.get(source_document, DocumentType.UNKNOWN),
+                source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+                source_document=source_document,
+            )
+            if not authority.selectable:
+                continue
+            authoritative.append(fact.model_copy(deep=True))
+        return authoritative
 
     def _merge_origin_evidence(
         self,
@@ -254,13 +611,26 @@ class ReconcilerMergingMixin:
         """Merge transport evidence from document-level bundles."""
 
         evidence = TransportEvidence()
+        source_types_by_document = {
+            record.filename: record.document_type for bundle in bundles for record in bundle.documents
+        }
+        source_roles_by_document = {
+            record.filename: record.role for bundle in bundles for record in bundle.documents
+        }
         for bundle in bundles:
             transport = bundle.transport_evidence
             if evidence.route_from is None and transport.route_from:
                 evidence.route_from = transport.route_from
             if evidence.route_to is None and transport.route_to:
                 evidence.route_to = transport.route_to
-            evidence.freight_amounts.extend(transport.freight_amounts)
+            evidence.freight_amounts.extend(
+                self._authoritative_evidence_facts(
+                    "valuation.freight_amount",
+                    transport.freight_amounts,
+                    source_types_by_document,
+                    source_roles_by_document,
+                )
+            )
             evidence.direct_transport_hints.extend(transport.direct_transport_hints)
         return evidence
 
@@ -302,6 +672,8 @@ class ReconcilerMergingMixin:
     def _merge_declaration_facts(
         self,
         bundles: list[DocumentBundle],
+        *,
+        primary_invoice_scope: PrimaryInvoiceScope | None = None,
     ) -> DeclarationFactBundle:
         """Merge declaration facts from document-level bundles."""
 
@@ -312,6 +684,9 @@ class ReconcilerMergingMixin:
         source_roles_by_document = {
             record.filename: record.role for bundle in bundles for record in bundle.documents
         }
+        primary_source_documents = self._primary_source_documents_from_scope(
+            primary_invoice_scope,
+        )
         declarations = [bundle.declaration_facts for bundle in bundles]
         for target_name in (
             "shipment",
@@ -330,6 +705,7 @@ class ReconcilerMergingMixin:
                 [getattr(declaration, target_name) for declaration in declarations],
                 source_types_by_document,
                 source_roles_by_document,
+                primary_source_documents,
             )
 
         for bundle in bundles:
@@ -348,6 +724,20 @@ class ReconcilerMergingMixin:
         return merged
 
     @staticmethod
+    def _primary_source_documents_from_scope(
+        primary_invoice_scope: PrimaryInvoiceScope | None,
+    ) -> set[str]:
+        """Return commercial-invoice source documents from selected primary scope."""
+
+        if primary_invoice_scope is None:
+            return set()
+        return {
+            segment.filename
+            for segment in primary_invoice_scope.included_segments
+            if segment.document_type == DocumentType.COMMERCIAL_INVOICE
+        }
+
+    @staticmethod
     def _declaration_fact_dedup_key(fact: DeclarationFact) -> tuple[str, str, str]:
         """Return a set-backed deduplication key for declaration alternatives."""
 
@@ -362,6 +752,7 @@ class ReconcilerMergingMixin:
         sources: Sequence[object],
         source_types_by_document: dict[str, DocumentType],
         source_roles_by_document: dict[str, DocumentRole],
+        primary_source_documents: set[str],
     ) -> None:
         """Merge one declaration fact group with source-priority policy."""
 
@@ -375,6 +766,7 @@ class ReconcilerMergingMixin:
                 candidates,
                 source_types_by_document,
                 source_roles_by_document,
+                primary_source_documents=primary_source_documents,
             )
             if result.selected_fact is not None:
                 setattr(target, field_name, result.selected_fact)

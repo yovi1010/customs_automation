@@ -508,7 +508,7 @@ async def test_document_bundle_blocked_validation_stores_summary_before_error() 
         job_id="set1-packet-blocked",
     )
 
-    assert job.status == JobStatus.ERROR
+    assert job.status == JobStatus.BLOCKED_BEFORE_DECISION
     assert job.total_items == 0
     assert job.processed_items == 0
     assert job.items == []
@@ -904,12 +904,14 @@ async def test_document_bundle_with_no_lines_does_not_silently_use_legacy_classi
     assert processor.extractor.extract_items.call_count == 0
     assert processor.classifier.classify_item.call_count == 0
     assert processor.valuator.extract_supporting_context.call_count == 0
-    assert job.status == JobStatus.ERROR
+    assert job.status == JobStatus.BLOCKED_BEFORE_DECISION
     assert job.error is not None
-    assert (
-        "Document bundle was present but no normalized declaration lines could be produced; "
-        "reviewer action required."
-    ) in job.error
+    assert "goods line" in job.error.casefold()
+    assert job.document_validation_report is not None
+    assert any(
+        issue.issue_id == "pre_decision_no_normalized_goods_lines"
+        for issue in job.document_validation_report.issues
+    )
 
 
 @pytest.mark.asyncio

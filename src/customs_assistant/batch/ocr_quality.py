@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import unicodedata
 from enum import StrEnum
 from typing import Literal
 
@@ -53,6 +54,84 @@ _TABLE_COLUMN_RE = re.compile(
     r"\b(description|goods?|product|quantity|qty|unit\s+price|amount|line\s+total|total)\b",
     re.IGNORECASE,
 )
+_CURRENCY_TOKEN_RE = re.compile(
+    r"^(?:EUR|USD|GBP|BGN|TRY|TL|CHF|JPY|CNY|RMB|€|\$|£|₺)$",
+    re.IGNORECASE,
+)
+_NUMBER_TOKEN_RE = re.compile(r"^\d+(?:[.,]\d+)*(?:/\d+)?$")
+_DATE_TOKEN_RE = re.compile(
+    r"^(?:(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2})$"
+)
+_MOJIBAKE_PATTERN_RE = re.compile(
+    r"(?:Ã.|Â.|â[€€™œ€œ€�™“”\-_]|Ð[^\s]|Ñ[^\s]|þÿ|�|■|□|\\x[0-9a-f]{2})",
+    re.IGNORECASE,
+)
+_SUSPICIOUS_TEXT_CHARS = {"\ufffd", "\u25a0", "\u25a1", "\ufeff"}
+_VOWELS = set("aeiouyаеёиоуыэюяъьàáâãäåæèéêëìíîïòóôõöøùúûüýÿıİ")
+_KNOWN_INVOICE_TOKENS = {
+    "a",
+    "amount",
+    "article",
+    "batch",
+    "buyer",
+    "carrier",
+    "certificate",
+    "charges",
+    "cif",
+    "commercial",
+    "consignee",
+    "consignor",
+    "country",
+    "credit",
+    "currency",
+    "customs",
+    "date",
+    "delivery",
+    "description",
+    "dispatch",
+    "due",
+    "exporter",
+    "fatura",
+    "freight",
+    "goods",
+    "gross",
+    "hs",
+    "importer",
+    "incoterm",
+    "invoice",
+    "item",
+    "kg",
+    "line",
+    "net",
+    "no",
+    "note",
+    "number",
+    "origin",
+    "packing",
+    "payment",
+    "price",
+    "product",
+    "quantity",
+    "seller",
+    "shipper",
+    "subtotal",
+    "supplier",
+    "taric",
+    "tax",
+    "terms",
+    "total",
+    "transport",
+    "unit",
+    "value",
+    "weight",
+}
+_KNOWN_INVOICE_LABEL_RE = re.compile(
+    r"\b(?:commercial\s+invoice|invoice\s+(?:no|number|date|total)|country\s+of\s+origin|"
+    r"description\s+of\s+goods|goods\s+description|unit\s+price|line\s+total|"
+    r"amount|quantity|currency|incoterm|seller|buyer|exporter|importer|freight|"
+    r"credit\s+note|packing\s+list|certificate\s+of\s+origin)\b",
+    re.IGNORECASE,
+)
 
 
 class OcrPageKind(StrEnum):
@@ -75,6 +154,7 @@ class OcrPageQualityIssue(StrEnum):
     LOW_CONTRAST = "low_contrast"
     TABLE_FRAGMENTED = "table_fragmented"
     GARBAGE_TEXT = "garbage_text"
+    LOW_CONFIDENCE_EMBEDDED_TEXT = "low_confidence_embedded_text"
     PROVIDER_FAILURE = "provider_failure"
 
 
@@ -292,6 +372,46 @@ class OcrLayoutArtifact(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
+class OcrTextLexicalMetrics(BaseModel):
+    """Lexical reliability metrics for extracted page text.
+
+    Args:
+        char_count: Total text characters.
+        token_count: OCR word/number token count.
+        printable_unicode_ratio: Ratio of printable or normal whitespace
+            characters.
+        replacement_or_control_ratio: Ratio of replacement, suspicious, or
+            control characters.
+        mojibake_pattern_count: Count of common corrupt-decoding sequences.
+        mojibake_pattern_ratio: Mojibake pattern count normalized by tokens.
+        dictionary_like_token_ratio: Ratio of readable label/word-like tokens.
+        numeric_token_ratio: Ratio of numeric tokens.
+        currency_token_count: Count of standalone currency tokens.
+        date_token_count: Count of date-like tokens.
+        invoice_label_count: Count of invoice/customs label phrases.
+        table_label_count: Count of invoice table column labels.
+        structured_token_ratio: Ratio of numeric/currency/date/label tokens.
+        table_token_sanity: Conservative sanity score for invoice tables.
+        quality_score: Deterministic lexical quality score from 0.0 to 1.0.
+    """
+
+    char_count: int = Field(default=0, ge=0)
+    token_count: int = Field(default=0, ge=0)
+    printable_unicode_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    replacement_or_control_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    mojibake_pattern_count: int = Field(default=0, ge=0)
+    mojibake_pattern_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    dictionary_like_token_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    numeric_token_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    currency_token_count: int = Field(default=0, ge=0)
+    date_token_count: int = Field(default=0, ge=0)
+    invoice_label_count: int = Field(default=0, ge=0)
+    table_label_count: int = Field(default=0, ge=0)
+    structured_token_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    table_token_sanity: float = Field(default=0.0, ge=0.0, le=1.0)
+    quality_score: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
 class OcrPagePlan(BaseModel):
     """OCR routing plan for one page.
 
@@ -337,6 +457,10 @@ class OcrPageResult(BaseModel):
         preprocessing_actions: Preprocessing actions applied before OCR.
         issues: Quality issues requiring review.
         image_metadata: Rendered/preprocessed image metadata.
+        source_decision: Canonical source decision for review surfaces:
+            embedded_text, ocr, hybrid, or review_override.
+        debug_metadata: Sanitized routing/debug metadata without raw document
+            text.
     """
 
     page_number: int = Field(ge=1)
@@ -346,6 +470,8 @@ class OcrPageResult(BaseModel):
     preprocessing_actions: list[str] = Field(default_factory=list)
     issues: list[OcrPageQualityIssue] = Field(default_factory=list)
     image_metadata: OcrPageImageMetadata | None = None
+    source_decision: str = ""
+    debug_metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class OcrPageQualityReport(BaseModel):
@@ -362,6 +488,88 @@ class OcrPageQualityReport(BaseModel):
     issues: list[OcrPageQualityIssue] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+def assess_text_lexical_quality(text: str) -> OcrTextLexicalMetrics:
+    """Return deterministic lexical quality metrics for extracted text.
+
+    Args:
+        text: Embedded or OCR-extracted page text.
+
+    Returns:
+        Sanitized lexical metrics suitable for routing decisions and snapshots.
+    """
+
+    char_count = len(text)
+    if char_count == 0:
+        return OcrTextLexicalMetrics()
+
+    printable_chars = 0
+    replacement_or_control_chars = 0
+    for char in text:
+        category = unicodedata.category(char)
+        if char.isprintable() or char in "\n\r\t\f":
+            printable_chars += 1
+        if (
+            char in _SUSPICIOUS_TEXT_CHARS
+            or (category in {"Cc", "Cs"} and char not in "\n\r\t\f")
+        ):
+            replacement_or_control_chars += 1
+
+    tokens = _WORD_RE.findall(text)
+    token_count = len(tokens)
+    numeric_token_count = sum(1 for token in tokens if _NUMBER_TOKEN_RE.match(token))
+    currency_token_count = sum(1 for token in tokens if _CURRENCY_TOKEN_RE.match(token))
+    date_token_count = sum(1 for token in tokens if _DATE_TOKEN_RE.match(token))
+    dictionary_like_count = sum(1 for token in tokens if _is_dictionary_like_token(token))
+    invoice_label_count = len(_KNOWN_INVOICE_LABEL_RE.findall(text))
+    table_label_count = len(_TABLE_COLUMN_RE.findall(text))
+    structured_token_count = (
+        numeric_token_count
+        + currency_token_count
+        + date_token_count
+        + invoice_label_count
+        + table_label_count
+    )
+    mojibake_pattern_count = len(_MOJIBAKE_PATTERN_RE.findall(text))
+    token_denominator = max(token_count, 1)
+    structured_token_ratio = min(structured_token_count / token_denominator, 1.0)
+    table_token_sanity = min(
+        (table_label_count + currency_token_count + date_token_count + numeric_token_count)
+        / max(token_count, 1),
+        1.0,
+    )
+    metrics = OcrTextLexicalMetrics(
+        char_count=char_count,
+        token_count=token_count,
+        printable_unicode_ratio=printable_chars / char_count,
+        replacement_or_control_ratio=replacement_or_control_chars / char_count,
+        mojibake_pattern_count=mojibake_pattern_count,
+        mojibake_pattern_ratio=min(mojibake_pattern_count / token_denominator, 1.0),
+        dictionary_like_token_ratio=dictionary_like_count / token_denominator,
+        numeric_token_ratio=numeric_token_count / token_denominator,
+        currency_token_count=currency_token_count,
+        date_token_count=date_token_count,
+        invoice_label_count=invoice_label_count,
+        table_label_count=table_label_count,
+        structured_token_ratio=structured_token_ratio,
+        table_token_sanity=table_token_sanity,
+    )
+    return metrics.model_copy(update={"quality_score": _lexical_quality_score(metrics)})
+
+
+def embedded_text_quality_issues(text: str) -> list[OcrPageQualityIssue]:
+    """Return reliability issues for embedded PDF text.
+
+    Args:
+        text: Embedded PDF text layer for one page.
+
+    Returns:
+        OCR quality issues that should affect routing.
+    """
+
+    metrics = assess_text_lexical_quality(text)
+    return _issues_from_lexical_metrics(metrics, embedded_text=True)
 
 
 def detect_page_quality_issues(
@@ -390,6 +598,7 @@ def detect_page_quality_issues(
     issues: list[OcrPageQualityIssue] = []
     if page_result is not None:
         issues.extend(page_result.issues)
+        issues.extend(_issues_from_page_text(page_result))
         issues.extend(
             _issues_from_image_metadata(
                 page_result.image_metadata,
@@ -427,6 +636,119 @@ def assess_page_quality(
     """
 
     return detect_page_quality_issues(page_result=page_result, layout_page=layout_page)
+
+
+def ocr_source_decision(source: str, source_decision: str = "") -> str:
+    """Return a canonical OCR source decision label.
+
+    Args:
+        source: Provider-specific source label.
+        source_decision: Already-canonical decision, when present.
+
+    Returns:
+        One of the known canonical labels where possible.
+    """
+
+    decision = str(source_decision or "").strip().casefold()
+    if decision in {"embedded_text", "ocr", "hybrid", "review_override"}:
+        return decision
+    source_token = str(source or "").strip().casefold()
+    if source_token in {"embedded_text", "hybrid", "review_override"}:
+        return source_token
+    if source_token.endswith("_ocr") or source_token in {"ocr", "image", "pdf"}:
+        return "ocr"
+    return source_token
+
+
+def _issues_from_page_text(page_result: OcrPageResult) -> list[OcrPageQualityIssue]:
+    """Return lexical issues implied by one page result."""
+
+    if not page_result.text:
+        return []
+    embedded = (
+        ocr_source_decision(page_result.source, page_result.source_decision)
+        == OcrSelectedSource.EMBEDDED_TEXT.value
+    )
+    metrics = assess_text_lexical_quality(page_result.text)
+    return _issues_from_lexical_metrics(metrics, embedded_text=embedded)
+
+
+def _issues_from_lexical_metrics(
+    metrics: OcrTextLexicalMetrics,
+    *,
+    embedded_text: bool,
+) -> list[OcrPageQualityIssue]:
+    """Classify lexical metrics into review-facing quality issues."""
+
+    if metrics.char_count == 0:
+        return []
+
+    high_volume = metrics.char_count >= 80 or metrics.token_count >= 12
+    strong_mojibake = (
+        metrics.mojibake_pattern_count >= 3
+        and metrics.mojibake_pattern_ratio >= 0.08
+    )
+    replacement_heavy = metrics.replacement_or_control_ratio >= 0.015
+    mostly_unprintable = metrics.printable_unicode_ratio < 0.92
+    unreadable_tokens = (
+        high_volume
+        and metrics.dictionary_like_token_ratio < 0.30
+        and metrics.structured_token_ratio < 0.18
+    )
+
+    if strong_mojibake or replacement_heavy or mostly_unprintable:
+        return [OcrPageQualityIssue.GARBAGE_TEXT]
+    if embedded_text and unreadable_tokens:
+        return [OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT]
+    return []
+
+
+def _lexical_quality_score(metrics: OcrTextLexicalMetrics) -> float:
+    """Return a conservative lexical quality score."""
+
+    if metrics.char_count == 0:
+        return 0.0
+    score = 0.98
+    if metrics.printable_unicode_ratio < 0.98:
+        score = min(score, max(metrics.printable_unicode_ratio, 0.25))
+    if metrics.replacement_or_control_ratio >= 0.015:
+        score = min(score, 0.25)
+    if metrics.mojibake_pattern_count >= 3 and metrics.mojibake_pattern_ratio >= 0.08:
+        score = min(score, 0.28)
+    if metrics.token_count >= 12 and metrics.dictionary_like_token_ratio < 0.30:
+        score = min(score, 0.50)
+    if (
+        metrics.token_count >= 12
+        and metrics.structured_token_ratio < 0.18
+        and metrics.invoice_label_count == 0
+    ):
+        score = min(score, 0.55)
+    return max(min(score, 1.0), 0.0)
+
+
+def _is_dictionary_like_token(token: str) -> bool:
+    """Return whether a token resembles readable invoice/customs text."""
+
+    normalized = token.strip().casefold()
+    if not normalized:
+        return False
+    if normalized in _KNOWN_INVOICE_TOKENS:
+        return True
+    if _NUMBER_TOKEN_RE.match(normalized):
+        return True
+    if _CURRENCY_TOKEN_RE.match(normalized):
+        return True
+    if _DATE_TOKEN_RE.match(normalized):
+        return True
+    letters = [char for char in normalized if char.isalpha()]
+    if len(letters) < 2:
+        return False
+    suspicious = sum(1 for char in letters if char in _SUSPICIOUS_TEXT_CHARS)
+    if suspicious / max(len(letters), 1) > 0.15:
+        return False
+    if any(char in _VOWELS for char in letters):
+        return True
+    return len(letters) <= 4 and token.strip().isupper()
 
 
 def _issues_from_image_metadata(
@@ -528,6 +850,10 @@ def _quality_score_for_report(
     score = min(scores)
     if OcrPageQualityIssue.TABLE_FRAGMENTED in issues:
         score = min(score, 0.55)
+    if OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT in issues:
+        score = min(score, 0.5)
+    if OcrPageQualityIssue.GARBAGE_TEXT in issues:
+        score = min(score, 0.35)
     if OcrPageQualityIssue.LOW_CONTRAST in issues:
         score = min(score, 0.6)
     if OcrPageQualityIssue.OCR_EMPTY in issues:
@@ -653,8 +979,22 @@ class OcrIntakePlanner:
         for index, text in enumerate(embedded_texts or [""], 1):
             text_chars = len(text.strip())
             word_count = len(_WORD_RE.findall(text))
-            reliable = self._is_reliable_text(text_chars, word_count)
-            issues = [] if reliable else [OcrPageQualityIssue.LOW_TEXT_DENSITY]
+            metrics = assess_text_lexical_quality(text)
+            lexical_issues = embedded_text_quality_issues(text)
+            reliable = self._is_reliable_text(
+                text,
+                text_chars,
+                word_count,
+                lexical_metrics=metrics,
+                lexical_issues=lexical_issues,
+            )
+            issues = (
+                []
+                if reliable
+                else ([] if lexical_issues else [OcrPageQualityIssue.LOW_TEXT_DENSITY])
+            )
+            if lexical_issues:
+                issues = list(dict.fromkeys([*lexical_issues, *issues]))
             page_plans.append(
                 OcrPagePlan(
                     page_number=index,
@@ -665,7 +1005,7 @@ class OcrIntakePlanner:
                     selected_source=OcrSelectedSource.EMBEDDED_TEXT
                     if reliable
                     else OcrSelectedSource.MISTRAL_OCR,
-                    quality_score=0.9 if reliable else 0.45,
+                    quality_score=0.9 if reliable else min(0.45, metrics.quality_score),
                     issues=issues,
                 )
             )
@@ -677,7 +1017,15 @@ class OcrIntakePlanner:
         text = embedded_text.strip()
         text_chars = len(text)
         word_count = len(_WORD_RE.findall(text))
-        reliable = self._is_reliable_text(text_chars, word_count)
+        metrics = assess_text_lexical_quality(text)
+        lexical_issues = embedded_text_quality_issues(text)
+        reliable = self._is_reliable_text(
+            text,
+            text_chars,
+            word_count,
+            lexical_metrics=metrics,
+            lexical_issues=lexical_issues,
+        )
         rotation = int(getattr(page, "rotation", 0) or 0)
         rect = getattr(page, "rect", None)
         width = float(getattr(rect, "width", 0.0) or 0.0)
@@ -688,7 +1036,9 @@ class OcrIntakePlanner:
         preprocessing_actions: list[str] = []
         if rotation % 360:
             preprocessing_actions.append(f"pdf_metadata_rotation:{rotation % 360}")
-        if text_chars and not reliable:
+        if lexical_issues:
+            issues.extend(lexical_issues)
+        if text_chars and not reliable and not lexical_issues:
             issues.append(OcrPageQualityIssue.LOW_TEXT_DENSITY)
 
         if reliable and image_count:
@@ -702,8 +1052,11 @@ class OcrIntakePlanner:
         elif has_rendered_content:
             page_kind = OcrPageKind.SCANNED
             selected_source = OcrSelectedSource.MISTRAL_OCR
-            quality_score = 0.48
-            if OcrPageQualityIssue.LOW_TEXT_DENSITY not in issues:
+            quality_score = min(0.48, metrics.quality_score if text_chars else 0.48)
+            if (
+                not lexical_issues
+                and OcrPageQualityIssue.LOW_TEXT_DENSITY not in issues
+            ):
                 issues.append(OcrPageQualityIssue.LOW_TEXT_DENSITY)
         else:
             page_kind = OcrPageKind.EMPTY
@@ -759,10 +1112,25 @@ class OcrIntakePlanner:
         except Exception:
             return []
 
-    def _is_reliable_text(self, text_chars: int, word_count: int) -> bool:
+    def _is_reliable_text(
+        self,
+        text: str,
+        text_chars: int,
+        word_count: int,
+        *,
+        lexical_metrics: OcrTextLexicalMetrics | None = None,
+        lexical_issues: list[OcrPageQualityIssue] | None = None,
+    ) -> bool:
         """Return whether embedded text is strong enough to avoid OCR."""
 
-        return text_chars >= self.reliable_text_chars and word_count >= self.reliable_word_count
+        if text_chars < self.reliable_text_chars or word_count < self.reliable_word_count:
+            return False
+        if lexical_issues is None:
+            lexical_issues = embedded_text_quality_issues(text)
+        if lexical_issues:
+            return False
+        metrics = lexical_metrics or assess_text_lexical_quality(text)
+        return metrics.quality_score >= 0.65
 
     def _page_image_count(self, page: object) -> int:
         """Return image count for a PyMuPDF page."""

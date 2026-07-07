@@ -63,6 +63,17 @@ class DutyTreatmentResult(BaseModel):
         evidence_used: Evidence values used by the resolver.
         review_required: Whether a reviewer must resolve treatment before approval.
         why_not_preferential: Reason preferential treatment was not applied.
+        non_preferential_origin_country: Product origin used for MFN and origin reporting.
+        preferential_origin_country: Preferential-origin country when preference is filing-ready.
+        preferential_origin_statement: Statement/proof used for preferential-origin treatment.
+        movement_free_circulation_document: A.TR or similar free-circulation evidence.
+        preference_claimed: Whether a preferential agreement/treatment was claimed.
+        preference_available: Whether supplied evidence supports preference use.
+        preference_needs_review: Whether preference/treatment evidence is incomplete.
+        duty_rate_mfn: MFN/default duty rate percentage.
+        duty_rate_preferential: Preferential/customs-union duty rate percentage.
+        duty_due_provisional: Duty due under a review/fallback path.
+        duty_due_final: Duty due under the selected final path.
     """
 
     line_id: str
@@ -81,6 +92,17 @@ class DutyTreatmentResult(BaseModel):
     evidence_used: list[str] = Field(default_factory=list)
     review_required: bool = False
     why_not_preferential: str | None = None
+    non_preferential_origin_country: str | None = None
+    preferential_origin_country: str | None = None
+    preferential_origin_statement: str | None = None
+    movement_free_circulation_document: str | None = None
+    preference_claimed: bool = False
+    preference_available: bool = False
+    preference_needs_review: bool = False
+    duty_rate_mfn: Decimal | None = None
+    duty_rate_preferential: Decimal | None = None
+    duty_due_provisional: Decimal | None = None
+    duty_due_final: Decimal | None = None
 
 
 class PreferenceOriginResult(BaseModel):

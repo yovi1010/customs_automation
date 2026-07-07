@@ -121,3 +121,29 @@ def test_batch_status_no_normalized_lines_renders_recovery_state() -> None:
     assert "Използвайте транспортните фактури" not in response.text
     assert NO_NORMALIZED_LINES_MESSAGE not in response.text
     assert "vibe-batch-error-icon" not in response.text
+
+
+def test_batch_status_blocked_before_decision_renders_recovery_state() -> None:
+    """Pre-decision blockers should surface the packet recovery state."""
+    from app.main import app, batch_processor
+
+    set_lang("bg")
+    batch_processor.clear_jobs()
+    job = BatchJob(
+        job_id="blocked-before-decision",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        total_items=0,
+        processed_items=0,
+        items=[],
+        error="Packet blocked before decision: Primary commercial invoice did not yield declaration goods lines.",
+        document_bundle=DocumentBundle(bundle_id="blocked-before-decision-bundle"),
+    )
+    batch_processor.jobs[job.job_id] = job
+
+    response = TestClient(app).get(f"/batch/status/{job.job_id}")
+
+    assert response.status_code == 200
+    assert "vibe-empty-state-card" in response.text
+    assert "Не са извлечени стокови редове" in response.text
+    assert "Packet blocked before decision" not in response.text
+    assert "vibe-batch-error-icon" not in response.text

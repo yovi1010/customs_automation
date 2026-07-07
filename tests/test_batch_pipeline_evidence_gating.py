@@ -486,9 +486,40 @@ async def test_batch_processing_blocks_without_primary_invoice_before_classifica
     assert processor.classifier.classify_item.call_count == 0
     assert processor.valuator.extract_supporting_context.call_count == 0
     assert processor.valuator.valuate_item.call_count == 0
-    assert job.status == JobStatus.ERROR
+    assert job.status == JobStatus.BLOCKED_BEFORE_DECISION
     assert job.error is not None
     assert "primary" in job.error.casefold()
+
+
+@pytest.mark.asyncio
+async def test_batch_processing_blocks_primary_invoice_with_no_goods_line_before_decision() -> None:
+    """Selected primary invoices with no goods rows stop before decisions."""
+
+    source_bundle = _primary_invoice_bundle()
+    bundle = source_bundle.model_copy(
+        update={
+            "declaration_facts": source_bundle.declaration_facts.model_copy(
+                update={"goods": GoodsDeclarationFacts(lines=[])},
+                deep=True,
+            )
+        },
+        deep=True,
+    )
+    invoice = _invoice_with_bundle(bundle)
+
+    processor, job = await _run_processor_with_invoice(invoice)
+
+    assert processor.classifier.classify_item.call_count == 0
+    assert processor.valuator.extract_supporting_context.call_count == 0
+    assert processor.valuator.valuate_item.call_count == 0
+    assert job.status == JobStatus.BLOCKED_BEFORE_DECISION
+    assert job.error is not None
+    assert "goods line" in job.error.casefold()
+    assert job.document_validation_report is not None
+    assert any(
+        issue.issue_id == "pre_decision_no_normalized_goods_lines"
+        for issue in job.document_validation_report.issues
+    )
 
 
 @pytest.mark.asyncio
@@ -515,7 +546,8 @@ async def test_batch_processing_with_confirmed_primary_commercial_invoice_can_pr
     assert job.normalized_declaration_lines
     assert job.classification_workbenches
     assert job.declaration_classification_workbenches
-    assert job.declaration_taric_enrichments == []
+    assert len(job.declaration_taric_enrichments) == 1
+    assert job.declaration_taric_enrichments[0].status == "provisional_not_approved"
     assert job.declaration_valuation_worksheet is not None
     assert job.decision_synthesis is not None
     assert job.decision_synthesis.line_summaries[0].selected_taric_code == "3901209000"

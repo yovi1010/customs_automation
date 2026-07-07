@@ -180,6 +180,31 @@ async def test_unapproved_classification_is_skipped_without_provider_call() -> N
 
 
 @pytest.mark.asyncio
+async def test_provisional_enrichment_runs_for_pending_selected_candidate() -> None:
+    """Pending classification can be enriched as review-only TARIC state."""
+
+    line, pending = await _pending_line_and_workbench()
+    provider = FakeTaricRiskProvider()
+
+    enrichments = await enrich_approved_declaration_taric_lines(
+        [line],
+        [pending],
+        duty_service=provider,
+        include_provisional=True,
+    )
+    groups = group_declaration_lines_for_review([line], [pending])
+    statuses = build_group_taric_enrichment_statuses(groups, enrichments)
+
+    assert provider.calls == [("3901209000", "DE")]
+    assert len(enrichments) == 1
+    assert enrichments[0].status == "provisional_not_approved"
+    assert enrichments[0].review_actions[0].category == "taric_enrichment_provisional"
+    assert enrichments[0].review_actions[0].blocking is False
+    assert enrichments[0].alternative_candidate_codes
+    assert statuses[0].status is DeclarationGroupTaricDownstreamStatus.NEEDS_REVIEW
+
+
+@pytest.mark.asyncio
 async def test_provider_failure_becomes_needs_review_not_success() -> None:
     """Provider failure is represented as reviewable TARIC state, not a clean check."""
 
@@ -197,9 +222,11 @@ async def test_provider_failure_becomes_needs_review_not_success() -> None:
     assert provider.calls == [("3901209000", "DE")]
     assert len(enrichments) == 1
     assert enrichments[0].review_actions[0].category == "taric_enrichment_failure"
-    assert enrichments[0].review_actions[0].blocking is False
+    assert enrichments[0].review_actions[0].blocking is True
+    assert enrichments[0].status == "lookup_failed"
+    assert enrichments[0].failure_reason
     assert "not checked" in enrichments[0].regulatory_summary
-    assert statuses[0].status is DeclarationGroupTaricDownstreamStatus.NEEDS_REVIEW
+    assert statuses[0].status is DeclarationGroupTaricDownstreamStatus.BLOCKED
     assert statuses[0].review_required is True
 
 
@@ -330,7 +357,7 @@ async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
         valuation_provider=FakeValuationProvider(),
     )
 
-    assert result.group_taric_statuses[0].status is DeclarationGroupTaricDownstreamStatus.NEEDS_REVIEW
+    assert result.group_taric_statuses[0].status is DeclarationGroupTaricDownstreamStatus.BLOCKED
     taric_field = next(
         field
         for field in result.completeness_resolution.lines[0].fields

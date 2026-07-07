@@ -18,6 +18,7 @@ import json
 import logging
 import os
 
+from customs_assistant.core.log_safety import safe_llm_response_log
 from customs_assistant.core.llm_providers import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
@@ -182,7 +183,10 @@ class OllamaProvider(BaseLLMProvider):
         try:
             return json.loads(raw)
         except json.JSONDecodeError as exc:
-            logger.error("Ollama returned invalid JSON: %s", raw[:500])
+            logger.error(
+                "Ollama returned invalid JSON: %s",
+                safe_llm_response_log(raw, source_id="ollama_generate_json"),
+            )
             # Try to extract JSON from markdown code blocks
             import re
             json_match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', raw, re.DOTALL)
@@ -192,7 +196,8 @@ class OllamaProvider(BaseLLMProvider):
                 except:
                     pass
             raise ValueError(
-                f"Ollama returned invalid JSON: {exc}. Raw: {raw[:200]}"
+                f"Ollama returned invalid JSON: {exc}. Response content was redacted; "
+                f"{safe_llm_response_log(raw, source_id='ollama_generate_json')}"
             ) from exc
 
 

@@ -6911,7 +6911,10 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
     items = job.items or []
     total = job.total_items or len(items)
     processed = getattr(job, "processed_items", 0) or 0
-    is_complete = job.status == JobStatus.COMPLETE
+    is_complete = job.status in {
+        JobStatus.COMPLETE,
+        JobStatus.BLOCKED_BEFORE_DECISION,
+    }
     progress_pct = int((processed / max(total, 1)) * 100)
 
     header = _build_progress_header(
@@ -8347,6 +8350,10 @@ def OcrTextPanel(
         var primary = row.querySelector('[name$="_primary"]');
         var type = row.querySelector('[name$="_document_type"]');
         if (!role || !primary) return;
+        if (segmentIsIgnored(row)) {{
+            primary.value = '';
+            return;
+        }}
         var isPrimaryRole = role.value === 'primary_goods_invoice';
         if (!isPrimaryRole) {{
             primary.value = '';
@@ -8413,9 +8420,6 @@ def OcrTextPanel(
             syncSegmentPrimaryFromRole(row);
             var ignored = segmentIsIgnored(row);
             row.classList.toggle('ignored', ignored);
-            row.querySelectorAll('[name$="_document_type"],[name$="_role"],[name$="_primary"]').forEach(function(input) {{
-                input.disabled = ignored;
-            }});
             updateSegmentCardPageLabel(row);
         }});
     }};
@@ -9003,7 +9007,16 @@ def _detected_document_segments(
 
     if file_id is None or triage_result is None or not triage_result.groups:
         return []
-    page_texts = [page_result.text for page_result in page_results] if page_results else None
+    has_review_override = any(
+        getattr(page_result, "source_decision", "") == "review_override"
+        or page_result.source == "review_override"
+        for page_result in (page_results or [])
+    )
+    page_texts = (
+        [page_result.text for page_result in page_results]
+        if page_results and not has_review_override
+        else None
+    )
     return build_document_page_segments(
         file_id=file_id,
         filename=filename,
@@ -9040,25 +9053,11 @@ def DetectedDocumentsPanel(
     if not segments:
         return None
 
-    commercial_segments = [
-        segment
-        for segment in segments
-        if segment.document_type == DocumentType.COMMERCIAL_INVOICE
-        and segment.role == DocumentRole.PRIMARY_GOODS_INVOICE
-    ]
-
     rows = []
     for index, segment in enumerate(segments, 1):
         document_type_label = _document_type_label(segment.document_type)
         document_role_label = _document_role_label(segment.role)
-        primary_default = (
-            segment.is_primary
-            or (
-                len(commercial_segments) == 1
-                and segment.document_type == DocumentType.COMMERCIAL_INVOICE
-                and segment.role == DocumentRole.PRIMARY_GOODS_INVOICE
-            )
-        )
+        primary_default = segment.is_primary
         ignored_default = segment.ignored or segment.role == DocumentRole.IGNORE
         active_default = bool(segment.page_range and 1 in segment.page_range)
         confidence_label = f"{round(segment.confidence * 100)}%"
@@ -9095,7 +9094,6 @@ def DetectedDocumentsPanel(
                     name=f"field_segment_{index}_document_type",
                     cls="form-select vibe-segment-select",
                     aria_label=t("batch.evidence_type"),
-                    disabled=ignored_default,
                 ),
                 cls="vibe-segment-field",
             ),
@@ -9106,7 +9104,6 @@ def DetectedDocumentsPanel(
                     name=f"field_segment_{index}_role",
                     cls="form-select vibe-segment-select",
                     aria_label=t("batch.evidence_role"),
-                    disabled=ignored_default,
                 ),
                 cls="vibe-segment-field",
             ),
@@ -9185,7 +9182,7 @@ def DetectedDocumentsPanel(
                 Input(
                     type="hidden",
                     name=f"field_segment_{index}_primary",
-                    value="true" if primary_default else "",
+                    value="true" if primary_default and not ignored_default else "",
                 ),
                 header,
                 Div(

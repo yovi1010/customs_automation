@@ -241,16 +241,26 @@ def _blocking_validation_message(report: DocumentValidationReport) -> str:
         First blocking issue message, or a conservative fallback.
     """
 
-    message = next(
+    issue = next(
         (
-            issue.message
+            issue
             for issue in report.issues
             if issue.severity == DocumentValidationSeverity.BLOCKING
         ),
-        "",
+        None,
     )
-    if message:
-        return f"Primary invoice required: {message}"
+    if issue is not None:
+        action = (
+            f" Suggested action: {issue.suggested_action}"
+            if issue.suggested_action
+            else ""
+        )
+        prefix = (
+            "Primary invoice required"
+            if issue.field_key == "document.primary_goods_document"
+            else "Packet blocked before decision"
+        )
+        return f"{prefix}: {issue.message}{action}"
     return "Batch processing requires one confirmed primary goods commercial invoice."
 
 
@@ -634,6 +644,7 @@ class BatchProcessor:
 
         try:
             validation_report = invoice.document_validation_report
+            validation_engine = DocumentValidationEngine()
             if validation_report is None and invoice.document_bundle is not None:
                 expected_document_keys = infer_expected_document_keys(
                     invoice.document_bundle,
@@ -643,10 +654,15 @@ class BatchProcessor:
                     invoice.document_bundle,
                     language=language,
                 )
-                validation_report = DocumentValidationEngine().validate(
+                validation_report = validation_engine.validate(
                     invoice.document_bundle,
                     expected_document_keys=expected_document_keys,
                     packet_consistency_report=packet_consistency_report,
+                )
+            if validation_report is not None and invoice.document_bundle is not None:
+                validation_report = validation_engine.validate_pre_decision(
+                    invoice.document_bundle,
+                    existing_report=validation_report,
                 )
             if validation_report is not None:
                 packet_review_summary = build_packet_review_summary(validation_report)
@@ -679,7 +695,7 @@ class BatchProcessor:
                         message,
                     )
                     with self._lock:
-                        job.status = JobStatus.ERROR
+                        job.status = JobStatus.BLOCKED_BEFORE_DECISION
                         job.error = message
                         job.total_items = 0
                         job.processed_items = 0
@@ -691,22 +707,22 @@ class BatchProcessor:
             if invoice.document_bundle is not None:
                 with self._lock:
                     job.document_bundle = invoice.document_bundle
-                    if invoice.document_validation_report is not None:
-                        job.document_validation_report = invoice.document_validation_report
+                    if validation_report is not None:
+                        job.document_validation_report = validation_report
                         job.packet_review_summary = build_packet_review_summary(
-                            invoice.document_validation_report
+                            validation_report
                         )
                         job.packet_review_queue = _build_observed_packet_review_queue(
-                            invoice.document_validation_report,
+                            validation_report,
                             document_bundle=invoice.document_bundle,
                         )
                         job.packet_readiness = _build_observed_packet_readiness(
                             job.packet_review_queue,
                             required_documents_present=(
-                                invoice.document_validation_report.can_process
+                                validation_report.can_process
                             ),
                             document_bundle=invoice.document_bundle,
-                            validation_report=invoice.document_validation_report,
+                            validation_report=validation_report,
                         )
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
@@ -744,7 +760,25 @@ class BatchProcessor:
                     job.total_items = len(result.normalized_lines)
                     job.processed_items = len(result.processed_items)
                     if not result.normalized_lines:
-                        job.status = JobStatus.ERROR
+                        if job.document_validation_report is not None:
+                            job.document_validation_report = validation_engine.validate_pre_decision(
+                                invoice.document_bundle,
+                                existing_report=job.document_validation_report,
+                            )
+                            job.packet_review_summary = build_packet_review_summary(
+                                job.document_validation_report
+                            )
+                            job.packet_review_queue = _build_observed_packet_review_queue(
+                                job.document_validation_report,
+                                document_bundle=invoice.document_bundle,
+                            )
+                            job.packet_readiness = _build_observed_packet_readiness(
+                                job.packet_review_queue,
+                                required_documents_present=job.document_validation_report.can_process,
+                                document_bundle=invoice.document_bundle,
+                                validation_report=job.document_validation_report,
+                            )
+                        job.status = JobStatus.BLOCKED_BEFORE_DECISION
                         job.error = _NO_NORMALIZED_LINES_MESSAGE
                         return
                     job.status = JobStatus.COMPLETE

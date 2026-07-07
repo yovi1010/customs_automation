@@ -118,3 +118,35 @@ jobs:
             coverage.xml
             content-bundle-diagnostics.json
             ci-self-test-summary.md
+
+  offline-packet-regression:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies
+        run: uv pip install -e ".[dev]" --system
+
+      - name: Offline packet regression snapshots
+        env:
+          CUSTOMS_USE_MOCK_LLM: "true"
+          CUSTOMS_PACKET_REGRESSION_LIVE: "0"
+          LIVE_LLM_REGRESSION: "0"
+        run: >
+          python -m pytest
+          tests/regression/test_packet_regression.py
+          -m packet_regression
+          -q
+          --tb=short

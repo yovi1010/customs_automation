@@ -1,0 +1,98 @@
+{
+  "packet_id": "SET_9",
+  "schema_version": 1,
+  "origin_config": {
+    "check_origin": "true",
+    "trade_direction": "import",
+    "target_market": "BG",
+    "manufacturing_location": "Turkey"
+  },
+  "documents": [
+    {
+      "file_id": 1,
+      "filename": "SET_9_synthetic_packet.pdf",
+      "is_primary": true,
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "Commercial Invoice\nInvoice Number: INV-SET9\nInvoice Date: 2026-04-01\nSeller: Synthetic Exporter TR\nBuyer: Synthetic Importer BG\nIncoterm FCA Istanbul\nCountry of origin Turkey\nDispatch country Turkey\nDestination country Bulgaria\nCurrency EUR\nDescription of goods Quantity Unit price Amount\nExpanded Perlite 21 KG 1.00 315.00 EUR\nInvoice total 315.00 EUR"
+        },
+        {
+          "page_number": 2,
+          "text": "Freight invoice\nRelated invoice INV-SET9\nFreight amount 280.00 EUR\nRoute Turkey to Bulgaria"
+        },
+        {
+          "page_number": 3,
+          "text": "A.TR movement certificate\nCertificate number ATR-SET9\nRelated invoice INV-SET9\nGoods in free circulation between Turkey and European Union."
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "commercial_invoice",
+          "role": "primary_goods_invoice",
+          "page_range": [1],
+          "evidence_snippets": ["Commercial Invoice INV-SET9 Expanded Perlite"]
+        },
+        {
+          "document_type": "freight_invoice",
+          "role": "supporting_valuation",
+          "page_range": [2],
+          "evidence_snippets": ["Freight amount 280.00 EUR"]
+        },
+        {
+          "document_type": "atr_movement_certificate",
+          "role": "supporting_origin",
+          "page_range": [3],
+          "evidence_snippets": ["A.TR movement certificate"]
+        }
+      ],
+      "review_fields": {
+        "field_segment_1_page_range": "1",
+        "field_segment_1_document_type": "commercial_invoice",
+        "field_segment_1_role": "primary_goods_invoice",
+        "field_segment_1_primary": "true",
+        "field_segment_2_page_range": "2",
+        "field_segment_2_document_type": "freight_invoice",
+        "field_segment_2_role": "supporting_valuation",
+        "field_segment_3_page_range": "3",
+        "field_segment_3_document_type": "atr_movement_certificate",
+        "field_segment_3_role": "supporting_origin"
+      }
+    }
+  ],
+  "classifications": [
+    {
+      "match": "Expanded Perlite",
+      "taric_code": "6806200000",
+      "description": "Exfoliated vermiculite, expanded clays, foamed slag and similar expanded mineral materials",
+      "confidence": "high",
+      "reasoning": "Offline replay for historical expanded perlite padded-code regression."
+    }
+  ],
+  "valuations": [
+    {
+      "match": "Expanded Perlite",
+      "transaction_value": "315.00",
+      "currency": "BGN",
+      "customs_value": "1163.72",
+      "duty_rate": "0",
+      "duty_amount": "0",
+      "total_landed_cost": "1163.72",
+      "exchange_rate_used": "1.95583",
+      "duty_measure_type_id": 106,
+      "duty_measure_description": "Customs union duty",
+      "duty_measure_regulation_id": "REG-SET9-CU",
+      "notes": [
+        "freight_mapped=280.00 EUR",
+        "exchange_basis=EUR_to_BGN_1.95583"
+      ]
+    }
+  ],
+  "taric": [
+    {
+      "taric_code": "6806209000",
+      "origin_country": "TR",
+      "rate": 0.0
+    }
+  ]
+}
