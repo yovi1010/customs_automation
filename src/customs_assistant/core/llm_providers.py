@@ -22,6 +22,7 @@ from customs_assistant.core.config import (
     get_config,
     resolve_nvidia_model_profile,
 )
+from customs_assistant.core.log_safety import safe_llm_response_log
 from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.utils import retry_async, with_timeout
 from customs_assistant.costs import record_actual_usage
@@ -100,9 +101,13 @@ class BaseLLMProvider(ABC):
         try:
             return json.loads(raw)
         except json.JSONDecodeError as exc:
-            logger.error("generate_json: LLM returned invalid JSON: %s", raw[:500])
+            logger.error(
+                "generate_json: LLM returned invalid JSON: %s",
+                safe_llm_response_log(raw, source_id="generate_json"),
+            )
             raise ValueError(
-                f"LLM returned invalid JSON: {exc}. Raw response: {raw[:200]}"
+                f"LLM returned invalid JSON: {exc}. Response content was redacted; "
+                f"{safe_llm_response_log(raw, source_id='generate_json')}"
             ) from exc
 
     async def close(self) -> None:

@@ -1,0 +1,69 @@
+{
+  "packet_id": "SET_7",
+  "schema_version": 1,
+  "origin_config": {
+    "check_origin": "true",
+    "trade_direction": "import",
+    "target_market": "BG",
+    "manufacturing_location": "Mexico",
+    "trade_agreement": "eu_mexico"
+  },
+  "documents": [
+    {
+      "file_id": 1,
+      "filename": "SET_7_synthetic_packet.pdf",
+      "is_primary": true,
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "Commercial Invoice\nInvoice Number: INV-SET7\nInvoice Date: 2026-02-15\nSeller: Synthetic Exporter MX\nBuyer: Synthetic Importer BG\nIncoterm CIF Sofia\nCountry of origin Mexico\nDispatch country Mexico\nDestination country Bulgaria\nCurrency USD\nDescription of goods Quantity Unit price Amount\nEPS grade A 10000 KG 1.00 10,048.00 USD\nEPS grade B 10000 KG 1.00 10,048.00 USD\nEPS grade C 10000 KG 1.00 10,048.00 USD\nEPS grade D 10000 KG 1.00 10,048.00 USD\nEPS grade E 10000 KG 1.00 10,048.00 USD\nInvoice total 50,240.00 USD"
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "commercial_invoice",
+          "role": "primary_goods_invoice",
+          "page_range": [1],
+          "evidence_snippets": ["Commercial Invoice INV-SET7 EPS grade A"]
+        }
+      ],
+      "review_fields": {
+        "field_segment_1_page_range": "1",
+        "field_segment_1_document_type": "commercial_invoice",
+        "field_segment_1_role": "primary_goods_invoice",
+        "field_segment_1_primary": "true"
+      }
+    }
+  ],
+  "classifications": [
+    {
+      "match": "EPS grade",
+      "taric_code": "3903110000",
+      "description": "Expandable polystyrene, in primary forms",
+      "confidence": "high",
+      "reasoning": "Offline replay for EPS grades golden packet."
+    }
+  ],
+  "valuations": [
+    {
+      "match": "EPS grade",
+      "transaction_value": "10048.00",
+      "currency": "USD",
+      "customs_value": "10048.00",
+      "duty_rate": "0",
+      "duty_amount": "0",
+      "total_landed_cost": "10048.00",
+      "notes": [
+        "invoice_total_as_cif_value=50240.00 USD",
+        "insurance_cap_not_applied"
+      ]
+    }
+  ],
+  "taric": [
+    {
+      "taric_code": "3903110000",
+      "origin_country": "MX",
+      "rate": 0.0
+    }
+  ]
+}

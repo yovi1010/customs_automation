@@ -68,4 +68,8 @@ markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "integration: marks tests that call live APIs (deselect with '-m \"not integration\"')",
     "global_regression: marks P0/P1 closure-gate regression tests",
+    "packet_regression: marks offline packet-level golden regression tests",
+    "packet_stage: marks packet-stage integration tests that use offline fixtures",
+    "privacy: marks privacy, redaction, and sensitive logging tests",
+    "live_packet_regression: marks live-provider packet checks gated by LIVE_LLM_REGRESSION=1",
 ]

@@ -2,10 +2,31 @@
 
 from __future__ import annotations
 
-from customs_assistant.batch.document_intelligence.models import DocumentType
+from dataclasses import dataclass
+from typing import Literal
+
+from customs_assistant.batch.document_intelligence.models import DocumentRole, DocumentType
+
+SourceAuthoritySeverity = Literal[
+    "selected",
+    "corroborating",
+    "review",
+    "informational",
+    "ignored_ocr_artifact",
+]
+
+
+@dataclass(frozen=True)
+class SourceAuthorityDecision:
+    """Field-level authority decision for one candidate fact source."""
+
+    selectable: bool
+    severity: SourceAuthoritySeverity
+    reason: str
 
 _INVOICE_SOURCES = (
     DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.CREDIT_NOTE,
     DocumentType.FREIGHT_INVOICE,
     DocumentType.PACKING_LIST,
     DocumentType.TRANSPORT_DOCUMENT,
@@ -43,11 +64,27 @@ _TRANSPORT_SOURCES = (
     DocumentType.AIR_WAYBILL,
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.FREIGHT_INVOICE,
+    DocumentType.INSURANCE_CERTIFICATE,
     DocumentType.PACKING_LIST,
+    DocumentType.COMMERCIAL_INVOICE,
+)
+_FREIGHT_AMOUNT_SOURCES = (
+    DocumentType.FREIGHT_INVOICE,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.CMR,
+    DocumentType.AIR_WAYBILL,
+    DocumentType.COMMERCIAL_INVOICE,
+)
+_INSURANCE_AMOUNT_SOURCES = (
+    DocumentType.INSURANCE_CERTIFICATE,
+    DocumentType.FREIGHT_INVOICE,
     DocumentType.COMMERCIAL_INVOICE,
 )
 _GOODS_DETAIL_SOURCES = (
     DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.CERTIFICATE_OF_ANALYSIS,
+    DocumentType.CERTIFICATE_OF_QUALITY,
     DocumentType.INSPECTION_CERTIFICATE,
     DocumentType.PACKING_LIST,
     DocumentType.TECHNICAL_SHEET,
@@ -59,6 +96,8 @@ _GOODS_DETAIL_SOURCES = (
     DocumentType.FREIGHT_INVOICE,
 )
 _TECHNICAL_GOODS_SOURCES = (
+    DocumentType.CERTIFICATE_OF_ANALYSIS,
+    DocumentType.CERTIFICATE_OF_QUALITY,
     DocumentType.INSPECTION_CERTIFICATE,
     DocumentType.TECHNICAL_SHEET,
     DocumentType.COMMERCIAL_INVOICE,
@@ -73,6 +112,8 @@ _DOCUMENT_HS_SOURCES = (
     DocumentType.COMMERCIAL_INVOICE,
     DocumentType.BILL_OF_LADING,
     DocumentType.PACKING_LIST,
+    DocumentType.CERTIFICATE_OF_ANALYSIS,
+    DocumentType.CERTIFICATE_OF_QUALITY,
     DocumentType.INSPECTION_CERTIFICATE,
     DocumentType.CUSTOMS_DECLARATION,
     DocumentType.TEMPORARY_STORAGE_DECLARATION,
@@ -88,6 +129,7 @@ _DOCUMENT_HS_SOURCES = (
 )
 _DEFAULT_SOURCES = (
     DocumentType.COMMERCIAL_INVOICE,
+    DocumentType.CREDIT_NOTE,
     DocumentType.PACKING_LIST,
     DocumentType.PROOF_OF_ORIGIN,
     DocumentType.CERTIFICATE_OF_ORIGIN,
@@ -98,11 +140,16 @@ _DEFAULT_SOURCES = (
     DocumentType.AIR_WAYBILL,
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.FREIGHT_INVOICE,
+    DocumentType.INSURANCE_CERTIFICATE,
+    DocumentType.CERTIFICATE_OF_ANALYSIS,
+    DocumentType.CERTIFICATE_OF_QUALITY,
     DocumentType.INSPECTION_CERTIFICATE,
     DocumentType.TECHNICAL_SHEET,
     DocumentType.BILL_OF_MATERIALS,
     DocumentType.NON_MANIPULATION_STATEMENT,
     DocumentType.CERTIFICATE,
+    DocumentType.RULES_OR_GUIDANCE,
+    DocumentType.INSTRUCTION_PAGE,
     DocumentType.OTHER,
     DocumentType.UNKNOWN,
 )
@@ -137,6 +184,184 @@ _PARTY_POLICIES = {
     "party.shipper": _TRANSPORT_SOURCES,
     "party.carrier": _TRANSPORT_SOURCES,
 }
+_PRIMARY_INVOICE_ONLY_FIELDS = {
+    "invoice.invoice_number",
+    "invoice.invoice_date",
+    "invoice.total_amount",
+    "currency.transaction_currency",
+    "party.seller",
+    "party.buyer",
+    "reference.invoice_number",
+}
+_TRANSPORT_AUTHORITY_FIELDS = {
+    "valuation.freight_amount",
+    "transport.route_from",
+    "transport.route_to",
+    "transport.route_summary",
+    "currency.freight_currency",
+    "reference.transport_reference",
+    "reference.container_number",
+}
+_TRANSPORT_AUTHORITY_TYPES = {
+    DocumentType.FREIGHT_INVOICE,
+    DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.BILL_OF_LADING,
+    DocumentType.CMR,
+    DocumentType.AIR_WAYBILL,
+}
+_ORIGIN_AUTHORITY_FIELDS = {
+    "country.origin_country",
+    "goods.origin_country",
+}
+_ORIGIN_AUTHORITY_TYPES = {
+    DocumentType.CERTIFICATE_OF_ORIGIN,
+    DocumentType.PROOF_OF_ORIGIN,
+    DocumentType.SUPPLIER_DECLARATION,
+    DocumentType.COMMERCIAL_INVOICE,
+}
+_INSURANCE_AUTHORITY_FIELDS = {
+    "valuation.insurance_amount",
+    "insurance.premium",
+    "insurance.insured_amount",
+}
+_PRIMARY_ROLE = DocumentRole.PRIMARY_GOODS_INVOICE
+
+
+def source_authority_for_field(
+    field_key: str,
+    document_type: DocumentType,
+    document_role: DocumentRole = DocumentRole.UNKNOWN,
+    *,
+    source_document: str = "",
+    primary_source_documents: set[str] | None = None,
+) -> SourceAuthorityDecision:
+    """Return field-level source authority for one candidate fact.
+
+    Args:
+        field_key: Stable declaration field key.
+        document_type: Document family that supplied the fact.
+        document_role: Document role that supplied the fact.
+        source_document: Source filename for primary-scope checks.
+        primary_source_documents: Selected primary commercial invoice scope.
+
+    Returns:
+        Source authority decision used for selection, conflict routing, and
+        reviewer/audit notes.
+    """
+
+    normalized = field_key.strip().casefold()
+    primary_documents = primary_source_documents or set()
+    if normalized in _PRIMARY_INVOICE_ONLY_FIELDS:
+        if _is_primary_invoice_source(
+            document_type,
+            document_role,
+            source_document=source_document,
+            primary_source_documents=primary_documents,
+        ):
+            return SourceAuthorityDecision(
+                selectable=True,
+                severity="selected",
+                reason="primary_commercial_invoice_authority",
+            )
+        if document_type == DocumentType.COMMERCIAL_INVOICE:
+            return SourceAuthorityDecision(
+                selectable=False,
+                severity="review",
+                reason="non_primary_commercial_invoice_requires_reviewer_promotion",
+            )
+        if document_type in {
+            DocumentType.FREIGHT_INVOICE,
+            DocumentType.INSURANCE_CERTIFICATE,
+            DocumentType.SERVICE_INVOICE,
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TRANSIT_DECLARATION,
+            DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.PAYMENT_ORDER,
+            DocumentType.RULES_OR_GUIDANCE,
+            DocumentType.INSTRUCTION_PAGE,
+        }:
+            return SourceAuthorityDecision(
+                selectable=False,
+                severity="ignored_ocr_artifact",
+                reason=f"{document_type.value}_cannot_populate_primary_invoice_field",
+            )
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="informational",
+            reason="supporting_document_can_only_corroborate_primary_invoice_field",
+        )
+    if normalized in _TRANSPORT_AUTHORITY_FIELDS:
+        if document_type in _TRANSPORT_AUTHORITY_TYPES:
+            return SourceAuthorityDecision(
+                selectable=True,
+                severity="selected",
+                reason="transport_or_freight_document_authority",
+            )
+        if document_type == DocumentType.COMMERCIAL_INVOICE:
+            return SourceAuthorityDecision(
+                selectable=False,
+                severity="informational",
+                reason="commercial_invoice_transport_fact_is_context_only",
+            )
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="informational",
+            reason="document_type_not_authoritative_for_transport_or_freight",
+        )
+    if normalized in _INSURANCE_AUTHORITY_FIELDS:
+        if document_type == DocumentType.INSURANCE_CERTIFICATE:
+            return SourceAuthorityDecision(
+                selectable=True,
+                severity="selected",
+                reason="insurance_certificate_authority",
+            )
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="informational",
+            reason="document_type_not_authoritative_for_insurance_amount",
+        )
+    if normalized in _ORIGIN_AUTHORITY_FIELDS:
+        if document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+            return SourceAuthorityDecision(
+                selectable=True,
+                severity="review",
+                reason="atr_movement_certificate_is_free_circulation_not_product_origin",
+            )
+        if document_type in _ORIGIN_AUTHORITY_TYPES:
+            return SourceAuthorityDecision(
+                selectable=True,
+                severity="selected",
+                reason="origin_source_authority",
+            )
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="review",
+            reason="document_type_not_authoritative_for_product_origin",
+        )
+    return SourceAuthorityDecision(
+        selectable=True,
+        severity="selected",
+        reason="source_priority_policy",
+    )
+
+
+def _is_primary_invoice_source(
+    document_type: DocumentType,
+    document_role: DocumentRole,
+    *,
+    source_document: str,
+    primary_source_documents: set[str],
+) -> bool:
+    """Return whether a source is in the selected primary invoice authority scope."""
+
+    if document_type != DocumentType.COMMERCIAL_INVOICE:
+        return False
+    if source_document and source_document in primary_source_documents:
+        return True
+    if not primary_source_documents and document_role in {_PRIMARY_ROLE, DocumentRole.UNKNOWN}:
+        return True
+    return document_role == _PRIMARY_ROLE
 
 
 def source_priority_for_field(field_key: str) -> tuple[DocumentType, ...]:
@@ -161,6 +386,14 @@ def source_priority_for_field(field_key: str) -> tuple[DocumentType, ...]:
         return _ORIGIN_SOURCES
     if field_key.startswith("country."):
         return _INVOICE_SOURCES
+    if field_key == "valuation.freight_amount":
+        return _FREIGHT_AMOUNT_SOURCES
+    if field_key in {
+        "valuation.insurance_amount",
+        "insurance.premium",
+        "insurance.insured_amount",
+    }:
+        return _INSURANCE_AMOUNT_SOURCES
     if field_key.startswith("transport.") or field_key in {
         "reference.transport_reference",
         "reference.container_number",

@@ -42,7 +42,7 @@ Fresh oranges 100 cartons 1200.00 EUR
 
 REPAIRABLE_INVOICE_OCR = INVOICE_OCR.replace(
     "Currency EUR",
-    "Currency EUR\nCurrency euro",
+    "Currency EUR\nДата на издаване PEN",
 ).replace(
     "Goods value 1200.00 EUR",
     "Goods value 1200.00 EUR\nGoods value 1500.00 EUR",
@@ -342,8 +342,8 @@ class InvalidCurrencyProvider(SchemaInvoiceProvider):
         payload = json.loads(await super().generate(prompt, system, temperature, max_tokens, json_mode, tools))
         for field in payload["fields"]:
             if field["key"] == "currency.transaction_currency":
-                field["value"] = "euro"
-                field["source_excerpt"] = "Currency euro"
+                field["value"] = "PEN"
+                field["source_excerpt"] = "Дата на издаване PEN"
         return json.dumps(payload)
 
 
@@ -433,8 +433,8 @@ class RepairSequenceProvider(SchemaInvoiceProvider):
         if outcome == "invalid_currency":
             for field in payload["fields"]:
                 if field["key"] == "currency.transaction_currency":
-                    field["value"] = "euro"
-                    field["source_excerpt"] = "Currency euro"
+                    field["value"] = "PEN"
+                    field["source_excerpt"] = "Дата на издаване PEN"
             return payload
         raise AssertionError(f"unknown repair outcome: {outcome}")
 
@@ -988,7 +988,7 @@ async def test_schema_validation_reports_broken_invoice_totals() -> None:
 async def test_schema_validation_rejects_invalid_currency_field() -> None:
     """Invalid typed values should not become selected facts."""
 
-    text = INVOICE_OCR.replace("Currency EUR", "Currency euro")
+    text = INVOICE_OCR.replace("Currency EUR", "Дата на издаване PEN")
     base = DocumentReconciler().reconcile_text("Invoice", filename="invoice.pdf")
 
     bundle = await DocumentObjectExtractionAgent(

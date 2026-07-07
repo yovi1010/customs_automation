@@ -1,0 +1,67 @@
+{
+  "packet_id": "SET_8",
+  "schema_version": 1,
+  "origin_config": {
+    "check_origin": "true",
+    "trade_direction": "import",
+    "target_market": "BG",
+    "manufacturing_location": "China"
+  },
+  "documents": [
+    {
+      "file_id": 1,
+      "filename": "SET_8_synthetic_packet.pdf",
+      "is_primary": true,
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "Commercial Invoice\nInvoice Number: INV-SET8\nInvoice Date: 2026-03-12\nSeller: Synthetic Exporter CN\nBuyer: Synthetic Importer BG\nIncoterm CIF Varna\nCountry of origin China\nDispatch country China\nDestination country Bulgaria\nCurrency USD\nDescription of goods Quantity Unit price Amount\nphosphoric acid 85 pct 54000 KG 1.00 41,859.00 USD\nPackaging note: supplied in IBC containers, no separate charge.\nInvoice total 41,859.00 USD"
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "commercial_invoice",
+          "role": "primary_goods_invoice",
+          "page_range": [1],
+          "evidence_snippets": ["Commercial Invoice INV-SET8 phosphoric acid"]
+        }
+      ],
+      "review_fields": {
+        "field_segment_1_page_range": "1",
+        "field_segment_1_document_type": "commercial_invoice",
+        "field_segment_1_role": "primary_goods_invoice",
+        "field_segment_1_primary": "true"
+      }
+    }
+  ],
+  "classifications": [
+    {
+      "match": "phosphoric acid",
+      "taric_code": "2809200000",
+      "description": "Phosphoric acid and polyphosphoric acids",
+      "confidence": "high",
+      "reasoning": "Offline replay for historical phosphoric acid padded-code regression."
+    }
+  ],
+  "valuations": [
+    {
+      "match": "phosphoric acid",
+      "transaction_value": "41859.00",
+      "currency": "USD",
+      "customs_value": "41859.00",
+      "duty_rate": "5.5",
+      "duty_amount": "2302.25",
+      "total_landed_cost": "44161.25",
+      "notes": [
+        "packaging_note_not_classified_as_goods_line"
+      ]
+    }
+  ],
+  "taric": [
+    {
+      "taric_code": "2809200010",
+      "origin_country": "CN",
+      "rate": 5.5
+    }
+  ]
+}

@@ -16,12 +16,15 @@ from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel
 from customs_assistant.batch.document_intelligence import (
     DocumentRole,
     DocumentTriageClassifier,
+    DocumentTriageGroup,
+    DocumentTriageResult,
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
 )
+from customs_assistant.batch.ocr_quality import OcrPageResult
 
 
 def _synthetic_bundle_pages() -> list[str]:
@@ -160,6 +163,44 @@ async def test_segment_builder_preserves_page_ranges_and_parent_provenance() -> 
     assert inputs[2].page_range == [3]
 
 
+def test_ca03_file_primary_is_tentative_for_segment_inputs() -> None:
+    """Upload-order primary should not become a confirmed segment primary."""
+
+    page = (
+        "COMMERCIAL INVOICE\nInvoice No INV-100\nSeller: Exporter\nBuyer: Importer\n"
+        "Description Quantity Unit Price Line Total\nWidgets 10 PCS 10.00 EUR 100.00 EUR\n"
+        "Goods value 100.00 EUR"
+    )
+    triage = DocumentTriageResult(
+        filename="bundle.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="bundle.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                page_range=[1],
+                needs_human_review=False,
+            )
+        ],
+    )
+
+    segments = build_document_page_segments(
+        file_id=77,
+        filename="bundle.pdf",
+        full_text=page,
+        page_texts=[page],
+        triage_result=triage,
+        file_is_primary=True,
+    )
+    inputs = document_inputs_from_page_segments(segments)
+
+    assert segments[0].is_primary is False
+    assert segments[0].tentative_primary is True
+    assert inputs[0].is_primary is False
+    assert inputs[0].tentative_primary is True
+
+
 @pytest.mark.asyncio
 async def test_detected_document_segments_render_page_jump_controls() -> None:
     """Bundled PDF review rows should jump directly to their source pages."""
@@ -241,6 +282,71 @@ async def test_single_bundled_pdf_extracts_only_confirmed_primary_segment() -> N
     assert "A.TR MOVEMENT CERTIFICATE" not in primary_text
     assert "PAYMENT ORDER" not in primary_text
     assert "A.TR MOVEMENT CERTIFICATE" in support_text
+
+
+def test_reviewer_ocr_override_replaces_stale_page_cache_in_bundle() -> None:
+    """Edited OCR text should feed final bundle facts instead of stale page cache."""
+
+    stale_text = (
+        "COMMERCIAL INVOICE\n"
+        "Description Quantity Amount\n"
+        "Unreadable old line 1 KG 0.00 USD"
+    )
+    corrected_text = (
+        "COMMERCIAL INVOICE\n"
+        "Invoice No INV-SET6\n"
+        "Country of origin Turkey\n"
+        "Description Quantity Unit Price Amount\n"
+        "Soap Noodles 80/20 22000 kg 1.00 18,581.20 USD\n"
+        "Invoice total 18,581.20 USD"
+    )
+    triage = DocumentTriageResult(
+        filename="set6.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="set6.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.94,
+                page_range=[1],
+            )
+        ],
+    )
+    form = {
+        "document_file_id": "66",
+        "document_filename": "set6.pdf",
+        "field_segment_1_document_type": DocumentType.COMMERCIAL_INVOICE.value,
+        "field_segment_1_role": DocumentRole.PRIMARY_GOODS_INVOICE.value,
+        "field_segment_1_primary": "true",
+    }
+
+    _context, _active_file_id, bundle = _build_verified_documents_context(
+        [{"id": 66, "filename": "set6.pdf", "is_primary": True}],
+        form,
+        corrected_text,
+        {66: stale_text},
+        {66: triage},
+        {66: [stale_text]},
+        {
+            66: [
+                OcrPageResult(
+                    page_number=1,
+                    source="embedded_text",
+                    text=stale_text,
+                    source_decision="embedded_text",
+                )
+            ]
+        },
+    )
+
+    assert any(
+        candidate.description == "Soap Noodles 80/20"
+        for candidate in bundle.goods_candidates
+    )
+    assert all(
+        "Unreadable old line" not in candidate.description
+        for candidate in bundle.goods_candidates
+    )
 
 
 @pytest.mark.asyncio

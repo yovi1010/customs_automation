@@ -20,12 +20,14 @@ class DocumentType(StrEnum):
     """Detected customs document family."""
 
     COMMERCIAL_INVOICE = "commercial_invoice"
+    CREDIT_NOTE = "credit_note"
     FREIGHT_INVOICE = "freight_invoice"
     SERVICE_INVOICE = "service_invoice"
     TRANSPORT_DOCUMENT = "transport_document"
     BILL_OF_LADING = "bill_of_lading"
     CMR = "cmr"
     AIR_WAYBILL = "air_waybill"
+    INSURANCE_CERTIFICATE = "insurance_certificate"
     PACKING_LIST = "packing_list"
     BILL_OF_MATERIALS = "bill_of_materials"
     PROOF_OF_ORIGIN = "proof_of_origin"
@@ -37,10 +39,14 @@ class DocumentType(StrEnum):
     TEMPORARY_STORAGE_DECLARATION = "temporary_storage_declaration"
     TRANSIT_DECLARATION = "transit_declaration"
     TRANSIT_ITEM_LIST = "transit_item_list"
+    CERTIFICATE_OF_ANALYSIS = "certificate_of_analysis"
+    CERTIFICATE_OF_QUALITY = "certificate_of_quality"
     INSPECTION_CERTIFICATE = "inspection_certificate"
     PAYMENT_ORDER = "payment_order"
     CERTIFICATE = "certificate"
     TECHNICAL_SHEET = "technical_sheet"
+    RULES_OR_GUIDANCE = "rules_or_guidance"
+    INSTRUCTION_PAGE = "instruction_page"
     OTHER = "other"
     UNKNOWN = "unknown"
 
@@ -279,6 +285,14 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
             "origin.proof_type": "corroborating",
         },
     ),
+    DocumentType.CREDIT_NOTE: DocumentEvidencePolicy(
+        legal_function="valuation_adjustment_evidence",
+        usable_for=(DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.INSURANCE_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="insurance_cost_evidence",
+        usable_for=(DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
     DocumentType.CUSTOMS_DECLARATION: DocumentEvidencePolicy(
         legal_function="customs_or_movement_context",
         usable_for=_REVIEW_ONLY_USES,
@@ -307,6 +321,14 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
         legal_function="transport_route_evidence",
         usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
     ),
+    DocumentType.CERTIFICATE_OF_ANALYSIS: DocumentEvidencePolicy(
+        legal_function="technical_quality_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.CERTIFICATE_OF_QUALITY: DocumentEvidencePolicy(
+        legal_function="technical_quality_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
     DocumentType.INSPECTION_CERTIFICATE: DocumentEvidencePolicy(
         legal_function="technical_quality_evidence",
         usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
@@ -318,6 +340,14 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     DocumentType.BILL_OF_MATERIALS: DocumentEvidencePolicy(
         legal_function="bill_of_materials_evidence",
         usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.ORIGIN),
+    ),
+    DocumentType.RULES_OR_GUIDANCE: DocumentEvidencePolicy(
+        legal_function="review_only_guidance",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.INSTRUCTION_PAGE: DocumentEvidencePolicy(
+        legal_function="review_only_guidance",
+        usable_for=_REVIEW_ONLY_USES,
     ),
 }
 
@@ -504,7 +534,10 @@ class DocumentInput(BaseModel):
         filename: Source file name.
         text: OCR or user-verified text.
         file_id: Upload/cache identifier when available.
-        is_primary: Whether the user marked the file as primary.
+        is_primary: Whether a reviewer explicitly marked the document as the
+            primary goods invoice.
+        tentative_primary: Upload-order or file-level primary hint. This is
+            not authoritative without corroborating invoice evidence.
         source_type: Source label such as ocr_verified or ocr_cache.
         source_file_id: Parent uploaded file id when this input is a page
             segment from a bundled PDF.
@@ -527,6 +560,7 @@ class DocumentInput(BaseModel):
     text: str
     file_id: int | None = None
     is_primary: bool = False
+    tentative_primary: bool = False
     source_type: str = "ocr"
     source_file_id: int | None = None
     parent_filename: str = ""
@@ -810,6 +844,10 @@ class DocumentPageSegment(BaseModel):
         needs_human_review: Whether reviewer confirmation is needed.
         is_primary: Whether reviewer marked this segment as primary goods
             invoice.
+        tentative_primary: Whether the parent upload was marked primary before
+            page evidence selection.
+        reviewer_confirmed: Whether reviewer controls explicitly changed this
+            segment's type, role, page range, primary status, or inclusion.
         ignored: Whether reviewer excluded the segment from downstream use.
         page_source_summary: OCR source summary for pages in the segment.
         quality_warnings: OCR quality warnings carried from page intake.
@@ -832,6 +870,8 @@ class DocumentPageSegment(BaseModel):
     evidence_snippets: list[str] = Field(default_factory=list)
     needs_human_review: bool = True
     is_primary: bool = False
+    tentative_primary: bool = False
+    reviewer_confirmed: bool = False
     ignored: bool = False
     page_source_summary: str = ""
     quality_warnings: list[str] = Field(default_factory=list)
@@ -1339,6 +1379,14 @@ class DeclarationSourceAnchor(BaseModel):
         line_number: One-based normalized line number across the source text.
         table_id: OCR table or sheet identifier when available.
         confidence: Anchor confidence from 0.0 to 1.0.
+        source_document_type: Document family that supplied this fact after
+            packet triage/review.
+        source_role: Document role that supplied this fact after
+            packet triage/review.
+        excerpt_hash: SHA-256 hash prefix for the excerpt, used in sanitized
+            audit trails.
+        authority_reason: Source-authority decision that selected or retained
+            this fact.
     """
 
     source_document: str = ""
@@ -1350,6 +1398,10 @@ class DeclarationSourceAnchor(BaseModel):
     line_number: int | None = None
     table_id: str | None = None
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    source_document_type: DocumentType = DocumentType.UNKNOWN
+    source_role: DocumentRole = DocumentRole.UNKNOWN
+    excerpt_hash: str = ""
+    authority_reason: str = ""
 
     def to_provenance(self) -> EvidenceProvenance:
         """Convert the anchor into the shared evidence provenance contract.
@@ -1860,6 +1912,46 @@ class FactRoutingSummary(BaseModel):
         }
 
 
+class PrimaryInvoiceScopeSegment(BaseModel):
+    """One document segment included in the selected primary invoice scope.
+
+    Args:
+        filename: Segment or document filename used in provenance.
+        parent_filename: Parent uploaded file for bundled packets.
+        page_range: One-based page numbers included in this segment.
+        document_type: Confirmed or detected document family.
+        role: Confirmed or detected downstream role.
+        included_for: Why this segment belongs to the primary invoice scope.
+    """
+
+    filename: str
+    parent_filename: str = ""
+    page_range: list[int] = Field(default_factory=list)
+    document_type: DocumentType = DocumentType.UNKNOWN
+    role: DocumentRole = DocumentRole.UNKNOWN
+    included_for: Literal[
+        "primary_invoice",
+        "invoice_continuation",
+        "valuation_adjustment",
+    ] = "invoice_continuation"
+
+
+class PrimaryInvoiceScope(BaseModel):
+    """Selected primary commercial invoice and same-parent invoice segments.
+
+    Args:
+        parent_filename: Parent uploaded document containing the primary invoice.
+        selected_primary_document: Segment selected as the leading commercial
+            invoice for goods extraction.
+        included_segments: Primary, continuation, and valuation-adjustment
+            segments within the same parent invoice scope.
+    """
+
+    parent_filename: str = ""
+    selected_primary_document: str = ""
+    included_segments: list[PrimaryInvoiceScopeSegment] = Field(default_factory=list)
+
+
 class DocumentBundle(BaseModel):
     """Reconciled document intelligence bundle used before customs processing.
 
@@ -1868,6 +1960,8 @@ class DocumentBundle(BaseModel):
         documents: Per-document type/role records.
         document_links: Detected relationships between uploaded documents.
         primary_goods_document: File name selected as primary goods document.
+        primary_invoice_scope: Parent invoice scope containing selected
+            commercial invoice and same-parent continuations or adjustments.
         supporting_documents: Supporting document file names.
         goods_candidates: Potential classifiable goods lines.
         merged_goods_candidates: Deduplicated shipment-level goods lines.
@@ -1885,6 +1979,7 @@ class DocumentBundle(BaseModel):
     documents: list[DocumentRecord] = Field(default_factory=list)
     document_links: list[DocumentLink] = Field(default_factory=list)
     primary_goods_document: str | None = None
+    primary_invoice_scope: PrimaryInvoiceScope | None = None
     supporting_documents: list[str] = Field(default_factory=list)
     goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
     merged_goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
@@ -1942,12 +2037,16 @@ class DocumentBundle(BaseModel):
         source_candidates = self.merged_goods_candidates or self.goods_candidates
         if not self.primary_goods_document:
             return list(source_candidates)
+        primary_documents = set(
+            self.primary_invoice_scope_documents(include_adjustments=False)
+        )
+        primary_documents.add(self.primary_goods_document)
 
         primary_candidates = [
             candidate
             for candidate in source_candidates
             if any(
-                provenance.source_document == self.primary_goods_document
+                provenance.source_document in primary_documents
                 for provenance in candidate.provenance
             )
         ]
@@ -1958,10 +2057,40 @@ class DocumentBundle(BaseModel):
             candidate
             for candidate in self.goods_candidates
             if any(
-                provenance.source_document == self.primary_goods_document
+                provenance.source_document in primary_documents
                 for provenance in candidate.provenance
             )
         ]
+
+    def primary_invoice_scope_documents(
+        self,
+        *,
+        include_adjustments: bool = True,
+    ) -> list[str]:
+        """Return document names included in the primary invoice scope.
+
+        Args:
+            include_adjustments: Whether credit-note or valuation-adjustment
+                segments should be returned with commercial-invoice segments.
+
+        Returns:
+            Stable list of scoped document names.
+        """
+
+        if self.primary_invoice_scope is None:
+            return [self.primary_goods_document] if self.primary_goods_document else []
+        names: list[str] = []
+        for segment in self.primary_invoice_scope.included_segments:
+            if (
+                not include_adjustments
+                and segment.included_for == "valuation_adjustment"
+            ):
+                continue
+            if segment.filename and segment.filename not in names:
+                names.append(segment.filename)
+        if self.primary_goods_document and self.primary_goods_document not in names:
+            names.insert(0, self.primary_goods_document)
+        return names
 
     def _candidate_is_goods_value_eligible(
         self,
@@ -1978,6 +2107,7 @@ class DocumentBundle(BaseModel):
         """
 
         ineligible_types = {
+            DocumentType.CREDIT_NOTE,
             DocumentType.SERVICE_INVOICE,
             DocumentType.CUSTOMS_DECLARATION,
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
@@ -2001,6 +2131,9 @@ class DocumentBundle(BaseModel):
         if not source_records:
             return True
 
+        primary_scope_documents = set(
+            self.primary_invoice_scope_documents(include_adjustments=False)
+        )
         for record in source_records:
             if record.document_type in ineligible_types:
                 return False
@@ -2009,6 +2142,7 @@ class DocumentBundle(BaseModel):
             if (
                 record.document_type == DocumentType.COMMERCIAL_INVOICE
                 and record.role != DocumentRole.PRIMARY_GOODS_INVOICE
+                and record.filename not in primary_scope_documents
             ):
                 return False
         return True

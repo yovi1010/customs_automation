@@ -29,13 +29,16 @@ from customs_assistant.batch.ocr_quality import (
     OcrLayoutBlock,
     OcrLayoutTable,
     OcrLayoutToken,
+    OcrPageImageMetadata,
     OcrPageLayout,
     OcrPageQualityIssue,
     OcrPageResult,
     OcrRoutingSummary,
     OcrSelectedSource,
     OcrTableCell,
+    assess_text_lexical_quality,
     detect_page_quality_issues,
+    embedded_text_quality_issues,
     extract_single_pdf_page,
     render_pdf_page_to_png,
 )
@@ -542,6 +545,7 @@ class OcrFallbackRouter:
             OcrPageQualityIssue.PROVIDER_FAILURE,
             OcrPageQualityIssue.OCR_EMPTY,
             OcrPageQualityIssue.GARBAGE_TEXT,
+            OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT,
         }
         if issue_set.intersection(hard_issues):
             return True
@@ -662,13 +666,30 @@ class DocumentExtractor:
             for index, page in enumerate(reader.pages, 1):
                 page_text = page.extract_text() or ""
                 text_parts.append(page_text)
+                lexical_metrics = assess_text_lexical_quality(page_text)
+                lexical_issues = embedded_text_quality_issues(page_text)
                 page_results.append(
                     OcrPageResult(
                         page_number=index,
                         source="embedded_text",
                         text=page_text,
-                        quality_score=0.9 if page_text.strip() else 0.0,
-                        issues=[] if page_text.strip() else [OcrPageQualityIssue.OCR_EMPTY],
+                        quality_score=(
+                            min(0.9, lexical_metrics.quality_score)
+                            if page_text.strip()
+                            else 0.0
+                        ),
+                        issues=(
+                            lexical_issues
+                            if page_text.strip()
+                            else [OcrPageQualityIssue.OCR_EMPTY]
+                        ),
+                        source_decision="embedded_text",
+                        debug_metadata={
+                            "lexical_quality": lexical_metrics.model_dump(
+                                exclude={"char_count", "token_count"}
+                            ),
+                            "embedded_text_chars": len(page_text),
+                        },
                     )
                 )
             text = "\f".join(text_parts)  # form-feed preserves page boundaries for chunker
@@ -1760,12 +1781,25 @@ class DocumentExtractor:
                 page_results: list[OcrPageResult] = []
                 quality_warnings: list[str] = []
                 for index, page_text in enumerate(page_texts, 1):
+                    lexical_metrics = assess_text_lexical_quality(page_text)
                     base_page_result = OcrPageResult(
                         page_number=index,
                         source="mistral_ocr",
                         text=page_text,
-                        quality_score=0.82 if page_text.strip() else 0.25,
+                        quality_score=(
+                            min(0.82, lexical_metrics.quality_score)
+                            if page_text.strip()
+                            else 0.25
+                        ),
                         issues=[] if page_text.strip() else [OcrPageQualityIssue.OCR_EMPTY],
+                        source_decision="ocr",
+                        debug_metadata={
+                            "ocr_text_chars": len(page_text),
+                            "ocr_text_quality": lexical_metrics.model_dump(
+                                exclude={"char_count", "token_count"}
+                            ),
+                            "selected_source_decision": "ocr",
+                        },
                     )
                     layout_page = layout_pages[index - 1] if index <= len(layout_pages) else None
                     quality_report = detect_page_quality_issues(
@@ -1932,6 +1966,91 @@ class DocumentExtractor:
             issues=issues,
         )
 
+    def _ocr_page_result_with_embedded_comparison(
+        self,
+        *,
+        page_number: int,
+        ocr_text: str,
+        embedded_text: str,
+        quality_score: float,
+        preprocessing_actions: list[str],
+        issues: list[OcrPageQualityIssue],
+        image_metadata: OcrPageImageMetadata | None = None,
+    ) -> OcrPageResult:
+        """Return the selected page text after OCR-vs-embedded comparison.
+
+        Args:
+            page_number: One-based page number.
+            ocr_text: Text returned by rendered/provider OCR.
+            embedded_text: Original embedded PDF text, when present.
+            quality_score: Provider/preprocessing quality score.
+            preprocessing_actions: Routing and preprocessing actions.
+            issues: Page quality issues already detected.
+            image_metadata: Optional image metadata from preprocessing.
+
+        Returns:
+            Page result with canonical source decision and sanitized metadata.
+        """
+
+        selected_text = ocr_text
+        selected_source = "mistral_ocr"
+        selected_decision = "ocr"
+        actions = list(preprocessing_actions)
+        debug_metadata: dict[str, object] = {}
+        ocr_metrics = assess_text_lexical_quality(ocr_text)
+        selected_quality = min(quality_score, ocr_metrics.quality_score)
+        if embedded_text.strip():
+            embedded_metrics = assess_text_lexical_quality(embedded_text)
+            embedded_issues = embedded_text_quality_issues(embedded_text)
+            ocr_issues = embedded_text_quality_issues(ocr_text)
+            selected_decision = "hybrid"
+            actions.append("embedded_text_compared")
+            debug_metadata.update(
+                {
+                    "embedded_text_chars": len(embedded_text),
+                    "ocr_text_chars": len(ocr_text),
+                    "embedded_text_quality": embedded_metrics.model_dump(
+                        exclude={"char_count", "token_count"}
+                    ),
+                    "ocr_text_quality": ocr_metrics.model_dump(
+                        exclude={"char_count", "token_count"}
+                    ),
+                }
+            )
+            if (
+                not embedded_issues
+                and ocr_issues
+                and embedded_metrics.quality_score >= ocr_metrics.quality_score
+            ):
+                selected_text = embedded_text
+                selected_source = "embedded_text"
+                selected_quality = min(0.9, embedded_metrics.quality_score)
+                actions.append("ocr_text_rejected:lower_lexical_quality")
+            else:
+                reason = (
+                    embedded_issues[0].value
+                    if embedded_issues
+                    else "lower_lexical_quality"
+                )
+                actions.append(f"embedded_text_rejected:{reason}")
+                selected_quality = min(
+                    max(quality_score, 0.74),
+                    ocr_metrics.quality_score,
+                    0.86,
+                )
+        debug_metadata["selected_source_decision"] = selected_decision
+        return OcrPageResult(
+            page_number=page_number,
+            source=selected_source,
+            text=selected_text,
+            quality_score=selected_quality,
+            preprocessing_actions=list(dict.fromkeys(actions)),
+            issues=list(dict.fromkeys(issues)),
+            image_metadata=image_metadata,
+            source_decision=selected_decision,
+            debug_metadata=debug_metadata,
+        )
+
     def _combine_preview_page_results(
         self,
         page_results: list[OcrPageResult],
@@ -1997,6 +2116,7 @@ class DocumentExtractor:
         plan_issues: list[OcrPageQualityIssue],
         plan_actions: list[str],
         plan_quality_score: float,
+        embedded_text: str = "",
         max_retries: int = 3,
     ) -> tuple[OcrPageResult, int, bool]:
         """Preprocess and OCR one rendered page image with Mistral.
@@ -2007,6 +2127,7 @@ class DocumentExtractor:
             plan_issues: Issues from intake planning.
             plan_actions: Actions from intake planning.
             plan_quality_score: Intake quality score.
+            embedded_text: Original embedded PDF text to compare against OCR.
             max_retries: Maximum Mistral attempts.
 
         Returns:
@@ -2052,6 +2173,8 @@ class DocumentExtractor:
                     preprocessing_actions=[*plan_actions, *preprocessed.preprocessing_actions],
                     issues=list(dict.fromkeys(issues)),
                     image_metadata=preprocessed.metadata,
+                    source_decision="ocr",
+                    debug_metadata={"selected_source_decision": "ocr"},
                 ),
                 mistral_result.attempts,
                 True,
@@ -2070,10 +2193,10 @@ class DocumentExtractor:
             issue for page_result in mistral_result.page_results for issue in page_result.issues
         ]]))
         return (
-            OcrPageResult(
+            self._ocr_page_result_with_embedded_comparison(
                 page_number=page_number,
-                source="mistral_ocr",
-                text=page_text,
+                ocr_text=page_text,
+                embedded_text=embedded_text,
                 quality_score=page_quality,
                 preprocessing_actions=[*plan_actions, *preprocessed.preprocessing_actions],
                 issues=result_issues,
@@ -2091,6 +2214,7 @@ class DocumentExtractor:
         plan_issues: list[OcrPageQualityIssue],
         plan_actions: list[str],
         plan_quality_score: float,
+        embedded_text: str = "",
         max_retries: int = 3,
     ) -> tuple[OcrPageResult, int, bool]:
         """OCR one PDF page through Mistral when image rendering fails.
@@ -2101,6 +2225,7 @@ class DocumentExtractor:
             plan_issues: Issues from intake planning.
             plan_actions: Actions from intake planning or failed rendering.
             plan_quality_score: Intake quality score.
+            embedded_text: Original embedded PDF text to compare against OCR.
             max_retries: Maximum Mistral attempts.
 
         Returns:
@@ -2156,6 +2281,8 @@ class DocumentExtractor:
                     quality_score=min(plan_quality_score, 0.25),
                     preprocessing_actions=actions,
                     issues=list(dict.fromkeys(issues)),
+                    source_decision="ocr",
+                    debug_metadata={"selected_source_decision": "ocr"},
                 ),
                 mistral_result.attempts,
                 True,
@@ -2167,10 +2294,10 @@ class DocumentExtractor:
             else mistral_result.text
         )
         return (
-            OcrPageResult(
+            self._ocr_page_result_with_embedded_comparison(
                 page_number=page_number,
-                source="mistral_ocr",
-                text=page_text,
+                ocr_text=page_text,
+                embedded_text=embedded_text,
                 quality_score=min(0.78, max(plan_quality_score, 0.3)),
                 preprocessing_actions=actions,
                 issues=list(dict.fromkeys(issues)),
@@ -2198,6 +2325,7 @@ class DocumentExtractor:
         provider_failures = 0
         for page_plan in plan.page_plans:
             if page_plan.selected_source is OcrSelectedSource.EMBEDDED_TEXT:
+                lexical_metrics = assess_text_lexical_quality(page_plan.embedded_text)
                 page_results.append(
                     OcrPageResult(
                         page_number=page_plan.page_number,
@@ -2206,6 +2334,14 @@ class DocumentExtractor:
                         quality_score=page_plan.quality_score,
                         preprocessing_actions=list(page_plan.preprocessing_actions),
                         issues=list(page_plan.issues),
+                        source_decision="embedded_text",
+                        debug_metadata={
+                            "lexical_quality": lexical_metrics.model_dump(
+                                exclude={"char_count", "token_count"}
+                            ),
+                            "embedded_text_chars": len(page_plan.embedded_text),
+                            "selected_source_decision": "embedded_text",
+                        },
                     )
                 )
                 continue
@@ -2251,6 +2387,7 @@ class DocumentExtractor:
                         "render_pdf_page_failed",
                     ],
                     plan_quality_score=page_plan.quality_score,
+                    embedded_text=page_plan.embedded_text,
                 )
                 attempts += page_attempts
                 provider_failures += 1 if failed else 0
@@ -2262,6 +2399,7 @@ class DocumentExtractor:
                 plan_issues=list(page_plan.issues),
                 plan_actions=list(page_plan.preprocessing_actions),
                 plan_quality_score=page_plan.quality_score,
+                embedded_text=page_plan.embedded_text,
             )
             attempts += page_attempts
             provider_failures += 1 if failed else 0

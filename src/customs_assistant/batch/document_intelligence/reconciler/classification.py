@@ -78,6 +78,17 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
     ...,
 ] = (
     (
+        DocumentType.CREDIT_NOTE,
+        DocumentRole.SUPPORTING_VALUATION,
+        "Credit note",
+        (
+            "credit note",
+            "credit memo",
+            "credit memorandum",
+            "commercial credit note",
+        ),
+    ),
+    (
         DocumentType.ATR_MOVEMENT_CERTIFICATE,
         DocumentRole.SUPPORTING_ORIGIN,
         "A.TR movement certificate",
@@ -90,6 +101,65 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "dolaşım belgesi",
             "dolasim belgesi",
             "warenverkehrsbescheinigung",
+        ),
+    ),
+    (
+        DocumentType.RULES_OR_GUIDANCE,
+        DocumentRole.IGNORE,
+        "Rules or guidance",
+        (
+            "rules of origin guidance",
+            "rules of origin instructions",
+            "guidance notes",
+            "completion guidance",
+            "instructions for completion",
+            "how to complete",
+            "explanatory notes",
+        ),
+    ),
+    (
+        DocumentType.INSTRUCTION_PAGE,
+        DocumentRole.IGNORE,
+        "Instruction page",
+        (
+            "instruction page",
+            "form instructions",
+            "instructions for filling",
+            "completion instructions",
+        ),
+    ),
+    (
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "Certificate of analysis",
+        (
+            "certificate of analysis",
+            "analysis certificate",
+            "laboratory analysis",
+            "test certificate",
+        ),
+    ),
+    (
+        DocumentType.INSPECTION_CERTIFICATE,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "Inspection certificate",
+        (
+            "inspection certificate",
+            "certificate of inspection",
+            "material certificate",
+            "certificate 3.1",
+            "en 10204",
+        ),
+    ),
+    (
+        DocumentType.CERTIFICATE_OF_QUALITY,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "Certificate of quality",
+        (
+            "certificate of quality",
+            "quality certificate",
+            "certificate of conformity",
+            "conformity certificate",
         ),
     ),
     (
@@ -168,17 +238,14 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
         ),
     ),
     (
-        DocumentType.INSPECTION_CERTIFICATE,
-        DocumentRole.SUPPORTING_GOODS_DETAIL,
-        "Inspection certificate",
+        DocumentType.INSURANCE_CERTIFICATE,
+        DocumentRole.SUPPORTING_VALUATION,
+        "Insurance certificate",
         (
-            "inspection certificate",
-            "certificate of inspection",
-            "material certificate",
-            "certificate 3.1",
-            "en 10204",
-            "quality certificate",
-            "analysis certificate",
+            "insurance certificate",
+            "marine insurance certificate",
+            "cargo insurance certificate",
+            "insurance policy",
         ),
     ),
     (
@@ -231,6 +298,15 @@ _ORIGIN_CERTIFICATE_STRUCTURE_RE = re.compile(
     r"chamber\s+of\s+commerce|"
     r"issuing\s+authority\s+certif(?:y|ies)"
     r")\b",
+    re.IGNORECASE,
+)
+_BILL_OF_LADING_TITLE_RE = re.compile(
+    r"\b(?:ocean\s+|sea\s+)?bill\s+of\s+lading\b|\bnon[-\s]?negotiable\s+(?:sea\s+)?waybill\b",
+    re.IGNORECASE,
+)
+_BILL_OF_LADING_STRUCTURAL_RE = re.compile(
+    r"\b(vessel|voyage|port\s+of\s+loading|port\s+of\s+discharge|place\s+of\s+receipt|"
+    r"place\s+of\s+delivery|carrier|shipper|consignee|container\s+no)\b",
     re.IGNORECASE,
 )
 
@@ -399,6 +475,7 @@ class ReconcilerClassificationMixin:
             group_aliases(language_codes, "bill_of_lading_signals"),
         )
         has_bill_of_lading = bill_match is not None
+        has_clear_bill_of_lading = self._has_clear_bill_of_lading_structure(normalized_text)
         cmr_aliases = group_aliases(language_codes, "cmr_signals")
         heading_text = "\n".join(normalized_text.splitlines()[:8])
         cmr_heading_match = match_trade_token(
@@ -463,7 +540,7 @@ class ReconcilerClassificationMixin:
             title = "Proof of origin"
             matched_alias = origin_match.alias if origin_match else None
             matched_span = (origin_match.start, origin_match.end) if origin_match else None
-        elif has_bill_of_lading:
+        elif has_bill_of_lading and (not has_commercial_invoice or has_clear_bill_of_lading):
             document_type = DocumentType.BILL_OF_LADING
             role = DocumentRole.SUPPORTING_TRANSPORT
             confidence = fixed_document_confidence(document_type)
@@ -622,6 +699,19 @@ class ReconcilerClassificationMixin:
             matched_alias=matched_alias,
             matched_alias_span=matched_span,
         )
+
+    def _has_clear_bill_of_lading_structure(self, normalized_text: str) -> bool:
+        """Return whether text has a B/L title plus transport form fields."""
+
+        heading_text = "\n".join(normalized_text.splitlines()[:8])
+        if _BILL_OF_LADING_TITLE_RE.search(heading_text) is None:
+            return False
+        structural_tokens = {
+            match.group(0).casefold()
+            for match in _BILL_OF_LADING_STRUCTURAL_RE.finditer(normalized_text)
+            if match.group(0).strip()
+        }
+        return len(structural_tokens) >= 2
 
     def _customs_document_marker(
         self,

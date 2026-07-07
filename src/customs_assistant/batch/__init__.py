@@ -17,17 +17,6 @@ from .declaration_classification import (
     classify_declaration_line,
     classify_declaration_lines,
 )
-from .declaration_group_classification import approve_declaration_group_candidate
-from .declaration_group_classification_summary import (
-    GroupClassificationCandidateSummary,
-    GroupClassificationQuestionPriority,
-    GroupClassificationQuestionSource,
-    GroupClassificationReviewActionSummary,
-    GroupClassificationReviewQuestion,
-    GroupClassificationSummary,
-    GroupClassificationSummaryStatus,
-    build_group_classification_summaries,
-)
 from .declaration_completeness import (
     DeclarationCompletenessField,
     DeclarationCompletenessLineResult,
@@ -49,6 +38,17 @@ from .declaration_export_roadmap import (
     build_declaration_export_roadmap,
     declaration_export_target_contracts,
 )
+from .declaration_group_classification import approve_declaration_group_candidate
+from .declaration_group_classification_summary import (
+    GroupClassificationCandidateSummary,
+    GroupClassificationQuestionPriority,
+    GroupClassificationQuestionSource,
+    GroupClassificationReviewActionSummary,
+    GroupClassificationReviewQuestion,
+    GroupClassificationSummary,
+    GroupClassificationSummaryStatus,
+    build_group_classification_summaries,
+)
 from .declaration_origin import (
     ContentRepositoryDeclarationOriginRuleProvider,
     DeclarationOriginLineContext,
@@ -61,8 +61,10 @@ from .declaration_origin import (
     determine_declaration_origin_preference,
 )
 from .declaration_valuation import (
+    declaration_valuation_input_from_bundle,
     declaration_valuation_input_from_lines,
     value_declaration_lines,
+    value_declaration_lines_from_bundle,
 )
 from .filing_readiness import evaluate_batch_line_filing_readiness, update_filing_readiness
 from .models import BatchJob, ConfidenceLevel, ItemStatus, JobStatus, ProcessedLineItem, UploadedInvoice
@@ -125,14 +127,16 @@ __all__ = [
     "build_batch_decision_synthesis",
     "build_declaration_completeness_resolution",
     "build_declaration_export_roadmap",
-    "build_ocr_fields_from_context",
     "build_group_classification_summaries",
+    "build_ocr_fields_from_context",
     "classify_declaration_line",
     "classify_declaration_lines",
     "declaration_export_target_contracts",
+    "declaration_valuation_input_from_bundle",
     "declaration_valuation_input_from_lines",
     "determine_declaration_origin_preference",
     "evaluate_batch_line_filing_readiness",
     "update_filing_readiness",
     "value_declaration_lines",
+    "value_declaration_lines_from_bundle",
 ]

@@ -8,7 +8,7 @@ import logging
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -48,7 +48,7 @@ from customs_assistant.batch.declaration_origin import (
 )
 from customs_assistant.batch.declaration_valuation import (
     declaration_valuation_shipment_input_from_bundle,
-    value_declaration_lines,
+    value_declaration_lines_from_bundle,
 )
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
@@ -75,7 +75,6 @@ from customs_assistant.batch.taric_enrichment import (
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.countries import normalize_country_code
-from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.models import (
     Alternative,
     Citation,
@@ -84,11 +83,14 @@ from customs_assistant.core.models import (
     OriginEvidence,
     ValuationResult,
 )
-from customs_assistant.valuation.declaration_worksheet import (
-    DeclarationValuationLineWorksheet,
-    DeclarationValuationProvider,
-    DeclarationValuationWorksheet,
-)
+from customs_assistant.valuation.declaration_worksheet import DeclarationValuationWorksheet  # noqa: TC001
+
+if TYPE_CHECKING:
+    from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
+    from customs_assistant.valuation.declaration_worksheet import (
+        DeclarationValuationLineWorksheet,
+        DeclarationValuationProvider,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +235,9 @@ class BatchDecisionPipeline:
             document_bundle.declaration_facts,
             source_document_types=source_document_types,
             primary_goods_document=document_bundle.primary_goods_document,
+            primary_invoice_scope_documents=document_bundle.primary_invoice_scope_documents(
+                include_adjustments=False
+            ),
             document_links=document_bundle.document_links,
         )
         lines = normalization.lines
@@ -395,11 +400,13 @@ class BatchDecisionPipeline:
                 deep=True,
             )
         provider = valuation_provider or self.default_valuation_provider
-        return await value_declaration_lines(
+        return await value_declaration_lines_from_bundle(
             lines,
-            shipment,
+            bundle,
+            fallback_shipment_id=job.job_id,
             orchestrator=provider,
             duty_treatment_country=_duty_treatment_country_from_bundle(bundle),
+            method_a_evidence=method_a_evidence,
         )
 
     async def _enrich_taric_lines(
@@ -418,6 +425,7 @@ class BatchDecisionPipeline:
             duty_service=provider,
             reference_date=job.invoice_date,
             preferential_agreements=preferential_agreements,
+            include_provisional=True,
         )
 
     def _apply_taric_enrichments_to_items(
@@ -444,8 +452,10 @@ class BatchDecisionPipeline:
                 [*item.regulatory_warnings, *action_reasons]
             )
             if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
+                _apply_mfn_fallback_to_duty_treatment(item, enrichment)
                 continue
             duty_rate = Decimal(str(enrichment.mfn_duty_rate))
+            _apply_mfn_fallback_to_duty_treatment(item, enrichment)
             item.duty_rate = float(duty_rate)
             item.duty_breakdown = _append_sentence(
                 item.duty_breakdown,
@@ -571,6 +581,29 @@ class BatchDecisionPipeline:
             item.status = ItemStatus.REQUIRES_INPUT if has_blockers else ItemStatus.SUCCESS
 
 
+def _apply_mfn_fallback_to_duty_treatment(
+    item: ProcessedLineItem,
+    enrichment: DeclarationTaricEnrichment,
+) -> None:
+    """Attach product-origin MFN lookup results to an existing treatment result."""
+
+    treatment = item.duty_treatment_result
+    if treatment is None or enrichment.mfn_duty_rate is None:
+        return
+    duty_rate_mfn = Decimal(str(enrichment.mfn_duty_rate))
+    updates: dict[str, object] = {"duty_rate_mfn": duty_rate_mfn}
+    if treatment.route in {"customs_union", "preferential_agreement"}:
+        updates["duty_rate_preferential"] = (
+            treatment.duty_rate_preferential or Decimal("0")
+        )
+        customs_value = _decimal_from_text(item.customs_value)
+        if customs_value is not None:
+            updates["duty_due_provisional"] = (
+                customs_value * duty_rate_mfn / Decimal("100")
+            ).quantize(Decimal("0.01"))
+    item.duty_treatment_result = treatment.model_copy(update=updates, deep=True)
+
+
 def _apply_duty_treatment_resolution(
     item: ProcessedLineItem,
     result: ValuationResult,
@@ -580,6 +613,7 @@ def _apply_duty_treatment_resolution(
 ) -> None:
     """Resolve and apply explicit duty-treatment basis to a batch item."""
 
+    origin_treatment = item.duty_treatment_result
     treatment = resolve_duty_treatment(
         DutyTreatmentResolverInput(
             line_id=item.line_id or str(item.line_number),
@@ -596,6 +630,31 @@ def _apply_duty_treatment_resolution(
             ),
             selected_agreement=item.preference_agreement,
             preference_eligible=item.preference_eligible is True,
+            preferential_origin_country=(
+                origin_treatment.preferential_origin_country
+                if origin_treatment is not None
+                else None
+            ),
+            preferential_origin_statement=(
+                origin_treatment.preferential_origin_statement
+                if origin_treatment is not None
+                else item.proof_of_origin
+            ),
+            preference_claimed=(
+                origin_treatment.preference_claimed
+                if origin_treatment is not None
+                else None
+            ),
+            preference_available=(
+                origin_treatment.preference_available
+                if origin_treatment is not None
+                else item.preference_eligible
+            ),
+            preference_needs_review=(
+                origin_treatment.preference_needs_review
+                if origin_treatment is not None
+                else None
+            ),
             customs_value=result.customs_value,
             default_duty_rate=None if item.preference_eligible else result.duty_rate,
             taric_measure_type_id=result.duty_measure_type_id,

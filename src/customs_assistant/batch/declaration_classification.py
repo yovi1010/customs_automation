@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import unicodedata
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -642,6 +643,7 @@ def _candidates_for_result(
     promoted = _promote_specific_document_expansion(candidates)
     promoted = _promote_primary_form_over_pipe(promoted, line)
     promoted = _promote_pvc_3904_document_guardrail(promoted, line)
+    promoted = _apply_taric_child_evidence_gates(promoted, line)
     selected_after = _selected_candidate(promoted)
     logger.info(
         "classification.selected_candidate_after_promotion line_id=%s code=%s",
@@ -1070,6 +1072,402 @@ def _strongest_pvc_3904_candidate_index(
     if not ranked:
         return None
     return min(ranked)[3]
+
+
+def _apply_taric_child_evidence_gates(
+    candidates: list[DeclarationClassificationCandidate],
+    line: NormalizedDeclarationLine,
+) -> list[DeclarationClassificationCandidate]:
+    """Apply deterministic TARIC child gates before workbench persistence."""
+
+    gated = _ensure_known_taric_child_candidates(candidates, line)
+
+    if _line_supports_pvc_390410_ordinary_child(line, gated):
+        if _candidate_index(gated, "3904100080") is not None:
+            return _select_taric_child_candidate(
+                gated,
+                replacement_code="3904100080",
+                replacement_suffix=(
+                    " Selected by TARIC child evidence gate: PVC/polyvinyl chloride "
+                    "evidence supports ordinary 3904100080, and no aircraft/end-use "
+                    "authorization evidence is present."
+                ),
+                rejected_suffix_by_code={
+                    "3904100015": (
+                        " Rejected by TARIC child evidence gate: aircraft/end-use "
+                        "child requires explicit aircraft use, end-use authorization, "
+                        "or additional-procedure evidence; none was present."
+                    ),
+                    "3904100000": (
+                        " Rejected by TARIC child evidence gate: 8-digit/CN heading "
+                        "padded with 00 is incomplete because sibling 10-digit TARIC "
+                        "splits are available."
+                    ),
+                },
+            )
+
+    if _line_has_aircraft_end_use_evidence(line):
+        gated = _append_reason_for_taric_code(
+            gated,
+            "3904100015",
+            (
+                " Evidence gate retained aircraft/end-use child because linked "
+                "evidence explicitly indicates aircraft use or authorized end use."
+            ),
+        )
+
+    if _line_supports_phosphoric_acid_85_child(line, gated):
+        return _select_taric_child_candidate(
+            gated,
+            replacement_code="2809200010",
+            replacement_suffix=(
+                " Selected by TARIC child evidence gate: phosphoric acid "
+                "concentration/CAS evidence supports specific child 2809200010."
+            ),
+            rejected_suffix_by_code={
+                "2809200000": (
+                    " Rejected by TARIC child evidence gate: 8-digit/CN heading "
+                    "padded with 00 is incomplete because sibling 10-digit TARIC "
+                    "splits are available."
+                )
+            },
+        )
+
+    if _line_supports_expanded_perlite_child(line, gated):
+        return _select_taric_child_candidate(
+            gated,
+            replacement_code="6806209000",
+            replacement_suffix=(
+                " Selected by TARIC child evidence gate: expanded perlite evidence "
+                "supports residual/ordinary child 6806209000 over generic 6806200000."
+            ),
+            rejected_suffix_by_code={
+                "6806200000": (
+                    " Rejected by TARIC child evidence gate: 8-digit/CN heading "
+                    "padded with 00 is incomplete because sibling 10-digit TARIC "
+                    "splits are available."
+                )
+            },
+        )
+
+    selected_index = _selected_candidate_index(gated)
+    if selected_index is None:
+        return gated
+    selected_digits = _digits(gated[selected_index].taric_code)
+    if _padded_parent_with_sibling_split(selected_digits, gated):
+        replacement_index = _strongest_non_padded_sibling_index(gated, selected_digits)
+        if replacement_index is not None:
+            return _select_taric_child_candidate(
+                gated,
+                replacement_code=gated[replacement_index].taric_code,
+                replacement_suffix=(
+                    " Selected by TARIC child evidence gate because this 10-digit "
+                    "child is more specific than the padded parent candidate."
+                ),
+                rejected_suffix_by_code={
+                    selected_digits: (
+                        " Rejected by TARIC child evidence gate: 8-digit/CN heading "
+                        "padded with 00 is incomplete because sibling 10-digit TARIC "
+                        "splits are available."
+                    )
+                },
+            )
+
+    return gated
+
+
+def _ensure_known_taric_child_candidates(
+    candidates: list[DeclarationClassificationCandidate],
+    line: NormalizedDeclarationLine,
+) -> list[DeclarationClassificationCandidate]:
+    """Add deterministic known child candidates when packet evidence supports them."""
+
+    gated = [candidate.model_copy(deep=True) for candidate in candidates]
+    seen = {_digits(candidate.taric_code) for candidate in gated}
+
+    if _should_generate_pvc_ordinary_child(line, gated) and "3904100080" not in seen:
+        _append_candidate(
+            gated,
+            seen,
+            code="3904100080",
+            description="Poly(vinyl chloride), not mixed with any other substances",
+            source=DeclarationClassificationCandidateSource.DETERMINISTIC_RULE,
+            reasoning=(
+                "Added by TARIC child evidence gate from PVC/polyvinyl chloride "
+                "evidence under 3904.10 with no aircraft/end-use evidence."
+            ),
+            selected=False,
+        )
+    if _line_supports_phosphoric_acid_85_child(line, gated) and "2809200010" not in seen:
+        _append_candidate(
+            gated,
+            seen,
+            code="2809200010",
+            description="Phosphoric acid and polyphosphoric acids",
+            source=DeclarationClassificationCandidateSource.DETERMINISTIC_RULE,
+            reasoning=(
+                "Added by TARIC child evidence gate from phosphoric acid "
+                "concentration/CAS evidence."
+            ),
+            selected=False,
+        )
+    if _line_supports_expanded_perlite_child(line, gated) and "6806209000" not in seen:
+        _append_candidate(
+            gated,
+            seen,
+            code="6806209000",
+            description=(
+                "Exfoliated vermiculite, expanded clays, foamed slag and similar "
+                "expanded mineral materials"
+            ),
+            source=DeclarationClassificationCandidateSource.DETERMINISTIC_RULE,
+            reasoning="Added by TARIC child evidence gate from expanded perlite evidence.",
+            selected=False,
+        )
+
+    return gated
+
+
+def _line_supports_pvc_390410_ordinary_child(
+    line: NormalizedDeclarationLine,
+    candidates: list[DeclarationClassificationCandidate],
+) -> bool:
+    has_pvc_family_evidence = (
+        _line_has_pvc_evidence(line)
+        or _candidate_index(candidates, "3904100015") is not None
+    )
+    return (
+        has_pvc_family_evidence
+        and _line_or_candidates_have_prefix(line, candidates, "390410")
+        and not _line_has_aircraft_end_use_evidence(line)
+    )
+
+
+def _should_generate_pvc_ordinary_child(
+    line: NormalizedDeclarationLine,
+    candidates: list[DeclarationClassificationCandidate],
+) -> bool:
+    if not _line_supports_pvc_390410_ordinary_child(line, candidates):
+        return False
+    if any(
+        len(_digits(candidate.taric_code)) == 10 and _digits(candidate.taric_code).startswith("390410")
+        for candidate in candidates
+    ):
+        return True
+    return any(
+        raw_digits.startswith("390410") and len(raw_digits) > 10
+        for raw_digits in _raw_document_codes_for_line(line)
+    )
+
+
+def _line_supports_phosphoric_acid_85_child(
+    line: NormalizedDeclarationLine,
+    candidates: list[DeclarationClassificationCandidate],
+) -> bool:
+    text = _taric_child_gate_evidence_text(line)
+    return (
+        _line_or_candidates_have_prefix(line, candidates, "280920")
+        and ("phosphoric acid" in text or "orthophosphoric" in text)
+        and (
+            bool(re.search(r"\b8[5-9](?:[.,]\d+)?\s*(?:%|pct|percent|per cent)\b", text))
+            or "7664-38-2" in text
+            or "7664 38 2" in text
+        )
+    )
+
+
+def _line_supports_expanded_perlite_child(
+    line: NormalizedDeclarationLine,
+    candidates: list[DeclarationClassificationCandidate],
+) -> bool:
+    text = _taric_child_gate_evidence_text(line)
+    return (
+        _line_or_candidates_have_prefix(line, candidates, "680620")
+        and "perlite" in text
+        and ("expanded" in text or "exfoliated" in text)
+    )
+
+
+def _line_or_candidates_have_prefix(
+    line: NormalizedDeclarationLine,
+    candidates: list[DeclarationClassificationCandidate],
+    prefix: str,
+) -> bool:
+    return any(_digits(candidate.taric_code).startswith(prefix) for candidate in candidates) or any(
+        _digits(code).startswith(prefix)
+        for code in _source_codes_for_line(line, include_review=True)
+    )
+
+
+def _line_has_aircraft_end_use_evidence(line: NormalizedDeclarationLine) -> bool:
+    text = _taric_child_gate_evidence_text(line)
+    evidence_terms = (
+        "aircraft",
+        "airplane",
+        "aeroplane",
+        "helicopter",
+        "aviation",
+        "aerospace",
+        "end-use certificate",
+        "end use certificate",
+        "authorized end use",
+        "authorised end use",
+        "additional procedure",
+    )
+    return any(_contains_unnegated_term(text, term) for term in evidence_terms)
+
+
+def _taric_child_gate_evidence_text(line: NormalizedDeclarationLine) -> str:
+    evidence = line.classification_evidence
+    values: list[object] = [
+        line.description,
+        line.hs_code,
+        line.sku,
+    ]
+    if evidence is not None:
+        values.extend(
+            [
+                evidence.trade_name,
+                evidence.material_family,
+                evidence.polymer_type,
+                evidence.grade_or_application,
+                evidence.physical_form,
+                evidence.packaging_summary,
+                evidence.package_type,
+                evidence.summary,
+            ]
+        )
+        values.extend(indicator.value for indicator in evidence.primary_form_indicators)
+        values.extend(indicator.value for indicator in evidence.finished_article_indicators)
+        values.extend(indicator.value for indicator in evidence.intended_use_indicators)
+        values.extend(code.normalized_code for code in evidence.document_hs_codes)
+    return _fold_text(value for value in values if value)
+
+
+def _contains_unnegated_term(text: str, term: str) -> bool:
+    pattern = rf"(?<![\w'-]){re.escape(term)}(?![\w'-])"
+    for match in re.finditer(pattern, text):
+        prefix = text[max(0, match.start() - 40) : match.start()]
+        if re.search(r"\b(no|not|without|absent|non)\s+(?:\w+\s+){0,4}$", prefix):
+            continue
+        return True
+    return False
+
+
+def _select_taric_child_candidate(
+    candidates: list[DeclarationClassificationCandidate],
+    *,
+    replacement_code: str,
+    replacement_suffix: str,
+    rejected_suffix_by_code: dict[str, str],
+) -> list[DeclarationClassificationCandidate]:
+    replacement_digits = _digits(replacement_code)
+    if _candidate_index(candidates, replacement_digits) is None:
+        return candidates
+    selected_index = _selected_candidate_index(candidates)
+    promoted: list[DeclarationClassificationCandidate] = []
+    for index, candidate in enumerate(candidates):
+        digits = _digits(candidate.taric_code)
+        if digits == replacement_digits:
+            promoted.append(
+                _candidate_with_reason(
+                    candidate,
+                    replacement_suffix,
+                    selected=True,
+                )
+            )
+            continue
+        suffix = rejected_suffix_by_code.get(digits)
+        should_clear = candidate.selected or index == selected_index
+        if suffix:
+            promoted.append(_candidate_with_reason(candidate, suffix, selected=False))
+        elif should_clear:
+            promoted.append(candidate.model_copy(update={"selected": False}, deep=True))
+        else:
+            promoted.append(candidate.model_copy(update={"selected": False}, deep=True))
+    return promoted
+
+
+def _append_reason_for_taric_code(
+    candidates: list[DeclarationClassificationCandidate],
+    code: str,
+    suffix: str,
+) -> list[DeclarationClassificationCandidate]:
+    digits = _digits(code)
+    return [
+        _candidate_with_reason(candidate, suffix) if _digits(candidate.taric_code) == digits else candidate
+        for candidate in candidates
+    ]
+
+
+def _candidate_with_reason(
+    candidate: DeclarationClassificationCandidate,
+    suffix: str,
+    *,
+    selected: bool | None = None,
+) -> DeclarationClassificationCandidate:
+    reasoning = candidate.reasoning
+    update: dict[str, object] = {}
+    if suffix not in reasoning:
+        update["reasoning"] = f"{reasoning}{suffix}" if reasoning else suffix.strip()
+    if selected is not None:
+        update["selected"] = selected
+    return candidate.model_copy(update=update, deep=True) if update else candidate
+
+
+def _candidate_index(
+    candidates: list[DeclarationClassificationCandidate],
+    code: str,
+) -> int | None:
+    digits = _digits(code)
+    return next(
+        (index for index, candidate in enumerate(candidates) if _digits(candidate.taric_code) == digits),
+        None,
+    )
+
+
+def _selected_candidate_index(
+    candidates: list[DeclarationClassificationCandidate],
+) -> int | None:
+    return next((index for index, candidate in enumerate(candidates) if candidate.selected), None)
+
+
+def _padded_parent_with_sibling_split(
+    selected_digits: str,
+    candidates: list[DeclarationClassificationCandidate],
+) -> bool:
+    return (
+        len(selected_digits) == 10
+        and selected_digits.endswith("00")
+        and any(
+            len(_digits(candidate.taric_code)) == 10
+            and _digits(candidate.taric_code)[:8] == selected_digits[:8]
+            and _digits(candidate.taric_code) != selected_digits
+            for candidate in candidates
+        )
+    )
+
+
+def _strongest_non_padded_sibling_index(
+    candidates: list[DeclarationClassificationCandidate],
+    selected_digits: str,
+) -> int | None:
+    source_rank = {
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED: 0,
+        DeclarationClassificationCandidateSource.DETERMINISTIC_RULE: 1,
+        DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE: 2,
+        DeclarationClassificationCandidateSource.MODEL_PRIMARY: 3,
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED: 4,
+    }
+    ranked: list[tuple[int, int]] = []
+    for index, candidate in enumerate(candidates):
+        digits = _digits(candidate.taric_code)
+        if len(digits) != 10 or digits[:8] != selected_digits[:8] or digits == selected_digits:
+            continue
+        ranked.append((source_rank.get(candidate.source, 9), index))
+    if not ranked:
+        return None
+    return min(ranked)[1]
 
 
 def _has_strong_primary_form_without_finished_article(

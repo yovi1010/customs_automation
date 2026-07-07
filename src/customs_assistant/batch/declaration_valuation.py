@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
 
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine  # noqa: TC001
-from customs_assistant.batch.document_intelligence.models import (  # noqa: TC001
+from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationGoodsLine,
     DocumentBundle,
+    DocumentType,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
+from customs_assistant.core.money import normalize_monetary_currency
 from customs_assistant.valuation.declaration_worksheet import (
+    DeclarationMethodAEvidenceProfile,
+    DeclarationValuationAdjustment,
     DeclarationValuationLineInput,
     DeclarationValuationProvider,
     DeclarationValuationReviewerOverride,
@@ -22,18 +27,25 @@ from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationWorksheetInput,
     build_declaration_valuation_worksheet,
 )
+from customs_assistant.valuation.freight_policy import apply_unsplit_freight_policy
+
+if TYPE_CHECKING:
+    from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+    from customs_assistant.core.models import EvidenceFact
 
 
 def declaration_valuation_shipment_input_from_bundle(
     bundle: DocumentBundle,
     *,
     fallback_shipment_id: str,
+    declaration_currency: str | None = None,
 ) -> DeclarationValuationShipmentInput:
     """Build shipment-level valuation input from declaration document facts.
 
     Args:
         bundle: Validated document bundle with declaration facts.
         fallback_shipment_id: Shipment identifier to use when the bundle has no ID.
+        declaration_currency: Optional target declaration currency, e.g. BGN.
 
     Returns:
         Shipment-level valuation input for declaration worksheet building.
@@ -48,20 +60,51 @@ def declaration_valuation_shipment_input_from_bundle(
         raise ValueError("bundle declaration facts require a parseable invoice date")
 
     incoterm_text = _fact_text(facts.incoterms.incoterm)
+    incoterm = _incoterm_code(incoterm_text)
+    incoterm_named_place = (
+        _fact_text(facts.incoterms.named_place)
+        or _incoterm_named_place_from_text(incoterm_text)
+    )
+    currency = (
+        _fact_text(facts.currencies.transaction_currency)
+        or _first_line_currency(facts.goods.lines)
+        or ""
+    )
+    notes = _valuation_notes_from_bundle(bundle)
+    freight = _freight_mapping_from_bundle(
+        bundle,
+        currency=currency,
+        incoterm=incoterm,
+        incoterm_named_place=incoterm_named_place,
+    )
+    notes.extend(freight.notes)
+    insurance = _insurance_mapping_from_bundle(
+        bundle,
+        currency=currency,
+        incoterm=incoterm,
+        incoterm_named_place=incoterm_named_place,
+    )
+    notes.extend(insurance.notes)
+    adjustments = _credit_note_adjustments_from_bundle(bundle, currency=currency)
+    for adjustment in adjustments:
+        notes.append(
+            f"credit_note_applied={_format_decimal(adjustment.amount)} {adjustment.currency}"
+            if adjustment.reviewer_status == "applied"
+            else f"credit_note_review_required={_format_decimal(adjustment.amount)} {adjustment.currency}"
+        )
     return DeclarationValuationShipmentInput(
         shipment_id=bundle.bundle_id or fallback_shipment_id,
         invoice_date=invoice_date,
-        currency=(
-            _fact_text(facts.currencies.transaction_currency)
-            or _first_line_currency(facts.goods.lines)
-            or ""
-        ),
-        incoterm=_incoterm_code(incoterm_text),
-        incoterm_named_place=(
-            _fact_text(facts.incoterms.named_place)
-            or _incoterm_named_place_from_text(incoterm_text)
-        ),
-        notes=_valuation_notes_from_bundle(bundle),
+        currency=currency,
+        incoterm=incoterm,
+        incoterm_named_place=incoterm_named_place,
+        freight_to_eu_border=freight.freight_to_eu_border,
+        freight_internal_eu=freight.freight_internal_eu,
+        freight_split_detected=freight.freight_split_detected,
+        insurance_cost=insurance.insurance_cost,
+        valuation_adjustments=adjustments,
+        declaration_currency=(declaration_currency or "EUR").upper(),
+        notes=list(dict.fromkeys(notes)),
     )
 
 
@@ -98,6 +141,55 @@ def declaration_valuation_input_from_lines(
     )
 
 
+def declaration_valuation_input_from_bundle(
+    lines: list[NormalizedDeclarationLine],
+    bundle: DocumentBundle,
+    *,
+    fallback_shipment_id: str,
+    reviewer_overrides: list[DeclarationValuationReviewerOverride] | None = None,
+    duty_treatment_country: str | None = None,
+    declaration_currency: str | None = None,
+    method_a_evidence: DeclarationMethodAEvidenceProfile | None = None,
+) -> DeclarationValuationWorksheetInput:
+    """Build valuation worksheet input from normalized lines and bundle evidence.
+
+    Args:
+        lines: Normalized declaration lines.
+        bundle: Validated document bundle with valuation evidence.
+        fallback_shipment_id: Shipment identifier to use when the bundle has no ID.
+        reviewer_overrides: Optional reviewer overrides.
+        duty_treatment_country: Optional duty-treatment country/area.
+        declaration_currency: Optional target declaration currency, e.g. BGN.
+        method_a_evidence: Optional document-alignment evidence for Method A.
+
+    Returns:
+        Declaration valuation worksheet input with bundle-level freight,
+        insurance, credit-note, and declaration-currency evidence applied.
+    """
+
+    shipment = declaration_valuation_shipment_input_from_bundle(
+        bundle,
+        fallback_shipment_id=fallback_shipment_id,
+        declaration_currency=declaration_currency,
+    )
+    if method_a_evidence is not None:
+        shipment = shipment.model_copy(
+            update={"method_a_evidence": method_a_evidence},
+            deep=True,
+        )
+    worksheet_input = declaration_valuation_input_from_lines(
+        lines,
+        shipment,
+        reviewer_overrides=reviewer_overrides,
+        duty_treatment_country=duty_treatment_country,
+    )
+    adjusted_lines = _apply_valuation_adjustments_to_lines(
+        worksheet_input.lines,
+        shipment.valuation_adjustments,
+    )
+    return worksheet_input.model_copy(update={"lines": adjusted_lines}, deep=True)
+
+
 async def value_declaration_lines(
     lines: list[NormalizedDeclarationLine],
     shipment: DeclarationValuationShipmentInput,
@@ -130,6 +222,447 @@ async def value_declaration_lines(
         worksheet_input,
         orchestrator=orchestrator,
     )
+
+
+async def value_declaration_lines_from_bundle(
+    lines: list[NormalizedDeclarationLine],
+    bundle: DocumentBundle,
+    *,
+    fallback_shipment_id: str,
+    reviewer_overrides: list[DeclarationValuationReviewerOverride] | None = None,
+    orchestrator: DeclarationValuationProvider | None = None,
+    duty_treatment_country: str | None = None,
+    declaration_currency: str | None = None,
+    method_a_evidence: DeclarationMethodAEvidenceProfile | None = None,
+) -> DeclarationValuationWorksheet:
+    """Value declaration lines using bundle-level valuation evidence.
+
+    Args:
+        lines: Normalized declaration lines from declaration fact extraction.
+        bundle: Document bundle containing freight, insurance, and credit-note
+            evidence.
+        fallback_shipment_id: Shipment ID used when the bundle has no ID.
+        reviewer_overrides: Optional reviewer overrides.
+        orchestrator: Optional valuation provider for tests or custom wiring.
+        duty_treatment_country: Optional duty-treatment country/area.
+        declaration_currency: Optional target declaration currency, e.g. BGN.
+        method_a_evidence: Optional document-alignment evidence for Method A.
+
+    Returns:
+        Shipment valuation worksheet with bundle evidence applied.
+    """
+
+    worksheet_input = declaration_valuation_input_from_bundle(
+        lines,
+        bundle,
+        fallback_shipment_id=fallback_shipment_id,
+        reviewer_overrides=reviewer_overrides,
+        duty_treatment_country=duty_treatment_country,
+        declaration_currency=declaration_currency,
+        method_a_evidence=method_a_evidence,
+    )
+    return await build_declaration_valuation_worksheet(
+        worksheet_input,
+        orchestrator=orchestrator,
+    )
+
+
+@dataclass(frozen=True)
+class _FreightMapping:
+    freight_to_eu_border: Decimal | None = None
+    freight_internal_eu: Decimal | None = None
+    freight_split_detected: bool = False
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _InsuranceMapping:
+    insurance_cost: Decimal | None = None
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _MoneyCandidate:
+    amount: Decimal
+    currency: str
+    source_document: str = ""
+    field_path: str = ""
+    excerpt: str = ""
+    source_type: str = ""
+
+
+def _freight_mapping_from_bundle(
+    bundle: DocumentBundle,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+) -> _FreightMapping:
+    freight = _first_money_candidate(
+        [
+            *bundle.valuation_evidence.freight_amounts,
+            *bundle.transport_evidence.freight_amounts,
+        ],
+        fallback_currency=(
+            _fact_text(bundle.declaration_facts.currencies.freight_currency)
+            or currency
+        ),
+    )
+    if freight is None:
+        return _FreightMapping()
+
+    if _incoterm_price_includes_border_freight(incoterm, incoterm_named_place):
+        return _FreightMapping(
+            notes=(
+                f"freight_not_added_incoterm={incoterm}",
+                (
+                    f"freight_observed={_format_decimal(freight.amount)} "
+                    f"{freight.currency}"
+                ),
+            )
+        )
+    if currency and freight.currency and freight.currency != currency:
+        return _FreightMapping(
+            notes=(
+                (
+                    "freight_currency_review_required="
+                    f"{freight.currency}_vs_transaction_{currency}"
+                ),
+            )
+        )
+
+    policy = apply_unsplit_freight_policy(
+        freight_to_eu_border=None,
+        freight_internal_eu=None,
+        freight_split_detected=False,
+        freight_total=freight.amount,
+    )
+    notes = [
+        f"freight_mapped={_format_decimal(freight.amount)} {freight.currency}",
+        *policy.warnings,
+    ]
+    if policy.assumption_code:
+        notes.append(policy.assumption_code)
+    return _FreightMapping(
+        freight_to_eu_border=policy.freight_to_eu_border,
+        freight_internal_eu=policy.freight_internal_eu,
+        freight_split_detected=policy.freight_split_detected,
+        notes=tuple(notes),
+    )
+
+
+def _insurance_mapping_from_bundle(
+    bundle: DocumentBundle,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+) -> _InsuranceMapping:
+    insurance = _first_money_candidate(
+        bundle.valuation_evidence.insurance_amounts,
+        fallback_currency=currency,
+    )
+    if insurance is None:
+        return _InsuranceMapping()
+    if _insurance_fact_is_insured_amount(insurance):
+        return _InsuranceMapping(
+            notes=(
+                (
+                    "insurance_amount_treated_as_insured_value="
+                    f"{_format_decimal(insurance.amount)} {insurance.currency}"
+                ),
+            )
+        )
+    if _incoterm_price_includes_border_insurance(incoterm, incoterm_named_place):
+        return _InsuranceMapping(
+            notes=(
+                f"insurance_not_added_incoterm={incoterm}",
+                (
+                    f"insurance_premium_observed={_format_decimal(insurance.amount)} "
+                    f"{insurance.currency}"
+                ),
+            )
+        )
+    if currency and insurance.currency and insurance.currency != currency:
+        return _InsuranceMapping(
+            notes=(
+                (
+                    "insurance_currency_review_required="
+                    f"{insurance.currency}_vs_transaction_{currency}"
+                ),
+            )
+        )
+    return _InsuranceMapping(
+        insurance_cost=insurance.amount,
+        notes=(f"insurance_premium_mapped={_format_decimal(insurance.amount)} {insurance.currency}",),
+    )
+
+
+def _credit_note_adjustments_from_bundle(
+    bundle: DocumentBundle,
+    *,
+    currency: str,
+) -> list[DeclarationValuationAdjustment]:
+    scope_documents = set(bundle.primary_invoice_scope_documents(include_adjustments=True))
+    adjustments: list[DeclarationValuationAdjustment] = []
+    for index, line in enumerate(bundle.declaration_facts.goods.lines, 1):
+        if line.source_document_type != DocumentType.CREDIT_NOTE:
+            continue
+        candidate = _money_candidate_from_declaration_fact(
+            line.value,
+            fallback_currency=_fact_text(line.currency) or currency,
+        )
+        if candidate is None:
+            continue
+        source_documents = {
+            anchor.source_document
+            for fact in line.facts()
+            for anchor in fact.anchors
+            if anchor.source_document
+        }
+        tied_to_primary = not scope_documents or bool(source_documents & scope_documents)
+        if currency and candidate.currency and candidate.currency != currency:
+            reviewer_status = "needs_review"
+            reason = "Credit note currency differs from transaction currency."
+        elif not tied_to_primary:
+            reviewer_status = "needs_review"
+            reason = "Credit note is not tied to the selected primary invoice scope."
+        else:
+            reviewer_status = "applied"
+            reason = "Credit note in primary invoice scope reduces transaction value."
+        adjustments.append(
+            DeclarationValuationAdjustment(
+                adjustment_id=f"credit-note-{index:03d}",
+                adjustment_type="credit_note",
+                amount=candidate.amount,
+                currency=candidate.currency or currency,
+                sign="subtract",
+                source_document=candidate.source_document,
+                reason=reason,
+                reviewer_status=reviewer_status,
+            )
+        )
+    return adjustments
+
+
+def _apply_valuation_adjustments_to_lines(
+    lines: list[DeclarationValuationLineInput],
+    adjustments: list[DeclarationValuationAdjustment],
+) -> list[DeclarationValuationLineInput]:
+    applied_credit = sum(
+        (
+            adjustment.amount
+            for adjustment in adjustments
+            if adjustment.adjustment_type == "credit_note"
+            and adjustment.sign == "subtract"
+            and adjustment.reviewer_status == "applied"
+        ),
+        Decimal("0"),
+    )
+    if applied_credit <= 0 or not lines:
+        return lines
+    basis = [line.invoice_value for line in lines]
+    total = sum(basis, Decimal("0"))
+    if total <= 0:
+        return lines
+    remaining = applied_credit
+    adjusted: list[DeclarationValuationLineInput] = []
+    for index, line in enumerate(lines):
+        if index == len(lines) - 1:
+            share = remaining
+        else:
+            share = (applied_credit * line.invoice_value / total).quantize(
+                Decimal("0.01"),
+            )
+            remaining -= share
+        new_value = max(Decimal("0"), line.invoice_value - share)
+        references = [
+            *line.source_references,
+            "valuation_adjustment:credit_note",
+        ]
+        adjusted.append(
+            line.model_copy(
+                update={
+                    "invoice_value": new_value,
+                    "source_references": list(dict.fromkeys(references)),
+                },
+                deep=True,
+            )
+        )
+    return adjusted
+
+
+def _first_money_candidate(
+    facts: list[EvidenceFact],
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    seen: set[tuple[Decimal, str, str]] = set()
+    for fact in facts:
+        candidate = _money_candidate_from_evidence_fact(
+            fact,
+            fallback_currency=fallback_currency,
+        )
+        if candidate is None:
+            continue
+        key = (candidate.amount, candidate.currency, candidate.source_document)
+        if key in seen:
+            continue
+        seen.add(key)
+        return candidate
+    return None
+
+
+def _money_candidate_from_evidence_fact(
+    fact: EvidenceFact,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    candidate = _money_candidate_from_text(
+        _evidence_fact_text(fact),
+        fallback_currency=fallback_currency,
+    )
+    if candidate is None:
+        return None
+    provenance = fact.provenance[0] if fact.provenance else None
+    return _MoneyCandidate(
+        amount=candidate.amount,
+        currency=candidate.currency,
+        source_document=provenance.source_document if provenance is not None else "",
+        field_path=provenance.field_path if provenance is not None else fact.key,
+        excerpt=provenance.excerpt if provenance is not None else "",
+        source_type=provenance.source_type if provenance is not None else "",
+    )
+
+
+def _money_candidate_from_declaration_fact(
+    fact: DeclarationFact | None,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    if fact is None:
+        return None
+    candidate = _money_candidate_from_text(
+        _fact_text(fact) or "",
+        fallback_currency=fallback_currency,
+    )
+    if candidate is None:
+        return None
+    anchor = fact.anchors[0] if fact.anchors else None
+    return _MoneyCandidate(
+        amount=candidate.amount,
+        currency=candidate.currency,
+        source_document=anchor.source_document if anchor is not None else "",
+        field_path=anchor.field_path if anchor is not None else fact.key,
+        excerpt=anchor.excerpt if anchor is not None else "",
+        source_type=anchor.source_type if anchor is not None else "",
+    )
+
+
+def _money_candidate_from_text(
+    value: str,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    amount = _signed_decimal_from_text(value)
+    if amount is None:
+        return None
+    currency = _currency_from_text(value) or normalize_monetary_currency(fallback_currency) or ""
+    return _MoneyCandidate(amount=abs(amount), currency=currency)
+
+
+def _signed_decimal_from_text(value: str | None) -> Decimal | None:
+    if not value:
+        return None
+    match = re.search(r"[-\u2212]?\s*\d[\d\s.,]*", value)
+    if match is None:
+        return None
+    raw = match.group(0).replace("\u2212", "-").replace(" ", "")
+    sign = Decimal("-1") if raw.startswith("-") else Decimal("1")
+    raw = raw.lstrip("-")
+    if "," in raw and "." in raw:
+        if raw.rfind(",") > raw.rfind("."):
+            raw = raw.replace(".", "").replace(",", ".")
+        else:
+            raw = raw.replace(",", "")
+    elif "," in raw:
+        raw = raw.replace(",", ".")
+    try:
+        return Decimal(raw) * sign
+    except InvalidOperation:
+        return None
+
+
+def _currency_from_text(value: str | None) -> str | None:
+    if not value:
+        return None
+    for token in re.findall(r"\b[A-Z]{3}\b|€|\$|£|\bEuro\b|\bUSDollars\b", value, flags=re.IGNORECASE):
+        normalized = normalize_monetary_currency(token)
+        if normalized:
+            return normalized
+    return None
+
+
+def _evidence_fact_text(fact: EvidenceFact) -> str:
+    values = [str(fact.value)]
+    values.extend(provenance.excerpt for provenance in fact.provenance if provenance.excerpt)
+    return " ".join(value for value in values if value)
+
+
+def _insurance_fact_is_insured_amount(candidate: _MoneyCandidate) -> bool:
+    text = " ".join(
+        part
+        for part in (candidate.field_path, candidate.excerpt, candidate.source_type)
+        if part
+    ).casefold()
+    if "premium" in text:
+        return False
+    return bool(
+        re.search(
+            r"\b(insured\s+(?:amount|value|sum)|sum\s+insured|policy\s+(?:amount|value))\b",
+            text,
+        )
+        or candidate.source_type == DocumentType.INSURANCE_CERTIFICATE.value
+    )
+
+
+def _incoterm_price_includes_border_freight(
+    incoterm: str | None,
+    named_place: str | None,
+) -> bool:
+    code = (incoterm or "").upper()
+    if code in {"CFR", "CPT"}:
+        return True
+    return code in {"CIF", "CIP"} and _named_place_is_eu(named_place)
+
+
+def _incoterm_price_includes_border_insurance(
+    incoterm: str | None,
+    named_place: str | None,
+) -> bool:
+    code = (incoterm or "").upper()
+    return code in {"CIF", "CIP"} and _named_place_is_eu(named_place)
+
+
+def _named_place_is_eu(named_place: str | None) -> bool:
+    text = (named_place or "").casefold()
+    return any(
+        token in text
+        for token in (
+            "varna",
+            "burgas",
+            "sofia",
+            "bulgaria",
+            "българия",
+            "rotterdam",
+            "hamburg",
+            "piraeus",
+        )
+    )
+
+
+def _format_decimal(value: Decimal) -> str:
+    return format(value.quantize(Decimal("0.01")), "f")
 
 
 def _invoice_date_from_fact(fact: DeclarationFact | None) -> date | None:

@@ -22,6 +22,7 @@ from customs_assistant.core.models import (
 from customs_assistant.core.services import ValuationService
 from customs_assistant.valuation.apportionment import allocate_largest_remainder
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
+from customs_assistant.valuation.freight_policy import UNSPLIT_FREIGHT_ASSUMPTION_CODE
 from customs_assistant.valuation.models import Additions, Deductions, ValuationInput
 
 OverrideScope: TypeAlias = Literal["shipment", "line"]
@@ -30,6 +31,8 @@ ReviewSeverity: TypeAlias = Literal["info", "review_required", "blocking"]
 DutyWorksheetStatus: TypeAlias = Literal["calculated", "manual_required", "missing"]
 
 _MONEY = Decimal("0.01")
+_EUR_TO_BGN_FIXED_RATE = Decimal("1.95583")
+_EUR_TO_BGN_FIXED_RATE_SOURCE = "Bulgarian National Bank fixed EUR/BGN rate"
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,16 @@ class DeclarationValuationShipmentInput(BaseModel):
         relationship_justified: Whether arm's-length support is confirmed.
         method_a_evidence: Optional document-alignment evidence for Method A.
         reverse_d_e: Whether Method E should be reviewed before Method D.
+        valuation_adjustments: Shipment-level valuation adjustments such as
+            primary-scope credit notes applied before the worksheet runs.
+        declaration_currency: Target declaration currency for customs value
+            presentation. EUR preserves the existing worksheet behavior.
+        declaration_exchange_rate: Exchange rate from EUR to declaration
+            currency when a separate declaration currency is requested.
+        declaration_exchange_rate_source: Source label for the declaration
+            currency conversion.
+        declaration_exchange_rate_date: Date basis for the declaration currency
+            conversion.
         notes: Reviewer-facing shipment notes.
     """
 
@@ -212,7 +225,36 @@ class DeclarationValuationShipmentInput(BaseModel):
     relationship_justified: bool = False
     method_a_evidence: DeclarationMethodAEvidenceProfile | None = None
     reverse_d_e: bool = False
+    valuation_adjustments: list[DeclarationValuationAdjustment] = Field(default_factory=list)
+    declaration_currency: str = "EUR"
+    declaration_exchange_rate: Decimal | None = Field(default=None, ge=0)
+    declaration_exchange_rate_source: str = ""
+    declaration_exchange_rate_date: date | None = None
     notes: list[str] = Field(default_factory=list)
+
+
+class DeclarationValuationAdjustment(BaseModel):
+    """Shipment valuation adjustment applied before declaration valuation.
+
+    Args:
+        adjustment_id: Stable adjustment identifier.
+        adjustment_type: Adjustment family.
+        amount: Positive amount of the adjustment.
+        currency: Currency of the source adjustment.
+        sign: Whether the adjustment adds to or subtracts from invoice value.
+        source_document: Source document or segment name.
+        reason: Reviewer-facing reason for the adjustment.
+        reviewer_status: Whether the adjustment is applied or awaits review.
+    """
+
+    adjustment_id: str
+    adjustment_type: Literal["credit_note", "debit_note", "manual"] = "manual"
+    amount: Decimal = Field(ge=0)
+    currency: str = ""
+    sign: Literal["add", "subtract"] = "subtract"
+    source_document: str = ""
+    reason: str = ""
+    reviewer_status: Literal["applied", "needs_review"] = "needs_review"
 
 
 class DeclarationValuationLineInput(BaseModel):
@@ -350,6 +392,34 @@ class DeclarationValuationCurrencyConversion(BaseModel):
     review_required: bool = False
 
 
+class DeclarationValuationDeclarationCurrencyOutput(BaseModel):
+    """Converted declaration-currency values for a worksheet line.
+
+    Args:
+        source_currency: Currency of the source worksheet amount, normally EUR.
+        currency: Target declaration currency.
+        customs_value: Customs value in the declaration currency.
+        duty_amount: Duty amount in the declaration currency when available.
+        total_landed_cost: Landed cost in declaration currency when available.
+        exchange_rate: Exchange rate from source currency to declaration currency.
+        exchange_rate_source: Source label for the exchange rate.
+        exchange_rate_date: Date basis for the exchange rate.
+        review_required: Whether reviewer action is needed before filing.
+        notes: Conversion notes shown in audit snapshots.
+    """
+
+    source_currency: str = "EUR"
+    currency: str = "EUR"
+    customs_value: Decimal | None = None
+    duty_amount: Decimal | None = None
+    total_landed_cost: Decimal | None = None
+    exchange_rate: Decimal | None = None
+    exchange_rate_source: str = ""
+    exchange_rate_date: date | None = None
+    review_required: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
 class DeclarationValuationDutyWorksheet(BaseModel):
     """Duty calculation state for a declaration valuation line.
 
@@ -408,6 +478,8 @@ class DeclarationValuationLineWorksheet(BaseModel):
         valuation_result: Valuation result from the orchestrator.
         cascade_review: Reused SPR-039 Article 70-74 cascade review contract.
         currency_conversion: Currency conversion evidence.
+        declaration_currency_output: Converted declaration-currency values
+            when the filing currency differs from the EUR worksheet base.
         additions: Article 71 additions from the cascade review.
         deductions: Article 72 deductions from the cascade review.
         duty: Duty calculation state.
@@ -423,6 +495,7 @@ class DeclarationValuationLineWorksheet(BaseModel):
     valuation_result: ValuationResult
     cascade_review: ValuationCascadeReview
     currency_conversion: DeclarationValuationCurrencyConversion
+    declaration_currency_output: DeclarationValuationDeclarationCurrencyOutput | None = None
     additions: list[ValuationAdjustmentReview] = Field(default_factory=list)
     deductions: list[ValuationAdjustmentReview] = Field(default_factory=list)
     duty: DeclarationValuationDutyWorksheet = Field(default_factory=DeclarationValuationDutyWorksheet)
@@ -445,6 +518,16 @@ class DeclarationValuationWorksheet(BaseModel):
         total_customs_value_eur: Sum of line customs values in EUR.
         total_duty_amount_eur: Sum of calculated or overridden duty amounts.
         total_landed_cost_eur: Customs value plus duty where available.
+        declaration_currency: Target declaration currency for presentation.
+        total_customs_value_declaration_currency: Customs value converted to
+            declaration currency when available.
+        total_duty_amount_declaration_currency: Duty amount converted to
+            declaration currency when available.
+        total_landed_cost_declaration_currency: Landed cost converted to
+            declaration currency when available.
+        declaration_exchange_rate: Exchange rate used for declaration currency.
+        declaration_exchange_rate_source: Source label for the rate.
+        declaration_exchange_rate_date: Date basis for the rate.
         can_approve: Whether the shipment can advance without blocking actions.
         summary: Compact reviewer-facing summary.
     """
@@ -458,6 +541,13 @@ class DeclarationValuationWorksheet(BaseModel):
     total_customs_value_eur: Decimal = Decimal("0")
     total_duty_amount_eur: Decimal = Decimal("0")
     total_landed_cost_eur: Decimal | None = None
+    declaration_currency: str = "EUR"
+    total_customs_value_declaration_currency: Decimal | None = None
+    total_duty_amount_declaration_currency: Decimal | None = None
+    total_landed_cost_declaration_currency: Decimal | None = None
+    declaration_exchange_rate: Decimal | None = None
+    declaration_exchange_rate_source: str = ""
+    declaration_exchange_rate_date: date | None = None
     can_approve: bool = False
     summary: str = ""
 
@@ -519,6 +609,7 @@ async def build_declaration_valuation_worksheet(
             for index, line in enumerate(lines)
         )
     )
+    line_worksheets = _apply_declaration_currency_outputs(shipment, list(line_worksheets))
     shipment_actions = _shipment_review_actions(shipment, line_worksheets)
     all_actions = shipment_actions + [
         action for line_worksheet in line_worksheets for action in line_worksheet.review_actions
@@ -528,6 +619,8 @@ async def build_declaration_valuation_worksheet(
     total_landed = (
         total_customs + total_duty if all(line.duty.status == "calculated" for line in line_worksheets) else None
     )
+    declaration_currency = _declaration_currency(shipment)
+    declaration_rate, declaration_rate_source, declaration_rate_date = _declaration_currency_rate(shipment)
     can_approve = not any(action.blocking for action in all_actions)
     return DeclarationValuationWorksheet(
         shipment_id=shipment.shipment_id,
@@ -538,6 +631,22 @@ async def build_declaration_valuation_worksheet(
         total_customs_value_eur=_money(total_customs),
         total_duty_amount_eur=_money(total_duty),
         total_landed_cost_eur=_money(total_landed) if total_landed is not None else None,
+        declaration_currency=declaration_currency,
+        total_customs_value_declaration_currency=_sum_declaration_currency_values(
+            line_worksheets,
+            "customs_value",
+        ),
+        total_duty_amount_declaration_currency=_sum_declaration_currency_values(
+            line_worksheets,
+            "duty_amount",
+        ),
+        total_landed_cost_declaration_currency=_sum_declaration_currency_values(
+            line_worksheets,
+            "total_landed_cost",
+        ),
+        declaration_exchange_rate=declaration_rate,
+        declaration_exchange_rate_source=declaration_rate_source,
+        declaration_exchange_rate_date=declaration_rate_date,
         can_approve=can_approve,
         summary=_worksheet_summary(line_worksheets, all_actions, total_customs, total_duty),
     )
@@ -673,6 +782,13 @@ def _valuation_input_for_line(
         valuation_input.valuation_execution_mode = "batch_filing"
         apply_method_a_document_evidence(valuation_input, shipment.method_a_evidence)
     apply_dap_no_separable_deduction_warning(valuation_input)
+    for note in shipment.notes:
+        if note not in valuation_input.warnings:
+            valuation_input.warnings.append(note)
+        if note == UNSPLIT_FREIGHT_ASSUMPTION_CODE:
+            if note not in valuation_input.review_required_assumptions:
+                valuation_input.review_required_assumptions.append(note)
+            valuation_input.requires_human_review = True
     valuation_input.warnings.append(allocation.audit_note)
     return valuation_input
 
@@ -914,6 +1030,110 @@ def _line_or_allocated(
     return allocated_amount
 
 
+def _apply_declaration_currency_outputs(
+    shipment: DeclarationValuationShipmentInput,
+    lines: list[DeclarationValuationLineWorksheet],
+) -> list[DeclarationValuationLineWorksheet]:
+    """Attach declaration-currency conversions to each line worksheet."""
+
+    currency = _declaration_currency(shipment)
+    rate, source, rate_date = _declaration_currency_rate(shipment)
+    for line in lines:
+        output = _declaration_currency_output(
+            line,
+            currency=currency,
+            rate=rate,
+            source=source,
+            rate_date=rate_date,
+        )
+        line.declaration_currency_output = output
+        for note in output.notes:
+            if note not in line.valuation_result.notes:
+                line.valuation_result.notes.append(note)
+    return lines
+
+
+def _declaration_currency(shipment: DeclarationValuationShipmentInput) -> str:
+    return (shipment.declaration_currency or "EUR").strip().upper() or "EUR"
+
+
+def _declaration_currency_rate(
+    shipment: DeclarationValuationShipmentInput,
+) -> tuple[Decimal | None, str, date | None]:
+    currency = _declaration_currency(shipment)
+    rate_date = shipment.declaration_exchange_rate_date or shipment.invoice_date
+    if currency == "EUR":
+        return Decimal("1"), "No declaration currency conversion required", rate_date
+    if shipment.declaration_exchange_rate is not None:
+        return (
+            shipment.declaration_exchange_rate,
+            shipment.declaration_exchange_rate_source or "Reviewer-provided declaration exchange rate",
+            rate_date,
+        )
+    if currency == "BGN":
+        return _EUR_TO_BGN_FIXED_RATE, _EUR_TO_BGN_FIXED_RATE_SOURCE, rate_date
+    return None, "", rate_date
+
+
+def _declaration_currency_output(
+    line: DeclarationValuationLineWorksheet,
+    *,
+    currency: str,
+    rate: Decimal | None,
+    source: str,
+    rate_date: date | None,
+) -> DeclarationValuationDeclarationCurrencyOutput:
+    notes: list[str] = []
+    if rate is None:
+        notes.append(
+            f"declaration_currency_rate_missing=EUR_to_{currency}"
+        )
+        return DeclarationValuationDeclarationCurrencyOutput(
+            currency=currency,
+            exchange_rate=None,
+            exchange_rate_source=source,
+            exchange_rate_date=rate_date,
+            review_required=True,
+            notes=notes,
+        )
+
+    customs_value = _money(line.valuation_result.customs_value * rate)
+    duty_amount = _money(line.duty.duty_amount * rate) if line.duty.duty_amount is not None else None
+    total_landed = (
+        _money(line.duty.total_landed_cost * rate)
+        if line.duty.total_landed_cost is not None
+        else None
+    )
+    if currency != "EUR":
+        notes.append(f"exchange_basis=EUR_to_{currency}_{rate}")
+    return DeclarationValuationDeclarationCurrencyOutput(
+        currency=currency,
+        customs_value=customs_value,
+        duty_amount=duty_amount,
+        total_landed_cost=total_landed,
+        exchange_rate=rate,
+        exchange_rate_source=source,
+        exchange_rate_date=rate_date,
+        notes=notes,
+    )
+
+
+def _sum_declaration_currency_values(
+    lines: list[DeclarationValuationLineWorksheet],
+    field_name: Literal["customs_value", "duty_amount", "total_landed_cost"],
+) -> Decimal | None:
+    values: list[Decimal] = []
+    for line in lines:
+        output = line.declaration_currency_output
+        if output is None or output.review_required:
+            return None
+        value = getattr(output, field_name)
+        if value is None:
+            return None
+        values.append(value)
+    return _money(sum(values, Decimal("0")))
+
+
 def _scale_additions(additions: Additions, share: Decimal) -> Additions:
     return Additions(
         **{field_name: _money(Decimal(str(value)) * share) for field_name, value in additions.model_dump().items()}
@@ -1140,6 +1360,24 @@ def _shipment_review_actions(
                 severity="review_required",
                 reason="Shipment-level costs were apportioned across lines with different source currencies.",
                 blocking=False,
+            )
+        )
+    if any(
+        line.declaration_currency_output is not None
+        and line.declaration_currency_output.review_required
+        for line in lines
+    ):
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{shipment.shipment_id}:declaration_exchange_rate_missing",
+                label="Provide declaration exchange-rate basis",
+                severity="blocking",
+                reason=(
+                    f"Declaration currency {_declaration_currency(shipment)} requires an auditable "
+                    "exchange-rate source before filing."
+                ),
+                field_path="declaration_exchange_rate",
+                blocking=True,
             )
         )
     return actions

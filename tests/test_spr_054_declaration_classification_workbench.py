@@ -88,7 +88,13 @@ class FakeDocumentCodeExpansionProvider:
                 DocumentCodeCandidateExpansion(
                     source_code=code,
                     taric_code="3904100015",
-                    description="Poly(vinyl chloride), not mixed with any other substances, in granules",
+                    description="PVC, for use in certain types of aircraft",
+                    source_document="commercial_invoice.pdf",
+                ),
+                DocumentCodeCandidateExpansion(
+                    source_code=code,
+                    taric_code="3904100080",
+                    description="Poly(vinyl chloride), not mixed with any other substances",
                     source_document="commercial_invoice.pdf",
                 )
             ]
@@ -145,6 +151,7 @@ class FakeDutyService:
         )
         return [
             ("3904100015", "PVC, in granules"),
+            ("3904100080", "PVC, other than for aircraft use"),
             ("3904100090", "PVC, other"),
             ("3904900000", "Other vinyl chloride polymers"),
         ]
@@ -270,10 +277,11 @@ async def test_pvc_3904_guardrail_promotes_gtip_over_chapter_61_model() -> None:
     assert document_code.jurisdiction_hint == "TR_GTIP"
     assert document_code.candidate_prefixes[:3] == ["3904100000", "39041000", "390410"]
     assert selected.taric_code.startswith("3904")
+    assert selected.taric_code == "3904100080"
     assert rejected.selected is False
-    assert "PVC/3904" in selected.reasoning
+    assert "TARIC child evidence gate" in selected.reasoning
     assert "PVC/3904" in rejected.reasoning
-    assert any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
+    assert not any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
 
 
 async def test_pvc_3904_guardrail_does_not_promote_hs_subheading_as_taric() -> None:
@@ -301,8 +309,8 @@ async def test_pvc_3904_guardrail_does_not_promote_hs_subheading_as_taric() -> N
     assert any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
 
 
-async def test_pvc_hs_subheading_expansion_promotes_declarable_taric_candidate() -> None:
-    """6-digit PVC HS evidence should expand to a reviewable 10-digit TARIC candidate."""
+async def test_pvc_hs_subheading_expansion_rejects_aircraft_child_without_evidence() -> None:
+    """6-digit PVC HS evidence should reject aircraft-use child without end-use evidence."""
 
     line = _pvc_line_with_hs_subheading_document_code()
     classifier = FakeClassifier(
@@ -325,14 +333,68 @@ async def test_pvc_hs_subheading_expansion_promotes_declarable_taric_candidate()
     )
 
     selected = next(candidate for candidate in workbench.candidates if candidate.selected)
-    expanded = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3904100015")
+    aircraft_child = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3904100015")
+    ordinary_child = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3904100080")
     rejected = next(candidate for candidate in workbench.candidates if candidate.taric_code == "6109100010")
 
     assert expansion_provider.codes == ["390410"]
-    assert selected.taric_code == "3904100015"
-    assert expanded.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    assert selected.taric_code == "3904100080"
+    assert aircraft_child.selected is False
+    assert ordinary_child.selected is True
+    assert aircraft_child.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    assert "aircraft/end-use child requires explicit" in aircraft_child.reasoning
+    assert "PVC/polyvinyl chloride evidence supports ordinary 3904100080" in ordinary_child.reasoning
     assert rejected.selected is False
     assert not any(action.action_id == "declarable_taric_required" for action in workbench.review_actions)
+
+
+async def test_pvc_aircraft_end_use_evidence_allows_special_child() -> None:
+    """Aircraft-use evidence keeps the special-use PVC child eligible."""
+
+    base_line = _pvc_line_with_hs_subheading_document_code()
+    assert base_line.classification_evidence is not None
+    line = base_line.model_copy(
+        update={
+            "classification_evidence": base_line.classification_evidence.model_copy(
+                update={
+                    "grade_or_application": "for use in certain types of aircraft",
+                    "intended_use_indicators": [
+                        ClassificationEvidenceIndicator(
+                            indicator_type="intended_use",
+                            value="for use in aircraft",
+                            source_document="end_use_certificate.pdf",
+                        )
+                    ],
+                },
+                deep=True,
+            )
+        },
+        deep=True,
+    )
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="3904100015",
+            taric_code_formatted="3904.10.00.15",
+            description="PVC, for use in certain types of aircraft",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Synthetic aircraft-use evidence.",
+            reasoning="Model selected aircraft-use child.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=classifier,
+        document_code_expansion_provider=FakeDocumentCodeExpansionProvider(),
+    )
+
+    selected = next(candidate for candidate in workbench.candidates if candidate.selected)
+    aircraft_child = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3904100015")
+
+    assert selected.taric_code == "3904100015"
+    assert aircraft_child.selected is True
+    assert "retained aircraft/end-use child" in aircraft_child.reasoning
 
 
 async def test_taric_document_code_expansion_provider_accepts_hs6_input() -> None:
@@ -346,9 +408,103 @@ async def test_taric_document_code_expansion_provider_accepts_hs6_input() -> Non
     assert duty_service.calls == [("390410", 20, "bg", True, False)]
     assert [expansion.taric_code for expansion in expansions] == [
         "3904100015",
+        "3904100080",
         "3904100090",
     ]
     assert {expansion.source_code for expansion in expansions} == {"390410"}
+
+
+async def test_phosphoric_acid_85_selects_specific_taric_child() -> None:
+    """Phosphoric acid concentration evidence should select 2809200010 over padded parent."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-acid",
+        source_line_id="goods-acid",
+        description="phosphoric acid 85%",
+        hs_code="280920",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-acid",
+            material_family="phosphoric acid",
+            grade_or_application="85 pct solution",
+            summary="phosphoric acid 85 pct solution",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="280920",
+                    source_document="commercial_invoice.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role="source_declared",
+                )
+            ],
+        ),
+    )
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="2809200000",
+            taric_code_formatted="2809.20.00.00",
+            description="Phosphoric acid and polyphosphoric acids",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Synthetic padded parent.",
+            reasoning="Model stopped at generic padded code.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(line, classifier=classifier)
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    assert candidates["2809200010"].selected is True
+    assert candidates["2809200000"].selected is False
+    assert "phosphoric acid concentration/CAS evidence" in candidates["2809200010"].reasoning
+    assert "padded with 00 is incomplete" in candidates["2809200000"].reasoning
+
+
+async def test_perlite_child_survives_workbench_serialization() -> None:
+    """Expanded perlite should select and serialize 6806209000, not 6806200000."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-perlite",
+        source_line_id="goods-perlite",
+        description="Expanded Perlite",
+        hs_code="680620",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-perlite",
+            material_family="expanded mineral material",
+            physical_form="expanded perlite",
+            summary="expanded perlite under 6806.20 other",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="680620",
+                    source_document="commercial_invoice.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role="source_declared",
+                )
+            ],
+        ),
+    )
+    classifier = FakeClassifier(
+        ClassificationResult(
+            taric_code="6806200000",
+            taric_code_formatted="6806.20.00.00",
+            description="Exfoliated vermiculite, expanded clays, foamed slag and similar expanded mineral materials",
+            confidence=ConfidenceLevel.HIGH,
+            confidence_reasoning="Synthetic padded parent.",
+            reasoning="Model stopped at generic padded code.",
+            legal_notes_used=[],
+        )
+    )
+
+    workbench = await classify_declaration_line(line, classifier=classifier)
+    serialized = workbench.model_dump(mode="json")
+
+    candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
+    serialized_candidates = {
+        str(candidate["taric_code"]): candidate
+        for candidate in serialized["candidates"]
+    }
+    assert candidates["6806209000"].selected is True
+    assert candidates["6806200000"].selected is False
+    assert serialized_candidates["6806209000"]["selected"] is True
+    assert serialized_candidates["6806200000"]["selected"] is False
 
 
 async def test_pvc_3904_guardrail_blocks_chapter_38_model() -> None:

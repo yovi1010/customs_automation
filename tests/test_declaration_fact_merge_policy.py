@@ -11,6 +11,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactCategory,
     DeclarationSourceAnchor,
+    DocumentRole,
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.source_priority import (
@@ -282,3 +283,234 @@ def test_merge_policy_is_order_invariant_under_shuffle() -> None:
 
     assert selections == {"100 EUR"}
     assert alternatives == {("120 EUR", "130 EUR")}
+
+
+def test_ca04_insurance_policy_cannot_populate_invoice_total() -> None:
+    """Insurance caps are valuation support, never commercial invoice totals."""
+
+    result = merge_declaration_fact_candidates(
+        "invoice.total_amount",
+        [
+            _fact("invoice.total_amount", "50240.00 USD", "invoice.pdf"),
+            _fact("invoice.total_amount", "21000000.00 USD", "insurance.pdf"),
+        ],
+        {
+            "invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+            "insurance.pdf": DocumentType.INSURANCE_CERTIFICATE,
+        },
+        {
+            "invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
+            "insurance.pdf": DocumentRole.SUPPORTING_VALUATION,
+        },
+        primary_source_documents={"invoice.pdf"},
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "50240.00 USD"
+    assert result.conflict is None
+    assert result.rejected_alternatives[0].value == "21000000.00 USD"
+    assert "ignored_ocr_artifact" in result.rejected_alternatives[0].notes
+
+
+def test_ca04_freight_invoice_cannot_populate_primary_invoice_number_or_date() -> None:
+    """Freight invoices have their own identifiers and dates."""
+
+    source_types = {
+        "invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+        "freight.pdf": DocumentType.FREIGHT_INVOICE,
+    }
+    source_roles = {
+        "invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
+        "freight.pdf": DocumentRole.SUPPORTING_TRANSPORT,
+    }
+    number = merge_declaration_fact_candidates(
+        "invoice.invoice_number",
+        [
+            _fact("invoice.invoice_number", "CI-100", "invoice.pdf"),
+            _fact("invoice.invoice_number", "FR-900", "freight.pdf"),
+        ],
+        source_types,
+        source_roles,
+        primary_source_documents={"invoice.pdf"},
+    )
+    date = merge_declaration_fact_candidates(
+        "invoice.invoice_date",
+        [
+            _fact("invoice.invoice_date", "2026-05-01", "invoice.pdf"),
+            _fact("invoice.invoice_date", "2026-04-28", "freight.pdf"),
+        ],
+        source_types,
+        source_roles,
+        primary_source_documents={"invoice.pdf"},
+    )
+
+    assert number.selected_fact is not None
+    assert number.selected_fact.value == "CI-100"
+    assert number.conflict is None
+    assert date.selected_fact is not None
+    assert date.selected_fact.value == "2026-05-01"
+    assert date.conflict is None
+
+
+def test_ca04_customs_declaration_cannot_populate_invoice_currency_or_date() -> None:
+    """Calculation/helper documents must not override commercial invoice fields."""
+
+    source_types = {
+        "invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+        "calculation.pdf": DocumentType.CUSTOMS_DECLARATION,
+    }
+    source_roles = {
+        "invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
+        "calculation.pdf": DocumentRole.SUPPORTING_VALUATION,
+    }
+    currency = merge_declaration_fact_candidates(
+        "currency.transaction_currency",
+        [
+            _fact(
+                "currency.transaction_currency",
+                "EUR",
+                "invoice.pdf",
+                DeclarationFactCategory.CURRENCY,
+            ),
+            _fact(
+                "currency.transaction_currency",
+                "PEN",
+                "calculation.pdf",
+                DeclarationFactCategory.CURRENCY,
+            ),
+        ],
+        source_types,
+        source_roles,
+        primary_source_documents={"invoice.pdf"},
+    )
+    date = merge_declaration_fact_candidates(
+        "invoice.invoice_date",
+        [
+            _fact("invoice.invoice_date", "2026-05-01", "invoice.pdf"),
+            _fact("invoice.invoice_date", "2026-07-06", "calculation.pdf"),
+        ],
+        source_types,
+        source_roles,
+        primary_source_documents={"invoice.pdf"},
+    )
+
+    assert currency.selected_fact is not None
+    assert currency.selected_fact.value == "EUR"
+    assert currency.conflict is None
+    assert date.selected_fact is not None
+    assert date.selected_fact.value == "2026-05-01"
+    assert date.conflict is None
+
+
+def test_ca04_freight_amount_uses_transport_or_freight_authority() -> None:
+    """Freight costs should come from transport/freight documents, not invoice context."""
+
+    result = merge_declaration_fact_candidates(
+        "valuation.freight_amount",
+        [
+            _fact(
+                "valuation.freight_amount",
+                "1250.00 EUR",
+                "invoice.pdf",
+                DeclarationFactCategory.TRANSPORT,
+            ),
+            _fact(
+                "valuation.freight_amount",
+                "1280.00 EUR",
+                "freight.pdf",
+                DeclarationFactCategory.TRANSPORT,
+            ),
+        ],
+        {
+            "invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+            "freight.pdf": DocumentType.FREIGHT_INVOICE,
+        },
+        {
+            "invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
+            "freight.pdf": DocumentRole.SUPPORTING_TRANSPORT,
+        },
+        primary_source_documents={"invoice.pdf"},
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "1280.00 EUR"
+    assert result.conflict is None
+    assert "commercial_invoice_transport_fact_is_context_only" in result.rejected_alternatives[0].notes
+
+
+def test_ca04_insurance_amount_uses_insurance_certificate_authority() -> None:
+    """Insurance amount facts should come from insurance evidence, not invoice totals."""
+
+    result = merge_declaration_fact_candidates(
+        "valuation.insurance_amount",
+        [
+            _fact(
+                "valuation.insurance_amount",
+                "50240.00 USD",
+                "invoice.pdf",
+                DeclarationFactCategory.INVOICE,
+            ),
+            _fact(
+                "valuation.insurance_amount",
+                "21000000.00 USD",
+                "insurance.pdf",
+                DeclarationFactCategory.INVOICE,
+            ),
+        ],
+        {
+            "invoice.pdf": DocumentType.COMMERCIAL_INVOICE,
+            "insurance.pdf": DocumentType.INSURANCE_CERTIFICATE,
+        },
+        {
+            "invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE,
+            "insurance.pdf": DocumentRole.SUPPORTING_VALUATION,
+        },
+        primary_source_documents={"invoice.pdf"},
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "21000000.00 USD"
+    assert result.conflict is None
+    assert "insurance_certificate_authority" in result.selected_fact.anchors[0].authority_reason
+
+
+def test_ca04_atr_cannot_populate_product_origin() -> None:
+    """A.TR is movement/free-circulation evidence, not product-origin evidence."""
+
+    result = merge_declaration_fact_candidates(
+        "country.origin_country",
+        [
+            _fact(
+                "country.origin_country",
+                "Turkey",
+                "atr.pdf",
+                DeclarationFactCategory.COUNTRY,
+            )
+        ],
+        {"atr.pdf": DocumentType.ATR_MOVEMENT_CERTIFICATE},
+        {"atr.pdf": DocumentRole.SUPPORTING_ORIGIN},
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "Turkey"
+    assert result.selected_fact.requires_confirmation is True
+    assert "atr_movement_certificate_is_free_circulation_not_product_origin" in result.selected_fact.notes
+
+
+def test_ca04_final_fact_provenance_carries_authority_metadata() -> None:
+    """Selected facts should preserve auditable source authority metadata."""
+
+    result = merge_declaration_fact_candidates(
+        "invoice.total_amount",
+        [_fact("invoice.total_amount", "100.00 EUR", "invoice.pdf")],
+        {"invoice.pdf": DocumentType.COMMERCIAL_INVOICE},
+        {"invoice.pdf": DocumentRole.PRIMARY_GOODS_INVOICE},
+        primary_source_documents={"invoice.pdf"},
+    )
+
+    assert result.selected_fact is not None
+    anchor = result.selected_fact.anchors[0]
+    assert anchor.source_document_type == DocumentType.COMMERCIAL_INVOICE
+    assert anchor.source_role == DocumentRole.PRIMARY_GOODS_INVOICE
+    assert anchor.excerpt_hash
+    assert anchor.authority_reason

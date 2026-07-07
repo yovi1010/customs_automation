@@ -47,6 +47,7 @@ def _resolver_input(
     proof_types: list[str] | None = None,
     selected_agreement: str | None = None,
     preference_eligible: bool = False,
+    customs_value: Decimal = Decimal("1000"),
     default_duty_rate: Decimal | None | object = _DEFAULT_DUTY_RATE,
     official_customs_union_measure: bool = False,
 ) -> DutyTreatmentResolverInput:
@@ -66,7 +67,7 @@ def _resolver_input(
         proof_types=proof_types or [],
         selected_agreement=selected_agreement,
         preference_eligible=preference_eligible,
-        customs_value=Decimal("1000"),
+        customs_value=customs_value,
         default_duty_rate=resolved_default_duty if isinstance(resolved_default_duty, Decimal) else None,
         taric_measure_type_id=106 if official_customs_union_measure else None,
         taric_measure_description="Customs Union Duty" if official_customs_union_measure else None,
@@ -102,11 +103,85 @@ def test_turkiye_atr_without_official_customs_union_measure_requires_manual_revi
     assert result.duty_rate == Decimal("6.5")
     assert result.duty_amount == Decimal("65.00")
     assert result.treatment_basis == DUTY_TREATMENT_REVIEW
-    assert result.route == "manual_review"
+    assert result.route == "customs_union"
+    assert result.status == "requires_review"
     assert result.review_required is True
+    assert result.required_actions == ["duty_treatment_review", "manual_treatment_review"]
+    assert result.movement_free_circulation_document == "A.TR"
+    assert result.duty_rate_mfn == Decimal("6.5")
+    assert result.duty_rate_preferential == Decimal("0")
+    assert result.duty_due_provisional == Decimal("65.00")
+    assert result.duty_due_final is None
     assert result.why_not_preferential is not None
     assert "no official zero-rate TARIC customs-union duty measure" in result.why_not_preferential
     assert "A.TR/free-circulation evidence" in result.evidence_used
+
+
+def test_atr_belgian_origin_keeps_nonpreferential_origin_and_mfn_fallback() -> None:
+    """A.TR treatment review is separate from Belgian product origin and MFN fallback."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(
+            origin_country="BE",
+            proof_types=["A.TR"],
+            default_duty_rate=Decimal("6.5"),
+        )
+    )
+
+    assert result.non_preferential_origin_country == "BE"
+    assert result.preferential_origin_country is None
+    assert result.movement_free_circulation_document == "A.TR"
+    assert result.preference_claimed is True
+    assert result.preference_available is False
+    assert result.preference_needs_review is True
+    assert result.route == "customs_union"
+    assert result.duty_rate_mfn == Decimal("6.5")
+    assert result.duty_rate_preferential == Decimal("0")
+    assert result.duty_due_provisional == Decimal("65.00")
+
+
+def test_china_origin_ordinary_duty_has_no_preference_fields() -> None:
+    """China certificate/invoice origin finalizes country while ordinary duty applies."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(
+            dispatch_country="China",
+            origin_country="CN",
+            taric_code="2809200010",
+            default_duty_rate=Decimal("5.5"),
+            customs_value=Decimal("41859"),
+        )
+    )
+
+    assert result.route == "ordinary_duty"
+    assert result.status == "selected"
+    assert result.non_preferential_origin_country == "CN"
+    assert result.preference_claimed is False
+    assert result.preference_available is False
+    assert result.preference_needs_review is False
+    assert result.duty_rate_mfn == Decimal("5.5")
+    assert result.duty_due_final == Decimal("2302.25")
+
+
+def test_mexico_agreement_context_is_claimed_but_not_available_without_evidence() -> None:
+    """FTA context is auditable separately from available preferential proof."""
+
+    result = resolve_duty_treatment(
+        _resolver_input(
+            dispatch_country="Mexico",
+            origin_country="MX",
+            selected_agreement="eu_mexico",
+            preference_eligible=False,
+            default_duty_rate=Decimal("0"),
+        )
+    )
+
+    assert result.route == "ordinary_duty"
+    assert result.non_preferential_origin_country == "MX"
+    assert result.preference_claimed is True
+    assert result.preference_available is False
+    assert result.preference_needs_review is True
+    assert result.duty_rate_mfn == Decimal("0")
 
 
 def test_turkiye_dispatch_without_atr_keeps_default_with_explicit_review_reason() -> None:

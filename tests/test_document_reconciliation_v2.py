@@ -2,18 +2,24 @@ import pytest
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
+from customs_assistant.batch.declaration_lines import normalize_declaration_lines
 from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
     DocumentEvidenceUse,
     DocumentInput,
     DocumentLinkApplicability,
     DocumentLinkScope,
+    DocumentRecord,
     DocumentReconciler,
     DocumentRole,
     DocumentType,
     DocumentValidationEngine,
     DocumentValidationStatus,
+    TransportEvidence,
+    ValuationEvidence,
 )
 from customs_assistant.batch.origin import build_ocr_fields_from_context
+from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 
 FREIGHT_INVOICE_TEXT = """
 GARTNER
@@ -795,6 +801,131 @@ def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
     )
 
 
+def test_ca03_tentative_upload_primary_does_not_override_later_invoice():
+    """A first uploaded support document should not beat invoice evidence."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="analysis.pdf",
+                text=(
+                    "CERTIFICATE OF ANALYSIS\nProduct Widgets\n"
+                    "Country of origin Turkey\nNo commercial values shown."
+                ),
+                tentative_primary=True,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+                confirmed_role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+                reviewer_confirmed=True,
+            ),
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=(
+                    "COMMERCIAL INVOICE\nInvoice No INV-200\nInvoice Date 2026-05-01\n"
+                    "Seller: Exporter Ltd\nBuyer: Importer Ltd\nIncoterms CIF Varna\n"
+                    "Description Quantity Unit Price Line Total\n"
+                    "Widgets 10 PCS 10.00 EUR 100.00 EUR\nGoods value 100.00 EUR\n"
+                    "Total amount 100.00 EUR"
+                ),
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "commercial_invoice.pdf"
+    assert bundle.primary_invoice_scope is not None
+    assert bundle.primary_invoice_scope.selected_primary_document == "commercial_invoice.pdf"
+    roles_by_filename = {record.filename: record.role for record in bundle.documents}
+    assert roles_by_filename["analysis.pdf"] != DocumentRole.PRIMARY_GOODS_INVOICE
+
+
+def test_ca03_primary_scope_includes_credit_note_without_goods_line():
+    """Same-parent credit notes should be scoped without creating declaration rows."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="COMMERCIAL INVOICE.pdf#pages=1",
+                text=(
+                    "COMMERCIAL INVOICE\nInvoice No INV-300\nInvoice Date 2026-05-01\n"
+                    "Seller: Exporter Ltd\nBuyer: Importer Ltd\nIncoterms CIF Varna\n"
+                    "Description Quantity Unit Price Line Total\n"
+                    "Widgets 10 PCS 10.00 EUR 100.00 EUR\nGoods value 100.00 EUR\n"
+                    "Total amount 100.00 EUR"
+                ),
+                source_file_id=88,
+                parent_filename="COMMERCIAL INVOICE.pdf",
+                page_range=[1],
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            DocumentInput(
+                filename="COMMERCIAL INVOICE.pdf#pages=2",
+                text="CREDIT NOTE\nCredit note CN-1\nInvoice INV-300\nCredit amount 5.00 EUR",
+                source_file_id=88,
+                parent_filename="COMMERCIAL INVOICE.pdf",
+                page_range=[2],
+                confirmed_document_type=DocumentType.CREDIT_NOTE,
+                confirmed_role=DocumentRole.SUPPORTING_VALUATION,
+                reviewer_confirmed=True,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "COMMERCIAL INVOICE.pdf#pages=1"
+    assert bundle.primary_invoice_scope is not None
+    assert bundle.primary_invoice_scope.parent_filename == "COMMERCIAL INVOICE.pdf"
+    assert [
+        (segment.filename, segment.included_for)
+        for segment in bundle.primary_invoice_scope.included_segments
+    ] == [
+        ("COMMERCIAL INVOICE.pdf#pages=1", "primary_invoice"),
+        ("COMMERCIAL INVOICE.pdf#pages=2", "valuation_adjustment"),
+    ]
+
+    source_document_types = {
+        document.filename: document.document_type for document in bundle.documents
+    }
+    normalized = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types=source_document_types,
+        primary_goods_document=bundle.primary_goods_document,
+        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(
+            include_adjustments=False
+        ),
+        document_links=bundle.document_links,
+    )
+
+    assert len(normalized.lines) == 1
+    assert normalized.lines[0].description == "Widgets"
+
+
+def test_ca03_selected_primary_without_goods_value_table_is_blocked():
+    """A weak reviewer-selected invoice must not pass into decision processing."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="weak_invoice.pdf",
+                text="COMMERCIAL INVOICE\nSeller: Exporter Ltd\nBuyer: Importer Ltd",
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=True,
+            )
+        ]
+    )
+
+    assert bundle.primary_goods_document == "weak_invoice.pdf"
+    report = DocumentValidationEngine().validate(bundle)
+
+    assert report.status == DocumentValidationStatus.BLOCKED
+    assert any(
+        issue.issue_id == "primary_invoice_missing_goods_value_table"
+        for issue in report.issues
+    )
+
+
 def test_reconcile_documents_marks_unrelated_support_documents_review_only():
     """Uploaded together is not enough to use a document as customs evidence."""
 
@@ -1309,6 +1440,85 @@ def test_reconcile_documents_source_priority_is_upload_order_invariant():
         )
 
     assert selected_values == {("100.00 EUR", "20", "Norway")}
+
+
+def test_ca04_valuation_evidence_lists_are_source_gated() -> None:
+    """Freight/insurance evidence lists keep only source-authoritative facts."""
+
+    def fact(key: str, value: str, source_document: str) -> EvidenceFact:
+        return EvidenceFact(
+            key=key,
+            value=value,
+            label=key,
+            confidence=0.9,
+            material=True,
+            provenance=[
+                EvidenceProvenance(
+                    source_document=source_document,
+                    source_type="ocr",
+                    field_path=key,
+                    excerpt=f"{key}: {value}",
+                    confidence=0.9,
+                )
+            ],
+        )
+
+    invoice_freight = fact("valuation.freight_amount", "1250.00 EUR", "invoice.pdf")
+    freight_invoice = fact("valuation.freight_amount", "1280.00 EUR", "freight.pdf")
+    invoice_insurance = fact("valuation.insurance_amount", "50240.00 USD", "invoice.pdf")
+    insurance_certificate = fact(
+        "valuation.insurance_amount",
+        "21000000.00 USD",
+        "insurance.pdf",
+    )
+    bundles = [
+        DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    filename="invoice.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                )
+            ],
+            valuation_evidence=ValuationEvidence(
+                freight_amounts=[invoice_freight],
+                insurance_amounts=[invoice_insurance],
+            ),
+            transport_evidence=TransportEvidence(freight_amounts=[invoice_freight]),
+        ),
+        DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    filename="freight.pdf",
+                    document_type=DocumentType.FREIGHT_INVOICE,
+                    role=DocumentRole.SUPPORTING_TRANSPORT,
+                )
+            ],
+            valuation_evidence=ValuationEvidence(freight_amounts=[freight_invoice]),
+            transport_evidence=TransportEvidence(freight_amounts=[freight_invoice]),
+        ),
+        DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    filename="insurance.pdf",
+                    document_type=DocumentType.INSURANCE_CERTIFICATE,
+                    role=DocumentRole.SUPPORTING_VALUATION,
+                )
+            ],
+            valuation_evidence=ValuationEvidence(
+                insurance_amounts=[insurance_certificate],
+            ),
+        ),
+    ]
+
+    reconciler = DocumentReconciler()
+
+    valuation = reconciler._merge_valuation_evidence(bundles)
+    transport = reconciler._merge_transport_evidence(bundles)
+
+    assert [fact.value for fact in valuation.freight_amounts] == ["1280.00 EUR"]
+    assert [fact.value for fact in transport.freight_amounts] == ["1280.00 EUR"]
+    assert [fact.value for fact in valuation.insurance_amounts] == ["21000000.00 USD"]
 
 
 def test_post_merge_missing_source_warnings_use_whole_bundle():

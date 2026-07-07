@@ -60,6 +60,19 @@ python setup_bti_database.py --csv-dir data/bti_csvs --build-vector-index
 python setup_ecj_index.py
 ```
 
+## Packet Regression And Codex Guardrails
+
+Offline packet snapshots for SET_5 through SET_9 can be run without live OCR,
+LLM, TARIC, or raw PDFs:
+
+```bash
+CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/regression/test_packet_regression.py -m packet_regression -q
+```
+
+For the release-safety matrix, live verification gate, and Codex task rules,
+see [Packet Acceptance Test Matrix](docs/packet_acceptance_matrix.md) and
+[Codex Tasking Guardrails](docs/codex_tasking.md).
+
 ## Usage
 
 ### Classification & Origin

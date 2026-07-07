@@ -257,6 +257,13 @@ class DeclarationOriginPreferenceResult(BaseModel):
         duty_treatment_result: Duty treatment route/state independent from preference.
         preference_origin_result: Preferential-origin/PSR result state.
         origin_evidence_pack: Filing-prep proof, authorization, and document pack.
+        non_preferential_origin_country: Product country origin, independent of preference.
+        preferential_origin_country: Preferential origin country when filing-ready.
+        preferential_origin_statement: Proof/statement used for preference, when present.
+        movement_free_circulation_document: A.TR or similar movement evidence.
+        preference_claimed: Whether a preference/agreement/treatment is claimed.
+        preference_available: Whether preference evidence supports use.
+        preference_needs_review: Whether preference/treatment evidence still needs review.
     """
 
     line_id: str
@@ -289,6 +296,13 @@ class DeclarationOriginPreferenceResult(BaseModel):
     duty_treatment_result: DutyTreatmentResult | None = None
     preference_origin_result: PreferenceOriginResult | None = None
     origin_evidence_pack: OriginClaimEvidencePack | None = None
+    non_preferential_origin_country: str | None = None
+    preferential_origin_country: str | None = None
+    preferential_origin_statement: str | None = None
+    movement_free_circulation_document: str | None = None
+    preference_claimed: bool = False
+    preference_available: bool = False
+    preference_needs_review: bool = False
 
     def to_origin_flow_result(self) -> OriginFlowResult:
         """Convert the declaration result to the shared origin flow contract.
@@ -1028,14 +1042,50 @@ def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryO
     )
 
 
+def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str | None:
+    """Return the proof/statement used for preference, excluding A.TR movement evidence."""
+
+    if context.proof_type and not _is_atr_proof_value(context.proof_type):
+        return context.proof_type
+    for evidence in context.proof_evidence:
+        if evidence.value and not _is_atr_proof_value(str(evidence.value)):
+            return str(evidence.value)
+    return None
+
+
+def _is_atr_proof_value(value: str) -> bool:
+    """Return whether a proof-looking value is actually A.TR movement evidence."""
+
+    return re.sub(r"[^a-z0-9]", "", value.casefold()) == "atr"
+
+
+def _movement_free_circulation_document(context: DeclarationOriginLineContext) -> str | None:
+    """Return the movement/free-circulation document type, when present."""
+
+    for evidence in context.movement_evidence:
+        if evidence.evidence_type == "atr":
+            return "A.TR"
+    return None
+
+
 def _duty_treatment_result(
     context: DeclarationOriginLineContext,
     *,
     agreement_slug: str | None,
     agreement_name: str,
+    status: DeclarationOriginPreferenceStatus,
 ) -> DutyTreatmentResult:
     """Return minimal duty treatment state separate from country origin."""
 
+    country_code = normalize_country_code(context.source_country)
+    preference_claimed = agreement_slug is not None
+    preference_available = status is DeclarationOriginPreferenceStatus.QUALIFIES
+    preference_needs_review = preference_claimed and status in {
+        DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+        DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE,
+    }
+    preferential_origin_country = country_code if preference_available else None
+    preferential_statement = _preferential_origin_statement(context)
     movement_evidence = [
         evidence
         for evidence in context.movement_evidence
@@ -1062,6 +1112,13 @@ def _duty_treatment_result(
             evidence=evidence_values,
             required_actions=["manual_treatment_review"],
             notes=["A.TR is movement/free-circulation evidence, not product-origin proof."],
+            non_preferential_origin_country=country_code,
+            preferential_origin_country=preferential_origin_country,
+            preferential_origin_statement=preferential_statement,
+            movement_free_circulation_document="A.TR",
+            preference_claimed=True,
+            preference_available=preference_available,
+            preference_needs_review=True,
         )
     if agreement_slug is not None:
         return DutyTreatmentResult(
@@ -1073,6 +1130,12 @@ def _duty_treatment_result(
             agreement_name=agreement_name,
             required_actions=[],
             notes=["Preferential agreement selected; PSR/proof evidence controls preference readiness."],
+            non_preferential_origin_country=country_code,
+            preferential_origin_country=preferential_origin_country,
+            preferential_origin_statement=preferential_statement,
+            preference_claimed=preference_claimed,
+            preference_available=preference_available,
+            preference_needs_review=preference_needs_review,
         )
     return DutyTreatmentResult(
         line_id=context.line_id,
@@ -1083,6 +1146,12 @@ def _duty_treatment_result(
         notes=[
             "No preferential agreement or treatment is selected; product country remains available for duty lookup."
         ],
+        non_preferential_origin_country=country_code,
+        preferential_origin_statement=preferential_statement,
+        movement_free_circulation_document="A.TR" if movement_evidence else None,
+        preference_claimed=False,
+        preference_available=False,
+        preference_needs_review=bool(movement_evidence),
     )
 
 
@@ -1124,6 +1193,18 @@ def _build_result(
     preference_eligible = _preference_flag(status)
     summary = _summary(status, agreement_name, missing, selected_rule)
     citations = treaty_citations or []
+    country_result = _country_of_origin_result(context)
+    movement_document = _movement_free_circulation_document(context)
+    preference_claimed = agreement_slug is not None or movement_document is not None
+    preference_available = status is DeclarationOriginPreferenceStatus.QUALIFIES
+    preference_needs_review = preference_claimed and (
+        status
+        in {
+            DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+            DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE,
+        }
+        or movement_document is not None
+    )
     result = DeclarationOriginPreferenceResult(
         line_id=context.line_id,
         taric_code=context.taric_code,
@@ -1149,13 +1230,21 @@ def _build_result(
         warnings=final_warnings,
         explanation=explanation,
         summary=summary,
-        country_of_origin_result=_country_of_origin_result(context),
+        country_of_origin_result=country_result,
         duty_treatment_result=_duty_treatment_result(
             context,
             agreement_slug=agreement_slug,
             agreement_name=agreement_name,
+            status=status,
         ),
         origin_evidence_pack=origin_evidence_pack,
+        non_preferential_origin_country=country_result.country_code,
+        preferential_origin_country=country_result.country_code if preference_available else None,
+        preferential_origin_statement=_preferential_origin_statement(context),
+        movement_free_circulation_document=movement_document,
+        preference_claimed=preference_claimed,
+        preference_available=preference_available,
+        preference_needs_review=preference_needs_review,
     )
     canonical_flow = OriginService.apply_finality_to_flow(
         result.to_origin_flow_result(),

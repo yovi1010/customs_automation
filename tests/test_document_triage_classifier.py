@@ -103,6 +103,48 @@ BG_CMR_TEXT = """
 """
 
 
+ATR_TEXT_WITH_SECOND_OPINION_NOISE = """
+A.TR Movement Certificate
+Dolasim Belgesi
+Exporter: Sanitized Exporter Ltd.
+Consignee: Sanitized Importer Ltd.
+Certificate No: ATR-2026-CA02
+Goods description: Synthetic customs fixture goods
+"""
+
+
+CERTIFICATE_OF_ANALYSIS_WITH_ORIGIN_TEXT = """
+CERTIFICATE OF ANALYSIS
+Product: Synthetic PVC resin grade CA02
+Batch No: B-2026-001
+Country of origin: Belgium
+Origin declaration wording: goods manufactured in Belgium.
+Test result: K value 67, moisture 0.1 percent
+"""
+
+
+RULES_OF_ORIGIN_GUIDANCE_TEXT = """
+Rules of Origin Guidance
+Instructions for completion of origin forms
+This page explains how to complete a certificate of origin and origin declaration.
+It is not a certificate and does not certify the origin of any goods.
+"""
+
+
+COMMERCIAL_INVOICE_WITH_TRANSPORT_TEXT = """
+Commercial Invoice
+Invoice No: CI-CA02-001
+Seller: Sanitized Seller Ltd.
+Buyer: Sanitized Buyer Ltd.
+Description Quantity Unit Price Total Price
+Synthetic resin 1000 kg 1.20 EUR 1200.00 EUR
+Total goods value: 1200.00 EUR
+Transport reference: B/L No TESTBL123456 and container no TEST1234567
+Port of loading: Alpha Port
+Port of discharge: Beta Port
+"""
+
+
 def _triage_decision(
     *,
     document_type: DocumentType = DocumentType.COMMERCIAL_INVOICE,
@@ -203,6 +245,93 @@ async def test_triage_uses_deterministic_result_for_clear_invoice() -> None:
     assert decision.recommended_extraction_profile == ExtractionProfile.INVOICE
     assert decision.needs_human_review is False
     provider.generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ca02_atr_disagreement_preserves_specific_type_with_review() -> None:
+    """A.TR deterministic evidence must not be erased by an LLM disagreement."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "unknown",
+                "role": "unknown",
+                "confidence": 0.99,
+                "evidence_snippets": ["Certificate No: ATR-2026-CA02"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "generic",
+                "needs_human_review": False,
+                "rationale": "Second opinion did not identify the form family.",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider, confidence_threshold=0.99)
+
+    decision = await classifier.classify_document(
+        ATR_TEXT_WITH_SECOND_OPINION_NOISE,
+        filename="atr_disagreement.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+    assert decision.role == DocumentRole.SUPPORTING_ORIGIN
+    assert decision.needs_human_review is True
+    assert "family" in decision.triage_disagreement_scope
+    assert "legal_material_triage_disagreement" in decision.missing_signals
+    assert decision.triage_audit is not None
+    assert decision.triage_audit.final_decision_reason == "legal_material_disagreement_needs_review"
+
+
+@pytest.mark.asyncio
+async def test_ca02_certificate_of_analysis_with_origin_words_stays_quality_document() -> None:
+    """COA title/structure beats incidental origin declaration wording."""
+
+    decision = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_document(
+        CERTIFICATE_OF_ANALYSIS_WITH_ORIGIN_TEXT,
+        filename="certificate_of_analysis.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.CERTIFICATE_OF_ANALYSIS
+    assert decision.role == DocumentRole.SUPPORTING_GOODS_DETAIL
+    assert decision.recommended_extraction_profile == ExtractionProfile.TECHNICAL
+    assert decision.document_type != DocumentType.COMMERCIAL_INVOICE
+    assert decision.document_type != DocumentType.PROOF_OF_ORIGIN
+    assert DocumentEvidenceUse.ORIGIN not in decision.usable_for
+
+
+@pytest.mark.asyncio
+async def test_ca02_origin_instruction_page_is_review_only_guidance() -> None:
+    """Origin instructions should not become origin proof evidence."""
+
+    decision = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_document(
+        RULES_OF_ORIGIN_GUIDANCE_TEXT,
+        filename="rules_of_origin_guidance.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.RULES_OR_GUIDANCE
+    assert decision.role == DocumentRole.IGNORE
+    assert decision.recommended_extraction_profile == ExtractionProfile.IGNORE
+    assert decision.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert decision.legal_function == "review_only_guidance"
+
+
+@pytest.mark.asyncio
+async def test_ca02_commercial_invoice_with_transport_terms_beats_bl_reference() -> None:
+    """Commercial invoice structure should beat incidental B/L transport terms."""
+
+    decision = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_document(
+        COMMERCIAL_INVOICE_WITH_TRANSPORT_TEXT,
+        filename="commercial_invoice_with_bl_reference.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.role == DocumentRole.PRIMARY_GOODS_INVOICE
+    assert decision.recommended_extraction_profile == ExtractionProfile.INVOICE
+    assert decision.document_type != DocumentType.BILL_OF_LADING
 
 
 @pytest.mark.asyncio

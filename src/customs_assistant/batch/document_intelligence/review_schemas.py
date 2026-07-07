@@ -873,6 +873,13 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         ],
         totals_policy=ReviewTotalsPolicy(mode=ReviewTotalsMode.FREIGHT),
     ),
+    DocumentType.CREDIT_NOTE: DocumentReviewSchema(
+        document_type=DocumentType.CREDIT_NOTE,
+        role=DocumentRole.SUPPORTING_VALUATION,
+        title="Credit note",
+        fields=_COMMERCIAL_FIELDS,
+        totals_policy=ReviewTotalsPolicy(mode=ReviewTotalsMode.COMMERCIAL_INVOICE),
+    ),
     DocumentType.SERVICE_INVOICE: DocumentReviewSchema(
         document_type=DocumentType.SERVICE_INVOICE,
         role=DocumentRole.IGNORE,
@@ -902,6 +909,12 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         role=DocumentRole.SUPPORTING_TRANSPORT,
         title="Air waybill",
         fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+    ),
+    DocumentType.INSURANCE_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.INSURANCE_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_VALUATION,
+        title="Insurance certificate",
+        fields=_TRANSPORT_FIELDS,
     ),
     DocumentType.PACKING_LIST: DocumentReviewSchema(
         document_type=DocumentType.PACKING_LIST,
@@ -977,6 +990,18 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         title="Transit item list",
         fields=_TRANSPORT_FIELDS,
     ),
+    DocumentType.CERTIFICATE_OF_ANALYSIS: DocumentReviewSchema(
+        document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Certificate of analysis",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
+    DocumentType.CERTIFICATE_OF_QUALITY: DocumentReviewSchema(
+        document_type=DocumentType.CERTIFICATE_OF_QUALITY,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Certificate of quality",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
+    ),
     DocumentType.INSPECTION_CERTIFICATE: DocumentReviewSchema(
         document_type=DocumentType.INSPECTION_CERTIFICATE,
         role=DocumentRole.SUPPORTING_GOODS_DETAIL,
@@ -987,6 +1012,18 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.PAYMENT_ORDER,
         role=DocumentRole.IGNORE,
         title="Payment order",
+        fields=[],
+    ),
+    DocumentType.RULES_OR_GUIDANCE: DocumentReviewSchema(
+        document_type=DocumentType.RULES_OR_GUIDANCE,
+        role=DocumentRole.IGNORE,
+        title="Rules or guidance",
+        fields=[],
+    ),
+    DocumentType.INSTRUCTION_PAGE: DocumentReviewSchema(
+        document_type=DocumentType.INSTRUCTION_PAGE,
+        role=DocumentRole.IGNORE,
+        title="Instruction page",
         fields=[],
     ),
 }

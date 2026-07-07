@@ -91,8 +91,15 @@ _TOTAL_ONLY_DESCRIPTION_TOKENS = {
 _PACKAGE_ONLY_DESCRIPTION_TOKENS = {
     "bag",
     "bags",
+    "big",
     "bigbag",
     "bigbags",
+    "container",
+    "containers",
+    "drum",
+    "drums",
+    "ibc",
+    "ibcs",
     "package",
     "packages",
     "pkg",
@@ -103,6 +110,8 @@ _PACKAGE_ONLY_DESCRIPTION_TOKENS = {
     "cartons",
     "ctn",
     "ctns",
+    "tote",
+    "totes",
 }
 
 _MASS_UNIT_TOKENS = {
@@ -129,6 +138,12 @@ _PACKAGE_UNIT_TOKENS = {
     "BAGS",
     "BIGBAG",
     "BIGBAGS",
+    "CONTAINER",
+    "CONTAINERS",
+    "DRUM",
+    "DRUMS",
+    "IBC",
+    "IBCS",
     "PACKAGE",
     "PACKAGES",
     "PKG",
@@ -139,6 +154,8 @@ _PACKAGE_UNIT_TOKENS = {
     "CARTONS",
     "CTN",
     "CTNS",
+    "TOTE",
+    "TOTES",
 }
 
 _NON_PRODUCT_DESCRIPTION_TOKENS = {
@@ -576,6 +593,7 @@ def normalize_declaration_lines(
     product_master: list[ProductMasterRecord] | None = None,
     source_document_types: dict[str, DocumentType] | None = None,
     primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
     document_links: list[DocumentLink] | None = None,
 ) -> DeclarationLineNormalizationResult:
     """Normalize extracted declaration goods facts into declaration lines.
@@ -588,6 +606,8 @@ def normalize_declaration_lines(
             document name. When supplied, only goods lines evidenced by this
             primary document become declaration rows; supporting documents
             remain classification/valuation evidence instead of extra rows.
+        primary_invoice_scope_documents: Optional same-parent commercial
+            invoice segment names included in the selected primary scope.
         document_links: Optional primary-shipment links used to mark evidence
             as linked, review-only, or unlinked.
 
@@ -601,6 +621,7 @@ def normalize_declaration_lines(
         fact_bundle.goods.lines,
         source_document_types=source_document_types or {},
         primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents or [],
     )
     lines = [
         _normalize_goods_line(
@@ -616,14 +637,19 @@ def normalize_declaration_lines(
     ]
     duplicate_groups = _apply_duplicate_controls(lines)
     split_merge_controls = _line_level_controls(lines)
+    missing_source_warnings = [
+        warning.model_copy(deep=True)
+        for warning in fact_bundle.missing_source_warnings
+    ]
+    if not lines:
+        rescue_warning = _supporting_goods_line_rescue_warning(fact_bundle.goods.lines)
+        if rescue_warning is not None:
+            missing_source_warnings.append(rescue_warning)
     return DeclarationLineNormalizationResult(
         lines=lines,
         duplicate_groups=duplicate_groups,
         split_merge_controls=split_merge_controls,
-        missing_source_warnings=[
-            warning.model_copy(deep=True)
-            for warning in fact_bundle.missing_source_warnings
-        ],
+        missing_source_warnings=missing_source_warnings,
     )
 
 
@@ -753,6 +779,7 @@ def _select_declaration_goods_lines(
     *,
     source_document_types: dict[str, DocumentType],
     primary_goods_document: str | None,
+    primary_invoice_scope_documents: list[str],
 ) -> list[DeclarationGoodsLine]:
     """Return goods rows allowed to become declaration line items.
 
@@ -760,6 +787,8 @@ def _select_declaration_goods_lines(
         goods_lines: Source goods rows extracted from the declaration fact bundle.
         source_document_types: Filename-to-document-type map for source role checks.
         primary_goods_document: Authoritative commercial invoice document name.
+        primary_invoice_scope_documents: Segment names included in the selected
+            primary commercial invoice scope.
 
     Returns:
         Goods rows scoped to the primary commercial invoice when that boundary
@@ -769,16 +798,30 @@ def _select_declaration_goods_lines(
     if not goods_lines:
         return []
 
-    primary_document = primary_goods_document or _single_commercial_invoice_document(
-        source_document_types
-    )
-    if not primary_document:
+    primary_documents = set(primary_invoice_scope_documents)
+    if primary_goods_document:
+        primary_documents.add(primary_goods_document)
+    if not primary_documents:
+        fallback_primary = _single_commercial_invoice_document(source_document_types)
+        if fallback_primary:
+            primary_documents.add(fallback_primary)
+    if not primary_documents:
+        if source_document_types:
+            commercial_invoice_lines = [
+                line
+                for line in goods_lines
+                if line.source_document_type == DocumentType.COMMERCIAL_INVOICE
+            ]
+            if commercial_invoice_lines:
+                return _filter_declaration_goods_lines(commercial_invoice_lines)
+            return []
         return _filter_declaration_goods_lines(goods_lines)
 
     primary_lines = [
         line
         for line in goods_lines
-        if _goods_line_has_source_document(line, primary_document)
+        if _goods_line_matches_primary_documents(line, primary_documents)
+        and line.source_document_type == DocumentType.COMMERCIAL_INVOICE
     ]
     if primary_lines:
         return _filter_declaration_goods_lines(primary_lines)
@@ -789,6 +832,61 @@ def _select_declaration_goods_lines(
         if line.source_document_type == DocumentType.COMMERCIAL_INVOICE
         and not _goods_line_source_documents(line)
     ])
+
+
+def _goods_line_matches_primary_documents(
+    goods_line: DeclarationGoodsLine,
+    primary_documents: set[str],
+) -> bool:
+    """Return whether a goods row belongs to the selected invoice scope."""
+
+    source_documents = _goods_line_source_documents(goods_line)
+    if source_documents & primary_documents:
+        return True
+    primary_scope_keys = {
+        _document_scope_key(document)
+        for document in primary_documents
+        if document
+    }
+    if not primary_scope_keys:
+        return False
+    return any(
+        _document_scope_key(source_document) in primary_scope_keys
+        for source_document in source_documents
+        if source_document
+    )
+
+
+def _document_scope_key(document_name: str) -> str:
+    """Normalize base document and page-segment names to the same scope key."""
+
+    base = re.sub(r"#pages?=.*$", "", document_name.strip(), flags=re.IGNORECASE)
+    return " ".join(base.casefold().split())
+
+
+def _supporting_goods_line_rescue_warning(
+    goods_lines: list[DeclarationGoodsLine],
+) -> DeclarationMissingSourceWarning | None:
+    """Build a sanitized blocker when only supporting line candidates remain."""
+
+    supporting_candidates = [
+        line
+        for line in _filter_declaration_goods_lines(goods_lines)
+        if line.source_document_type != DocumentType.COMMERCIAL_INVOICE
+    ]
+    if not supporting_candidates:
+        return None
+    return DeclarationMissingSourceWarning(
+        field_key="goods.line_items",
+        message=(
+            "Primary commercial invoice did not yield declaration goods lines; "
+            f"{len(supporting_candidates)} supporting-document candidate line(s) "
+            "require reviewer promotion before processing."
+        ),
+        expected_sources=[DocumentType.COMMERCIAL_INVOICE],
+        severity="blocked",
+        related_fact_keys=["goods.description", "goods.quantity", "goods.value"],
+    )
 
 
 def _filter_declaration_goods_lines(
@@ -1744,6 +1842,7 @@ def _classification_alternatives_for_line(
         for source_document in _goods_line_source_documents(supporting_line)
     }
     single_line_context = len(fact_bundle.goods.lines) <= 1
+    packet_level_hs_fact_ids = _single_packet_level_hs_fact_ids(fact_bundle.alternatives)
     applicable: list[DeclarationFact] = []
     for fact in fact_bundle.alternatives:
         if not _is_classification_fact(fact):
@@ -1752,6 +1851,9 @@ def _classification_alternatives_for_line(
             fact,
             links_by_source=links_by_source,
         ):
+            continue
+        if id(fact) in packet_level_hs_fact_ids:
+            applicable.append(fact)
             continue
         source_documents = {
             anchor.source_document
@@ -1774,6 +1876,33 @@ def _classification_alternatives_for_line(
         if single_line_context:
             applicable.append(fact)
     return applicable
+
+
+def _single_packet_level_hs_fact_ids(facts: list[DeclarationFact]) -> set[int]:
+    """Return fact IDs for one clear packet/document-level HS code."""
+
+    candidates: list[DeclarationFact] = []
+    normalized_codes: set[str] = set()
+    for fact in facts:
+        key = fact.key.casefold()
+        if not key.endswith((".document_hs_code", ".hs_code")):
+            continue
+        if not (key.endswith(".document_hs_code") or _fact_has_no_row_scope(fact)):
+            continue
+        normalized_code = _digits(_fact_value_text(fact))
+        if not normalized_code:
+            continue
+        candidates.append(fact)
+        normalized_codes.add(normalized_code)
+    if not candidates or len(normalized_codes) != 1:
+        return set()
+    return {id(fact) for fact in candidates}
+
+
+def _fact_has_no_row_scope(fact: DeclarationFact) -> bool:
+    """Return whether a fact is not tied to one invoice-table row."""
+
+    return all(anchor.row_number is None for anchor in fact.anchors)
 
 
 def _classification_fact_matches_primary_line(

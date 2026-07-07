@@ -2,28 +2,34 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from customs_assistant.core.log_safety import (
+    raw_log_content_allowed,
+    safe_artifact_dir,
+    safe_llm_response_log,
+    safe_prompt_log,
+    safe_text_summary,
+)
 from customs_assistant.observability import REDACTED, redact_mapping, redact_text, redact_value
+from customs_assistant.observability.redaction import redact_long_text
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from customs_assistant.observability.models import TelemetryValue
 
-# Create logs directory if it doesn't exist
-LOGS_DIR = Path("logs")
-LOGS_DIR.mkdir(exist_ok=True)
+# Create temp log directory if it doesn't exist. Explicit log_dir overrides are
+# still honored by setup_logging().
+LOGS_DIR = safe_artifact_dir("logs")
 
 # Generate timestamped log file
 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
-TEXT_DIGEST_LENGTH = 12
 SAFE_CONTEXT_TEXT_PATTERN = re.compile(r"^[A-Za-z0-9_.:/\\-]{1,96}$")
 
 
@@ -38,19 +44,21 @@ class SensitiveDataFormatter(logging.Formatter):
     """
 
     def format(self, record: logging.LogRecord) -> str:
-        """Format a log record and redact sensitive INFO+ content.
+        """Format a log record and redact sensitive default content.
 
         Args:
             record: Log record to format.
 
         Returns:
-            A formatted log line safe for INFO-level sinks.
+            A formatted log line safe for default sinks.
         """
 
         formatted = super().format(record)
-        if record.levelno < logging.INFO:
+        if raw_log_content_allowed():
             return formatted
-        return redact_text(formatted)
+        if record.levelno < logging.INFO:
+            return _redact_debug_log_line(formatted)
+        return redact_long_text(formatted, label="log_line", threshold=1000)
 
 
 def setup_logging(log_level: int = logging.DEBUG, log_dir: str | None = None) -> Path:
@@ -58,18 +66,17 @@ def setup_logging(log_level: int = logging.DEBUG, log_dir: str | None = None) ->
 
     Args:
         log_level: Logging level (default: DEBUG for maximum detail)
-        log_dir: Custom log directory (default: ./logs)
+        log_dir: Custom log directory. Defaults to a temp artifact directory.
 
     Returns:
         Path to the active log file.
     """
     global LOGS_DIR, LOG_FILE
 
-    if log_dir:
-        LOGS_DIR = Path(log_dir)
-        LOGS_DIR.mkdir(exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
+    LOGS_DIR = Path(log_dir) if log_dir else safe_artifact_dir("logs")
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
 
     # Create formatter
     formatter = SensitiveDataFormatter(
@@ -119,8 +126,26 @@ def _safe_text_summary(value: str) -> str:
         Length and SHA-256 digest prefix for correlating repeated values.
     """
 
-    digest = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()
-    return f"[redacted_text length={len(value)} sha256={digest[:TEXT_DIGEST_LENGTH]}]"
+    return safe_text_summary(value)
+
+
+def _redact_debug_log_line(formatted: str) -> str:
+    """Redact or summarize DEBUG log lines that may carry raw text."""
+
+    lowered = formatted.casefold()
+    sensitive_debug_markers = (
+        "full prompt",
+        "llm prompt",
+        "llm response",
+        "ocr text",
+        "ocr preview",
+        "raw llm",
+        "raw response",
+        "document text",
+    )
+    if any(marker in lowered for marker in sensitive_debug_markers):
+        return safe_text_summary(formatted, kind="debug_log_line")
+    return redact_long_text(formatted, label="debug_log_line", threshold=1000)
 
 
 def _safe_context_value(key: str, value: object) -> TelemetryValue:
@@ -176,7 +201,7 @@ def log_full_prompt(prompt_text: str) -> None:
     """Log the complete prompt sent to LLM."""
     logger = logging.getLogger('prompt_builder')
     log_separator(logger, "FULL PROMPT TO LLM")
-    logger.debug(prompt_text)
+    logger.debug("LLM prompt content: %s", safe_prompt_log(prompt_text, source_id="prompt_builder"))
     log_separator(logger)
 
 
@@ -202,7 +227,7 @@ def log_llm_response(
     """Log LLM response."""
     logger = logging.getLogger('llm_call')
     log_separator(logger, "LLM RESPONSE")
-    logger.debug(response_text)
+    logger.debug("LLM response content: %s", safe_llm_response_log(response_text, source_id="llm_call"))
     if tokens_used:
         logger.info(f"Tokens used: {tokens_used}")
     if duration_ms:
