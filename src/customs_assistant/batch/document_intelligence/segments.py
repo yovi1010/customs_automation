@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 
 _PAGE_TOKEN_RE = re.compile(r"\d+")
 _TRUTHY_VALUES = {"1", "true", "yes", "on", "primary", "ignore"}
+_STANDALONE_INVOICE_FILENAME_RE = re.compile(
+    r"(?:^|[\W_])(?:commercial[\W_]*)?(?:invoice|inv|faktura|efatura|e[\W_]*faktura)(?:[\W_]|$)",
+    flags=re.IGNORECASE,
+)
 
 
 def build_document_page_segments(
@@ -85,6 +89,9 @@ def build_document_page_segments(
             file_is_primary
             and not primary_file_selected_elsewhere
             and not ignored
+            and len(groups) == 1
+            and not group.needs_human_review
+            and _filename_suggests_standalone_invoice(filename)
             and document_type == DocumentType.COMMERCIAL_INVOICE
             and role == DocumentRole.PRIMARY_GOODS_INVOICE
         )
@@ -217,6 +224,13 @@ def segment_filename_for_pages(filename: str, page_range: Sequence[int]) -> str:
     """
 
     return _segment_filename(filename, list(page_range))
+
+
+def _filename_suggests_standalone_invoice(filename: str) -> bool:
+    """Return whether a file name is specific enough to promote primary invoice scope."""
+
+    stem = re.sub(r"\.[a-z0-9]{2,5}$", "", filename, flags=re.IGNORECASE)
+    return bool(_STANDALONE_INVOICE_FILENAME_RE.search(stem))
 
 
 def _base_groups(

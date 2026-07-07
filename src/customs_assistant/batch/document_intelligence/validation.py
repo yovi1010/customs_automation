@@ -1005,7 +1005,8 @@ class DocumentValidationEngine:
                 source_document_types=source_document_types,
             )
             snippets.append(
-                f"Candidate from {document}: {self._normalized_line_summary(line)}"
+                f"Candidate from {document}: "
+                f"{self._normalized_line_summary(line, include_value=False)}"
             )
             if len(snippets) >= 5:
                 break
@@ -1036,7 +1037,7 @@ class DocumentValidationEngine:
         value = str(getattr(line, "value", "") or "").strip()
         return bool(description and (quantity is not None or value))
 
-    def _normalized_line_summary(self, line: object) -> str:
+    def _normalized_line_summary(self, line: object, *, include_value: bool = True) -> str:
         """Return a bounded, reviewer-facing normalized-line summary."""
 
         parts = [str(getattr(line, "description", "") or "").strip()]
@@ -1046,7 +1047,7 @@ class DocumentValidationEngine:
             parts.append(f"qty {quantity:g}{(' ' + unit) if unit else ''}")
         value = str(getattr(line, "value", "") or "").strip()
         currency = str(getattr(line, "currency", "") or "").strip()
-        if value:
+        if include_value and value:
             parts.append(f"value {value}{(' ' + currency) if currency else ''}")
         return " | ".join(part for part in parts if part)[:180]
 

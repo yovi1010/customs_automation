@@ -587,6 +587,7 @@ def test_set6_page_segments_preserve_html_invoice_table_for_goods_value() -> Non
                 role=DocumentRole.PRIMARY_GOODS_INVOICE,
                 confidence=0.92,
                 page_range=[1],
+                needs_human_review=False,
             )
         ],
     )
@@ -750,6 +751,7 @@ def test_set5_uploaded_primary_commercial_invoice_segment_becomes_explicit_prima
                 role=DocumentRole.PRIMARY_GOODS_INVOICE,
                 confidence=0.92,
                 page_range=[1],
+                needs_human_review=False,
             )
         ],
     )

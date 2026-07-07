@@ -267,20 +267,26 @@ class GoodsExtractorMixin:
             seen_identity.add(identity)
             candidates.append(split_form_candidate)
 
-        for invoice_candidate in self._extract_description_weight_amount_invoice_candidates(
-            normalized_text,
-            document_type=document_type,
-            filename=filename,
-            source_type=source_type,
-            currency=currency,
-        ):
-            key = self._goods_candidate_key(invoice_candidate)
-            identity = self._goods_candidate_identity_key(invoice_candidate)
-            if key in seen or identity in seen_identity:
-                continue
-            seen.add(key)
-            seen_identity.add(identity)
-            candidates.append(invoice_candidate)
+        has_dedicated_efatura_candidate = any(
+            candidate.provenance
+            and candidate.provenance[0].table_id == "turkish-efatura-lines"
+            for candidate in candidates
+        )
+        if not has_dedicated_efatura_candidate:
+            for invoice_candidate in self._extract_description_weight_amount_invoice_candidates(
+                normalized_text,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+            ):
+                key = self._goods_candidate_key(invoice_candidate)
+                identity = self._goods_candidate_identity_key(invoice_candidate)
+                if key in seen or identity in seen_identity:
+                    continue
+                seen.add(key)
+                seen_identity.add(identity)
+                candidates.append(invoice_candidate)
 
         if any(
             candidate.provenance
@@ -603,6 +609,9 @@ class GoodsExtractorMixin:
                 index += 1
                 continue
             quantity, unit, value, row_currency, end_index, value_lines = parsed
+            if value <= 0:
+                index = max(end_index + 1, index + 1)
+                continue
             candidates.append(
                 self._build_goods_candidate(
                     description=description,
@@ -656,6 +665,11 @@ class GoodsExtractorMixin:
                 "получател",
                 "доставчик",
                 "номер на поръчка",
+                "malzeme / hizmet",
+                "malzeme hizmet",
+                "hizmet kodu",
+                "sira no",
+                "sıra no",
             )
         ):
             return None
@@ -2208,6 +2222,9 @@ class GoodsExtractorMixin:
             "net weight",
             "gross weight",
             "packing",
+            "packaging note",
+            "package note",
+            "no separate charge",
             "vat",
             "ust.",
             "ust ",
