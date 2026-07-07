@@ -145,7 +145,7 @@ def test_review_reason_detail_labels_hide_internal_keys() -> None:
 
     assert "Reviewer must approve the AI draft" in labels
     assert "Confirm classification: document evidence conflicts" in labels
-    assert "Select a preferential agreement or mark no preference claim" in labels
+    assert "Select A.TR customs-union treatment, a preferential agreement, or no preference claim" in labels
     assert "Confirm duty treatment (A.TR, MFN, or preference)" in labels
     assert "Enter or confirm duty rate" in labels
     assert "Confirm sale for export to the EU" in labels
