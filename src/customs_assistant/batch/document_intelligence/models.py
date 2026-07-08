@@ -333,6 +333,14 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
+            "transport.container_number": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "reference.container_number": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
         },
     ),
     DocumentType.SERVICE_INVOICE: DocumentEvidencePolicy(
@@ -2226,6 +2234,16 @@ class DocumentBundle(BaseModel):
         primary_scope_documents = set(
             self.primary_invoice_scope_documents(include_adjustments=False)
         )
+        if any(
+            record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and record.role != DocumentRole.IGNORE
+            and (
+                record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+                or record.filename in primary_scope_documents
+            )
+            for record in source_records
+        ):
+            return True
         for record in source_records:
             if record.document_type in ineligible_types:
                 return False

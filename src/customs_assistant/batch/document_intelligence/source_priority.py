@@ -198,6 +198,7 @@ _TRANSPORT_AUTHORITY_FIELDS = {
     "transport.route_from",
     "transport.route_to",
     "transport.route_summary",
+    "transport.container_number",
     "currency.freight_currency",
     "reference.transport_reference",
     "reference.container_number",
@@ -213,6 +214,7 @@ _TRANSPORT_CONTEXT_ONLY_FIELDS = {
     "transport.route_from",
     "transport.route_to",
     "transport.route_summary",
+    "transport.container_number",
     "reference.transport_reference",
     "reference.container_number",
 }

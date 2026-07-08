@@ -843,6 +843,51 @@ def test_legacy_unknown_candidate_can_use_commercial_invoice_source_record() -> 
     assert items[0]["description"] == "PE-HDPE PIPE - HOSTALEN CRP100 BLACK"
 
 
+def test_primary_invoice_candidate_survives_support_document_provenance() -> None:
+    """Support-document provenance must not veto a primary invoice goods row."""
+
+    candidate = _goods_candidate(
+        source_document="commercial_invoice.pdf",
+        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+    )
+    candidate.provenance.append(
+        EvidenceProvenance(
+            source_document="freight_invoice.pdf",
+            source_type="synthetic_ocr",
+            field_path="goods[1].description",
+            excerpt="HOSTALEN CRP100 BLACK duplicate freight description",
+            page_number=1,
+        )
+    )
+    bundle = DocumentBundle(
+        bundle_id="pipe-primary-with-support-provenance",
+        documents=[
+            _document(
+                "commercial_invoice.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            _document(
+                "freight_invoice.pdf",
+                DocumentType.FREIGHT_INVOICE,
+                DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ],
+        primary_goods_document="commercial_invoice.pdf",
+        goods_candidates=[candidate],
+        merged_goods_candidates=[candidate],
+    )
+
+    items = bundle.extraction_items()
+
+    assert len(items) == 1
+    assert items[0]["description"] == "PE-HDPE PIPE - HOSTALEN CRP100 BLACK"
+    assert [
+        provenance.source_document
+        for provenance in items[0]["source_provenance"]
+    ] == ["commercial_invoice.pdf", "freight_invoice.pdf"]
+
+
 def test_freight_invoice_supports_only_freight_specific_fields() -> None:
     """Freight invoices cannot satisfy primary invoice or goods-value fields."""
 
@@ -853,6 +898,10 @@ def test_freight_invoice_supports_only_freight_specific_fields() -> None:
     assert document_field_evidence_uses(
         DocumentType.FREIGHT_INVOICE,
         "transport.route_from",
+    ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "transport.container_number",
     ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
     for field_key in (
         "invoice.goods_value",

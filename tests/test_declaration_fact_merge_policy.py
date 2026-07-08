@@ -127,6 +127,28 @@ def test_source_priority_matrix_for_major_field_groups() -> None:
     assert container.selected_fact.value == "BOLU1234567"
 
 
+def test_freight_invoice_can_populate_transport_container_number() -> None:
+    """Freight invoices are authoritative for transport container numbers."""
+
+    result = merge_declaration_fact_candidates(
+        "transport.container_number",
+        [
+            _fact(
+                "transport.container_number",
+                "FRTU1234567",
+                "freight.pdf",
+                DeclarationFactCategory.TRANSPORT,
+            )
+        ],
+        {"freight.pdf": DocumentType.FREIGHT_INVOICE},
+        {"freight.pdf": DocumentRole.SUPPORTING_TRANSPORT},
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "FRTU1234567"
+    assert result.rejected_alternatives == []
+
+
 def test_technical_goods_fields_prefer_inspection_certificate() -> None:
     """Material and density facts should prefer inspection/technical evidence."""
 
