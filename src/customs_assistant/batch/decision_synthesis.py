@@ -659,13 +659,18 @@ def _selected_code(
     workbench: DeclarationClassificationWorkbench | None,
     selected_candidate: DeclarationClassificationCandidate | None,
 ) -> str | None:
-    if workbench and workbench.decision.selected_taric_code:
+    if workbench and _is_declarable_taric(workbench.decision.selected_taric_code):
         return workbench.decision.selected_taric_code
-    if selected_candidate:
+    if selected_candidate and _is_declarable_taric(selected_candidate.taric_code):
         return selected_candidate.taric_code
     if item and item.taric_code:
         return item.taric_code
     return line.hs_code
+
+
+def _is_declarable_taric(code: str | None) -> bool:
+    digits = "".join(char for char in str(code or "") if char.isdigit())
+    return len(digits) == 10 and digits != "0000000000"
 
 
 def _selected_description(

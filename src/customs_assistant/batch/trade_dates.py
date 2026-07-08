@@ -114,7 +114,7 @@ _DAY_MONTH_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 _MONTH_NAME_DAY_RE = re.compile(
-    rf"(?<!\w)(?P<month>{_MONTH_PATTERN})\.?\s+(?P<day>\d{{1,2}}),?\s+(?P<year>\d{{4}})(?!\w)",
+    rf"(?<!\w)(?P<month>{_MONTH_PATTERN})\.?\s*(?P<day>\d{{1,2}}),?\s*(?P<year>\d{{4}})(?!\w)",
     re.IGNORECASE,
 )
 _INVOICE_DATE_MARKERS = (

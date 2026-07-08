@@ -174,6 +174,45 @@ def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -
     assert item.classification_candidate_confirmed is False
 
 
+def test_pipeline_does_not_promote_selected_8_digit_document_code() -> None:
+    """A selected 8-digit document code remains evidence, not a filing TARIC."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-soap",
+        source_line_id="goods-soap",
+        description="Soap Noodles 80/20",
+        hs_code="34012090",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        source_hs_code=line.hs_code,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="34012030",
+                description="Document-supplied historical CN",
+                source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
+                reasoning="Printed on bill of lading.",
+                selected=True,
+            ),
+            DeclarationClassificationCandidate(
+                rank=2,
+                taric_code="3401209000",
+                description="Soap in other forms: Other",
+                source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                reasoning="Candidate requiring reviewer approval.",
+            ),
+        ],
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+
+    updated_lines = _lines_with_selected_classification([line], [workbench])
+
+    assert updated_lines[0].hs_code == "34012090"
+
+
 @pytest.mark.asyncio
 async def test_batch_job_state_exposes_decision_line_groups() -> None:
     """Completed document-bundle jobs retain line groups for UI/export readers."""

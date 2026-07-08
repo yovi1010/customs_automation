@@ -140,6 +140,26 @@ async def test_split_atr_header_does_not_fall_back_to_generic_origin() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sparse_atr_filename_routes_to_movement_certificate() -> None:
+    """A standalone A.TR filename is movement/free-circulation evidence."""
+
+    decision = await _classify(
+        """
+        Certificate
+        Exporter: Sanitized Exporter Ltd.
+        Consignee: Sanitized Importer Ltd.
+        Goods description: Synthetic customs fixture goods
+        """,
+        filename="A.TR.pdf",
+    )
+
+    assert decision.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+    assert decision.role == DocumentRole.SUPPORTING_ORIGIN
+    assert decision.legal_function == "movement_free_circulation"
+    assert DocumentEvidenceUse.ORIGIN not in decision.usable_for
+
+
+@pytest.mark.asyncio
 async def test_certificate_of_origin_stays_distinct_from_atr() -> None:
     """Non-preferential certificate of origin text must not become A.TR."""
 

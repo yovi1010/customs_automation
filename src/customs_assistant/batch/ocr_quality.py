@@ -695,9 +695,23 @@ def _issues_from_lexical_metrics(
         and metrics.dictionary_like_token_ratio < 0.30
         and metrics.structured_token_ratio < 0.18
     )
+    sparse_suspicious_embedded = (
+        embedded_text
+        and 80 <= metrics.char_count < 220
+        and (
+            metrics.replacement_or_control_ratio >= 0.004
+            or metrics.mojibake_pattern_count > 0
+        )
+        and metrics.invoice_label_count == 0
+        and metrics.table_label_count == 0
+        and metrics.currency_token_count == 0
+        and metrics.date_token_count == 0
+    )
 
     if strong_mojibake or replacement_heavy or mostly_unprintable:
         return [OcrPageQualityIssue.GARBAGE_TEXT]
+    if sparse_suspicious_embedded:
+        return [OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT]
     if embedded_text and unreadable_tokens:
         return [OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT]
     return []

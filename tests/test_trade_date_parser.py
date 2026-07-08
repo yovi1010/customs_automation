@@ -42,6 +42,16 @@ def test_trade_document_date_parser_supports_common_formats(raw_date: str) -> No
     assert result.is_reliable is True
 
 
+def test_trade_document_date_parser_supports_compact_month_day_punctuation() -> None:
+    """OCR month-name dates may omit spaces around punctuation."""
+
+    result = parse_trade_document_date("DATE: AUG.10,2020")
+
+    assert result.status == TradeDocumentDateStatus.PARSED
+    assert result.parsed_date == date(2020, 8, 10)
+    assert result.raw_text == "AUG.10,2020"
+
+
 def test_trade_document_date_parser_returns_structured_missing_result() -> None:
     """Missing dates are explicit review items and never become today's date."""
 

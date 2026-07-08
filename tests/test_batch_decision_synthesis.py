@@ -122,6 +122,61 @@ def test_set_1_like_hostalen_synthesis_is_auditable_and_serializable() -> None:
     )
 
 
+def test_synthesis_does_not_select_non_declarable_document_code() -> None:
+    """A selected 8-digit document code remains review evidence, not selected TARIC."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-soap",
+        source_line_id="goods-soap",
+        description="Soap Noodles 80/20",
+        hs_code="34012090",
+    )
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id=line.line_id,
+        description=line.description,
+        taric_code="34012090",
+        classification_candidate_confirmed=False,
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        source_hs_code=line.hs_code,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="34012030",
+                description="Document-supplied historical CN",
+                source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
+                reasoning="Printed on a supporting transport document.",
+                selected=True,
+            ),
+            DeclarationClassificationCandidate(
+                rank=2,
+                taric_code="3401209000",
+                description="Soap in other forms: Other",
+                source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                reasoning="Candidate requiring reviewer approval.",
+            ),
+        ],
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+
+    synthesis = build_batch_decision_synthesis(
+        shipment_id="set-6-soap",
+        normalized_lines=[line],
+        processed_items=[item],
+        classification_workbenches=[workbench],
+    )
+
+    line_summary = synthesis.line_summaries[0]
+    assert line_summary.selected_taric_code == "34012090"
+    rejected_codes = {alternative.code for alternative in line_summary.rejected_alternatives}
+    assert "34012030" in rejected_codes
+    assert "3401209000" in rejected_codes
+
+
 @pytest.mark.asyncio
 async def test_batch_processor_document_bundle_synthesis_preserves_evidence_and_rejected_pipe() -> None:
     """The hardened processor route carries SET_1 evidence into decision synthesis."""

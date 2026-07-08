@@ -1686,7 +1686,13 @@ class DocumentTriageClassifier:
         combined = f"{filename}\n{normalized}"
         if not _NOTIFICATION_LETTER_RE.search(combined):
             return None
-        if _NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined):
+        heading_text = "\n".join(
+            [filename, *[line for line in normalized.splitlines() if line.strip()][:8]]
+        )
+        if (
+            _NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined)
+            and not _NOTIFICATION_LETTER_RE.search(heading_text)
+        ):
             return None
 
         evidence = [

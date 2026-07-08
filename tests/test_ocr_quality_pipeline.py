@@ -21,6 +21,7 @@ from customs_assistant.batch.ocr_quality import (
     OcrPageResult,
     OcrSelectedSource,
     detect_page_quality_issues,
+    embedded_text_quality_issues,
 )
 
 
@@ -55,6 +56,21 @@ def _image_pdf() -> bytes:
 
     output = io.BytesIO()
     pdf = canvas.Canvas(output, pagesize=letter)
+    pdf.drawImage(ImageReader(io.BytesIO(_png_image())), 72, 600, width=360, height=120)
+    pdf.showPage()
+    pdf.save()
+    return output.getvalue()
+
+
+def _text_and_image_pdf(page_text: str) -> bytes:
+    """Return a PDF page with embedded text over image content."""
+
+    output = io.BytesIO()
+    pdf = canvas.Canvas(output, pagesize=letter)
+    text = pdf.beginText(72, 720)
+    for line in page_text.splitlines() or [""]:
+        text.textLine(line)
+    pdf.drawText(text)
     pdf.drawImage(ImageReader(io.BytesIO(_png_image())), 72, 600, width=360, height=120)
     pdf.showPage()
     pdf.save()
@@ -115,6 +131,43 @@ def test_pdf_intake_routes_dense_mojibake_embedded_text_to_ocr() -> None:
     assert plan.page_plans[0].selected_source == OcrSelectedSource.MISTRAL_OCR
     assert OcrPageQualityIssue.GARBAGE_TEXT in plan.page_plans[0].issues
     assert plan.routing_summary.mistral_ocr_pages == 1
+
+
+@pytest.mark.skipif(not HAS_FITZ, reason="PyMuPDF is required for image-aware routing.")
+def test_pdf_intake_routes_sparse_suspicious_embedded_text_over_image_to_ocr() -> None:
+    """A sparse corrupt text layer over scanned content should not suppress OCR."""
+
+    sparse_corrupt_text = """
+    Jзм· er
+    G!onulink% Ltd.
+    $ PozttarФ Str.
+    нrн $oft� .•. auI11ar111
+    Phcme: +359 2. 9t!O щн21 +ЩiЭ 2 эsо S4 t'7
+    Fы:; +359 2. !НИ .05 Э6
+    """
+
+    plan = OcrIntakePlanner().plan_document(_text_and_image_pdf(sparse_corrupt_text), "pdf")
+
+    assert plan.page_plans[0].selected_source == OcrSelectedSource.MISTRAL_OCR
+    assert plan.page_plans[0].issues
+    assert plan.routing_summary.mistral_ocr_pages == 1
+
+
+def test_sparse_suspicious_embedded_text_is_low_confidence() -> None:
+    """Short mojibake-like embedded text should not be treated as reliable."""
+
+    sparse_corrupt_text = """
+    Jзм· er
+    G!onulink% Ltd.
+    $ PozttarФ Str.
+    нrн $oft� .•. auI11ar111
+    Phcme: +359 2. 9t!O щн21 +ЩiЭ 2 эsо S4 t'7
+    Fы:; +359 2. !НИ .05 Э6
+    """
+
+    issues = embedded_text_quality_issues(sparse_corrupt_text)
+
+    assert OcrPageQualityIssue.LOW_CONFIDENCE_EMBEDDED_TEXT in issues
 
 
 def test_page_quality_flags_dense_mojibake_embedded_text() -> None:

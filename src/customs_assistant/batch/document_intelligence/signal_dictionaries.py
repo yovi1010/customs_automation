@@ -423,6 +423,8 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
             "invoice total",
             "grand total",
             "amount due",
+            "net-price",
+            "net price",
             "total",
             "ödenecek tutar",
             "toplam",

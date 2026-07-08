@@ -491,6 +491,7 @@ def test_reconciler_extracts_tasper_invoice_header_parties_and_line_item():
     assert candidate.value == 315.0
     assert "SHIPMENT CONDITIONS" not in candidate.description
     assert "threehundredfifteen" not in candidate.description.casefold()
+    assert [candidate.description for candidate in bundle.goods_candidates] == ["Expanded Perlite"]
 
 
 def test_split_invoice_header_uses_label_anchored_number_not_date_fragment():

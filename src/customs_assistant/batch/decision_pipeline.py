@@ -975,11 +975,9 @@ def _line_classification_code(
     source_digits = _digits(line.hs_code or "")
     if len(selected_digits) == 10 and not _is_generic_taric_placeholder(selected_digits):
         return selected_digits
-    if len(selected_digits) == 8:
-        return selected_digits
     if source_digits:
         return source_digits
-    return selected_digits if len(selected_digits) >= 8 else ""
+    return ""
 
 
 def _origin_context_from_line(

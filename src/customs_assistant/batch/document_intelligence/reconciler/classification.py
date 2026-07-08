@@ -73,6 +73,8 @@ from customs_assistant.core.models import (
 
 logger = logging.getLogger(__name__)
 
+_ATR_FILENAME_STEMS = {"atr", "atrmovementcertificate", "atrcertificate"}
+
 _CUSTOMS_DOCUMENT_MARKERS: tuple[
     tuple[DocumentType, DocumentRole, str, tuple[str, ...]],
     ...,
@@ -314,6 +316,15 @@ _BILL_OF_LADING_STRUCTURAL_RE = re.compile(
 class ReconcilerClassificationMixin:
     """Mixin for deterministic document classification and signal scoring."""
 
+    @staticmethod
+    def _filename_is_atr_movement_certificate(filename: str) -> bool:
+        """Return whether the filename itself identifies a standalone A.TR form."""
+
+        basename = re.split(r"[\\/]", filename or "")[-1]
+        stem = re.sub(r"\.[^.]+$", "", basename)
+        compact = re.sub(r"[^a-z0-9]+", "", stem.casefold())
+        return compact in _ATR_FILENAME_STEMS
+
     def _commercial_invoice_signal_summary(
         self,
         normalized_text: str,
@@ -442,6 +453,13 @@ class ReconcilerClassificationMixin:
         lower_text = normalized_text.lower()
         language_codes = language_context.applied_language_packs
         customs_marker = self._customs_document_marker(normalized_text)
+        if customs_marker is None and self._filename_is_atr_movement_certificate(filename):
+            customs_marker = (
+                DocumentType.ATR_MOVEMENT_CERTIFICATE,
+                DocumentRole.SUPPORTING_ORIGIN,
+                "A.TR movement certificate",
+                TradeTokenMatch(alias=filename, start=0, end=len(filename)),
+            )
         freight_match = match_any_signal(
             normalized_text,
             group_aliases(language_codes, "freight_signals"),
@@ -470,6 +488,20 @@ class ReconcilerClassificationMixin:
             line_item_aliases(language_codes, "description"),
         ) or (self._has_line_item_table_signal(normalized_text, language_codes))
         has_commercial_invoice = commercial_score >= 5 or (commercial_score >= 4 and has_product)
+        has_explicit_freight_invoice_title = bool(
+            re.search(r"\b(?:transport|freight)\s+invoice\b|\bfrachtrechnung\b", lower_text)
+        )
+        commercial_heading_should_override_generic_freight = (
+            has_commercial_invoice
+            and not has_explicit_freight_invoice_title
+            and bool(
+                re.search(
+                    r"\bcommercial\s+invoice\b|\bhandelsrechnung\b",
+                    lower_text,
+                    flags=re.IGNORECASE,
+                )
+            )
+        )
         if (
             customs_marker is not None
             and customs_marker[0] == DocumentType.CREDIT_NOTE
@@ -582,8 +614,10 @@ class ReconcilerClassificationMixin:
                 if cmr_heading_match
                 else None
             )
-        elif has_freight and (
-            has_route or has_vehicle or "transport invoice" in lower_text or "freight invoice" in lower_text
+        elif (
+            has_freight
+            and not commercial_heading_should_override_generic_freight
+            and (has_route or has_vehicle or has_explicit_freight_invoice_title)
         ):
             document_type = DocumentType.FREIGHT_INVOICE
             role = DocumentRole.SUPPORTING_TRANSPORT

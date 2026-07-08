@@ -164,6 +164,164 @@ def test_split_form_line_invoice_row_extracts_goods_values() -> None:
     assert candidate.requires_confirmation is False
 
 
+def test_rowspan_commercial_invoice_keeps_description_for_split_price_rows() -> None:
+    """HTML table rowspans should not turn quantity/package cells into descriptions."""
+
+    ocr_text = """
+    # COMMERCIAL INVOICE
+    INVOICE NO.: 200702-CY-B124
+    DATE: AUG.10,2020
+    TO: Buyer Ltd.
+    SHIPPING MARKS: N/M
+    <table>
+      <tr><th>DESCRIPTION OF GOODS</th><th>QUANTITY</th><th>UNIT PRICE</th><th>AMOUNT</th></tr>
+      <tr>
+        <td rowspan="2">PHOSPHORIC ACID 85% FOOD GRADE</td>
+        <td>13.3MT/380DRUMS</td>
+        <td>USD810/MT CIF VARNA,BULGARIA</td>
+        <td>USD 10,773.00</td>
+      </tr>
+      <tr>
+        <td>39.6MT/24 IBC DRUMS</td>
+        <td>USD785/MT CIF VARNA,BULGARIA</td>
+        <td>USD 31,086.00</td>
+      </tr>
+      <tr><td>TOTAL</td><td>52.9MT/404 DRUMS</td><td></td><td>USD 41,859.00</td></tr>
+    </table>
+    """
+
+    bundle = DocumentReconciler().reconcile_text(
+        ocr_text,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    assert bundle.documents[0].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert bundle.documents[0].role == DocumentRole.PRIMARY_GOODS_INVOICE
+    assert [
+        (candidate.description, candidate.quantity, candidate.unit, candidate.value)
+        for candidate in bundle.goods_candidates
+    ] == [
+        ("PHOSPHORIC ACID 85% FOOD GRADE", pytest.approx(13.3), "MT", pytest.approx(10773.0)),
+        ("PHOSPHORIC ACID 85% FOOD GRADE", pytest.approx(39.6), "MT", pytest.approx(31086.0)),
+    ]
+    invoice_date = bundle.declaration_facts.invoice.invoice_date
+    assert invoice_date is not None
+    assert invoice_date.value["parsed_date"] == "2020-08-10"
+
+
+def test_net_weight_column_beats_package_count_for_customs_quantity() -> None:
+    """Package-count quantity columns should not hide the net-weight goods quantity."""
+
+    ocr_text = """
+    Date :20.03.2020
+    Refrence Num : BG202004
+    # COMMERCIAL INVOICE
+    CONSIGNOR: Supplier Ltd.
+    CONSIGNEE: Buyer Ltd.
+    <table>
+      <tr>
+        <th>No</th><th>Description of Goods</th><th>Unit Price (Ton)</th>
+        <th>Quantity (box)</th><th>Net Weight</th><th>Gross Weight (kg)</th><th>Total Price</th>
+      </tr>
+      <tr>
+        <td>1</td><td>Filter Aid Expanded Perlite (10-160 micron)</td><td>275 USD</td>
+        <td>1012</td><td>20240.00</td><td>20540.00</td><td>$5,566.00</td>
+      </tr>
+    </table>
+    TOTAL AMOUNT $ 5,566.00
+    """
+
+    bundle = DocumentReconciler().reconcile_text(
+        ocr_text,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    candidate = next(
+        candidate
+        for candidate in bundle.goods_candidates
+        if candidate.description == "Filter Aid Expanded Perlite (10-160 micron)"
+    )
+    assert candidate.quantity == pytest.approx(20240.0)
+    assert candidate.unit == "kg"
+    assert candidate.value == pytest.approx(5566.0)
+
+    invoice_number = bundle.declaration_facts.invoice.invoice_number
+    assert invoice_number is not None
+    assert invoice_number.value == "BG202004"
+
+
+def test_weight_summary_row_does_not_extend_previous_description() -> None:
+    """Gross/net-weight summary rows should not be appended to product names."""
+
+    ocr_text = """
+    INVOICE
+    Date 29/11/2024
+    Nr. M012024000000011
+    <table>
+      <tr><td colspan="6">Buyer Ltd. 5 Pozitano Str.</td></tr>
+      <tr>
+        <th>Description</th><th>Unit</th><th>Quantity</th>
+        <th>Unit Price (Euro)</th><th>Disc.(%)</th><th>Total (Euro)</th>
+      </tr>
+      <tr><td>Expanded Perlite</td><td>kg</td><td>500,00</td><td>0,63</td><td></td><td>315,00</td></tr>
+      <tr><td colspan="6">540 kg Gross Weight 500 kg Net Weight 1 pallet only</td></tr>
+      <tr><td colspan="6">Only threehundredfifteen EURO</td></tr>
+      <tr><td></td><td></td><td></td><td></td><td>TOTAL (Euro)</td><td>315,00</td></tr>
+    </table>
+    """
+
+    bundle = DocumentReconciler().reconcile_text(
+        ocr_text,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_mistral_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert [candidate.description for candidate in bundle.goods_candidates] == ["Expanded Perlite"]
+    candidate = bundle.goods_candidates[0]
+    assert candidate.quantity == pytest.approx(500.0)
+    assert candidate.unit == "kg"
+    assert candidate.value == pytest.approx(315.0)
+
+
+def test_net_price_table_footer_populates_invoice_total() -> None:
+    """Invoice table net-price footers should populate the invoice total amount."""
+
+    ocr_text = """
+    Commercial Invoice
+    Date: 21.04.2023
+    Invoice number 20230045
+    <table>
+      <tr>
+        <th>Pos.</th><th>Quantity</th><th>Description</th>
+        <th>Unit Price (USD)</th><th>Total Price (USD)</th>
+      </tr>
+      <tr>
+        <td>1</td><td>12.800 MT</td><td>Expandable Polystyrene BF295</td>
+        <td>1,570</td><td>20,096.00</td>
+      </tr>
+      <tr>
+        <td>2</td><td>12.800 MT</td><td>Expandable Polystyrene BF395M</td>
+        <td>1,570</td><td>20,096.00</td>
+      </tr>
+      <tr><td colspan="4"><b>Net-Price</b></td><td><b>40,192.00 USD</b></td></tr>
+    </table>
+    """
+
+    bundle = DocumentReconciler().reconcile_text(
+        ocr_text,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_mistral_ocr",
+    )
+
+    assert len(bundle.goods_candidates) == 2
+    total_amount = bundle.declaration_facts.invoice.total_amount
+    assert total_amount is not None
+    assert total_amount.value == "40,192.00 USD"
+
+
 def test_schema_parser_salvages_line_items_from_drifted_payload_shape() -> None:
     """Malformed collection shapes should not drop otherwise valid invoice rows."""
 

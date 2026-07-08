@@ -23,6 +23,8 @@ TableColumnRole = Literal[
     "origin",
     "quantity",
     "unit",
+    "net_weight",
+    "gross_weight",
     "unit_price",
     "tax_value",
     "gross_line_value",
@@ -159,6 +161,38 @@ _UNIT_ALIASES = frozenset(
         "birim",
     }
 )
+_NET_WEIGHT_ALIASES = frozenset(
+    {
+        "net weight",
+        "net weight kg",
+        "net weight kgs",
+        "net kg",
+        "net kgs",
+        "net wt",
+        "net wt kg",
+        "net",
+        "нето тегло",
+        "нето",
+        "nettogewicht",
+        "poids net",
+    }
+)
+_GROSS_WEIGHT_ALIASES = frozenset(
+    {
+        "gross weight",
+        "gross weight kg",
+        "gross weight kgs",
+        "gross kg",
+        "gross kgs",
+        "gross wt",
+        "gross wt kg",
+        "gross",
+        "бруто тегло",
+        "бруто",
+        "bruttogewicht",
+        "poids brut",
+    }
+)
 _UNIT_PRICE_ALIASES = frozenset(
     {
         "unit price",
@@ -254,6 +288,10 @@ def resolve_table_column_role(
         return "identifier"
     if _matches_alias(normalized, _DESCRIPTION_COMPONENT_ALIASES):
         return "description_component"
+    if _matches_alias(normalized, _normalized_aliases(_NET_WEIGHT_ALIASES), allow_prefix=False):
+        return "net_weight"
+    if _matches_alias(normalized, _normalized_aliases(_GROSS_WEIGHT_ALIASES), allow_prefix=False):
+        return "gross_weight"
     if _matches_alias(
         normalized,
         _normalized_aliases(_TAX_VALUE_ALIASES),

@@ -90,7 +90,11 @@ class _OcrHtmlTableParser(HTMLParser):
         self._current_rows: list[OcrTableRow] | None = None
         self._current_cells: list[str] | None = None
         self._current_cell_parts: list[str] | None = None
+        self._current_cell_colspan = 1
+        self._current_cell_rowspan = 1
+        self._current_cell_column: int | None = None
         self._current_line_number: int | None = None
+        self._rowspan_carryover: dict[int, tuple[str, int]] = {}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Record table, row, and cell boundaries.
@@ -109,13 +113,19 @@ class _OcrHtmlTableParser(HTMLParser):
         lowered = tag.lower()
         if lowered == "table":
             self._current_rows = []
+            self._rowspan_carryover = {}
             return
         if lowered == "tr" and self._current_rows is not None:
             self._current_cells = []
             self._current_line_number = self.getpos()[0]
             return
         if lowered in {"td", "th"} and self._current_cells is not None:
+            self._append_rowspan_carryover_cells()
             self._current_cell_parts = []
+            self._current_cell_column = len(self._current_cells)
+            attr_map = {name.lower(): value for name, value in attrs if value is not None}
+            self._current_cell_colspan = self._positive_int_attr(attr_map.get("colspan"), default=1)
+            self._current_cell_rowspan = self._positive_int_attr(attr_map.get("rowspan"), default=1)
 
     def handle_data(self, data: str) -> None:
         """Collect text for the current cell.
@@ -149,10 +159,25 @@ class _OcrHtmlTableParser(HTMLParser):
         lowered = tag.lower()
         if lowered in {"td", "th"} and self._current_cells is not None:
             text = " ".join(" ".join(self._current_cell_parts or []).split())
-            self._current_cells.append(text)
+            start_column = self._current_cell_column
+            if start_column is None:
+                start_column = len(self._current_cells)
+            for offset in range(self._current_cell_colspan):
+                column = start_column + offset
+                cell_text = text if offset == 0 else ""
+                self._current_cells.append(cell_text)
+                if self._current_cell_rowspan > 1:
+                    self._rowspan_carryover[column] = (
+                        cell_text,
+                        self._current_cell_rowspan - 1,
+                    )
             self._current_cell_parts = None
+            self._current_cell_colspan = 1
+            self._current_cell_rowspan = 1
+            self._current_cell_column = None
             return
         if lowered == "tr" and self._current_rows is not None and self._current_cells is not None:
+            self._append_rowspan_carryover_cells()
             if any(cell.strip() for cell in self._current_cells):
                 row_number = len(self._current_rows) + 1
                 excerpt = " | ".join(cell for cell in self._current_cells if cell)
@@ -176,8 +201,33 @@ class _OcrHtmlTableParser(HTMLParser):
                         source_format="html",
                         rows=list(self._current_rows),
                     )
-                )
+            )
             self._current_rows = None
+
+    def _append_rowspan_carryover_cells(self) -> None:
+        """Append row-spanned cells that belong before the next explicit cell."""
+
+        if self._current_cells is None:
+            return
+        column = len(self._current_cells)
+        while column in self._rowspan_carryover:
+            text, remaining = self._rowspan_carryover.pop(column)
+            self._current_cells.append(text)
+            if remaining > 1:
+                self._rowspan_carryover[column] = (text, remaining - 1)
+            column += 1
+
+    @staticmethod
+    def _positive_int_attr(value: str | None, *, default: int) -> int:
+        """Return a positive integer HTML span attribute."""
+
+        if value is None:
+            return default
+        try:
+            parsed = int(value)
+        except ValueError:
+            return default
+        return parsed if parsed > 0 else default
 
 
 class GoodsExtractorMixin:
@@ -203,6 +253,10 @@ class GoodsExtractorMixin:
         r"type|details?|stuffing)|\b)|"
         r"\bcontainer\s+(?:loading|no\.?|number|nr\.?|seal|type|details?|stuffing)\b|"
         r"\b(?:seal\s+no\.?|container\s*#|контейнер)\b",
+        flags=re.IGNORECASE,
+    )
+    _DATE_HEADER_FRAGMENT_RE = re.compile(
+        r"^\s*(?:date|tarih|дата)\s*[:./\\\-\s]*(?:\d|$)",
         flags=re.IGNORECASE,
     )
 
@@ -251,6 +305,8 @@ class GoodsExtractorMixin:
         seen_identity: set[str] = {
             self._goods_candidate_identity_key(candidate) for candidate in candidates
         }
+        if candidates:
+            return candidates
 
         for split_form_candidate in self._extract_split_form_invoice_line_candidates(
             normalized_text,
@@ -272,7 +328,7 @@ class GoodsExtractorMixin:
             and candidate.provenance[0].table_id == "turkish-efatura-lines"
             for candidate in candidates
         )
-        if not has_dedicated_efatura_candidate:
+        if not has_dedicated_efatura_candidate and not candidates:
             for invoice_candidate in self._extract_description_weight_amount_invoice_candidates(
                 normalized_text,
                 document_type=document_type,
@@ -692,6 +748,8 @@ class GoodsExtractorMixin:
         description = self._clean_product_description(line)
         if description is None or self._non_goods_description(description):
             return None
+        if self._looks_like_party_name(description):
+            return None
         if len(description.split()) < 2:
             return None
         return description
@@ -751,6 +809,22 @@ class GoodsExtractorMixin:
         line_value_index, _line_value_text, line_value, row_currency = money_rows[-1]
         end_index = max(end_index, line_value_index)
         return quantity, unit, line_value, row_currency, end_index, consumed
+
+    @staticmethod
+    def _looks_like_party_name(description: str) -> bool:
+        """Return whether a standalone description is probably a company name."""
+
+        lowered = description.casefold().strip(" .,:;-")
+        if not lowered:
+            return False
+        return bool(
+            re.search(
+                r"\b(?:ltd|limited|llc|gmbh|bv|sarl|ood|eood|plc|corp|corporation|"
+                r"company|co|a\.s|a\.ş|san|tic|sti|şti)\b\.?$",
+                lowered,
+                flags=re.IGNORECASE,
+            )
+        )
 
     def _split_form_invoice_header_end(
         self,
@@ -1101,6 +1175,7 @@ class GoodsExtractorMixin:
             return []
 
         candidates: list[GoodsLineCandidate] = []
+        header_row = table.rows[header_index]
         for row in table.rows[header_index + 1 :]:
             if candidates and self._row_is_description_continuation(row, roles):
                 self._append_candidate_continuation(candidates[-1], row)
@@ -1113,6 +1188,7 @@ class GoodsExtractorMixin:
                 source_type=source_type,
                 currency=currency,
                 table_id=table.table_id,
+                header_cells=header_row.cells,
             )
             if candidate is not None:
                 candidates.append(candidate)
@@ -1155,6 +1231,7 @@ class GoodsExtractorMixin:
         source_type: str,
         currency: str,
         table_id: str,
+        header_cells: Sequence[str] | None = None,
     ) -> GoodsLineCandidate | None:
         """Build one candidate from a cell-based table row."""
 
@@ -1165,8 +1242,12 @@ class GoodsExtractorMixin:
             return None
 
         row_currency = self._currency_from_text(" ".join(row.cells)) or currency
-        value = self._value_from_structured_cells(row, roles)
-        quantity, unit = self._quantity_unit_from_structured_cells(row, roles)
+        value = self._value_from_structured_cells(row, roles, header_cells=header_cells)
+        quantity, unit = self._quantity_unit_from_structured_cells(
+            row,
+            roles,
+            header_cells=header_cells,
+        )
         if value is None and quantity is None:
             return None
         supporting_facts = self._supporting_facts_from_structured_row(
@@ -1214,6 +1295,8 @@ class GoodsExtractorMixin:
         self,
         row: OcrTableRow,
         roles: dict[str, list[int]],
+        *,
+        header_cells: Sequence[str] | None = None,
     ) -> float | None:
         """Return the line value from semantic amount cells."""
 
@@ -1224,7 +1307,11 @@ class GoodsExtractorMixin:
                 value = self._numeric_amount_from_text(row.cells[index])
                 if value is not None:
                     if role == "unit_price":
-                        quantity, _unit = self._quantity_unit_from_structured_cells(row, roles)
+                        quantity, _unit = self._quantity_unit_from_structured_cells(
+                            row,
+                            roles,
+                            header_cells=header_cells,
+                        )
                         return value * quantity if quantity is not None else value
                     return value
         return None
@@ -1233,11 +1320,24 @@ class GoodsExtractorMixin:
         self,
         row: OcrTableRow,
         roles: dict[str, list[int]],
+        *,
+        header_cells: Sequence[str] | None = None,
     ) -> tuple[float | None, str | None]:
         """Return quantity and unit from semantic quantity cells."""
 
         quantity: float | None = None
         unit: str | None = None
+        for role in ("net_weight", "gross_weight"):
+            for index in roles.get(role, []):
+                if index >= len(row.cells):
+                    continue
+                header = header_cells[index] if header_cells and index < len(header_cells) else ""
+                weight_unit = self._unit_from_weight_header(header)
+                quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
+                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
+                    quantity = self._parse_quantity_amount(row.cells[index], weight_unit or "kg")
+                if quantity is not None:
+                    return quantity, parsed_unit or weight_unit or "kg"
         for index in roles.get("unit", []):
             if index < len(row.cells) and row.cells[index].strip():
                 unit = row.cells[index].strip()
@@ -1252,6 +1352,23 @@ class GoodsExtractorMixin:
                 if quantity is not None:
                     break
         return quantity, unit
+
+    @staticmethod
+    def _unit_from_weight_header(header: str) -> str | None:
+        """Return the unit declared in a weight column header."""
+
+        lowered = header.casefold()
+        unit_match = re.search(
+            r"\b(kg|kgs|mt|t|ton|tons|tonnes|g|grams|grammes|lb|lbs)\b",
+            lowered,
+            flags=re.IGNORECASE,
+        )
+        if unit_match is not None:
+            unit = unit_match.group(1)
+            return "kg" if unit in {"kgs"} else unit
+        if "weight" in lowered or "тегло" in lowered or "gewicht" in lowered:
+            return "kg"
+        return None
 
     def _supporting_facts_from_structured_row(
         self,
@@ -1884,6 +2001,12 @@ class GoodsExtractorMixin:
     ) -> bool:
         """Return whether a cell row should extend the previous description."""
 
+        if re.search(
+            r"\b(?:gross|net)\s+weight\b|\bweight\b|\b(?:gross|net)\s*/?\s*(?:kg|kgs|mt)\b",
+            row.excerpt,
+            flags=re.IGNORECASE,
+        ):
+            return False
         description = self._description_from_cells(row, roles)
         if description is None or self._non_goods_description(description):
             return False
@@ -2178,6 +2301,8 @@ class GoodsExtractorMixin:
         lowered = description.casefold().strip()
         if not lowered:
             return True
+        if self._DATE_HEADER_FRAGMENT_RE.match(description):
+            return True
         normalized = re.sub(r"[^a-zа-я0-9]+", " ", lowered).strip()
         if normalized in {
             "goods",
@@ -2284,7 +2409,13 @@ class GoodsExtractorMixin:
         combined = f"{filename}\n{normalized_text}"
         if not self._NOTIFICATION_LETTER_RE.search(combined):
             return False
-        return not bool(self._NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined))
+        heading_text = "\n".join(
+            [filename, *[line for line in normalized_text.splitlines() if line.strip()][:8]]
+        )
+        return (
+            not self._NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined)
+            or self._NOTIFICATION_LETTER_RE.search(heading_text) is not None
+        )
 
     def _vehicle_goods_candidate_from_line(
         self,
@@ -2439,6 +2570,8 @@ class GoodsExtractorMixin:
         description = self._normalize_turkish_product_tokens(description)
 
         if len(description) < 3 or not any(char.isalpha() for char in description):
+            return None
+        if self._DATE_HEADER_FRAGMENT_RE.match(description):
             return None
         if any(term in description.lower() for term in self._STOP_TERMS):
             return None

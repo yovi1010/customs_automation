@@ -183,6 +183,9 @@ class ShipmentFactExtractorMixin:
                 ),
                 allow_invoice_amount_facts=not certificate_like,
                 allow_bare_invoice_date_label=allow_bare_invoice_date_label,
+                allow_reference_invoice_number_label=(
+                    document_record.document_type == DocumentType.COMMERCIAL_INVOICE
+                ),
             )
 
         self._extract_invoice_header_table_facts(
@@ -423,11 +426,16 @@ class ShipmentFactExtractorMixin:
         country_context_values: Sequence[str] = (),
         allow_invoice_amount_facts: bool = True,
         allow_bare_invoice_date_label: bool = False,
+        allow_reference_invoice_number_label: bool = False,
     ) -> None:
         """Populate declaration facts from one OCR line."""
 
         lowered = line.lower()
         invoice_number_value = self._invoice_number_from_line(line, language_codes)
+        reference_invoice_number = False
+        if not invoice_number_value and allow_reference_invoice_number_label:
+            invoice_number_value = self._reference_invoice_number_from_line(line)
+            reference_invoice_number = invoice_number_value is not None
         if invoice_number_value:
             invoice_number_fact = self._make_declaration_fact(
                 key="invoice.invoice_number",
@@ -440,6 +448,12 @@ class ShipmentFactExtractorMixin:
                 line_number=line_number,
                 confidence=reconciler_confidence("shipment_line_description"),
                 material=True,
+                requires_confirmation=reference_invoice_number,
+                notes=(
+                    "Extracted from a commercial invoice reference-number label."
+                    if reference_invoice_number
+                    else ""
+                ),
             )
             if bundle.invoice.invoice_number is None:
                 bundle.invoice.invoice_number = invoice_number_fact
@@ -825,7 +839,8 @@ class ShipmentFactExtractorMixin:
             return labelled_value, index
         match = re.match(
             r"^(?:nr\.?|no\.?|number|invoice\s*(?:no\.?|number|#)|fatura\s*no|"
-            r"belegnummer|номер)\s*[:#№.-]?\s*(?P<value>.*)$",
+            r"belegnummer|reference\s*(?:no\.?|number|num|#)|ref\.?\s*(?:no\.?|num|#)|"
+            r"refrence\s*(?:no\.?|number|num|#)|номер)\s*[:#№.-]?\s*(?P<value>.*)$",
             line,
             re.IGNORECASE,
         )
@@ -1594,6 +1609,22 @@ class ShipmentFactExtractorMixin:
             return value[:80] if any(char.isdigit() for char in value) else None
         candidate = match.group(0).strip(" ,.;:-")
         return candidate if any(char.isdigit() for char in candidate) else None
+
+    @staticmethod
+    def _reference_invoice_number_from_line(line: str) -> str | None:
+        """Extract a commercial invoice reference number when no invoice label exists."""
+
+        match = re.match(
+            r"^\s*(?:reference\s*(?:no\.?|number|num|#)|ref\.?\s*(?:no\.?|num|#)|"
+            r"refrence\s*(?:no\.?|number|num|#))\s*[:#№.-]?\s*"
+            r"(?P<value>[A-Z0-9][A-Z0-9./-]{2,})\b",
+            line,
+            re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        value = match.group("value").strip(" ,.;:-")
+        return value if any(char.isdigit() for char in value) else None
 
     def _invoice_number_from_header_value_lines(
         self,

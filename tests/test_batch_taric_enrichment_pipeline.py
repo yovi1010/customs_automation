@@ -9,6 +9,8 @@ import pytest
 from customs_assistant.batch import decision_pipeline as pipeline_module
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
 from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidate,
+    DeclarationClassificationCandidateSource,
     DeclarationClassificationWorkbench,
     DocumentCodeCandidateExpansion,
     approve_declaration_classification,
@@ -202,6 +204,55 @@ async def test_provisional_enrichment_runs_for_pending_selected_candidate() -> N
     assert enrichments[0].review_actions[0].blocking is False
     assert enrichments[0].alternative_candidate_codes
     assert statuses[0].status is DeclarationGroupTaricDownstreamStatus.NEEDS_REVIEW
+
+
+@pytest.mark.asyncio
+async def test_provisional_enrichment_does_not_fallback_from_selected_8_digit_code() -> None:
+    """Selected non-declarable codes must not enrich a different 10-digit candidate."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-soap",
+        source_line_id="goods-soap",
+        description="Soap Noodles 80/20",
+        hs_code="34012030",
+        origin_country="TR",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        origin_country="TR",
+        source_hs_code=line.hs_code,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="34012030",
+                description="Document-supplied non-declarable code",
+                source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
+                reasoning="Printed on a supporting transport document.",
+                selected=True,
+            ),
+            DeclarationClassificationCandidate(
+                rank=2,
+                taric_code="3401190000",
+                description="Soap in bars, cakes, moulded pieces or shapes",
+                source=DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE,
+                reasoning="Alternative candidate, not selected.",
+            ),
+        ],
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+    provider = FakeTaricRiskProvider()
+
+    enrichments = await enrich_approved_declaration_taric_lines(
+        [line],
+        [workbench],
+        duty_service=provider,
+        include_provisional=True,
+    )
+
+    assert provider.calls == []
+    assert enrichments == []
 
 
 @pytest.mark.asyncio

@@ -342,12 +342,16 @@ def _workbench_can_run_taric_enrichment(
 
 def _selected_taric_code(workbench: DeclarationClassificationWorkbench) -> str | None:
     decision_code = _digits(workbench.decision.selected_taric_code or "")
-    if len(decision_code) == 10:
-        return decision_code
-    for candidate in workbench.candidates:
-        candidate_code = _digits(candidate.taric_code)
-        if candidate.selected and len(candidate_code) == 10:
-            return candidate_code
+    if decision_code:
+        return decision_code if len(decision_code) == 10 else None
+    selected_candidates = [
+        candidate
+        for candidate in workbench.candidates
+        if candidate.selected
+    ]
+    if selected_candidates:
+        selected_code = _digits(selected_candidates[0].taric_code)
+        return selected_code if len(selected_code) == 10 else None
     for candidate in workbench.candidates:
         candidate_code = _digits(candidate.taric_code)
         if len(candidate_code) == 10:

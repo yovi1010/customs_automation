@@ -296,6 +296,7 @@ Notificaiton Letter - Global Links
 УВЕДОМИТЕЛНО ПИСМО
 До митническо учреждение Варна
 Относно: препращане на документи по контейнер
+Приложение: Commercial Invoice AKK2020000000174 / Invoice date 22.04.2020
 Стока: САПУНЕНА БАЗА ЗА ПРОИЗВОДСТВО НА ТОАЛЕТЕН САПУН
 Контейнер: ABCD1234567
 Моля документите да бъдат приети за обработка.
@@ -647,6 +648,33 @@ def test_set6_single_line_invoice_uses_total_amount_as_valuation_basis() -> None
     assert len(normalization.lines) == 1
     assert normalization.lines[0].value == "18.581,20 USD"
     assert normalization.lines[0].currency == "USD"
+
+
+def test_set6_date_header_fragment_is_not_goods_candidate() -> None:
+    """OCR date/header fragments such as DATE :04.2020 are not goods rows."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        DATE :04.2020
+        Description Quantity Unit Amount
+        DATE :04.2020
+        Soap Noodles 80/20 (TFM 78%, Moisture 14%) 22000 KG 16700.00 USD
+        Total CIF 18581.20 USD
+        """,
+        filename="COMMERCIAL INVOICE.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert not any(
+        candidate.description.casefold().startswith("date")
+        for candidate in bundle.goods_candidates
+    )
+    assert any(
+        "soap noodles" in candidate.description.casefold()
+        for candidate in bundle.goods_candidates
+    )
 
 
 def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
