@@ -14,6 +14,7 @@ from app.main import (
 )
 from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel
 from customs_assistant.batch.document_intelligence import (
+    DocumentReconciler,
     DocumentRole,
     DocumentTriageClassifier,
     DocumentTriageGroup,
@@ -199,6 +200,96 @@ def test_ca03_file_primary_is_tentative_for_segment_inputs() -> None:
     assert segments[0].tentative_primary is True
     assert inputs[0].is_primary is False
     assert inputs[0].tentative_primary is True
+
+
+def test_bundled_file_primary_confirms_only_high_confidence_invoice_segment() -> None:
+    """File-level primary should only confirm the evidenced invoice segment."""
+
+    pages = [
+        (
+            "COMMERCIAL INVOICE\nInvoice No INV-424\nSeller: Synthetic Exporter\n"
+            "Buyer: Synthetic Importer\nDescription Quantity Unit Price Line Total\n"
+            "Soap noodles 22000 KG 0.85 USD 18700.00 USD\n"
+            "Goods value 18700.00 USD\nInvoice total 18581.20 USD"
+        ),
+        (
+            "CREDIT NOTE\nCredit Note No CN-424\nRelated invoice INV-424\n"
+            "Soap noodles rebate 118.80 USD"
+        ),
+        (
+            "INSURANCE CERTIFICATE\nPolicy INS-424\nInsured goods soap noodles\n"
+            "Related invoice INV-424\nPremium 12.50 USD"
+        ),
+    ]
+    triage = DocumentTriageResult(
+        filename="set6_bundle.pdf",
+        groups=[
+            DocumentTriageGroup(
+                filename="set6_bundle.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                confidence=0.95,
+                page_range=[1],
+                needs_human_review=False,
+            ),
+            DocumentTriageGroup(
+                filename="set6_bundle.pdf",
+                document_type=DocumentType.CREDIT_NOTE,
+                role=DocumentRole.SUPPORTING_VALUATION,
+                confidence=0.93,
+                page_range=[2],
+                needs_human_review=False,
+            ),
+            DocumentTriageGroup(
+                filename="set6_bundle.pdf",
+                document_type=DocumentType.INSURANCE_CERTIFICATE,
+                role=DocumentRole.SUPPORTING_VALUATION,
+                confidence=0.92,
+                page_range=[3],
+                needs_human_review=False,
+            ),
+        ],
+    )
+
+    segments = build_document_page_segments(
+        file_id=424,
+        filename="set6_bundle.pdf",
+        full_text="\n\n".join(pages),
+        page_texts=pages,
+        triage_result=triage,
+        file_is_primary=True,
+    )
+
+    invoice, credit_note, insurance = segments
+    assert invoice.filename == "set6_bundle.pdf#pages=1"
+    assert invoice.is_primary is True
+    assert invoice.tentative_primary is False
+    assert credit_note.role == DocumentRole.SUPPORTING_VALUATION
+    assert credit_note.is_primary is False
+    assert credit_note.tentative_primary is True
+    assert insurance.role == DocumentRole.SUPPORTING_VALUATION
+    assert insurance.is_primary is False
+    assert insurance.tentative_primary is True
+
+    inputs = document_inputs_from_page_segments(segments)
+    assert [document_input.is_primary for document_input in inputs] == [
+        True,
+        False,
+        False,
+    ]
+    assert [document_input.tentative_primary for document_input in inputs] == [
+        False,
+        True,
+        True,
+    ]
+
+    bundle = DocumentReconciler().reconcile_documents(inputs)
+
+    assert bundle.primary_goods_document == "set6_bundle.pdf#pages=1"
+    assert {
+        "set6_bundle.pdf#pages=2",
+        "set6_bundle.pdf#pages=3",
+    }.issubset(set(bundle.linked_supporting_documents()))
 
 
 @pytest.mark.asyncio

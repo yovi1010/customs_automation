@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 _PAGE_TOKEN_RE = re.compile(r"\d+")
 _TRUTHY_VALUES = {"1", "true", "yes", "on", "primary", "ignore"}
+_PRIMARY_SEGMENT_CONFIDENCE_THRESHOLD = 0.9
 _STANDALONE_INVOICE_FILENAME_RE = re.compile(
     r"(?:^|[\W_])(?:commercial[\W_]*)?(?:invoice|inv|faktura|efatura|e[\W_]*faktura)(?:[\W_]|$)",
     flags=re.IGNORECASE,
@@ -85,15 +86,13 @@ def build_document_page_segments(
         selected_primary = _review_flag(fields, index, "primary")
         if ignored:
             role = DocumentRole.IGNORE
-        promotable_file_primary = (
-            file_is_primary
-            and not primary_file_selected_elsewhere
-            and not ignored
-            and len(groups) == 1
-            and not group.needs_human_review
-            and _filename_suggests_standalone_invoice(filename)
-            and document_type == DocumentType.COMMERCIAL_INVOICE
-            and role == DocumentRole.PRIMARY_GOODS_INVOICE
+        promotable_file_primary = _file_primary_promotes_segment(
+            index=index,
+            filename=filename,
+            groups=groups,
+            fields=fields,
+            file_is_primary=file_is_primary,
+            primary_file_selected_elsewhere=primary_file_selected_elsewhere,
         )
         is_primary = (
             (selected_primary or promotable_file_primary)
@@ -231,6 +230,68 @@ def _filename_suggests_standalone_invoice(filename: str) -> bool:
 
     stem = re.sub(r"\.[a-z0-9]{2,5}$", "", filename, flags=re.IGNORECASE)
     return bool(_STANDALONE_INVOICE_FILENAME_RE.search(stem))
+
+
+def _file_primary_promotes_segment(
+    *,
+    index: int,
+    filename: str,
+    groups: Sequence[DocumentTriageGroup],
+    fields: Mapping[str, object],
+    file_is_primary: bool,
+    primary_file_selected_elsewhere: bool,
+) -> bool:
+    """Return whether a file-level primary hint confirms one segment."""
+
+    if not file_is_primary or primary_file_selected_elsewhere:
+        return False
+    if any(
+        _review_flag(fields, candidate_index, "primary")
+        for candidate_index, _ in enumerate(groups, 1)
+    ):
+        return False
+
+    promotable_indexes = [
+        candidate_index
+        for candidate_index, group in enumerate(groups, 1)
+        if _segment_has_promotable_primary_evidence(
+            filename=filename,
+            group=group,
+            groups=groups,
+            fields=fields,
+            index=candidate_index,
+        )
+    ]
+    return promotable_indexes == [index]
+
+
+def _segment_has_promotable_primary_evidence(
+    *,
+    filename: str,
+    group: DocumentTriageGroup,
+    groups: Sequence[DocumentTriageGroup],
+    fields: Mapping[str, object],
+    index: int,
+) -> bool:
+    """Return whether one detected segment can absorb a file-primary hint."""
+
+    if _review_flag(fields, index, "ignore"):
+        return False
+    if (
+        group.needs_human_review
+        or group.confidence < _PRIMARY_SEGMENT_CONFIDENCE_THRESHOLD
+    ):
+        return False
+
+    document_type = _review_document_type(fields, index, group.document_type)
+    role = _review_role(fields, index, group.role)
+    if document_type != DocumentType.COMMERCIAL_INVOICE:
+        return False
+    if role != DocumentRole.PRIMARY_GOODS_INVOICE:
+        return False
+    if len(groups) == 1 and not _filename_suggests_standalone_invoice(filename):
+        return False
+    return True
 
 
 def _base_groups(
