@@ -973,7 +973,9 @@ def _line_classification_code(
 ) -> str:
     selected_digits = _digits(selected.taric_code) if selected is not None else ""
     source_digits = _digits(line.hs_code or "")
-    if len(selected_digits) == 10 and not _is_generic_taric_placeholder(selected_digits):
+    if len(selected_digits) == 10:
+        if _is_generic_taric_placeholder(selected_digits) and source_digits:
+            return source_digits
         return selected_digits
     if source_digits:
         return source_digits

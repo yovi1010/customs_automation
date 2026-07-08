@@ -213,6 +213,47 @@ def test_pipeline_does_not_promote_selected_8_digit_document_code() -> None:
     assert updated_lines[0].hs_code == "34012090"
 
 
+def test_pipeline_promotes_selected_generic_taric_without_source_hs() -> None:
+    """A selected generic 10-digit TARIC still needs to flow when no source HS exists."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-eps",
+        source_line_id="goods-eps",
+        description="EPS grade A",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        source_hs_code=None,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="3903110000",
+                description="Expandable polystyrene, in primary forms",
+                source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                reasoning="Offline replay selected the EPS heading placeholder.",
+                selected=True,
+            )
+        ],
+        confidence=ConfidenceLevel.HIGH,
+    )
+
+    updated_lines = _lines_with_selected_classification([line], [workbench])
+    item = _processed_item_from_declaration(
+        updated_lines[0],
+        workbench=workbench,
+        origin=None,
+        line_number=1,
+        job=BatchJob(job_id="generic-placeholder-without-source"),
+    )
+
+    assert updated_lines[0].hs_code == "3903110000"
+    assert item.taric_code == "3903110000"
+    assert item.reviewer_candidate_code == "3903110000"
+    assert item.classification_candidate_confirmed is False
+
+
 @pytest.mark.asyncio
 async def test_batch_job_state_exposes_decision_line_groups() -> None:
     """Completed document-bundle jobs retain line groups for UI/export readers."""
