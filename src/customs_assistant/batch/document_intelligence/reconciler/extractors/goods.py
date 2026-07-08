@@ -1990,7 +1990,7 @@ class GoodsExtractorMixin:
             source_format="plain",
             excerpt=text,
             line_number=line_number,
-            row_number=1,
+            row_number=line_number,
         )
         return self._candidate_from_plain_row(
             row,

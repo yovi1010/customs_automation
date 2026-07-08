@@ -294,6 +294,11 @@ def test_flattened_live_ocr_invoice_row_extracts_goods_not_header() -> None:
     assert candidate.value == pytest.approx(25712.50)
     assert candidate.currency == "EUR"
     assert candidate.requires_confirmation is False
+    assert candidate.strategy_name == "fallback_single_line_invoice"
+    anchor = candidate.provenance[0]
+    assert anchor.table_id == "flattened-invoice-lines"
+    assert anchor.line_number is not None and anchor.line_number > 1
+    assert anchor.row_number == anchor.line_number
 
     assert bundle.declaration_facts.invoice.invoice_date is not None
     assert bundle.declaration_facts.invoice.invoice_date.value["raw_date"] == "09.02.2024"

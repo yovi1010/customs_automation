@@ -21,7 +21,9 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    InvoiceLineMergeDiagnostic,
     InvoiceLineExtractionResult,
+    InvoiceLineStrategyAttempt,
     SchemaExtractionResult,
     ValuationEvidence,
     document_evidence_uses,
@@ -935,11 +937,66 @@ class DocumentReconciler(
 
         bundle.goods_candidates = merged_candidates
         bundle.merged_goods_candidates = self._merge_goods_candidates(merged_candidates)
-        bundle.invoice_line_extraction.candidates = [
-            candidate.model_copy(deep=True) for candidate in merged_candidates
-        ]
+        self._refresh_layout_invoice_line_extraction(
+            bundle,
+            merged_candidates=merged_candidates,
+            layout_count=layout_count,
+            existing_count=existing_count,
+        )
         bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(
             bundle.goods_candidates
+        )
+
+    @staticmethod
+    def _refresh_layout_invoice_line_extraction(
+        bundle: DocumentBundle,
+        *,
+        merged_candidates: Sequence[GoodsLineCandidate],
+        layout_count: int,
+        existing_count: int,
+    ) -> None:
+        """Refresh invoice-line diagnostics after layout rows replace candidates."""
+
+        extraction = bundle.invoice_line_extraction
+        extraction.candidates = [
+            candidate.model_copy(deep=True) for candidate in merged_candidates
+        ]
+        if extraction.candidates:
+            extraction.warnings = [
+                warning
+                for warning in extraction.warnings
+                if warning != "no_invoice_lines_extracted"
+            ]
+        strategy_name = "layout_schema_line_items"
+        extraction.strategy_attempts = [
+            attempt
+            for attempt in extraction.strategy_attempts
+            if attempt.strategy_name != strategy_name
+        ]
+        extraction.strategy_attempts.append(
+            InvoiceLineStrategyAttempt(
+                strategy_name=strategy_name,
+                status="accepted",
+                candidate_count=layout_count,
+                accepted_count=layout_count,
+                rejected_count=0,
+                reason="Accepted line-item rows from layout schema extraction.",
+            )
+        )
+        extraction.merge_diagnostics.append(
+            InvoiceLineMergeDiagnostic(
+                action="replaced",
+                strategy_name=strategy_name,
+                description="Layout schema line items replaced invoice-line candidates.",
+                candidate_key=(
+                    f"text_count={existing_count};layout_count={layout_count};"
+                    f"result_count={len(merged_candidates)}"
+                ),
+                reason=(
+                    "Layout artifact line items superseded or enriched the "
+                    "text-derived invoice-line candidates."
+                ),
+            )
         )
 
     @staticmethod
