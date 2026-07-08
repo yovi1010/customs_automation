@@ -620,6 +620,45 @@ def _dedupe_document_uses(values: list[DocumentEvidenceUse]) -> list[DocumentEvi
     return deduped
 
 
+class DocumentSegmentPageText(BaseModel):
+    """Raw and normalized OCR text retained for one segment page.
+
+    Args:
+        page_number: One-based source page number.
+        raw_text: Original OCR page text before segmentation normalization.
+        normalized_text: Plain normalized page text used for triage and
+            fallback line extraction.
+    """
+
+    page_number: int = Field(ge=1)
+    raw_text: str = ""
+    normalized_text: str = ""
+
+
+class DocumentSegmentTableMetadata(BaseModel):
+    """Bounded OCR table metadata retained through page segmentation.
+
+    Args:
+        page_number: One-based source page number.
+        table_index: One-based table index within the page text.
+        table_id: Provider or markup table identifier when available.
+        source_format: Source markup family used to detect the table.
+        row_count: Number of detected table rows.
+        max_column_count: Maximum detected cell count in any row.
+        cell_count: Total detected cells across rows.
+        checksum_sha256: SHA-256 checksum of normalized table cell text.
+    """
+
+    page_number: int = Field(ge=1)
+    table_index: int = Field(default=1, ge=1)
+    table_id: str = ""
+    source_format: Literal["html", "markdown"] = "html"
+    row_count: int = Field(default=0, ge=0)
+    max_column_count: int = Field(default=0, ge=0)
+    cell_count: int = Field(default=0, ge=0)
+    checksum_sha256: str = ""
+
+
 class DocumentInput(BaseModel):
     """OCR text for one uploaded shipment document.
 
@@ -647,6 +686,10 @@ class DocumentInput(BaseModel):
         triage_disagreement_scope: Structured deterministic-vs-LLM
             disagreement dimensions from cached triage, when available.
         triage_audits: Optional two-opinion audit trails from cached triage.
+        source_page_texts: Raw and normalized OCR page text retained from
+            page segmentation.
+        table_metadata: Bounded table shape and checksum metadata retained from
+            raw OCR table markup.
     """
 
     filename: str
@@ -667,6 +710,8 @@ class DocumentInput(BaseModel):
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
     triage_disagreement_scope: list[str] = Field(default_factory=list)
     triage_audits: "list[TriageDecisionAudit]" = Field(default_factory=list)
+    source_page_texts: list[DocumentSegmentPageText] = Field(default_factory=list)
+    table_metadata: list[DocumentSegmentTableMetadata] = Field(default_factory=list)
 
 
 class DocumentTriageDecision(BaseModel):
@@ -961,6 +1006,10 @@ class DocumentPageSegment(BaseModel):
             disagreement dimensions included in this segment.
         triage_audits: Page-level two-opinion audit trails included in the
             segment.
+        source_page_texts: Raw and normalized OCR page text included in this
+            segment.
+        table_metadata: Bounded table shape and checksum metadata retained from
+            raw OCR table markup.
     """
 
     segment_id: str
@@ -983,6 +1032,8 @@ class DocumentPageSegment(BaseModel):
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
     triage_disagreement_scope: list[str] = Field(default_factory=list)
     triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
+    source_page_texts: list[DocumentSegmentPageText] = Field(default_factory=list)
+    table_metadata: list[DocumentSegmentTableMetadata] = Field(default_factory=list)
 
 
 class GoodsLineCandidate(BaseModel):

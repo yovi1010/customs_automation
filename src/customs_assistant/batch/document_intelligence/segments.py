@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from typing import TYPE_CHECKING
+from html.parser import HTMLParser
+from typing import TYPE_CHECKING, Literal
 
 from customs_assistant.batch.document_intelligence.models import (
     DocumentInput,
     DocumentPageSegment,
     DocumentRole,
+    DocumentSegmentPageText,
+    DocumentSegmentTableMetadata,
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
@@ -26,6 +30,83 @@ if TYPE_CHECKING:
 
 _PAGE_TOKEN_RE = re.compile(r"\d+")
 _TRUTHY_VALUES = {"1", "true", "yes", "on", "primary", "ignore"}
+_MARKDOWN_TABLE_RE = re.compile(r"^\s*\|.+\|\s*$")
+_MARKDOWN_SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
+
+
+class _HtmlTableMetadataParser(HTMLParser):
+    """Collect bounded table shape metadata from OCR HTML fragments."""
+
+    def __init__(self, *, page_number: int) -> None:
+        super().__init__(convert_charrefs=True)
+        self.page_number = page_number
+        self.tables: list[DocumentSegmentTableMetadata] = []
+        self._pending_table_id = ""
+        self._current_table_id = ""
+        self._current_rows: list[list[str]] | None = None
+        self._current_cells: list[str] | None = None
+        self._current_cell_parts: list[str] | None = None
+
+    def handle_comment(self, data: str) -> None:
+        """Capture Mistral table ids from replacement comments."""
+
+        match = re.match(r"\s*TABLE:\s*(.+?)\s*$", data, flags=re.IGNORECASE)
+        if match:
+            self._pending_table_id = " ".join(match.group(1).split())
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Track table, row, and cell boundaries."""
+
+        lowered = tag.lower()
+        if lowered == "table":
+            attr_map = {name.lower(): value for name, value in attrs if value is not None}
+            self._current_table_id = (
+                attr_map.get("id")
+                or attr_map.get("data-table-id")
+                or self._pending_table_id
+                or ""
+            )
+            self._pending_table_id = ""
+            self._current_rows = []
+            return
+        if lowered == "tr" and self._current_rows is not None:
+            self._current_cells = []
+            return
+        if lowered in {"td", "th"} and self._current_cells is not None:
+            self._current_cell_parts = []
+
+    def handle_data(self, data: str) -> None:
+        """Collect normalized cell text fragments."""
+
+        if self._current_cell_parts is not None:
+            self._current_cell_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Finalize cells, rows, and table metadata."""
+
+        lowered = tag.lower()
+        if lowered in {"td", "th"} and self._current_cells is not None:
+            text = " ".join(" ".join(self._current_cell_parts or []).split())
+            self._current_cells.append(text)
+            self._current_cell_parts = None
+            return
+        if lowered == "tr" and self._current_rows is not None and self._current_cells is not None:
+            if any(cell.strip() for cell in self._current_cells):
+                self._current_rows.append(list(self._current_cells))
+            self._current_cells = None
+            return
+        if lowered == "table" and self._current_rows is not None:
+            metadata = _table_metadata_from_rows(
+                self._current_rows,
+                page_number=self.page_number,
+                table_index=len(self.tables) + 1,
+                table_id=self._current_table_id,
+                source_format="html",
+            )
+            if metadata is not None:
+                self.tables.append(metadata)
+            self._current_rows = None
+            self._current_table_id = ""
 
 
 def build_document_page_segments(
@@ -62,9 +143,10 @@ def build_document_page_segments(
         None.
     """
 
-    normalized_pages = [normalize_ocr_text(text).normalized_text for text in (page_texts or [])]
+    raw_pages = list(page_texts or [])
+    normalized_pages = [normalize_ocr_text(text).normalized_text for text in raw_pages]
     normalized_full_text = normalize_ocr_text(full_text).normalized_text
-    segment_pages = [_segment_source_text(text) for text in (page_texts or [])]
+    segment_pages = [_segment_source_text(text) for text in raw_pages]
     segment_full_text = _segment_source_text(full_text)
     page_count = max(len(segment_pages), len(page_results or []))
     groups = _base_groups(filename, normalized_pages, normalized_full_text, triage_result)
@@ -110,6 +192,14 @@ def build_document_page_segments(
             page_range,
             page_results or [],
         )
+        source_page_texts = _segment_page_texts(
+            page_range,
+            raw_pages,
+            normalized_pages,
+            full_text,
+            normalized_full_text,
+        )
+        table_metadata = _segment_table_metadata(source_page_texts)
         needs_review = (
             group.needs_human_review
             or bool(quality_warnings)
@@ -145,6 +235,8 @@ def build_document_page_segments(
                 quality_score=quality_score,
                 triage_disagreement_scope=list(group.triage_disagreement_scope),
                 triage_audits=list(group.triage_audits),
+                source_page_texts=source_page_texts,
+                table_metadata=table_metadata,
             )
         )
 
@@ -190,6 +282,8 @@ def document_inputs_from_page_segments(
                 quality_score=segment.quality_score,
                 triage_disagreement_scope=list(segment.triage_disagreement_scope),
                 triage_audits=list(segment.triage_audits),
+                source_page_texts=list(segment.source_page_texts),
+                table_metadata=list(segment.table_metadata),
             )
         )
     return inputs
@@ -420,6 +514,163 @@ def _segment_source_text(text: str) -> str:
     if normalized.removed_html and normalized.tables_detected:
         return normalize_unicode_whitespace(text).strip()
     return normalized.normalized_text
+
+
+def _segment_page_texts(
+    page_range: Sequence[int],
+    raw_pages: Sequence[str],
+    normalized_pages: Sequence[str],
+    full_text: str,
+    normalized_full_text: str,
+) -> list[DocumentSegmentPageText]:
+    """Return selected raw and normalized page text records."""
+
+    if raw_pages:
+        records: list[DocumentSegmentPageText] = []
+        for page in page_range:
+            if 1 <= page <= len(raw_pages):
+                records.append(
+                    DocumentSegmentPageText(
+                        page_number=page,
+                        raw_text=raw_pages[page - 1],
+                        normalized_text=normalized_pages[page - 1]
+                        if page <= len(normalized_pages)
+                        else normalize_ocr_text(raw_pages[page - 1]).normalized_text,
+                    )
+                )
+        return records
+    if not full_text.strip() and not normalized_full_text.strip():
+        return []
+    page_number = page_range[0] if page_range else 1
+    return [
+        DocumentSegmentPageText(
+            page_number=page_number,
+            raw_text=full_text,
+            normalized_text=normalized_full_text,
+        )
+    ]
+
+
+def _segment_table_metadata(
+    page_texts: Sequence[DocumentSegmentPageText],
+) -> list[DocumentSegmentTableMetadata]:
+    """Return bounded table metadata for selected segment pages."""
+
+    metadata: list[DocumentSegmentTableMetadata] = []
+    for page_text in page_texts:
+        page_metadata = _html_table_metadata(
+            page_text.raw_text,
+            page_number=page_text.page_number,
+        )
+        if not page_metadata:
+            page_metadata = _markdown_table_metadata(
+                page_text.raw_text,
+                page_number=page_text.page_number,
+            )
+        metadata.extend(page_metadata)
+    return metadata
+
+
+def _html_table_metadata(
+    text: str,
+    *,
+    page_number: int,
+) -> list[DocumentSegmentTableMetadata]:
+    """Return HTML table metadata from OCR markup."""
+
+    if "<table" not in text.casefold():
+        return []
+    parser = _HtmlTableMetadataParser(page_number=page_number)
+    parser.feed(text)
+    parser.close()
+    return parser.tables
+
+
+def _markdown_table_metadata(
+    text: str,
+    *,
+    page_number: int,
+) -> list[DocumentSegmentTableMetadata]:
+    """Return simple pipe-table metadata from OCR markdown."""
+
+    tables: list[DocumentSegmentTableMetadata] = []
+    current_rows: list[list[str]] = []
+    for line in text.splitlines():
+        if _MARKDOWN_TABLE_RE.match(line):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if any(cell for cell in cells):
+                current_rows.append(cells)
+            continue
+        _append_markdown_table_metadata(
+            tables,
+            current_rows,
+            page_number=page_number,
+        )
+        current_rows = []
+    _append_markdown_table_metadata(
+        tables,
+        current_rows,
+        page_number=page_number,
+    )
+    return tables
+
+
+def _append_markdown_table_metadata(
+    tables: list[DocumentSegmentTableMetadata],
+    rows: Sequence[Sequence[str]],
+    *,
+    page_number: int,
+) -> None:
+    """Append markdown table metadata when rows look table-like."""
+
+    data_rows = [
+        list(row)
+        for row in rows
+        if not all(_MARKDOWN_SEPARATOR_CELL_RE.match(cell.strip()) for cell in row)
+    ]
+    if len(data_rows) < 2:
+        return
+    metadata = _table_metadata_from_rows(
+        data_rows,
+        page_number=page_number,
+        table_index=len(tables) + 1,
+        table_id="",
+        source_format="markdown",
+    )
+    if metadata is not None:
+        tables.append(metadata)
+
+
+def _table_metadata_from_rows(
+    rows: Sequence[Sequence[str]],
+    *,
+    page_number: int,
+    table_index: int,
+    table_id: str,
+    source_format: Literal["html", "markdown"],
+) -> DocumentSegmentTableMetadata | None:
+    """Return bounded metadata for normalized table rows."""
+
+    normalized_rows = [
+        [" ".join(str(cell).split()) for cell in row]
+        for row in rows
+        if any(str(cell).strip() for cell in row)
+    ]
+    if not normalized_rows:
+        return None
+    max_column_count = max(len(row) for row in normalized_rows)
+    cell_count = sum(len(row) for row in normalized_rows)
+    checksum_input = "\n".join("\t".join(row) for row in normalized_rows)
+    return DocumentSegmentTableMetadata(
+        page_number=page_number,
+        table_index=table_index,
+        table_id=table_id,
+        source_format=source_format,
+        row_count=len(normalized_rows),
+        max_column_count=max_column_count,
+        cell_count=cell_count,
+        checksum_sha256=hashlib.sha256(checksum_input.encode("utf-8")).hexdigest(),
+    )
 
 
 def _segment_quality_metadata(
