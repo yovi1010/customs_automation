@@ -1055,6 +1055,8 @@ class GoodsLineCandidate(BaseModel):
             normalization.
         missing_information: Data required before declaration completion.
         requires_confirmation: Whether the user should confirm before use.
+        strategy_name: Invoice line extraction strategy that produced the row.
+        strategy_reason: Reviewer/debug reason for accepting the candidate.
     """
 
     description: str
@@ -1070,6 +1072,8 @@ class GoodsLineCandidate(BaseModel):
     supporting_facts: list["DeclarationFact"] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
+    strategy_name: str = "deterministic_goods_extractor"
+    strategy_reason: str = ""
 
 
 class StructuredDocumentLineItem(BaseModel):
@@ -1493,6 +1497,46 @@ class OcrTable(BaseModel):
     rows: list[OcrTableRow] = Field(default_factory=list)
 
 
+class InvoiceLineStrategyAttempt(BaseModel):
+    """Diagnostics for one invoice line extraction strategy attempt.
+
+    Args:
+        strategy_name: Stable strategy identifier.
+        status: Attempt outcome, such as accepted, no_candidates, or skipped.
+        candidate_count: Candidates returned by the strategy before de-dupe.
+        accepted_count: Candidates accepted into the extraction result.
+        rejected_count: Candidates rejected or de-duplicated.
+        reason: Reviewer-safe explanation of the outcome.
+        warnings: Non-fatal strategy diagnostics.
+    """
+
+    strategy_name: str
+    status: str = "not_checked"
+    candidate_count: int = Field(default=0, ge=0)
+    accepted_count: int = Field(default=0, ge=0)
+    rejected_count: int = Field(default=0, ge=0)
+    reason: str = ""
+    warnings: list[str] = Field(default_factory=list)
+
+
+class InvoiceLineMergeDiagnostic(BaseModel):
+    """Diagnostics for candidate merge or de-duplication decisions.
+
+    Args:
+        action: Stable decision action, such as deduped or merged.
+        strategy_name: Strategy that produced the candidate being handled.
+        description: Candidate goods description.
+        candidate_key: Stable de-duplication key used for the decision.
+        reason: Reviewer-safe explanation of why the decision was taken.
+    """
+
+    action: str
+    strategy_name: str
+    description: str = ""
+    candidate_key: str = ""
+    reason: str = ""
+
+
 class InvoiceLineExtractionResult(BaseModel):
     """Deterministic invoice-line extraction result.
 
@@ -1500,11 +1544,15 @@ class InvoiceLineExtractionResult(BaseModel):
         candidates: Goods candidates recovered from structured invoice rows.
         tables: Parsed OCR tables considered during extraction.
         warnings: Non-fatal extraction notes for debugging and calibration.
+        strategy_attempts: Ordered strategy attempt diagnostics.
+        merge_diagnostics: Candidate merge and de-duplication diagnostics.
     """
 
     candidates: list[GoodsLineCandidate] = Field(default_factory=list)
     tables: list[OcrTable] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    strategy_attempts: list[InvoiceLineStrategyAttempt] = Field(default_factory=list)
+    merge_diagnostics: list[InvoiceLineMergeDiagnostic] = Field(default_factory=list)
 
 
 class DeclarationFactCategory(StrEnum):
@@ -1573,6 +1621,7 @@ class DeclarationSourceAnchor(BaseModel):
             excerpt=self.excerpt,
             page_number=self.page_number,
             table_id=self.table_id,
+            row_number=self.row_number,
             line_number=self.line_number,
             confidence=self.confidence,
         )
@@ -2121,6 +2170,7 @@ class DocumentBundle(BaseModel):
         supporting_documents: Supporting document file names.
         goods_candidates: Potential classifiable goods lines.
         merged_goods_candidates: Deduplicated shipment-level goods lines.
+        invoice_line_extraction: Strategy diagnostics for goods line extraction.
         valuation_evidence: Valuation evidence separated from goods candidates.
         origin_evidence: Origin evidence separated from goods candidates.
         transport_evidence: Transport and freight evidence.
@@ -2139,6 +2189,9 @@ class DocumentBundle(BaseModel):
     supporting_documents: list[str] = Field(default_factory=list)
     goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
     merged_goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
+    invoice_line_extraction: InvoiceLineExtractionResult = Field(
+        default_factory=InvoiceLineExtractionResult
+    )
     valuation_evidence: ValuationEvidence = Field(default_factory=ValuationEvidence)
     origin_evidence: DocumentOriginEvidence = Field(default_factory=DocumentOriginEvidence)
     transport_evidence: TransportEvidence = Field(default_factory=TransportEvidence)

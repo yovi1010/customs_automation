@@ -106,6 +106,40 @@ def test_layout_superset_lines_are_accepted_with_provenance_and_review_signal(
     assert _has_layout_line_count_review_signal(bundle)
 
 
+def test_layout_only_lines_refresh_invoice_line_extraction_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Layout-only line recovery should not retain stale text-pass failures."""
+
+    base_bundle = _text_bundle([])
+    assert "no_invoice_lines_extracted" in base_bundle.invoice_line_extraction.warnings
+
+    bundle = _reconcile_layout_with_base(
+        monkeypatch,
+        base_bundle=base_bundle,
+        artifact=_layout_artifact(_THREE_TEXT_ROWS[:2]),
+    )
+
+    extraction = bundle.invoice_line_extraction
+    assert _candidate_descriptions(bundle) == ["Steel bolts", "Copper washers"]
+    assert len(extraction.candidates) == 2
+    assert "no_invoice_lines_extracted" not in extraction.warnings
+
+    layout_attempt = next(
+        attempt
+        for attempt in extraction.strategy_attempts
+        if attempt.strategy_name == "layout_schema_line_items"
+    )
+    assert layout_attempt.status == "accepted"
+    assert layout_attempt.candidate_count == 2
+    assert layout_attempt.accepted_count == 2
+    assert any(
+        diagnostic.action == "replaced"
+        and diagnostic.strategy_name == "layout_schema_line_items"
+        for diagnostic in extraction.merge_diagnostics
+    )
+
+
 def _text_bundle(rows: Sequence[Sequence[str]]) -> DocumentBundle:
     """Return a text-derived bundle with deterministic goods rows."""
 

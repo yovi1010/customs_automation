@@ -30,6 +30,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
     GoodsLineCandidate,
     InvoiceLineExtractionResult,
+    InvoiceLineMergeDiagnostic,
+    InvoiceLineStrategyAttempt,
     OcrTable,
     OcrTableRow,
     TransportEvidence,
@@ -271,6 +273,18 @@ class GoodsExtractorMixin:
         DocumentType.TRANSIT_DECLARATION,
         DocumentType.TRANSIT_ITEM_LIST,
     }
+    _INVOICE_LINE_STRATEGY_REGISTRY = (
+        "html_ocr_table",
+        "grid_table_rows",
+        "label_value_split_form",
+        "plain_row",
+        "fallback_single_line_invoice",
+        "reviewer_rescue_candidates",
+    )
+    _INVOICE_LINE_STOP_STRATEGIES = {
+        "html_ocr_table",
+        "grid_table_rows",
+    }
 
     def _extract_goods_candidates(
         self,
@@ -284,114 +298,408 @@ class GoodsExtractorMixin:
     ) -> list[GoodsLineCandidate]:
         """Extract candidate goods descriptions from product-labelled rows."""
 
-        if document_type in self._NON_DECLARATION_GOODS_CANDIDATE_DOCUMENT_TYPES:
-            return []
-        if self._is_notification_letter_document(normalized_text, filename=filename):
-            return []
-
-        currency = self._first_currency(normalized_text)
-        applied_language_codes = normalize_language_codes(language_codes or ["en"])
-        structured = self._extract_structured_invoice_line_candidates(
-            raw_text or normalized_text,
-            normalized_text=normalized_text,
-            document_type=document_type,
-            filename=filename,
-            source_type=source_type,
-            currency=currency,
-            language_codes=applied_language_codes,
-        )
-        candidates: list[GoodsLineCandidate] = list(structured.candidates)
-        seen: set[str] = {self._goods_candidate_key(candidate) for candidate in candidates}
-        seen_identity: set[str] = {
-            self._goods_candidate_identity_key(candidate) for candidate in candidates
-        }
-        if candidates:
-            return candidates
-
-        for split_form_candidate in self._extract_split_form_invoice_line_candidates(
+        return self._extract_invoice_line_candidates(
             normalized_text,
             document_type=document_type,
             filename=filename,
             source_type=source_type,
-            currency=currency,
-        ):
-            key = self._goods_candidate_key(split_form_candidate)
-            identity = self._goods_candidate_identity_key(split_form_candidate)
-            if key in seen or identity in seen_identity:
-                continue
-            seen.add(key)
-            seen_identity.add(identity)
-            candidates.append(split_form_candidate)
+            language_codes=language_codes,
+            raw_text=raw_text,
+        ).candidates
 
-        has_dedicated_efatura_candidate = any(
-            candidate.provenance
-            and candidate.provenance[0].table_id == "turkish-efatura-lines"
-            for candidate in candidates
+    def _extract_invoice_line_candidates(
+        self,
+        normalized_text: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        language_codes: list[str] | None = None,
+        raw_text: str | None = None,
+    ) -> InvoiceLineExtractionResult:
+        """Extract invoice line candidates through an ordered strategy registry."""
+
+        if document_type in self._NON_DECLARATION_GOODS_CANDIDATE_DOCUMENT_TYPES:
+            return InvoiceLineExtractionResult(
+                strategy_attempts=[
+                    InvoiceLineStrategyAttempt(
+                        strategy_name="document_type_gate",
+                        status="skipped",
+                        reason=f"{document_type.value} is not eligible for declaration goods extraction.",
+                    )
+                ],
+                warnings=["invoice_line_extraction_skipped_document_type"],
+            )
+        if self._is_notification_letter_document(normalized_text, filename=filename):
+            return InvoiceLineExtractionResult(
+                strategy_attempts=[
+                    InvoiceLineStrategyAttempt(
+                        strategy_name="document_type_gate",
+                        status="skipped",
+                        reason="Notification letter was not treated as an invoice line source.",
+                    )
+                ],
+                warnings=["invoice_line_extraction_skipped_notification_letter"],
+            )
+
+        currency = self._first_currency(normalized_text)
+        applied_language_codes = normalize_language_codes(language_codes or ["en"])
+        tables = self._ocr_tables_from_text(
+            raw_text or normalized_text,
+            normalized_text,
+            applied_language_codes,
         )
-        if not has_dedicated_efatura_candidate and not candidates:
-            for invoice_candidate in self._extract_description_weight_amount_invoice_candidates(
-                normalized_text,
+        candidates: list[GoodsLineCandidate] = []
+        seen: set[str] = set()
+        seen_identity: set[str] = set()
+        attempts: list[InvoiceLineStrategyAttempt] = []
+        merge_diagnostics: list[InvoiceLineMergeDiagnostic] = []
+        warnings: list[str] = []
+
+        for strategy_name in self._INVOICE_LINE_STRATEGY_REGISTRY:
+            if strategy_name == "plain_row" and candidates:
+                attempts.append(
+                    InvoiceLineStrategyAttempt(
+                        strategy_name=strategy_name,
+                        status="skipped",
+                        reason="Prior strategy already extracted invoice line candidates.",
+                    )
+                )
+                continue
+            strategy_candidates, strategy_warnings, reason = self._invoice_line_strategy_candidates(
+                strategy_name,
+                normalized_text=normalized_text,
                 document_type=document_type,
                 filename=filename,
                 source_type=source_type,
                 currency=currency,
-            ):
-                key = self._goods_candidate_key(invoice_candidate)
-                identity = self._goods_candidate_identity_key(invoice_candidate)
-                if key in seen or identity in seen_identity:
-                    continue
-                seen.add(key)
-                seen_identity.add(identity)
-                candidates.append(invoice_candidate)
-
-        if any(
-            candidate.provenance
-            and candidate.provenance[0].table_id == "turkish-efatura-lines"
-            for candidate in candidates
-        ):
-            return candidates
-
-        def append_candidate(
-            *,
-            description: str,
-            excerpt: str,
-            line_number: int,
-            value: float | None = None,
-            confidence: float | None = None,
-        ) -> None:
-            key = self._goods_candidate_key_values(
-                description=description,
-                value=value,
-                quantity=None,
-                unit=None,
+                language_codes=applied_language_codes,
+                tables=tables,
             )
-            if key in seen:
-                return
-            seen.add(key)
-            seen_identity.add(
-                self._goods_candidate_identity_key_values(
-                    description=description,
-                    quantity=None,
-                    unit=None,
+            accepted_count = self._accept_invoice_line_strategy_candidates(
+                candidates,
+                strategy_candidates,
+                strategy_name=strategy_name,
+                strategy_reason=reason,
+                seen=seen,
+                seen_identity=seen_identity,
+                merge_diagnostics=merge_diagnostics,
+            )
+            rejected_count = len(strategy_candidates) - accepted_count
+            status = (
+                "accepted"
+                if accepted_count
+                else "rejected"
+                if strategy_candidates
+                else "no_candidates"
+            )
+            attempts.append(
+                InvoiceLineStrategyAttempt(
+                    strategy_name=strategy_name,
+                    status=status,
+                    candidate_count=len(strategy_candidates),
+                    accepted_count=accepted_count,
+                    rejected_count=rejected_count,
+                    reason=reason,
+                    warnings=strategy_warnings,
                 )
             )
+            warnings.extend(strategy_warnings)
+            if accepted_count and strategy_name in self._INVOICE_LINE_STOP_STRATEGIES:
+                break
 
-            candidates.append(
-                self._build_goods_candidate(
-                    description=description,
-                    value=value,
-                    quantity=None,
-                    unit=None,
-                    currency=currency,
+        if not candidates:
+            warnings.append("no_invoice_lines_extracted")
+        return InvoiceLineExtractionResult(
+            candidates=candidates,
+            tables=tables,
+            warnings=warnings,
+            strategy_attempts=attempts,
+            merge_diagnostics=merge_diagnostics,
+        )
+
+    def _invoice_line_strategy_candidates(
+        self,
+        strategy_name: str,
+        *,
+        normalized_text: str,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        language_codes: list[str],
+        tables: list[OcrTable],
+    ) -> tuple[list[GoodsLineCandidate], list[str], str]:
+        """Return candidates, warnings, and reason for one registry strategy."""
+
+        match strategy_name:
+            case "html_ocr_table":
+                html_tables = [
+                    table
+                    for table in tables
+                    if table.source_format in {"html", "markdown"}
+                ]
+                if not html_tables:
+                    return [], [], "No HTML or markdown OCR tables were found."
+                candidates, warnings = self._invoice_line_candidates_from_tables(
+                    html_tables,
                     document_type=document_type,
                     filename=filename,
                     source_type=source_type,
-                    excerpt=excerpt,
-                    line_number=line_number,
-                    confidence=confidence,
+                    currency=currency,
+                    language_codes=language_codes,
                 )
-            )
+                reason = (
+                    "Accepted goods rows from HTML/markdown OCR table anchors."
+                    if candidates
+                    else f"{len(html_tables)} HTML/markdown OCR table(s) had no goods rows."
+                )
+                return candidates, warnings, reason
+            case "grid_table_rows":
+                efatura_candidates = self._extract_turkish_efatura_multiline_candidates(
+                    normalized_text,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    currency=currency,
+                )
+                if efatura_candidates:
+                    return (
+                        efatura_candidates,
+                        [],
+                        "Accepted goods rows from Turkish e-Fatura grid lines.",
+                    )
+                plain_tables = [
+                    table for table in tables if table.source_format == "plain"
+                ]
+                if not plain_tables:
+                    return [], [], "No plain OCR grid/table rows were found."
+                candidates, warnings = self._invoice_line_candidates_from_tables(
+                    plain_tables,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    currency=currency,
+                    language_codes=language_codes,
+                )
+                reason = (
+                    "Accepted goods rows from plain OCR grid/table rows."
+                    if candidates
+                    else f"{len(plain_tables)} plain OCR table(s) had no goods rows."
+                )
+                return candidates, warnings, reason
+            case "label_value_split_form":
+                candidates = self._extract_split_form_invoice_line_candidates(
+                    normalized_text,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    currency=currency,
+                )
+                reason = (
+                    "Accepted goods rows from label-value split invoice form."
+                    if candidates
+                    else "No label-value split invoice form rows matched."
+                )
+                return candidates, [], reason
+            case "plain_row":
+                candidates = self._extract_description_weight_amount_invoice_candidates(
+                    normalized_text,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    currency=currency,
+                )
+                reason = (
+                    "Accepted goods rows from description/weight/amount plain rows."
+                    if candidates
+                    else "No description/weight/amount plain rows matched."
+                )
+                return candidates, [], reason
+            case "fallback_single_line_invoice":
+                candidates = self._fallback_single_line_invoice_candidates(
+                    normalized_text,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    currency=currency,
+                    language_codes=language_codes,
+                )
+                reason = (
+                    "Accepted goods rows from single-line flattened invoice rows."
+                    if candidates
+                    else "No single-line flattened invoice rows matched."
+                )
+                return candidates, [], reason
+            case "reviewer_rescue_candidates":
+                candidates = self._reviewer_rescue_invoice_line_candidates(
+                    normalized_text,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    currency=currency,
+                    language_codes=language_codes,
+                )
+                reason = (
+                    "Accepted low-structure reviewer-rescue goods candidates."
+                    if candidates
+                    else "No reviewer-rescue goods candidates matched."
+                )
+                return candidates, [], reason
+            case _:
+                return [], [], f"Unknown invoice line strategy {strategy_name!r}."
 
+    def _invoice_line_candidates_from_tables(
+        self,
+        tables: list[OcrTable],
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        language_codes: list[str],
+    ) -> tuple[list[GoodsLineCandidate], list[str]]:
+        """Extract candidates from pre-parsed OCR tables with table warnings."""
+
+        candidates: list[GoodsLineCandidate] = []
+        warnings: list[str] = []
+        for table in tables:
+            table_candidates = self._goods_candidates_from_ocr_table(
+                table,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                language_codes=language_codes,
+            )
+            if not table_candidates:
+                warnings.append(f"no_goods_rows:{table.table_id}")
+            candidates.extend(table_candidates)
+        return candidates, warnings
+
+    def _accept_invoice_line_strategy_candidates(
+        self,
+        accepted: list[GoodsLineCandidate],
+        candidates: list[GoodsLineCandidate],
+        *,
+        strategy_name: str,
+        strategy_reason: str,
+        seen: set[str],
+        seen_identity: set[str],
+        merge_diagnostics: list[InvoiceLineMergeDiagnostic],
+    ) -> int:
+        """Append non-duplicate strategy candidates and record de-dupe decisions."""
+
+        accepted_count = 0
+        for candidate in candidates:
+            key = self._goods_candidate_key(candidate)
+            identity = self._goods_candidate_identity_key(candidate)
+            duplicate_reason = ""
+            duplicate_key = key
+            if key in seen:
+                duplicate_reason = "Duplicate candidate matched full goods/value key."
+            elif identity in seen_identity and self._has_cross_strategy_identity_match(
+                accepted,
+                identity=identity,
+                strategy_name=strategy_name,
+            ):
+                duplicate_reason = "Duplicate candidate matched goods identity key across strategies."
+                duplicate_key = identity
+            if duplicate_reason:
+                merge_diagnostics.append(
+                    InvoiceLineMergeDiagnostic(
+                        action="deduped",
+                        strategy_name=strategy_name,
+                        description=candidate.description,
+                        candidate_key=duplicate_key,
+                        reason=duplicate_reason,
+                    )
+                )
+                continue
+            candidate.strategy_name = strategy_name
+            candidate.strategy_reason = strategy_reason
+            seen.add(key)
+            seen_identity.add(identity)
+            accepted.append(candidate)
+            accepted_count += 1
+        return accepted_count
+
+    def _has_cross_strategy_identity_match(
+        self,
+        accepted: Sequence[GoodsLineCandidate],
+        *,
+        identity: str,
+        strategy_name: str,
+    ) -> bool:
+        """Return whether identity de-dupe should apply across strategies only."""
+
+        return any(
+            self._goods_candidate_identity_key(existing) == identity
+            and existing.strategy_name != strategy_name
+            for existing in accepted
+        )
+
+    def _fallback_single_line_invoice_candidates(
+        self,
+        normalized_text: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        language_codes: list[str],
+    ) -> list[GoodsLineCandidate]:
+        """Return candidates from flattened one-row invoice text."""
+
+        candidates: list[GoodsLineCandidate] = []
+        for line_number, line in enumerate(normalized_text.splitlines(), 1):
+            if self._reviewer_rescue_label_candidate(line, language_codes) is not None:
+                continue
+            candidate = self._candidate_from_flattened_invoice_line(
+                line,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                line_number=line_number,
+            )
+            if candidate is not None:
+                candidates.append(candidate)
+        return candidates
+
+    def _reviewer_rescue_label_candidate(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return a cleaned product-label tail that should bypass flat parsing."""
+
+        product_tail = self._label_tail_from_line(
+            line,
+            line_item_aliases(language_codes, "description"),
+        )
+        if product_tail is None:
+            return None
+        if self._is_line_item_header_tail(product_tail, language_codes):
+            return None
+        description = self._clean_product_description(product_tail)
+        if description is None or self._non_goods_description(description):
+            return None
+        return description
+
+    def _reviewer_rescue_invoice_line_candidates(
+        self,
+        normalized_text: str,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        language_codes: list[str],
+    ) -> list[GoodsLineCandidate]:
+        """Return low-structure goods candidates retained for human review."""
+
+        candidates: list[GoodsLineCandidate] = []
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
             logistics_candidate = self._candidate_from_logistics_goods_line(
                 line,
@@ -402,61 +710,50 @@ class GoodsExtractorMixin:
                 table_id="logistics-goods-lines",
             )
             if logistics_candidate is not None:
-                key = self._goods_candidate_key(logistics_candidate)
-                identity = self._goods_candidate_identity_key(logistics_candidate)
-                if key not in seen and identity not in seen_identity:
-                    seen.add(key)
-                    seen_identity.add(identity)
-                    candidates.append(logistics_candidate)
+                candidates.append(logistics_candidate)
                 continue
 
-            product_tail = self._label_tail_from_line(
-                line,
-                line_item_aliases(applied_language_codes, "description"),
-            )
-            if product_tail is not None:
-                if self._is_line_item_header_tail(product_tail, applied_language_codes):
-                    continue
-                description = self._clean_product_description(product_tail)
-                if description is not None and not self._non_goods_description(description):
-                    append_candidate(
+            description = self._reviewer_rescue_label_candidate(line, language_codes)
+            if description is not None:
+                candidates.append(
+                    self._build_goods_candidate(
                         description=description,
+                        value=None,
+                        quantity=None,
+                        unit=None,
+                        currency=currency,
+                        document_type=document_type,
+                        filename=filename,
+                        source_type=source_type,
                         excerpt=line,
                         line_number=line_number,
+                        confidence=None,
                     )
-                    continue
-
-            flat_invoice_candidate = self._candidate_from_flattened_invoice_line(
-                line,
-                document_type=document_type,
-                filename=filename,
-                source_type=source_type,
-                currency=currency,
-                line_number=line_number,
-            )
-            if flat_invoice_candidate is not None:
-                key = self._goods_candidate_key(flat_invoice_candidate)
-                identity = self._goods_candidate_identity_key(flat_invoice_candidate)
-                if key not in seen and identity not in seen_identity:
-                    seen.add(key)
-                    seen_identity.add(identity)
-                    candidates.append(flat_invoice_candidate)
+                )
                 continue
 
             vehicle = self._vehicle_goods_candidate_from_line(line)
             if vehicle is None:
                 continue
             description, value = vehicle
-            append_candidate(
-                description=description,
-                value=value,
-                excerpt=line,
-                line_number=line_number,
-                confidence=(
-                    reconciler_confidence("goods_candidate_commercial_invoice")
-                    if document_type == DocumentType.COMMERCIAL_INVOICE
-                    else reconciler_confidence("goods_candidate_supporting_document")
-                ),
+            candidates.append(
+                self._build_goods_candidate(
+                    description=description,
+                    value=value,
+                    quantity=None,
+                    unit=None,
+                    currency=currency,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    excerpt=line,
+                    line_number=line_number,
+                    confidence=(
+                        reconciler_confidence("goods_candidate_commercial_invoice")
+                        if document_type == DocumentType.COMMERCIAL_INVOICE
+                        else reconciler_confidence("goods_candidate_supporting_document")
+                    ),
+                )
             )
         return candidates
 
@@ -1269,6 +1566,7 @@ class GoodsExtractorMixin:
             source_type=source_type,
             excerpt=row.excerpt or " | ".join(row.cells),
             line_number=row.line_number or row.row_number or 1,
+            row_number=row.row_number,
             page_number=row.page_number,
             confidence=confidence,
             table_id=table_id,
@@ -1595,6 +1893,7 @@ class GoodsExtractorMixin:
                 source_type=source_type,
                 excerpt=row.excerpt,
                 line_number=row.line_number or row.row_number or 1,
+                row_number=row.row_number,
                 confidence=(
                     reconciler_confidence("goods_candidate_commercial_invoice")
                     if document_type == DocumentType.COMMERCIAL_INVOICE
@@ -1652,6 +1951,7 @@ class GoodsExtractorMixin:
             source_type=source_type,
             excerpt=row.excerpt,
             line_number=row.line_number or row.row_number or 1,
+            row_number=row.row_number,
             confidence=0.78 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
             table_id=table_id,
         )
@@ -1690,7 +1990,7 @@ class GoodsExtractorMixin:
             source_format="plain",
             excerpt=text,
             line_number=line_number,
-            row_number=1,
+            row_number=line_number,
         )
         return self._candidate_from_plain_row(
             row,
@@ -1989,6 +2289,7 @@ class GoodsExtractorMixin:
             source_type=source_type,
             excerpt=row.excerpt,
             line_number=row.line_number or row.row_number or 1,
+            row_number=row.row_number,
             page_number=row.page_number,
             confidence=0.82 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
             table_id=table_id,
@@ -2051,6 +2352,7 @@ class GoodsExtractorMixin:
         source_type: str,
         excerpt: str,
         line_number: int,
+        row_number: int | None = None,
         page_number: int | None = None,
         confidence: float | None = None,
         table_id: str | None = None,
@@ -2090,6 +2392,7 @@ class GoodsExtractorMixin:
                     field_path="goods.description",
                     excerpt=excerpt.strip(),
                     page_number=page_number,
+                    row_number=row_number,
                     line_number=line_number,
                     table_id=table_id,
                     confidence=calibrated_confidence,

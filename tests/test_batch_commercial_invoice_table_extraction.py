@@ -79,6 +79,183 @@ def test_normalizes_metric_ton_quantity_money_and_unit_price_from_invoice_table(
     assert candidate.value == pytest.approx(float(EXPECTED_GOODS_LINE["line_value"]))
     assert candidate.currency == EXPECTED_GOODS_LINE["currency"]
     assert "EUR 1,100.00/MT" in candidate.provenance[0].excerpt
+    assert bundle.invoice_line_extraction.strategy_attempts[0].strategy_name == "html_ocr_table"
+    assert bundle.invoice_line_extraction.candidates[0].strategy_name == "html_ocr_table"
+
+
+def test_invoice_line_strategy_registry_records_table_candidate_metadata() -> None:
+    """Deterministic invoice-line candidates should carry strategy diagnostics."""
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        commercial_invoice_markdown_text(),
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename=INVOICE_FILENAME,
+        source_type="synthetic_ocr_layout",
+        raw_text=commercial_invoice_markdown_text(),
+    )
+
+    assert [attempt.strategy_name for attempt in result.strategy_attempts] == [
+        "html_ocr_table"
+    ]
+    attempt = result.strategy_attempts[0]
+    assert attempt.status == "accepted"
+    assert attempt.accepted_count == 1
+
+    assert len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.strategy_name == "html_ocr_table"
+    assert candidate.strategy_reason
+    assert candidate.description == EXPECTED_GOODS_LINE["description"]
+    assert candidate.quantity == pytest.approx(float(EXPECTED_GOODS_LINE["quantity"]))
+    assert candidate.unit == EXPECTED_GOODS_LINE["unit"]
+    assert candidate.value == pytest.approx(float(EXPECTED_GOODS_LINE["line_value"]))
+    assert candidate.currency == EXPECTED_GOODS_LINE["currency"]
+    assert candidate.provenance
+    assert candidate.provenance[0].table_id == "markdown-table-1"
+    assert candidate.provenance[0].row_number == 2
+    assert candidate.provenance[0].line_number == 10
+
+
+def test_invoice_line_strategy_registry_explains_no_line_extracted() -> None:
+    """No-line extraction should expose every failed strategy and reason."""
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        """
+        COMMERCIAL INVOICE
+        Invoice No: INV-001
+        Seller: Synthetic Seller Ltd.
+        Buyer: Synthetic Buyer Ltd.
+        Invoice total EUR 10.00
+        """,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename="synthetic-no-lines.pdf",
+        source_type="synthetic_ocr",
+    )
+
+    assert result.candidates == []
+    assert [attempt.strategy_name for attempt in result.strategy_attempts] == [
+        "html_ocr_table",
+        "grid_table_rows",
+        "label_value_split_form",
+        "plain_row",
+        "fallback_single_line_invoice",
+        "reviewer_rescue_candidates",
+    ]
+    assert all(attempt.status == "no_candidates" for attempt in result.strategy_attempts)
+    assert all(attempt.reason for attempt in result.strategy_attempts)
+    assert "no_invoice_lines_extracted" in result.warnings
+
+
+def test_invoice_line_strategy_registry_records_dedupe_diagnostics() -> None:
+    """Duplicate rows should be explicit in merge diagnostics."""
+
+    duplicate_row = (
+        "| 2 | PE-HDPE PIPE - HOSTALEN CRP100 BLACK | 23.375 | MT | "
+        "EUR 1,100.00/MT | EUR 25,712.50 |"
+    )
+    text = commercial_invoice_markdown_text().replace(
+        "Goods value EUR 25,712.50",
+        f"{duplicate_row}\nGoods value EUR 25,712.50",
+    )
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        text,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename=INVOICE_FILENAME,
+        source_type="synthetic_ocr_layout",
+        raw_text=text,
+    )
+
+    assert len(result.candidates) == 1
+    assert any(
+        diagnostic.action == "deduped"
+        and diagnostic.strategy_name == "html_ocr_table"
+        and diagnostic.description == EXPECTED_GOODS_LINE["description"]
+        for diagnostic in result.merge_diagnostics
+    )
+
+
+def test_same_description_table_rows_with_different_values_are_preserved() -> None:
+    """Same-SKU invoice lots with different values are distinct declaration rows."""
+
+    text = "\n".join(
+        [
+            "COMMERCIAL INVOICE",
+            "Invoice No: INV-LOT-001",
+            "Currency: EUR",
+            "| Line | Description | Quantity | Unit | Unit Price | Amount |",
+            "| --- | --- | ---: | --- | ---: | ---: |",
+            "| 1 | PE-HDPE PIPE - HOSTALEN CRP100 BLACK | 23.375 | MT | EUR 1,100.00/MT | EUR 25,712.50 |",
+            "| 2 | PE-HDPE PIPE - HOSTALEN CRP100 BLACK | 23.375 | MT | EUR 1,050.00/MT | EUR 24,543.75 |",
+            "Goods value EUR 50,256.25",
+        ]
+    )
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        text,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename="synthetic-split-lot-invoice.pdf",
+        source_type="synthetic_ocr_layout",
+        raw_text=text,
+    )
+
+    assert [
+        (candidate.description, candidate.quantity, candidate.unit, candidate.value)
+        for candidate in result.candidates
+    ] == [
+        (
+            "PE-HDPE PIPE - HOSTALEN CRP100 BLACK",
+            pytest.approx(23.375),
+            "MT",
+            pytest.approx(25712.50),
+        ),
+        (
+            "PE-HDPE PIPE - HOSTALEN CRP100 BLACK",
+            pytest.approx(23.375),
+            "MT",
+            pytest.approx(24543.75),
+        ),
+    ]
+    assert not any(
+        diagnostic.action == "deduped"
+        and diagnostic.description == "PE-HDPE PIPE - HOSTALEN CRP100 BLACK"
+        and diagnostic.reason == "Duplicate candidate matched goods identity key."
+        for diagnostic in result.merge_diagnostics
+    )
+
+    bundle = DocumentReconciler().reconcile_text(
+        text,
+        filename="synthetic-split-lot-invoice.pdf",
+        source_type="synthetic_ocr_layout",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+    assert len(bundle.goods_candidates) == 2
+    assert len(bundle.invoice_line_extraction.candidates) == 2
+
+
+def test_product_labeled_flat_row_prefers_clean_reviewer_rescue_candidate() -> None:
+    """Product-labelled flat rows should not be duplicated by fallback parsing."""
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        """
+        Commercial Invoice
+        Seller: Synthetic Seller Ltd.
+        Product Laptop computer SKU LAP-100 HS code 847130 quantity 10 pcs goods value 18000 EUR
+        """,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename="synthetic-flat-product-label.pdf",
+        source_type="synthetic_ocr",
+    )
+
+    assert [(candidate.strategy_name, candidate.description) for candidate in result.candidates] == [
+        ("reviewer_rescue_candidates", "Laptop computer SKU LAP-100")
+    ]
+    fallback_attempt = next(
+        attempt
+        for attempt in result.strategy_attempts
+        if attempt.strategy_name == "fallback_single_line_invoice"
+    )
+    assert fallback_attempt.status == "no_candidates"
 
 
 def test_flattened_live_ocr_invoice_row_extracts_goods_not_header() -> None:
@@ -117,6 +294,11 @@ def test_flattened_live_ocr_invoice_row_extracts_goods_not_header() -> None:
     assert candidate.value == pytest.approx(25712.50)
     assert candidate.currency == "EUR"
     assert candidate.requires_confirmation is False
+    assert candidate.strategy_name == "fallback_single_line_invoice"
+    anchor = candidate.provenance[0]
+    assert anchor.table_id == "flattened-invoice-lines"
+    assert anchor.line_number is not None and anchor.line_number > 1
+    assert anchor.row_number == anchor.line_number
 
     assert bundle.declaration_facts.invoice.invoice_date is not None
     assert bundle.declaration_facts.invoice.invoice_date.value["raw_date"] == "09.02.2024"
