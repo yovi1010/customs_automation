@@ -142,6 +142,18 @@ class PacketRegressionResult:
     snapshot: JsonDict
 
 
+class PacketComparisonReport(BaseModel):
+    """Stable comparison report for one packet regression snapshot."""
+
+    packet_id: str
+    matches: bool
+    mismatch_count: int
+    added_paths: list[str] = Field(default_factory=list)
+    removed_paths: list[str] = Field(default_factory=list)
+    changed_paths: list[str] = Field(default_factory=list)
+    diff: str = ""
+
+
 class _RegressionForm(dict[str, object]):
     """Small Starlette-form compatible mapping for route-helper calls."""
 
@@ -348,14 +360,132 @@ def load_expected_snapshot(packet_dir: str | Path) -> JsonDict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+async def run_packet_regression_report(
+    packet_dir: str | Path,
+    *,
+    review_override_file: str | Path | None = None,
+    live_provider_mode: bool = False,
+) -> PacketComparisonReport:
+    """Run one packet fixture and compare it with its expected snapshot."""
+
+    result = await run_packet_regression(
+        packet_dir,
+        review_override_file=review_override_file,
+        live_provider_mode=live_provider_mode,
+    )
+    expected = load_expected_snapshot(packet_dir)
+    return build_packet_comparison_report(
+        result.snapshot,
+        expected,
+        packet_id=result.packet_id,
+    )
+
+
+def build_packet_comparison_report(
+    actual: JsonDict,
+    expected: JsonDict,
+    *,
+    packet_id: str | None = None,
+) -> PacketComparisonReport:
+    """Build a deterministic report describing actual versus expected output."""
+
+    added_paths: list[str] = []
+    removed_paths: list[str] = []
+    changed_paths: list[str] = []
+    _collect_snapshot_differences(
+        actual,
+        expected,
+        path="",
+        added_paths=added_paths,
+        removed_paths=removed_paths,
+        changed_paths=changed_paths,
+    )
+    matches = not added_paths and not removed_paths and not changed_paths
+    diff = "" if matches else _snapshot_diff(actual, expected)
+    return PacketComparisonReport(
+        packet_id=packet_id or _packet_id_from_snapshots(actual, expected),
+        matches=matches,
+        mismatch_count=len(added_paths) + len(removed_paths) + len(changed_paths),
+        added_paths=added_paths,
+        removed_paths=removed_paths,
+        changed_paths=changed_paths,
+        diff=diff,
+    )
+
+
 def assert_packet_snapshot_matches(actual: JsonDict, expected: JsonDict) -> None:
     """Assert a packet snapshot with a compact unified diff on mismatch."""
 
-    if actual == expected:
+    report = build_packet_comparison_report(actual, expected)
+    if report.matches:
         return
+    raise AssertionError(
+        "Packet regression snapshot mismatch:\n"
+        f"changed_paths={report.changed_paths}\n"
+        f"added_paths={report.added_paths}\n"
+        f"removed_paths={report.removed_paths}\n"
+        f"{report.diff}"
+    )
+
+
+def _collect_snapshot_differences(
+    actual: object,
+    expected: object,
+    *,
+    path: str,
+    added_paths: list[str],
+    removed_paths: list[str],
+    changed_paths: list[str],
+) -> None:
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        actual_keys = set(actual)
+        expected_keys = set(expected)
+        for key in sorted(actual_keys - expected_keys, key=str):
+            added_paths.append(_dict_path(path, str(key)))
+        for key in sorted(expected_keys - actual_keys, key=str):
+            removed_paths.append(_dict_path(path, str(key)))
+        for key in sorted(actual_keys & expected_keys, key=str):
+            _collect_snapshot_differences(
+                actual[key],
+                expected[key],
+                path=_dict_path(path, str(key)),
+                added_paths=added_paths,
+                removed_paths=removed_paths,
+                changed_paths=changed_paths,
+            )
+        return
+    if isinstance(actual, list) and isinstance(expected, list):
+        common_length = min(len(actual), len(expected))
+        for index in range(common_length):
+            _collect_snapshot_differences(
+                actual[index],
+                expected[index],
+                path=_list_path(path, index),
+                added_paths=added_paths,
+                removed_paths=removed_paths,
+                changed_paths=changed_paths,
+            )
+        for index in range(common_length, len(actual)):
+            added_paths.append(_list_path(path, index))
+        for index in range(common_length, len(expected)):
+            removed_paths.append(_list_path(path, index))
+        return
+    if actual != expected:
+        changed_paths.append(path or "$")
+
+
+def _dict_path(parent: str, key: str) -> str:
+    return key if not parent else f"{parent}.{key}"
+
+
+def _list_path(parent: str, index: int) -> str:
+    return f"{parent}[{index}]" if parent else f"[{index}]"
+
+
+def _snapshot_diff(actual: JsonDict, expected: JsonDict) -> str:
     actual_text = json.dumps(actual, indent=2, sort_keys=True)
     expected_text = json.dumps(expected, indent=2, sort_keys=True)
-    diff = "\n".join(
+    return "\n".join(
         difflib.unified_diff(
             expected_text.splitlines(),
             actual_text.splitlines(),
@@ -364,7 +494,14 @@ def assert_packet_snapshot_matches(actual: JsonDict, expected: JsonDict) -> None
             lineterm="",
         )
     )
-    raise AssertionError(f"Packet regression snapshot mismatch:\n{diff}")
+
+
+def _packet_id_from_snapshots(actual: JsonDict, expected: JsonDict) -> str:
+    for snapshot in (actual, expected):
+        value = snapshot.get("packet_id")
+        if isinstance(value, str):
+            return value
+    return ""
 
 
 def _load_manifest(packet_path: Path) -> PacketRegressionManifest:
@@ -1112,6 +1249,19 @@ async def _main_async(args: argparse.Namespace) -> int:
         )
         print(f"Wrote {expected_path}")
         return 0
+    if args.comparison_report:
+        expected = (
+            json.loads(expected_path.read_text(encoding="utf-8"))
+            if expected_path.exists()
+            else {}
+        )
+        report = build_packet_comparison_report(
+            result.snapshot,
+            expected,
+            packet_id=result.packet_id,
+        )
+        print(report.model_dump_json(indent=2))
+        return 0 if report.matches else 1
     print(json.dumps(result.snapshot, indent=2, sort_keys=True))
     if expected_path.exists():
         assert_packet_snapshot_matches(
@@ -1129,6 +1279,11 @@ def main() -> int:
     parser.add_argument("--review-override", help="Optional review override JSON file.")
     parser.add_argument("--live-provider", action="store_true", help="Require live-provider gating.")
     parser.add_argument("--write-snapshot", action="store_true", help="Update expected_snapshot.json.")
+    parser.add_argument(
+        "--comparison-report",
+        action="store_true",
+        help="Print a stable JSON comparison report instead of the full snapshot.",
+    )
     return asyncio.run(_main_async(parser.parse_args()))
 
 
