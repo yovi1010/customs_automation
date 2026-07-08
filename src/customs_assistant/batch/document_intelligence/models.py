@@ -184,6 +184,22 @@ _MOVEMENT_REVIEW_USES = (
     DocumentEvidenceUse.REVIEW_ONLY,
 )
 _REVIEW_ONLY_USES = (DocumentEvidenceUse.REVIEW_ONLY,)
+_TECHNICAL_GOODS_DETAIL_TYPES = {
+    DocumentType.CERTIFICATE_OF_ANALYSIS,
+    DocumentType.CERTIFICATE_OF_QUALITY,
+    DocumentType.INSPECTION_CERTIFICATE,
+    DocumentType.TECHNICAL_SHEET,
+}
+_TECHNICAL_REVIEW_ONLY_FIELD_PREFIXES = (
+    "invoice.",
+    "valuation.",
+    "currency.",
+    "party.",
+    "incoterm.",
+)
+_TECHNICAL_REVIEW_ONLY_FIELD_KEYS = {
+    "reference.invoice_number",
+}
 
 _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     DocumentType.ATR_MOVEMENT_CERTIFICATE: DocumentEvidencePolicy(
@@ -289,6 +305,36 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
         legal_function="valuation_adjustment_evidence",
         usable_for=(DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY),
     ),
+    DocumentType.FREIGHT_INVOICE: DocumentEvidencePolicy(
+        legal_function="transport_charge_evidence",
+        usable_for=(
+            DocumentEvidenceUse.TRANSPORT,
+            DocumentEvidenceUse.VALUATION,
+            DocumentEvidenceUse.REVIEW_ONLY,
+        ),
+        field_usable_for={
+            "valuation.freight_amount": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_from": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_to": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_summary": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+        },
+    ),
+    DocumentType.SERVICE_INVOICE: DocumentEvidencePolicy(
+        legal_function="service_charge",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
     DocumentType.INSURANCE_CERTIFICATE: DocumentEvidencePolicy(
         legal_function="insurance_cost_evidence",
         usable_for=(DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY),
@@ -341,12 +387,28 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
         legal_function="bill_of_materials_evidence",
         usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.ORIGIN),
     ),
+    DocumentType.PAYMENT_ORDER: DocumentEvidencePolicy(
+        legal_function="payment_audit",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="supporting_certificate_review",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
     DocumentType.RULES_OR_GUIDANCE: DocumentEvidencePolicy(
         legal_function="review_only_guidance",
         usable_for=_REVIEW_ONLY_USES,
     ),
     DocumentType.INSTRUCTION_PAGE: DocumentEvidencePolicy(
         legal_function="review_only_guidance",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.OTHER: DocumentEvidencePolicy(
+        legal_function="notification_audit",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.UNKNOWN: DocumentEvidencePolicy(
+        legal_function="unknown",
         usable_for=_REVIEW_ONLY_USES,
     ),
 }
@@ -430,6 +492,11 @@ def document_field_evidence_uses(
         field_uses = policy.field_usable_for.get(normalized_field)
         if field_uses is not None:
             return list(field_uses)
+        if (
+            document_type in _TECHNICAL_GOODS_DETAIL_TYPES
+            and _is_technical_review_only_field(normalized_field)
+        ):
+            return [DocumentEvidenceUse.REVIEW_ONLY]
         if normalized_field.startswith("origin.") and DocumentEvidenceUse.ORIGIN not in policy.usable_for:
             return [DocumentEvidenceUse.REVIEW_ONLY]
         return list(policy.usable_for)
@@ -517,6 +584,14 @@ def _is_atr_reference_value(value: object | None) -> bool:
     collapsed = "".join(char for char in text if char.isalnum())
     ascii_collapsed = collapsed.replace("\u015f", "s").replace("\u0131", "i")
     return "atr" in collapsed or "dolasimbelgesi" in ascii_collapsed
+
+
+def _is_technical_review_only_field(normalized_field: str) -> bool:
+    """Return whether a technical certificate field is outside goods details."""
+
+    return normalized_field in _TECHNICAL_REVIEW_ONLY_FIELD_KEYS or normalized_field.startswith(
+        _TECHNICAL_REVIEW_ONLY_FIELD_PREFIXES
+    )
 
 
 def _dedupe_document_uses(values: list[DocumentEvidenceUse]) -> list[DocumentEvidenceUse]:
@@ -2116,7 +2191,13 @@ class DocumentBundle(BaseModel):
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentType.CERTIFICATE,
             DocumentType.PAYMENT_ORDER,
+            DocumentType.RULES_OR_GUIDANCE,
+            DocumentType.INSTRUCTION_PAGE,
+            DocumentType.OTHER,
+            DocumentType.UNKNOWN,
         }
         if candidate.source_document_type in ineligible_types:
             return False

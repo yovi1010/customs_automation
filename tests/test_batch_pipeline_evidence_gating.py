@@ -52,6 +52,11 @@ from customs_assistant.batch.document_intelligence import (
     PartyDeclarationFacts,
     TransportDeclarationFacts,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    document_evidence_uses,
+    document_field_evidence_uses,
+    document_legal_function,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
@@ -787,6 +792,85 @@ def test_ineligible_documents_do_not_emit_goods_value_items(
     )
 
     assert bundle.extraction_items() == []
+
+
+@pytest.mark.parametrize(
+    (
+        "document_type",
+        "misleading_role",
+        "expected_legal_function",
+        "expected_uses",
+    ),
+    [
+        (
+            DocumentType.FREIGHT_INVOICE,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "transport_charge_evidence",
+            [
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ],
+        ),
+        (
+            DocumentType.SERVICE_INVOICE,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "service_charge",
+            [DocumentEvidenceUse.REVIEW_ONLY],
+        ),
+        (
+            DocumentType.OTHER,
+            DocumentRole.SUPPORTING_PACKING,
+            "notification_audit",
+            [DocumentEvidenceUse.REVIEW_ONLY],
+        ),
+        (
+            DocumentType.UNKNOWN,
+            DocumentRole.SUPPORTING_ORIGIN,
+            "unknown",
+            [DocumentEvidenceUse.REVIEW_ONLY],
+        ),
+    ],
+)
+def test_document_role_contract_overrides_misleading_supporting_roles(
+    document_type: DocumentType,
+    misleading_role: DocumentRole,
+    expected_legal_function: str,
+    expected_uses: list[DocumentEvidenceUse],
+) -> None:
+    """Known document families keep deterministic legal uses despite bad role input."""
+
+    assert document_legal_function(document_type) == expected_legal_function
+    assert document_evidence_uses(document_type, misleading_role) == expected_uses
+
+
+def test_all_document_types_have_explicit_legal_function() -> None:
+    """Every public document family maps to a deterministic legal function."""
+
+    missing = [
+        document_type
+        for document_type in DocumentType
+        if not document_legal_function(document_type)
+    ]
+
+    assert missing == []
+
+
+def test_certificate_of_analysis_supports_classification_not_invoice_fields() -> None:
+    """COA evidence can support composition/classification but not primary invoice facts."""
+
+    assert document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        "goods.material_family",
+    ) == [DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        "invoice.total_amount",
+    ) == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        "valuation.goods_value",
+    ) == [DocumentEvidenceUse.REVIEW_ONLY]
 
 
 def test_upstream_invoice_in_inspection_bundle_is_not_transaction_value_by_default() -> None:
