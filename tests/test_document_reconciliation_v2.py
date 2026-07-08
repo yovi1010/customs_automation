@@ -2,6 +2,7 @@ import pytest
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
+from customs_assistant.batch.decision_trace import build_packet_decision_trace
 from customs_assistant.batch.declaration_lines import normalize_declaration_lines
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
@@ -889,6 +890,161 @@ def test_ca03_tentative_upload_primary_does_not_override_later_invoice():
     assert bundle.primary_invoice_scope.selected_primary_document == "commercial_invoice.pdf"
     roles_by_filename = {record.filename: record.role for record in bundle.documents}
     assert roles_by_filename["analysis.pdf"] != DocumentRole.PRIMARY_GOODS_INVOICE
+
+
+def test_triage002_single_strong_invoice_beats_weak_invoice_like_support_page():
+    """A weak invoice-like support page must not block the strong goods invoice."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="invoice_reference_page.pdf",
+                text=(
+                    "INVOICE REFERENCES\nPACKING LIST\n"
+                    "Related invoice INV-200\nCartons only\nNo commercial values shown."
+                ),
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[1],
+            ),
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=(
+                    "COMMERCIAL INVOICE\nInvoice No INV-200\nInvoice Date 2026-05-01\n"
+                    "Seller: Exporter Ltd\nBuyer: Importer Ltd\nIncoterms CIF Varna\n"
+                    "Description Quantity Unit Price Line Total\n"
+                    "Widgets 10 PCS 10.00 EUR 100.00 EUR\nGoods value 100.00 EUR\n"
+                    "Total amount 100.00 EUR"
+                ),
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[2],
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "commercial_invoice.pdf"
+    roles_by_filename = {record.filename: record.role for record in bundle.documents}
+    assert roles_by_filename["invoice_reference_page.pdf"] != (
+        DocumentRole.PRIMARY_GOODS_INVOICE
+    )
+
+    report = DocumentValidationEngine().validate(bundle)
+    assert report.status is not DocumentValidationStatus.BLOCKED
+
+    trace = build_packet_decision_trace(
+        job_id="triage002-single-strong",
+        status="complete",
+        language="en",
+        document_bundle=bundle,
+        validation_report=report,
+        outcome="complete",
+    )
+    candidates = {
+        candidate.filename: candidate for candidate in trace.primary_invoice_candidates
+    }
+
+    assert candidates["commercial_invoice.pdf"].selected is True
+    assert candidates["commercial_invoice.pdf"].selection_score is not None
+    assert candidates["invoice_reference_page.pdf"].selection_score is not None
+    assert (
+        candidates["commercial_invoice.pdf"].selection_score
+        > candidates["invoice_reference_page.pdf"].selection_score
+    )
+    assert "seller_buyer" in candidates["commercial_invoice.pdf"].decision_reason
+    assert "rejected_weak_evidence" in candidates[
+        "invoice_reference_page.pdf"
+    ].decision_reason
+
+
+def test_triage002_multiple_strong_invoice_candidates_block_for_review():
+    """Multiple strong goods invoices should require reviewer selection."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice_a.pdf",
+                text=(
+                    "COMMERCIAL INVOICE\nInvoice No INV-A\nInvoice Date 2026-05-01\n"
+                    "Seller: Exporter Ltd\nBuyer: Importer Ltd\nIncoterms CIF Varna\n"
+                    "Description Quantity Unit Price Line Total\n"
+                    "Widgets 10 PCS 10.00 EUR 100.00 EUR\nGoods value 100.00 EUR\n"
+                    "Total amount 100.00 EUR"
+                ),
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[1],
+            ),
+            DocumentInput(
+                filename="commercial_invoice_b.pdf",
+                text=(
+                    "COMMERCIAL INVOICE\nInvoice No INV-B\nInvoice Date 2026-05-02\n"
+                    "Seller: Exporter Ltd\nBuyer: Importer Ltd\nIncoterms CIF Varna\n"
+                    "Description Quantity Unit Price Line Total\n"
+                    "Gadgets 5 PCS 20.00 EUR 100.00 EUR\nGoods value 100.00 EUR\n"
+                    "Total amount 100.00 EUR"
+                ),
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[2],
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document is None
+
+    report = DocumentValidationEngine().validate(bundle)
+    assert report.status == DocumentValidationStatus.BLOCKED
+    assert any(
+        issue.issue_id == "multiple_primary_goods_invoices"
+        and "Keep one primary invoice" in issue.suggested_action
+        for issue in report.issues
+    )
+
+    trace = build_packet_decision_trace(
+        job_id="triage002-multiple-strong",
+        status="blocked_before_decision",
+        language="en",
+        document_bundle=bundle,
+        validation_report=report,
+        outcome="blocked",
+    )
+
+    assert len(trace.primary_invoice_candidates) == 2
+    assert all(
+        "rejected_competing_strong_candidate" in candidate.decision_reason
+        for candidate in trace.primary_invoice_candidates
+    )
+
+
+def test_triage002_image_only_page_is_not_primary_invoice_candidate():
+    """Image-only placeholders cannot become primary invoice candidates."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf#pages=8",
+                text="[Page 8 image only. OCR returned no text.]",
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[8],
+                page_source_summary="ocr",
+                quality_warnings=["OCR returned no text."],
+            )
+        ]
+    )
+    report = DocumentValidationEngine().validate(bundle)
+    trace = build_packet_decision_trace(
+        job_id="triage002-image-only",
+        status="blocked_before_decision",
+        language="en",
+        document_bundle=bundle,
+        validation_report=report,
+        outcome="blocked",
+    )
+
+    assert bundle.primary_goods_document is None
+    assert trace.primary_invoice_candidates == []
 
 
 def test_ca03_primary_scope_includes_credit_note_without_goods_line():

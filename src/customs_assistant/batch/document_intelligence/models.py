@@ -894,6 +894,12 @@ class DocumentRecord(BaseModel):
             disagreement dimensions carried from triage or page segments.
         triage_audits: Optional two-opinion audit trails carried from triage or
             page segments.
+        primary_invoice_selection_score: Deterministic evidence score used when
+            this record competed for primary invoice selection.
+        primary_invoice_selection_reasons: Short reason tags explaining the
+            primary invoice score.
+        primary_invoice_selection_decision: Stable audit label explaining why
+            this record was selected, rejected, or excluded from candidacy.
     """
 
     filename: str = ""
@@ -921,6 +927,9 @@ class DocumentRecord(BaseModel):
     reviewer_confirmed: bool = False
     triage_disagreement_scope: list[str] = Field(default_factory=list)
     triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
+    primary_invoice_selection_score: float | None = Field(default=None, ge=0.0)
+    primary_invoice_selection_reasons: list[str] = Field(default_factory=list)
+    primary_invoice_selection_decision: str = ""
 
 
 class DocumentPageSegment(BaseModel):

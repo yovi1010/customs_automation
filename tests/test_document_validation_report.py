@@ -277,6 +277,56 @@ def test_blocked_packet_decision_trace_preserves_candidate_and_rejected_facts() 
     assert [fact.value_text for fact in trace.rejected_facts] == ["SYN-REJECTED"]
 
 
+def test_primary_invoice_decision_trace_uses_selection_score_and_reasons() -> None:
+    """Primary invoice trace candidates should expose scorer comparison details."""
+
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record(
+                "ci.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+                primary_invoice_selection_score=12.5,
+                primary_invoice_selection_reasons=[
+                    "title",
+                    "seller_buyer",
+                    "goods_lines",
+                ],
+                primary_invoice_selection_decision="selected_strongest_evidence",
+            ),
+            _record(
+                "invoice_reference.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.SUPPORTING_GOODS_DETAIL,
+                primary_invoice_selection_score=1.0,
+                primary_invoice_selection_reasons=["non_primary_title"],
+                primary_invoice_selection_decision="rejected_weak_evidence",
+            ),
+        ],
+    )
+
+    trace = build_packet_decision_trace(
+        job_id="trace-primary-invoice-score",
+        status="complete",
+        language="en",
+        document_bundle=bundle,
+        validation_report=DocumentValidationEngine().validate(bundle),
+        outcome="complete",
+    )
+    candidates = {
+        candidate.filename: candidate for candidate in trace.primary_invoice_candidates
+    }
+
+    assert candidates["ci.pdf"].selection_score == 12.5
+    assert candidates["ci.pdf"].decision_reason == (
+        "selected_strongest_evidence; reasons=title,seller_buyer,goods_lines"
+    )
+    assert candidates["invoice_reference.pdf"].selection_score == 1.0
+    assert candidates["invoice_reference.pdf"].decision_reason == (
+        "rejected_weak_evidence; reasons=non_primary_title"
+    )
+
+
 def test_pre_decision_blocks_selected_primary_invoice_without_goods_line() -> None:
     """A selected primary invoice cannot proceed without normalized goods lines."""
 
