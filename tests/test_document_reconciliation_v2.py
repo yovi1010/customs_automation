@@ -1051,7 +1051,7 @@ def test_reconcile_documents_extraction_items_use_only_primary_invoice():
     )
 
     assert bundle.primary_goods_document == "main_commercial_invoice.pdf"
-    assert any(
+    assert not any(
         candidate.description == "Jeep Wrangler 2015 Accidented Vehicle for Export"
         for candidate in bundle.merged_goods_candidates
     )

@@ -333,6 +333,10 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
+            "reference.transport_reference": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
             "transport.container_number": (
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,

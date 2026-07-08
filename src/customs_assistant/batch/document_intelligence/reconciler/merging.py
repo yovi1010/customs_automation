@@ -866,7 +866,19 @@ class ReconcilerMergingMixin:
     ) -> bool:
         """Return whether at least one goods-line fact has selectable authority."""
 
-        for fact in line.facts():
+        line_authority_facts = (
+            line.description,
+            line.quantity,
+            line.unit,
+            line.value,
+            line.currency,
+            line.origin_country,
+            line.hs_code,
+            line.package_count,
+        )
+        for fact in line_authority_facts:
+            if fact is None:
+                continue
             authority = source_authority_for_field(
                 fact.key,
                 source_types_by_document.get(

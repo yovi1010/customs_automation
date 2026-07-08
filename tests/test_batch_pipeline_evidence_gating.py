@@ -903,6 +903,10 @@ def test_freight_invoice_supports_only_freight_specific_fields() -> None:
         DocumentType.FREIGHT_INVOICE,
         "transport.container_number",
     ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "reference.transport_reference",
+    ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
     for field_key in (
         "invoice.goods_value",
         "invoice.total_amount",

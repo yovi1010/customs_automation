@@ -10,11 +10,16 @@ from customs_assistant.batch.document_intelligence.merging import (
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactCategory,
+    DeclarationGoodsLine,
     DeclarationSourceAnchor,
     DocumentRole,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.reconciler.merging import (
+    ReconcilerMergingMixin,
+)
 from customs_assistant.batch.document_intelligence.source_priority import (
+    source_authority_for_field,
     source_priority_for_field,
 )
 
@@ -147,6 +152,71 @@ def test_freight_invoice_can_populate_transport_container_number() -> None:
     assert result.selected_fact is not None
     assert result.selected_fact.value == "FRTU1234567"
     assert result.rejected_alternatives == []
+
+
+def test_review_only_documents_cannot_authorize_declaration_goods_lines() -> None:
+    """Review-only document families cannot create declaration goods rows."""
+
+    for document_type in (
+        DocumentType.CREDIT_NOTE,
+        DocumentType.FREIGHT_INVOICE,
+        DocumentType.SERVICE_INVOICE,
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        DocumentType.CERTIFICATE_OF_QUALITY,
+        DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.TECHNICAL_SHEET,
+        DocumentType.CERTIFICATE,
+        DocumentType.PAYMENT_ORDER,
+        DocumentType.RULES_OR_GUIDANCE,
+        DocumentType.INSTRUCTION_PAGE,
+        DocumentType.OTHER,
+        DocumentType.UNKNOWN,
+    ):
+        for field_key in ("goods.description", "goods.goods-001.description"):
+            decision = source_authority_for_field(
+                field_key,
+                document_type,
+                DocumentRole.SUPPORTING_GOODS_DETAIL,
+            )
+
+            assert decision.selectable is False
+            assert decision.reason != "source_priority_policy"
+
+
+def test_technical_supporting_facts_do_not_authorize_declaration_goods_line() -> None:
+    """Technical facts stay usable for review without creating goods lines."""
+
+    line = DeclarationGoodsLine(
+        line_id="goods-001",
+        description=_fact(
+            "goods.goods-001.description",
+            "Support-only product row",
+            "technical.pdf",
+            DeclarationFactCategory.GOODS,
+        ),
+        supporting_facts=[
+            _fact(
+                "goods.density_value",
+                "0.940",
+                "technical.pdf",
+                DeclarationFactCategory.GOODS,
+            )
+        ],
+        source_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+    )
+
+    assert (
+        ReconcilerMergingMixin._declaration_goods_line_has_authoritative_source(
+            line,
+            {"technical.pdf": DocumentType.CERTIFICATE_OF_ANALYSIS},
+            {"technical.pdf": DocumentRole.SUPPORTING_GOODS_DETAIL},
+        )
+        is False
+    )
 
 
 def test_technical_goods_fields_prefer_inspection_certificate() -> None:
