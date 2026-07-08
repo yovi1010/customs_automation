@@ -816,6 +816,33 @@ def test_ineligible_documents_do_not_emit_goods_value_items(
     assert bundle.extraction_items() == []
 
 
+def test_legacy_unknown_candidate_can_use_commercial_invoice_source_record() -> None:
+    """Older candidates with UNKNOWN type should still use typed provenance records."""
+
+    candidate = _goods_candidate(
+        source_document="commercial_invoice.pdf",
+        source_document_type=DocumentType.UNKNOWN,
+    )
+    bundle = DocumentBundle(
+        bundle_id="pipe-legacy-unknown-candidate",
+        documents=[
+            _document(
+                "commercial_invoice.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+            )
+        ],
+        primary_goods_document="commercial_invoice.pdf",
+        goods_candidates=[candidate],
+        merged_goods_candidates=[candidate],
+    )
+
+    items = bundle.extraction_items()
+
+    assert len(items) == 1
+    assert items[0]["description"] == "PE-HDPE PIPE - HOSTALEN CRP100 BLACK"
+
+
 def test_freight_invoice_supports_only_freight_specific_fields() -> None:
     """Freight invoices cannot satisfy primary invoice or goods-value fields."""
 

@@ -2209,8 +2209,6 @@ class DocumentBundle(BaseModel):
             DocumentType.OTHER,
             DocumentType.UNKNOWN,
         }
-        if candidate.source_document_type in ineligible_types:
-            return False
 
         source_documents = {
             provenance.source_document
@@ -2223,7 +2221,7 @@ class DocumentBundle(BaseModel):
             if document.filename in source_documents
         ]
         if not source_records:
-            return True
+            return candidate.source_document_type not in ineligible_types
 
         primary_scope_documents = set(
             self.primary_invoice_scope_documents(include_adjustments=False)

@@ -344,6 +344,12 @@ def source_authority_for_field(
             severity="informational",
             reason="document_type_not_authoritative_for_transport_or_freight",
         )
+    if document_type == DocumentType.FREIGHT_INVOICE:
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="ignored_ocr_artifact",
+            reason="freight_invoice_cannot_populate_non_freight_field",
+        )
     if normalized in _INSURANCE_AUTHORITY_FIELDS:
         if document_type == DocumentType.INSURANCE_CERTIFICATE:
             return SourceAuthorityDecision(

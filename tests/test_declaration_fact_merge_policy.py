@@ -352,6 +352,32 @@ def test_ca04_freight_invoice_cannot_populate_primary_invoice_number_or_date() -
     assert date.conflict is None
 
 
+def test_freight_invoice_cannot_populate_goods_value_fields() -> None:
+    """Freight totals must not satisfy commercial goods-value fields."""
+
+    source_types = {"freight.pdf": DocumentType.FREIGHT_INVOICE}
+    source_roles = {"freight.pdf": DocumentRole.SUPPORTING_TRANSPORT}
+
+    for field_key in ("invoice.goods_value", "valuation.goods_value"):
+        result = merge_declaration_fact_candidates(
+            field_key,
+            [
+                _fact(
+                    field_key,
+                    "1280.00 EUR",
+                    "freight.pdf",
+                    DeclarationFactCategory.INVOICE,
+                )
+            ],
+            source_types,
+            source_roles,
+        )
+
+        assert result.selected_fact is None
+        assert [fact.value for fact in result.rejected_alternatives] == ["1280.00 EUR"]
+        assert "freight_invoice_cannot_populate_non_freight_field" in result.rejected_alternatives[0].notes
+
+
 def test_ca04_customs_declaration_cannot_populate_invoice_currency_or_date() -> None:
     """Calculation/helper documents must not override commercial invoice fields."""
 
