@@ -506,6 +506,7 @@ class EvidenceProvenance(BaseModel):
         excerpt: Short source excerpt shown to reviewers.
         page_number: One-based page number when available.
         table_id: OCR table identifier when available.
+        row_number: One-based row number within a table when available.
         line_number: One-based text line number when available.
         confidence: Extraction confidence from 0.0 to 1.0.
     """
@@ -516,6 +517,7 @@ class EvidenceProvenance(BaseModel):
     excerpt: str = ""
     page_number: int | None = None
     table_id: str | None = None
+    row_number: int | None = None
     line_number: int | None = None
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
 

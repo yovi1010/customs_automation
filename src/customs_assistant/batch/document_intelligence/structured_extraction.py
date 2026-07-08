@@ -4479,6 +4479,9 @@ OCR text:
             if candidate is not None and not bundle.goods_candidates:
                 bundle.goods_candidates.append(candidate)
                 bundle.merged_goods_candidates.append(candidate)
+                bundle.invoice_line_extraction.candidates.append(
+                    candidate.model_copy(deep=True)
+                )
             supporting_line = self._supporting_goods_line_from_item(
                 item,
                 line_index=index,
@@ -4642,6 +4645,8 @@ OCR text:
                 source_type=source_type,
             ),
             requires_confirmation=source_type in {"llm_inferred", "llm_extraction"},
+            strategy_name="schema_line_item",
+            strategy_reason="Accepted from schema-aware line-item extraction.",
         )
 
     def _supporting_facts_from_item(

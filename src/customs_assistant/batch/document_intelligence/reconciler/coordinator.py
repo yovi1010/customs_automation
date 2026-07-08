@@ -21,6 +21,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    InvoiceLineExtractionResult,
     SchemaExtractionResult,
     ValuationEvidence,
     document_evidence_uses,
@@ -592,9 +593,12 @@ class DocumentReconciler(
             document_type=document_record.document_type,
         )
         if self._is_instruction_only_certificate_page(document_record, normalized_text):
+            invoice_line_extraction = InvoiceLineExtractionResult(
+                warnings=["invoice_line_extraction_skipped_instruction_page"]
+            )
             goods_candidates = []
         else:
-            goods_candidates = self._extract_goods_candidates(
+            invoice_line_extraction = self._extract_invoice_line_candidates(
                 normalized_text,
                 document_type=document_record.document_type,
                 filename=filename,
@@ -602,6 +606,7 @@ class DocumentReconciler(
                 language_codes=language_codes,
                 raw_text=text_content,
             )
+            goods_candidates = invoice_line_extraction.candidates
         origin_evidence = self._extract_origin_evidence(
             normalized_text,
             filename=filename,
@@ -682,6 +687,7 @@ class DocumentReconciler(
             documents=[document_record],
             goods_candidates=goods_candidates,
             merged_goods_candidates=goods_candidates,
+            invoice_line_extraction=invoice_line_extraction,
             valuation_evidence=valuation_evidence,
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
@@ -929,6 +935,9 @@ class DocumentReconciler(
 
         bundle.goods_candidates = merged_candidates
         bundle.merged_goods_candidates = self._merge_goods_candidates(merged_candidates)
+        bundle.invoice_line_extraction.candidates = [
+            candidate.model_copy(deep=True) for candidate in merged_candidates
+        ]
         bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(
             bundle.goods_candidates
         )
@@ -1329,6 +1338,10 @@ class DocumentReconciler(
             if conflict not in declaration_facts.conflicts:
                 declaration_facts.conflicts.append(conflict.model_copy(deep=True))
         self._attach_declaration_conflicts(declaration_facts, declaration_facts.conflicts)
+        invoice_line_extraction = self._merge_invoice_line_extraction_results(
+            child_bundles,
+            candidates=all_goods,
+        )
 
         if primary_record is None and merged_goods and "commercial_invoice_value" not in missing_information:
             missing_information.append("commercial_invoice_value")
@@ -1347,6 +1360,7 @@ class DocumentReconciler(
             supporting_documents=supporting_documents,
             goods_candidates=all_goods,
             merged_goods_candidates=merged_goods,
+            invoice_line_extraction=invoice_line_extraction,
             valuation_evidence=valuation_evidence,
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
@@ -1355,6 +1369,38 @@ class DocumentReconciler(
             conflicts=conflicts,
             confirmation_requests=[
                 confirmation for bundle in child_bundles for confirmation in bundle.confirmation_requests
+            ],
+        )
+
+    @staticmethod
+    def _merge_invoice_line_extraction_results(
+        child_bundles: Sequence[DocumentBundle],
+        *,
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> InvoiceLineExtractionResult:
+        """Return packet-level invoice line extraction diagnostics."""
+
+        return InvoiceLineExtractionResult(
+            candidates=[candidate.model_copy(deep=True) for candidate in candidates],
+            tables=[
+                table.model_copy(deep=True)
+                for bundle in child_bundles
+                for table in bundle.invoice_line_extraction.tables
+            ],
+            warnings=[
+                warning
+                for bundle in child_bundles
+                for warning in bundle.invoice_line_extraction.warnings
+            ],
+            strategy_attempts=[
+                attempt.model_copy(deep=True)
+                for bundle in child_bundles
+                for attempt in bundle.invoice_line_extraction.strategy_attempts
+            ],
+            merge_diagnostics=[
+                diagnostic.model_copy(deep=True)
+                for bundle in child_bundles
+                for diagnostic in bundle.invoice_line_extraction.merge_diagnostics
             ],
         )
 
