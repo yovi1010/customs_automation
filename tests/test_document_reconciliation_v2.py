@@ -752,24 +752,17 @@ def test_reconciler_creates_confirmation_request_for_support_doc_goods():
     assert confirmation.evidence[0].provenance[0].source_document == "inv_4.pdf"
 
 
-def test_reconciler_extraction_items_match_legacy_batch_contract():
+def test_reconciler_extraction_items_exclude_freight_invoice_goods_candidates():
     reconciler = DocumentReconciler()
 
     bundle = reconciler.reconcile_text(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")
 
     items = bundle.extraction_items()
 
-    assert len(items) == 1
-    assert items[0]["description"] == "Zitrusfrüchte"
-    assert items[0]["value"] is None
-    assert items[0]["currency"] == ""
-    assert items[0]["manual_signoff_required"] is True
-    assert items[0]["extraction_confidence"] == bundle.primary_extraction_candidates()[0].confidence
-    assert items[0]["source_provenance"]
-    provenance = items[0]["source_provenance"][0]
-    assert provenance.source_document == "inv_4.pdf"
-    assert provenance.excerpt
-    assert "Commercial invoice value missing" in " ".join(items[0]["missing_information"])
+    assert items == []
+    assert bundle.primary_extraction_candidates()
+    assert bundle.primary_extraction_candidates()[0].source_document_type == DocumentType.FREIGHT_INVOICE
+    assert bundle.valuation_evidence.freight_amounts
 
 
 def test_reconcile_documents_selects_primary_and_links_supporting_documents():

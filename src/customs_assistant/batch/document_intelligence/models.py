@@ -317,6 +317,10 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
                 DocumentEvidenceUse.VALUATION,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
+            "currency.freight_currency": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
             "transport.route_from": (
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,
@@ -492,6 +496,8 @@ def document_field_evidence_uses(
         field_uses = policy.field_usable_for.get(normalized_field)
         if field_uses is not None:
             return list(field_uses)
+        if document_type == DocumentType.FREIGHT_INVOICE:
+            return [DocumentEvidenceUse.REVIEW_ONLY]
         if (
             document_type in _TECHNICAL_GOODS_DETAIL_TYPES
             and _is_technical_review_only_field(normalized_field)
@@ -2186,12 +2192,16 @@ class DocumentBundle(BaseModel):
 
         ineligible_types = {
             DocumentType.CREDIT_NOTE,
+            DocumentType.FREIGHT_INVOICE,
             DocumentType.SERVICE_INVOICE,
             DocumentType.CUSTOMS_DECLARATION,
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
             DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentType.CERTIFICATE_OF_QUALITY,
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.TECHNICAL_SHEET,
             DocumentType.CERTIFICATE,
             DocumentType.PAYMENT_ORDER,
             DocumentType.RULES_OR_GUIDANCE,

@@ -768,15 +768,37 @@ def test_service_and_temporary_storage_documents_are_invalid_primary_sources(
 
 
 @pytest.mark.parametrize(
-    ("filename", "document_type"),
+    ("filename", "document_type", "role"),
     [
-        ("custom_import_inv.pdf", DocumentType.SERVICE_INVOICE),
-        ("declaration_temp_storage.pdf", DocumentType.TEMPORARY_STORAGE_DECLARATION),
+        ("custom_import_inv.pdf", DocumentType.SERVICE_INVOICE, DocumentRole.SUPPORTING_VALUATION),
+        ("freight_invoice.pdf", DocumentType.FREIGHT_INVOICE, DocumentRole.SUPPORTING_TRANSPORT),
+        (
+            "declaration_temp_storage.pdf",
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentRole.SUPPORTING_TRANSPORT,
+        ),
+        (
+            "certificate_of_analysis.pdf",
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        ),
+        (
+            "certificate_of_quality.pdf",
+            DocumentType.CERTIFICATE_OF_QUALITY,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        ),
+        (
+            "inspection_certificate.pdf",
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        ),
+        ("technical_sheet.pdf", DocumentType.TECHNICAL_SHEET, DocumentRole.SUPPORTING_GOODS_DETAIL),
     ],
 )
 def test_ineligible_documents_do_not_emit_goods_value_items(
     filename: str,
     document_type: DocumentType,
+    role: DocumentRole,
 ) -> None:
     """Ineligible documents should not feed transaction value extraction."""
 
@@ -786,12 +808,35 @@ def test_ineligible_documents_do_not_emit_goods_value_items(
     )
     bundle = DocumentBundle(
         bundle_id="pipe-ineligible-value",
-        documents=[_document(filename, document_type, DocumentRole.IGNORE)],
+        documents=[_document(filename, document_type, role)],
         goods_candidates=[candidate],
         merged_goods_candidates=[candidate],
     )
 
     assert bundle.extraction_items() == []
+
+
+def test_freight_invoice_supports_only_freight_specific_fields() -> None:
+    """Freight invoices cannot satisfy primary invoice or goods-value fields."""
+
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "valuation.freight_amount",
+    ) == [DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "transport.route_from",
+    ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    for field_key in (
+        "invoice.goods_value",
+        "invoice.total_amount",
+        "valuation.goods_value",
+        "currency.transaction_currency",
+    ):
+        assert document_field_evidence_uses(
+            DocumentType.FREIGHT_INVOICE,
+            field_key,
+        ) == [DocumentEvidenceUse.REVIEW_ONLY]
 
 
 @pytest.mark.parametrize(
