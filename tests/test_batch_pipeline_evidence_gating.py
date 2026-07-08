@@ -52,6 +52,11 @@ from customs_assistant.batch.document_intelligence import (
     PartyDeclarationFacts,
     TransportDeclarationFacts,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    document_evidence_uses,
+    document_field_evidence_uses,
+    document_legal_function,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
@@ -763,15 +768,37 @@ def test_service_and_temporary_storage_documents_are_invalid_primary_sources(
 
 
 @pytest.mark.parametrize(
-    ("filename", "document_type"),
+    ("filename", "document_type", "role"),
     [
-        ("custom_import_inv.pdf", DocumentType.SERVICE_INVOICE),
-        ("declaration_temp_storage.pdf", DocumentType.TEMPORARY_STORAGE_DECLARATION),
+        ("custom_import_inv.pdf", DocumentType.SERVICE_INVOICE, DocumentRole.SUPPORTING_VALUATION),
+        ("freight_invoice.pdf", DocumentType.FREIGHT_INVOICE, DocumentRole.SUPPORTING_TRANSPORT),
+        (
+            "declaration_temp_storage.pdf",
+            DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentRole.SUPPORTING_TRANSPORT,
+        ),
+        (
+            "certificate_of_analysis.pdf",
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        ),
+        (
+            "certificate_of_quality.pdf",
+            DocumentType.CERTIFICATE_OF_QUALITY,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        ),
+        (
+            "inspection_certificate.pdf",
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        ),
+        ("technical_sheet.pdf", DocumentType.TECHNICAL_SHEET, DocumentRole.SUPPORTING_GOODS_DETAIL),
     ],
 )
 def test_ineligible_documents_do_not_emit_goods_value_items(
     filename: str,
     document_type: DocumentType,
+    role: DocumentRole,
 ) -> None:
     """Ineligible documents should not feed transaction value extraction."""
 
@@ -781,12 +808,194 @@ def test_ineligible_documents_do_not_emit_goods_value_items(
     )
     bundle = DocumentBundle(
         bundle_id="pipe-ineligible-value",
-        documents=[_document(filename, document_type, DocumentRole.IGNORE)],
+        documents=[_document(filename, document_type, role)],
         goods_candidates=[candidate],
         merged_goods_candidates=[candidate],
     )
 
     assert bundle.extraction_items() == []
+
+
+def test_legacy_unknown_candidate_can_use_commercial_invoice_source_record() -> None:
+    """Older candidates with UNKNOWN type should still use typed provenance records."""
+
+    candidate = _goods_candidate(
+        source_document="commercial_invoice.pdf",
+        source_document_type=DocumentType.UNKNOWN,
+    )
+    bundle = DocumentBundle(
+        bundle_id="pipe-legacy-unknown-candidate",
+        documents=[
+            _document(
+                "commercial_invoice.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+            )
+        ],
+        primary_goods_document="commercial_invoice.pdf",
+        goods_candidates=[candidate],
+        merged_goods_candidates=[candidate],
+    )
+
+    items = bundle.extraction_items()
+
+    assert len(items) == 1
+    assert items[0]["description"] == "PE-HDPE PIPE - HOSTALEN CRP100 BLACK"
+
+
+def test_primary_invoice_candidate_survives_support_document_provenance() -> None:
+    """Support-document provenance must not veto a primary invoice goods row."""
+
+    candidate = _goods_candidate(
+        source_document="commercial_invoice.pdf",
+        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+    )
+    candidate.provenance.append(
+        EvidenceProvenance(
+            source_document="freight_invoice.pdf",
+            source_type="synthetic_ocr",
+            field_path="goods[1].description",
+            excerpt="HOSTALEN CRP100 BLACK duplicate freight description",
+            page_number=1,
+        )
+    )
+    bundle = DocumentBundle(
+        bundle_id="pipe-primary-with-support-provenance",
+        documents=[
+            _document(
+                "commercial_invoice.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            _document(
+                "freight_invoice.pdf",
+                DocumentType.FREIGHT_INVOICE,
+                DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ],
+        primary_goods_document="commercial_invoice.pdf",
+        goods_candidates=[candidate],
+        merged_goods_candidates=[candidate],
+    )
+
+    items = bundle.extraction_items()
+
+    assert len(items) == 1
+    assert items[0]["description"] == "PE-HDPE PIPE - HOSTALEN CRP100 BLACK"
+    assert [
+        provenance.source_document
+        for provenance in items[0]["source_provenance"]
+    ] == ["commercial_invoice.pdf", "freight_invoice.pdf"]
+
+
+def test_freight_invoice_supports_only_freight_specific_fields() -> None:
+    """Freight invoices cannot satisfy primary invoice or goods-value fields."""
+
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "valuation.freight_amount",
+    ) == [DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "transport.route_from",
+    ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "transport.container_number",
+    ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.FREIGHT_INVOICE,
+        "reference.transport_reference",
+    ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    for field_key in (
+        "invoice.goods_value",
+        "invoice.total_amount",
+        "valuation.goods_value",
+        "currency.transaction_currency",
+    ):
+        assert document_field_evidence_uses(
+            DocumentType.FREIGHT_INVOICE,
+            field_key,
+        ) == [DocumentEvidenceUse.REVIEW_ONLY]
+
+
+@pytest.mark.parametrize(
+    (
+        "document_type",
+        "misleading_role",
+        "expected_legal_function",
+        "expected_uses",
+    ),
+    [
+        (
+            DocumentType.FREIGHT_INVOICE,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "transport_charge_evidence",
+            [
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ],
+        ),
+        (
+            DocumentType.SERVICE_INVOICE,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "service_charge",
+            [DocumentEvidenceUse.REVIEW_ONLY],
+        ),
+        (
+            DocumentType.OTHER,
+            DocumentRole.SUPPORTING_PACKING,
+            "notification_audit",
+            [DocumentEvidenceUse.REVIEW_ONLY],
+        ),
+        (
+            DocumentType.UNKNOWN,
+            DocumentRole.SUPPORTING_ORIGIN,
+            "unknown",
+            [DocumentEvidenceUse.REVIEW_ONLY],
+        ),
+    ],
+)
+def test_document_role_contract_overrides_misleading_supporting_roles(
+    document_type: DocumentType,
+    misleading_role: DocumentRole,
+    expected_legal_function: str,
+    expected_uses: list[DocumentEvidenceUse],
+) -> None:
+    """Known document families keep deterministic legal uses despite bad role input."""
+
+    assert document_legal_function(document_type) == expected_legal_function
+    assert document_evidence_uses(document_type, misleading_role) == expected_uses
+
+
+def test_all_document_types_have_explicit_legal_function() -> None:
+    """Every public document family maps to a deterministic legal function."""
+
+    missing = [
+        document_type
+        for document_type in DocumentType
+        if not document_legal_function(document_type)
+    ]
+
+    assert missing == []
+
+
+def test_certificate_of_analysis_supports_classification_not_invoice_fields() -> None:
+    """COA evidence can support composition/classification but not primary invoice facts."""
+
+    assert document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        "goods.material_family",
+    ) == [DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        "invoice.total_amount",
+    ) == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        "valuation.goods_value",
+    ) == [DocumentEvidenceUse.REVIEW_ONLY]
 
 
 def test_upstream_invoice_in_inspection_bundle_is_not_transaction_value_by_default() -> None:

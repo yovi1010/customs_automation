@@ -10,11 +10,16 @@ from customs_assistant.batch.document_intelligence.merging import (
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactCategory,
+    DeclarationGoodsLine,
     DeclarationSourceAnchor,
     DocumentRole,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.reconciler.merging import (
+    ReconcilerMergingMixin,
+)
 from customs_assistant.batch.document_intelligence.source_priority import (
+    source_authority_for_field,
     source_priority_for_field,
 )
 
@@ -125,6 +130,93 @@ def test_source_priority_matrix_for_major_field_groups() -> None:
     assert origin.selected_fact.value == "Norway"
     assert container.selected_fact is not None
     assert container.selected_fact.value == "BOLU1234567"
+
+
+def test_freight_invoice_can_populate_transport_container_number() -> None:
+    """Freight invoices are authoritative for transport container numbers."""
+
+    result = merge_declaration_fact_candidates(
+        "transport.container_number",
+        [
+            _fact(
+                "transport.container_number",
+                "FRTU1234567",
+                "freight.pdf",
+                DeclarationFactCategory.TRANSPORT,
+            )
+        ],
+        {"freight.pdf": DocumentType.FREIGHT_INVOICE},
+        {"freight.pdf": DocumentRole.SUPPORTING_TRANSPORT},
+    )
+
+    assert result.selected_fact is not None
+    assert result.selected_fact.value == "FRTU1234567"
+    assert result.rejected_alternatives == []
+
+
+def test_review_only_documents_cannot_authorize_declaration_goods_lines() -> None:
+    """Review-only document families cannot create declaration goods rows."""
+
+    for document_type in (
+        DocumentType.CREDIT_NOTE,
+        DocumentType.FREIGHT_INVOICE,
+        DocumentType.SERVICE_INVOICE,
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        DocumentType.CERTIFICATE_OF_QUALITY,
+        DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.TECHNICAL_SHEET,
+        DocumentType.CERTIFICATE,
+        DocumentType.PAYMENT_ORDER,
+        DocumentType.RULES_OR_GUIDANCE,
+        DocumentType.INSTRUCTION_PAGE,
+        DocumentType.OTHER,
+        DocumentType.UNKNOWN,
+    ):
+        for field_key in ("goods.description", "goods.goods-001.description"):
+            decision = source_authority_for_field(
+                field_key,
+                document_type,
+                DocumentRole.SUPPORTING_GOODS_DETAIL,
+            )
+
+            assert decision.selectable is False
+            assert decision.reason != "source_priority_policy"
+
+
+def test_technical_supporting_facts_do_not_authorize_declaration_goods_line() -> None:
+    """Technical facts stay usable for review without creating goods lines."""
+
+    line = DeclarationGoodsLine(
+        line_id="goods-001",
+        description=_fact(
+            "goods.goods-001.description",
+            "Support-only product row",
+            "technical.pdf",
+            DeclarationFactCategory.GOODS,
+        ),
+        supporting_facts=[
+            _fact(
+                "goods.density_value",
+                "0.940",
+                "technical.pdf",
+                DeclarationFactCategory.GOODS,
+            )
+        ],
+        source_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+    )
+
+    assert (
+        ReconcilerMergingMixin._declaration_goods_line_has_authoritative_source(
+            line,
+            {"technical.pdf": DocumentType.CERTIFICATE_OF_ANALYSIS},
+            {"technical.pdf": DocumentRole.SUPPORTING_GOODS_DETAIL},
+        )
+        is False
+    )
 
 
 def test_technical_goods_fields_prefer_inspection_certificate() -> None:
@@ -350,6 +442,32 @@ def test_ca04_freight_invoice_cannot_populate_primary_invoice_number_or_date() -
     assert date.selected_fact is not None
     assert date.selected_fact.value == "2026-05-01"
     assert date.conflict is None
+
+
+def test_freight_invoice_cannot_populate_goods_value_fields() -> None:
+    """Freight totals must not satisfy commercial goods-value fields."""
+
+    source_types = {"freight.pdf": DocumentType.FREIGHT_INVOICE}
+    source_roles = {"freight.pdf": DocumentRole.SUPPORTING_TRANSPORT}
+
+    for field_key in ("invoice.goods_value", "valuation.goods_value"):
+        result = merge_declaration_fact_candidates(
+            field_key,
+            [
+                _fact(
+                    field_key,
+                    "1280.00 EUR",
+                    "freight.pdf",
+                    DeclarationFactCategory.INVOICE,
+                )
+            ],
+            source_types,
+            source_roles,
+        )
+
+        assert result.selected_fact is None
+        assert [fact.value for fact in result.rejected_alternatives] == ["1280.00 EUR"]
+        assert "freight_invoice_cannot_populate_non_freight_field" in result.rejected_alternatives[0].notes
 
 
 def test_ca04_customs_declaration_cannot_populate_invoice_currency_or_date() -> None:

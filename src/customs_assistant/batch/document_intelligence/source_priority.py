@@ -198,6 +198,7 @@ _TRANSPORT_AUTHORITY_FIELDS = {
     "transport.route_from",
     "transport.route_to",
     "transport.route_summary",
+    "transport.container_number",
     "currency.freight_currency",
     "reference.transport_reference",
     "reference.container_number",
@@ -213,6 +214,7 @@ _TRANSPORT_CONTEXT_ONLY_FIELDS = {
     "transport.route_from",
     "transport.route_to",
     "transport.route_summary",
+    "transport.container_number",
     "reference.transport_reference",
     "reference.container_number",
 }
@@ -225,6 +227,39 @@ _REVIEW_ONLY_DECLARATION_INPUT_TYPES = {
     DocumentType.TEMPORARY_STORAGE_DECLARATION,
     DocumentType.RULES_OR_GUIDANCE,
     DocumentType.INSTRUCTION_PAGE,
+}
+_NON_DECLARATION_GOODS_LINE_TYPES = {
+    DocumentType.CREDIT_NOTE,
+    DocumentType.FREIGHT_INVOICE,
+    DocumentType.SERVICE_INVOICE,
+    DocumentType.CUSTOMS_DECLARATION,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.TRANSIT_DECLARATION,
+    DocumentType.TRANSIT_ITEM_LIST,
+    DocumentType.CERTIFICATE_OF_ANALYSIS,
+    DocumentType.CERTIFICATE_OF_QUALITY,
+    DocumentType.INSPECTION_CERTIFICATE,
+    DocumentType.TECHNICAL_SHEET,
+    DocumentType.CERTIFICATE,
+    DocumentType.PAYMENT_ORDER,
+    DocumentType.RULES_OR_GUIDANCE,
+    DocumentType.INSTRUCTION_PAGE,
+    DocumentType.OTHER,
+    DocumentType.UNKNOWN,
+}
+_DECLARATION_GOODS_LINE_SUFFIXES = {
+    "description",
+    "quantity",
+    "unit",
+    "value",
+    "currency",
+    "origin_country",
+    "hs_code",
+    "package_count",
+}
+_DECLARATION_GOODS_LINE_FIELDS = {
+    "goods.line_items",
+    *{f"goods.{suffix}" for suffix in _DECLARATION_GOODS_LINE_SUFFIXES},
 }
 _ORIGIN_AUTHORITY_FIELDS = {
     "country.origin_country",
@@ -344,6 +379,21 @@ def source_authority_for_field(
             severity="informational",
             reason="document_type_not_authoritative_for_transport_or_freight",
         )
+    if (
+        document_type in _NON_DECLARATION_GOODS_LINE_TYPES
+        and _is_declaration_goods_line_field(normalized)
+    ):
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="ignored_ocr_artifact",
+            reason="document_type_cannot_create_declaration_goods_line",
+        )
+    if document_type == DocumentType.FREIGHT_INVOICE:
+        return SourceAuthorityDecision(
+            selectable=False,
+            severity="ignored_ocr_artifact",
+            reason="freight_invoice_cannot_populate_non_freight_field",
+        )
     if normalized in _INSURANCE_AUTHORITY_FIELDS:
         if document_type == DocumentType.INSURANCE_CERTIFICATE:
             return SourceAuthorityDecision(
@@ -397,6 +447,19 @@ def _is_primary_invoice_source(
     if not primary_source_documents and document_role in {_PRIMARY_ROLE, DocumentRole.UNKNOWN}:
         return True
     return document_role == _PRIMARY_ROLE
+
+
+def _is_declaration_goods_line_field(normalized_field: str) -> bool:
+    """Return whether a field can authorize a declaration goods row."""
+
+    if normalized_field in _DECLARATION_GOODS_LINE_FIELDS:
+        return True
+    parts = normalized_field.split(".")
+    return (
+        len(parts) == 3
+        and parts[0] == "goods"
+        and parts[2] in _DECLARATION_GOODS_LINE_SUFFIXES
+    )
 
 
 def source_priority_for_field(field_key: str) -> tuple[DocumentType, ...]:
