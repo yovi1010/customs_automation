@@ -767,8 +767,8 @@ def test_payment_and_service_documents_do_not_emit_goods_candidates() -> None:
         assert bundle.declaration_facts.goods.lines == []
 
 
-def test_set5_uploaded_primary_commercial_invoice_segment_becomes_explicit_primary() -> None:
-    """A file-level primary commercial invoice should survive page segmentation."""
+def test_set5_file_primary_segment_hint_does_not_override_competing_invoice() -> None:
+    """A file-level primary hint should not become an explicit segment choice."""
 
     triage = DocumentTriageResult(
         filename="commercial_invoice.pdf",
@@ -794,8 +794,8 @@ def test_set5_uploaded_primary_commercial_invoice_segment_becomes_explicit_prima
         primary_file_selected_elsewhere=False,
     )
 
-    assert segments[0].is_primary is True
-    assert segments[0].tentative_primary is False
+    assert segments[0].is_primary is False
+    assert segments[0].tentative_primary is True
 
     bundle = DocumentReconciler().reconcile_documents(
         [
@@ -809,14 +809,8 @@ def test_set5_uploaded_primary_commercial_invoice_segment_becomes_explicit_prima
         ]
     )
 
-    assert bundle.primary_goods_document == "commercial_invoice.pdf#pages=1"
-    assert bundle.declaration_facts.invoice.invoice_date is not None
-    assert bundle.declaration_facts.invoice.invoice_date.value["parsed_date"] == "2024-03-11"
-    assert any(
-        fact.key == "invoice.invoice_date"
-        and any(anchor.source_document == "e_faktura.pdf" for anchor in fact.anchors)
-        for fact in bundle.declaration_facts.alternatives
-    )
+    assert bundle.primary_goods_document is None
+    assert "commercial_invoice_value" in bundle.missing_information
 
 
 def test_set5_competing_commercial_invoices_without_explicit_primary_need_review() -> None:
