@@ -14,6 +14,7 @@ from app.main import (
 )
 from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel
 from customs_assistant.batch.document_intelligence import (
+    DocumentInput,
     DocumentReconciler,
     DocumentRole,
     DocumentTriageClassifier,
@@ -202,8 +203,8 @@ def test_ca03_file_primary_is_tentative_for_segment_inputs() -> None:
     assert inputs[0].tentative_primary is True
 
 
-def test_bundled_file_primary_confirms_only_high_confidence_invoice_segment() -> None:
-    """File-level primary should only confirm the evidenced invoice segment."""
+def test_bundled_file_primary_hint_waits_for_packet_level_primary_selection() -> None:
+    """File-level primary hints must not bypass packet-level invoice checks."""
 
     pages = [
         (
@@ -262,8 +263,8 @@ def test_bundled_file_primary_confirms_only_high_confidence_invoice_segment() ->
 
     invoice, credit_note, insurance = segments
     assert invoice.filename == "set6_bundle.pdf#pages=1"
-    assert invoice.is_primary is True
-    assert invoice.tentative_primary is False
+    assert invoice.is_primary is False
+    assert invoice.tentative_primary is True
     assert credit_note.role == DocumentRole.SUPPORTING_VALUATION
     assert credit_note.is_primary is False
     assert credit_note.tentative_primary is True
@@ -273,12 +274,12 @@ def test_bundled_file_primary_confirms_only_high_confidence_invoice_segment() ->
 
     inputs = document_inputs_from_page_segments(segments)
     assert [document_input.is_primary for document_input in inputs] == [
-        True,
+        False,
         False,
         False,
     ]
     assert [document_input.tentative_primary for document_input in inputs] == [
-        False,
+        True,
         True,
         True,
     ]
@@ -290,6 +291,27 @@ def test_bundled_file_primary_confirms_only_high_confidence_invoice_segment() ->
         "set6_bundle.pdf#pages=2",
         "set6_bundle.pdf#pages=3",
     }.issubset(set(bundle.linked_supporting_documents()))
+
+    competing_bundle = DocumentReconciler().reconcile_documents(
+        [
+            *inputs,
+            DocumentInput(
+                filename="separate_commercial_invoice.pdf",
+                text=(
+                    "COMMERCIAL INVOICE\nInvoice No INV-425\n"
+                    "Invoice Date 2024-02-01\nSeller: Alternate Exporter\n"
+                    "Buyer: Synthetic Importer\n"
+                    "Description Quantity Unit Price Line Total\n"
+                    "Soap noodles 22000 KG 0.85 USD 18700.00 USD\n"
+                    "Goods value 18700.00 USD\nInvoice total 18700.00 USD"
+                ),
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+        ]
+    )
+
+    assert competing_bundle.primary_goods_document is None
 
 
 @pytest.mark.asyncio
