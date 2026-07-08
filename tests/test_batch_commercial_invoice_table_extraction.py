@@ -175,6 +175,31 @@ def test_invoice_line_strategy_registry_records_dedupe_diagnostics() -> None:
     )
 
 
+def test_product_labeled_flat_row_prefers_clean_reviewer_rescue_candidate() -> None:
+    """Product-labelled flat rows should not be duplicated by fallback parsing."""
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        """
+        Commercial Invoice
+        Seller: Synthetic Seller Ltd.
+        Product Laptop computer SKU LAP-100 HS code 847130 quantity 10 pcs goods value 18000 EUR
+        """,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename="synthetic-flat-product-label.pdf",
+        source_type="synthetic_ocr",
+    )
+
+    assert [(candidate.strategy_name, candidate.description) for candidate in result.candidates] == [
+        ("reviewer_rescue_candidates", "Laptop computer SKU LAP-100")
+    ]
+    fallback_attempt = next(
+        attempt
+        for attempt in result.strategy_attempts
+        if attempt.strategy_name == "fallback_single_line_invoice"
+    )
+    assert fallback_attempt.status == "no_candidates"
+
+
 def test_flattened_live_ocr_invoice_row_extracts_goods_not_header() -> None:
     """Mistral-style flattened invoice rows should not collapse to header text."""
 

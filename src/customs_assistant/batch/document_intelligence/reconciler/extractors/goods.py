@@ -523,6 +523,7 @@ class GoodsExtractorMixin:
                     filename=filename,
                     source_type=source_type,
                     currency=currency,
+                    language_codes=language_codes,
                 )
                 reason = (
                     "Accepted goods rows from single-line flattened invoice rows."
@@ -627,11 +628,14 @@ class GoodsExtractorMixin:
         filename: str,
         source_type: str,
         currency: str,
+        language_codes: list[str],
     ) -> list[GoodsLineCandidate]:
         """Return candidates from flattened one-row invoice text."""
 
         candidates: list[GoodsLineCandidate] = []
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
+            if self._reviewer_rescue_label_candidate(line, language_codes) is not None:
+                continue
             candidate = self._candidate_from_flattened_invoice_line(
                 line,
                 document_type=document_type,
@@ -643,6 +647,26 @@ class GoodsExtractorMixin:
             if candidate is not None:
                 candidates.append(candidate)
         return candidates
+
+    def _reviewer_rescue_label_candidate(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return a cleaned product-label tail that should bypass flat parsing."""
+
+        product_tail = self._label_tail_from_line(
+            line,
+            line_item_aliases(language_codes, "description"),
+        )
+        if product_tail is None:
+            return None
+        if self._is_line_item_header_tail(product_tail, language_codes):
+            return None
+        description = self._clean_product_description(product_tail)
+        if description is None or self._non_goods_description(description):
+            return None
+        return description
 
     def _reviewer_rescue_invoice_line_candidates(
         self,
@@ -670,31 +694,24 @@ class GoodsExtractorMixin:
                 candidates.append(logistics_candidate)
                 continue
 
-            product_tail = self._label_tail_from_line(
-                line,
-                line_item_aliases(language_codes, "description"),
-            )
-            if product_tail is not None:
-                if self._is_line_item_header_tail(product_tail, language_codes):
-                    continue
-                description = self._clean_product_description(product_tail)
-                if description is not None and not self._non_goods_description(description):
-                    candidates.append(
-                        self._build_goods_candidate(
-                            description=description,
-                            value=None,
-                            quantity=None,
-                            unit=None,
-                            currency=currency,
-                            document_type=document_type,
-                            filename=filename,
-                            source_type=source_type,
-                            excerpt=line,
-                            line_number=line_number,
-                            confidence=None,
-                        )
+            description = self._reviewer_rescue_label_candidate(line, language_codes)
+            if description is not None:
+                candidates.append(
+                    self._build_goods_candidate(
+                        description=description,
+                        value=None,
+                        quantity=None,
+                        unit=None,
+                        currency=currency,
+                        document_type=document_type,
+                        filename=filename,
+                        source_type=source_type,
+                        excerpt=line,
+                        line_number=line_number,
+                        confidence=None,
                     )
-                    continue
+                )
+                continue
 
             vehicle = self._vehicle_goods_candidate_from_line(line)
             if vehicle is None:
