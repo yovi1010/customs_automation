@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from customs_assistant.batch.aggregator import ResultAggregator
 from customs_assistant.batch.classification import BatchClassifier
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+from customs_assistant.batch.decision_trace import build_packet_decision_trace
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationProvider,
     DeclarationDocumentCodeExpansionProvider,
@@ -689,6 +690,19 @@ class BatchProcessor:
                     or not validation_report.can_process
                 ):
                     message = _blocking_validation_message(validation_report)
+                    packet_decision_trace = (
+                        build_packet_decision_trace(
+                            job_id=job_id,
+                            status=JobStatus.BLOCKED_BEFORE_DECISION.value,
+                            language=language,
+                            document_bundle=invoice.document_bundle,
+                            validation_report=validation_report,
+                            outcome="blocked",
+                            blocker_reason=message,
+                        )
+                        if invoice.document_bundle is not None
+                        else None
+                    )
                     logger.warning(
                         "Batch job %s blocked before item processing: %s",
                         job_id,
@@ -699,6 +713,7 @@ class BatchProcessor:
                         job.error = message
                         job.total_items = 0
                         job.processed_items = 0
+                        job.packet_decision_trace = packet_decision_trace
                     return
 
             # DocumentBundle is authoritative for multi-document customs packs. Do not
@@ -780,8 +795,37 @@ class BatchProcessor:
                             )
                         job.status = JobStatus.BLOCKED_BEFORE_DECISION
                         job.error = _NO_NORMALIZED_LINES_MESSAGE
+                        job.packet_decision_trace = build_packet_decision_trace(
+                            job_id=job_id,
+                            status=JobStatus.BLOCKED_BEFORE_DECISION.value,
+                            language=language,
+                            document_bundle=invoice.document_bundle,
+                            validation_report=job.document_validation_report,
+                            outcome="blocked",
+                            blocker_reason=_NO_NORMALIZED_LINES_MESSAGE,
+                            normalized_lines=result.normalized_lines,
+                            classification_dossiers=result.classification_workbenches,
+                            taric_enrichments=result.taric_enrichments,
+                            valuation_worksheet=result.valuation_worksheet,
+                            origin_workbench=result.origin_preferences,
+                            decision_synthesis=result.synthesis,
+                        )
                         return
                     job.status = JobStatus.COMPLETE
+                    job.packet_decision_trace = build_packet_decision_trace(
+                        job_id=job_id,
+                        status=JobStatus.COMPLETE.value,
+                        language=language,
+                        document_bundle=invoice.document_bundle,
+                        validation_report=job.document_validation_report,
+                        outcome="complete",
+                        normalized_lines=result.normalized_lines,
+                        classification_dossiers=result.classification_workbenches,
+                        taric_enrichments=result.taric_enrichments,
+                        valuation_worksheet=result.valuation_worksheet,
+                        origin_workbench=result.origin_preferences,
+                        decision_synthesis=result.synthesis,
+                    )
                     self._update_eta(job)
                 return
 

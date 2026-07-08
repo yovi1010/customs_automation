@@ -434,6 +434,36 @@ async def test_document_bundle_job_stores_ready_packet_review_summary() -> None:
     assert job.packet_review_summary.issues == []
     assert job.packet_readiness is not None
     assert job.packet_readiness.status == PacketReadinessStatus.READY_FOR_DECLARATION
+    assert job.packet_decision_trace is not None
+    trace = job.packet_decision_trace
+    assert trace.outcome == "complete"
+    assert trace.blocker_reason is None
+    assert trace.document_bundle_id == "set-1-hostalen-hdpe"
+    assert trace.primary_goods_document == "commercial_invoice.pdf"
+    assert any(
+        source.filename == "commercial_invoice.pdf"
+        and source.ocr_provider_version == "not_checked"
+        for source in trace.ocr_sources
+    )
+    assert any(
+        decision.filename == "commercial_invoice.pdf"
+        and decision.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        for decision in trace.document_role_decisions
+    )
+    assert any(candidate.selected for candidate in trace.primary_invoice_candidates)
+    assert any(fact.key == "invoice.invoice_number" for fact in trace.extracted_facts)
+    assert any(fact.key == "goods.density_value" for fact in trace.rejected_facts)
+    assert [line.line_id for line in trace.normalized_lines] == ["decl-line-001"]
+    assert trace.classification_dossiers[0].classification_evidence_dossier is not None
+    assert any(candidate.selected for candidate in trace.classification_dossiers[0].candidates)
+    assert any(
+        not candidate.selected for candidate in trace.classification_dossiers[0].candidates
+    )
+    assert trace.taric_enrichment_traces[0].input.taric_code == "3901209000"
+    assert trace.taric_enrichment_traces[0].output is not None
+    assert trace.valuation_worksheet is not None
+    assert trace.origin_workbench
+    assert trace.decision_synthesis is not None
 
 
 @pytest.mark.asyncio
@@ -527,6 +557,25 @@ async def test_document_bundle_blocked_validation_stores_summary_before_error() 
     assert job.packet_readiness.open_blocking_issue_ids == [
         "missing_primary_goods_invoice"
     ]
+    assert job.packet_decision_trace is not None
+    trace = job.packet_decision_trace
+    assert trace.outcome == "blocked"
+    assert trace.blocker_reason == job.error
+    assert [issue.issue_id for issue in trace.validation_issues] == [
+        "missing_primary_goods_invoice"
+    ]
+    assert any(
+        fact.key == "invoice.invoice_number"
+        for fact in trace.candidate_facts_considered
+    )
+    assert any(fact.key == "goods.density_value" for fact in trace.rejected_facts)
+    assert trace.normalized_lines == []
+    assert trace.classification_dossiers == []
+    serialized = job.model_dump(mode="json")
+    assert serialized["packet_decision_trace"]["outcome"] == "blocked"
+    assert serialized["packet_decision_trace"]["validation_issues"][0]["issue_id"] == (
+        "missing_primary_goods_invoice"
+    )
 
 
 @pytest.mark.asyncio
