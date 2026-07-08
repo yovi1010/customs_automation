@@ -362,7 +362,11 @@ def _primary_invoice_candidates(
             document_type=document.document_type,
             role=document.role,
             page_range=list(document.page_range),
-            selection_score=document.confidence,
+            selection_score=(
+                document.primary_invoice_selection_score
+                if document.primary_invoice_selection_score is not None
+                else document.confidence
+            ),
             ocr_quality_score=document.quality_score,
             warnings=list(document.warnings),
             decision_reason=_primary_invoice_reason(document, document_bundle),
@@ -373,6 +377,8 @@ def _primary_invoice_candidates(
 
 
 def _is_invoice_candidate(document: DocumentRecord) -> bool:
+    if document.primary_invoice_selection_decision.startswith("not_candidate_"):
+        return False
     return (
         "invoice" in document.document_type.value
         or document.role == DocumentRole.PRIMARY_GOODS_INVOICE
@@ -383,6 +389,13 @@ def _primary_invoice_reason(
     document: DocumentRecord,
     document_bundle: DocumentBundle,
 ) -> str:
+    if document.primary_invoice_selection_decision:
+        if document.primary_invoice_selection_reasons:
+            return (
+                f"{document.primary_invoice_selection_decision}; reasons="
+                f"{','.join(document.primary_invoice_selection_reasons)}"
+            )
+        return document.primary_invoice_selection_decision
     if document.filename == document_bundle.primary_goods_document:
         return "selected_primary_goods_document"
     if document.role == DocumentRole.PRIMARY_GOODS_INVOICE:

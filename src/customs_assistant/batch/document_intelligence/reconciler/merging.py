@@ -79,6 +79,11 @@ class ReconcilerMergingMixin:
     _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
     _REFERENCE_TOKEN_RE = re.compile(r"\b(?=[A-Z0-9/-]*\d)(?=[A-Z0-9/-]*[A-Z])[A-Z0-9][A-Z0-9/-]{4,}\b", re.IGNORECASE)
     _WORD_TOKEN_RE = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
+    _PRIMARY_INVOICE_STRONG_SCORE = 6.0
+    _OCR_IMAGE_ONLY_RE = re.compile(
+        r"\b(?:image\s+only|ocr\s+returned\s+no\s+text|mistral\s+ocr\s+returned\s+no\s+text|requires\s+manual\s+review)\b",
+        re.IGNORECASE,
+    )
     _QUANTITY_RE = re.compile(
         r"\b(?P<amount>\d+(?:[., ]\d{3})*(?:[.,]\d+)?)\s*"
         r"(?P<unit>kg|kgs|kilogram(?:s)?|kilo|mt|m/t|metric\s+ton(?:s)?|"
@@ -110,6 +115,8 @@ class ReconcilerMergingMixin:
             for bundle in child_bundles
             for record in bundle.documents[:1]
         }
+        for record in records:
+            self._set_primary_invoice_selection_trace(record, None, [], "")
         explicit_primary_names = {
             document.filename
             for document in inputs
@@ -123,6 +130,17 @@ class ReconcilerMergingMixin:
             and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
         ]
         if len(explicit_primary_records) == 1:
+            score, reasons = self._primary_invoice_evidence_score(
+                explicit_primary_records[0],
+                inputs_by_filename.get(explicit_primary_records[0].filename),
+                bundles_by_filename.get(explicit_primary_records[0].filename),
+            )
+            self._set_primary_invoice_selection_trace(
+                explicit_primary_records[0],
+                score,
+                reasons,
+                "selected_explicit_user_choice",
+            )
             self._emit_primary_selection_event(
                 "primary_selected_explicit_user_choice",
                 commercial_invoice_count=sum(
@@ -135,6 +153,18 @@ class ReconcilerMergingMixin:
             )
             return explicit_primary_records[0]
         if len(explicit_primary_records) > 1:
+            for record in explicit_primary_records:
+                score, reasons = self._primary_invoice_evidence_score(
+                    record,
+                    inputs_by_filename.get(record.filename),
+                    bundles_by_filename.get(record.filename),
+                )
+                self._set_primary_invoice_selection_trace(
+                    record,
+                    score,
+                    reasons,
+                    "rejected_multiple_explicit_primary_candidates",
+                )
             self._emit_primary_selection_event(
                 "primary_not_found_multiple_explicit_ci_requires_review",
                 commercial_invoice_count=len(explicit_primary_records),
@@ -155,10 +185,18 @@ class ReconcilerMergingMixin:
 
         scored_candidates: list[tuple[float, DocumentRecord, list[str]]] = []
         for record in records:
-            if not self._record_can_be_primary_invoice_candidate(
+            exclusion_reason = self._primary_invoice_candidate_exclusion_reason(
                 record,
                 inputs_by_filename.get(record.filename),
-            ):
+            )
+            if exclusion_reason:
+                if record.document_type == DocumentType.COMMERCIAL_INVOICE:
+                    self._set_primary_invoice_selection_trace(
+                        record,
+                        None,
+                        [exclusion_reason],
+                        f"not_candidate_{exclusion_reason}",
+                    )
                 continue
             score, reasons = self._primary_invoice_evidence_score(
                 record,
@@ -183,7 +221,14 @@ class ReconcilerMergingMixin:
             reverse=True,
         )
         top_score, top_record, top_reasons = scored_candidates[0]
-        if top_score < 6.0:
+        if top_score < self._PRIMARY_INVOICE_STRONG_SCORE:
+            for score, record, reasons in scored_candidates:
+                self._set_primary_invoice_selection_trace(
+                    record,
+                    score,
+                    reasons,
+                    "rejected_weak_evidence",
+                )
             self._emit_primary_selection_event(
                 "primary_not_found_weak_ci_requires_review",
                 commercial_invoice_count=len(scored_candidates),
@@ -192,7 +237,25 @@ class ReconcilerMergingMixin:
                 selected_role=top_record.role.value,
             )
             return None
-        if len(scored_candidates) > 1:
+
+        strong_candidates = [
+            candidate
+            for candidate in scored_candidates
+            if candidate[0] >= self._PRIMARY_INVOICE_STRONG_SCORE
+        ]
+        if len(strong_candidates) > 1:
+            for score, record, reasons in scored_candidates:
+                decision = (
+                    "rejected_competing_strong_candidate"
+                    if score >= self._PRIMARY_INVOICE_STRONG_SCORE
+                    else "rejected_weak_evidence"
+                )
+                self._set_primary_invoice_selection_trace(
+                    record,
+                    score,
+                    reasons,
+                    decision,
+                )
             second_score, runner_up_record, runner_up_reasons = scored_candidates[1]
             self._emit_primary_selection_event(
                 "primary_not_found_competing_ci_requires_review",
@@ -208,6 +271,15 @@ class ReconcilerMergingMixin:
             )
             return None
 
+        for score, record, reasons in scored_candidates:
+            self._set_primary_invoice_selection_trace(
+                record,
+                score,
+                reasons,
+                "selected_strongest_evidence"
+                if record.filename == top_record.filename
+                else "rejected_weak_evidence",
+            )
         self._emit_primary_selection_event(
             "primary_selected_evidence_score",
             commercial_invoice_count=len(scored_candidates),
@@ -275,24 +347,58 @@ class ReconcilerMergingMixin:
         )
         return None
 
-    @staticmethod
-    def _record_can_be_primary_invoice_candidate(
+    def _primary_invoice_candidate_exclusion_reason(
+        self,
         record: DocumentRecord,
         document_input: DocumentInput | None,
-    ) -> bool:
-        """Return whether a document may compete for primary invoice selection."""
+    ) -> str:
+        """Return why a record may not compete for primary invoice selection."""
 
         if record.document_type != DocumentType.COMMERCIAL_INVOICE:
-            return False
+            return "non_commercial_invoice_type"
         if record.role == DocumentRole.IGNORE:
-            return False
+            return "ignored"
+        if self._document_input_is_image_only(document_input):
+            return "image_only"
         if (
             document_input is not None
             and document_input.reviewer_confirmed
             and record.role != DocumentRole.PRIMARY_GOODS_INVOICE
         ):
+            return "reviewer_selected_support_role"
+        return ""
+
+    def _document_input_is_image_only(self, document_input: DocumentInput | None) -> bool:
+        """Return whether OCR text is only an image/empty-page placeholder."""
+
+        if document_input is None:
             return False
-        return True
+        normalized = normalize_ocr_text(document_input.text).normalized_text.strip()
+        if not normalized:
+            return True
+        if self._OCR_IMAGE_ONLY_RE.search(normalized):
+            substantive_tokens = self._WORD_TOKEN_RE.findall(normalized)
+            return len(substantive_tokens) <= 8
+        return False
+
+    @staticmethod
+    def _set_primary_invoice_selection_trace(
+        record: DocumentRecord,
+        score: float | None,
+        reasons: Sequence[str],
+        decision: str,
+    ) -> None:
+        """Attach primary-invoice selection audit metadata to a document record."""
+
+        record.primary_invoice_selection_score = (
+            round(score, 2) if score is not None else None
+        )
+        record.primary_invoice_selection_reasons = [
+            str(reason)
+            for reason in reasons
+            if str(reason).strip()
+        ]
+        record.primary_invoice_selection_decision = decision
 
     def _primary_invoice_evidence_score(
         self,
@@ -316,9 +422,13 @@ class ReconcilerMergingMixin:
         if document_input is not None and document_input.tentative_primary:
             score += 0.25
             reasons.append("tentative_primary")
-        if self._has_non_primary_invoice_title_signal(title_text):
+        has_support_only_marker = self._has_non_primary_invoice_title_signal(title_text)
+        if has_support_only_marker:
             score -= 5.0
             reasons.append("non_primary_title")
+        else:
+            score += 0.5
+            reasons.append("no_support_only_markers")
 
         if bundle is None:
             return max(score, 0.0), reasons
@@ -377,7 +487,8 @@ class ReconcilerMergingMixin:
         return bool(
             re.search(
                 r"\b("
-                r"certificate\s+of\s+analysis|certificate\s+of\s+quality|"
+                r"credit\s+note|certificate|certificate\s+of\s+analysis|certificate\s+of\s+quality|"
+                r"certificate\s+of\s+origin|origin\s+certificate|notification|forwarding\s+letter|"
                 r"freight\s+invoice|insurance\s+certificate|service\s+invoice|"
                 r"packing\s+list|bill\s+of\s+lading|a\.?\s*t\.?\s*r\.?"
                 r")\b",
