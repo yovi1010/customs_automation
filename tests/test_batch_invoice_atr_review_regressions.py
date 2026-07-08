@@ -604,10 +604,26 @@ def test_set6_page_segments_preserve_html_invoice_table_for_goods_value() -> Non
     )
 
     assert "<table" in segments[0].text.casefold()
-
-    bundle = DocumentReconciler().reconcile_documents(
-        document_inputs_from_page_segments(segments)
+    assert len(segments[0].source_page_texts) == 1
+    assert segments[0].source_page_texts[0].page_number == 1
+    assert "<table" in segments[0].source_page_texts[0].raw_text.casefold()
+    assert "<table" not in segments[0].source_page_texts[0].normalized_text.casefold()
+    assert "Description Quantity Unit Price(Usd) Total Amount" in (
+        segments[0].source_page_texts[0].normalized_text
     )
+    assert len(segments[0].table_metadata) == 1
+    assert segments[0].table_metadata[0].source_format == "html"
+    assert segments[0].table_metadata[0].page_number == 1
+    assert segments[0].table_metadata[0].row_count == 5
+    assert segments[0].table_metadata[0].max_column_count == 5
+    assert segments[0].table_metadata[0].cell_count == 25
+    assert len(segments[0].table_metadata[0].checksum_sha256) == 64
+
+    inputs = document_inputs_from_page_segments(segments)
+    assert inputs[0].source_page_texts == segments[0].source_page_texts
+    assert inputs[0].table_metadata == segments[0].table_metadata
+
+    bundle = DocumentReconciler().reconcile_documents(inputs)
     assert bundle.primary_goods_document == "COMMERCIAL INVOICE.pdf#pages=1"
     assert [(candidate.description, candidate.quantity, candidate.unit, candidate.value, candidate.currency) for candidate in bundle.goods_candidates] == [
         (
