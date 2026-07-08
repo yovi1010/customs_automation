@@ -598,8 +598,12 @@ class GoodsExtractorMixin:
             duplicate_key = key
             if key in seen:
                 duplicate_reason = "Duplicate candidate matched full goods/value key."
-            elif identity in seen_identity:
-                duplicate_reason = "Duplicate candidate matched goods identity key."
+            elif identity in seen_identity and self._has_cross_strategy_identity_match(
+                accepted,
+                identity=identity,
+                strategy_name=strategy_name,
+            ):
+                duplicate_reason = "Duplicate candidate matched goods identity key across strategies."
                 duplicate_key = identity
             if duplicate_reason:
                 merge_diagnostics.append(
@@ -619,6 +623,21 @@ class GoodsExtractorMixin:
             accepted.append(candidate)
             accepted_count += 1
         return accepted_count
+
+    def _has_cross_strategy_identity_match(
+        self,
+        accepted: Sequence[GoodsLineCandidate],
+        *,
+        identity: str,
+        strategy_name: str,
+    ) -> bool:
+        """Return whether identity de-dupe should apply across strategies only."""
+
+        return any(
+            self._goods_candidate_identity_key(existing) == identity
+            and existing.strategy_name != strategy_name
+            for existing in accepted
+        )
 
     def _fallback_single_line_invoice_candidates(
         self,

@@ -175,6 +175,64 @@ def test_invoice_line_strategy_registry_records_dedupe_diagnostics() -> None:
     )
 
 
+def test_same_description_table_rows_with_different_values_are_preserved() -> None:
+    """Same-SKU invoice lots with different values are distinct declaration rows."""
+
+    text = "\n".join(
+        [
+            "COMMERCIAL INVOICE",
+            "Invoice No: INV-LOT-001",
+            "Currency: EUR",
+            "| Line | Description | Quantity | Unit | Unit Price | Amount |",
+            "| --- | --- | ---: | --- | ---: | ---: |",
+            "| 1 | PE-HDPE PIPE - HOSTALEN CRP100 BLACK | 23.375 | MT | EUR 1,100.00/MT | EUR 25,712.50 |",
+            "| 2 | PE-HDPE PIPE - HOSTALEN CRP100 BLACK | 23.375 | MT | EUR 1,050.00/MT | EUR 24,543.75 |",
+            "Goods value EUR 50,256.25",
+        ]
+    )
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        text,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename="synthetic-split-lot-invoice.pdf",
+        source_type="synthetic_ocr_layout",
+        raw_text=text,
+    )
+
+    assert [
+        (candidate.description, candidate.quantity, candidate.unit, candidate.value)
+        for candidate in result.candidates
+    ] == [
+        (
+            "PE-HDPE PIPE - HOSTALEN CRP100 BLACK",
+            pytest.approx(23.375),
+            "MT",
+            pytest.approx(25712.50),
+        ),
+        (
+            "PE-HDPE PIPE - HOSTALEN CRP100 BLACK",
+            pytest.approx(23.375),
+            "MT",
+            pytest.approx(24543.75),
+        ),
+    ]
+    assert not any(
+        diagnostic.action == "deduped"
+        and diagnostic.description == "PE-HDPE PIPE - HOSTALEN CRP100 BLACK"
+        and diagnostic.reason == "Duplicate candidate matched goods identity key."
+        for diagnostic in result.merge_diagnostics
+    )
+
+    bundle = DocumentReconciler().reconcile_text(
+        text,
+        filename="synthetic-split-lot-invoice.pdf",
+        source_type="synthetic_ocr_layout",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+    assert len(bundle.goods_candidates) == 2
+    assert len(bundle.invoice_line_extraction.candidates) == 2
+
+
 def test_product_labeled_flat_row_prefers_clean_reviewer_rescue_candidate() -> None:
     """Product-labelled flat rows should not be duplicated by fallback parsing."""
 
