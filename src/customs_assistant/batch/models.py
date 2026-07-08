@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
+from customs_assistant.batch.decision_trace import PacketDecisionTrace
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_completeness import DeclarationCompletenessResolution
 from customs_assistant.batch.declaration_group_classification import DeclarationGroupTaricEnrichmentStatus
@@ -984,6 +985,7 @@ class BatchJob(BaseModel):
     declaration_valuation_worksheet: DeclarationValuationWorksheet | None = None
     declaration_completeness_resolution: DeclarationCompletenessResolution | None = None
     decision_synthesis: BatchDecisionSynthesis | None = None
+    packet_decision_trace: PacketDecisionTrace | None = None
     bg415a_export_state: Bg415AExportJobState | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)

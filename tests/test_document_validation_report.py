@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from customs_assistant.batch.decision_trace import build_packet_decision_trace
 from customs_assistant.batch.document_intelligence import (
     CountryDeclarationFacts,
     CurrencyDeclarationFacts,
@@ -18,6 +19,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentTriageDecision,
     DocumentType,
     DocumentValidationEngine,
+    DocumentValidationIssue,
+    DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
     ExtractionProfile,
@@ -217,6 +220,61 @@ def test_validation_blocks_when_no_confirmed_primary_invoice_exists() -> None:
     assert report.can_process is False
     assert report.requires_primary_invoice_confirmation is True
     assert any(issue.issue_id == "missing_primary_goods_invoice" for issue in report.issues)
+
+
+def test_blocked_packet_decision_trace_preserves_candidate_and_rejected_facts() -> None:
+    """Blocked trace artifacts should carry facts considered before processing stopped."""
+
+    rejected_fact = _fact(
+        "invoice.invoice_number",
+        DeclarationFactCategory.INVOICE,
+        "SYN-REJECTED",
+    )
+    bundle = _valid_primary_bundle(
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                invoice_number=_fact(
+                    "invoice.invoice_number",
+                    DeclarationFactCategory.INVOICE,
+                    "SYN-ACCEPTED",
+                )
+            ),
+            alternatives=[rejected_fact],
+        )
+    )
+    report = DocumentValidationReport(
+        status=DocumentValidationStatus.BLOCKED,
+        issues=[
+            DocumentValidationIssue(
+                issue_id="synthetic_blocker",
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="invoice.invoice_number",
+                document="ci.pdf",
+                message="Synthetic blocker before decision.",
+                evidence_snippets=["Candidate invoice number was reviewed."],
+                suggested_action="Resolve the synthetic blocker.",
+            )
+        ],
+        blocking_issue_count=1,
+        can_process=False,
+    )
+
+    trace = build_packet_decision_trace(
+        job_id="trace-validation-blocked",
+        status="blocked_before_decision",
+        language="en",
+        document_bundle=bundle,
+        validation_report=report,
+        outcome="blocked",
+        blocker_reason="Synthetic blocker before decision.",
+    )
+
+    assert trace.validation_issues[0].issue_id == "synthetic_blocker"
+    assert [fact.value_text for fact in trace.candidate_facts_considered] == [
+        "SYN-ACCEPTED",
+        "SYN-REJECTED",
+    ]
+    assert [fact.value_text for fact in trace.rejected_facts] == ["SYN-REJECTED"]
 
 
 def test_pre_decision_blocks_selected_primary_invoice_without_goods_line() -> None:
