@@ -146,6 +146,107 @@ EvidenceSourceReliability = Literal["high", "medium", "low", "review_only"]
 EvidenceStrength = Literal["decisive", "corroborating", "conflicting", "audit_only"]
 
 
+class SupportingEvidenceBucket(StrEnum):
+    """Typed supporting-document evidence buckets for packet review."""
+
+    QUANTITY_WEIGHT = "quantity_weight"
+    TRANSPORT = "transport"
+    INSURANCE = "insurance"
+    ORIGIN = "origin"
+    MOVEMENT_FREE_CIRCULATION = "movement_free_circulation"
+    SERVICE_CHARGES = "service_charges"
+    ANALYSIS_CLASSIFICATION = "analysis_classification"
+    NOTIFICATION_AUDIT = "notification_audit"
+    CUSTOMS_OUTPUT_COMPARISON = "customs_output_comparison"
+
+
+class SupportingDocumentEvidenceItem(BaseModel):
+    """One supporting-document fact or candidate retained for review.
+
+    Args:
+        bucket: Functional evidence bucket for reviewer routing.
+        kind: Source item kind, such as declaration fact or goods candidate.
+        field_key: Stable declaration/review field key.
+        source_document: Source document or segment filename.
+        source_document_type: Document family that supplied the item.
+        source_role: Document role that supplied the item.
+        legal_function: Deterministic legal function for the source document.
+        value: JSON-compatible evidence value.
+        excerpt: Short safe source excerpt for review.
+        provenance: Source anchors for audit.
+        usable_for: Workflows allowed to consume this evidence.
+        source_reliability_for_field: Field-specific reliability label.
+        evidence_strength: Field-specific evidence strength label.
+        requires_review: Whether reviewer confirmation is required before use.
+        can_create_goods_line: Whether this item may create a final goods row.
+        link_applicability: Relationship to the primary commercial invoice.
+        shipment_linkage: Shipment relationship used for decisive-use gating.
+        notes: Reviewer-facing explanation.
+    """
+
+    bucket: SupportingEvidenceBucket
+    kind: Literal["declaration_fact", "goods_candidate", "document_record", "document_link"]
+    field_key: str
+    source_document: str = ""
+    source_document_type: DocumentType = DocumentType.UNKNOWN
+    source_role: DocumentRole = DocumentRole.UNKNOWN
+    legal_function: str = ""
+    value: CustomsMetadataValue | None = None
+    excerpt: str = ""
+    provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
+    source_reliability_for_field: EvidenceSourceReliability = "review_only"
+    evidence_strength: EvidenceStrength = "audit_only"
+    requires_review: bool = True
+    can_create_goods_line: bool = False
+    link_applicability: DocumentLinkApplicability = DocumentLinkApplicability.UNLINKED
+    shipment_linkage: DocumentShipmentLinkage = DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+    notes: str = ""
+
+
+def _empty_supporting_evidence_buckets() -> dict[
+    SupportingEvidenceBucket,
+    list[SupportingDocumentEvidenceItem],
+]:
+    """Return an empty entry for every supporting evidence bucket."""
+
+    return {bucket: [] for bucket in SupportingEvidenceBucket}
+
+
+class SupportingDocumentEvidenceStore(BaseModel):
+    """Packet-level supporting-document evidence store.
+
+    Args:
+        buckets: Evidence items keyed by deterministic supporting-document use.
+    """
+
+    buckets: dict[SupportingEvidenceBucket, list[SupportingDocumentEvidenceItem]] = Field(
+        default_factory=_empty_supporting_evidence_buckets
+    )
+
+    def add_item(self, item: SupportingDocumentEvidenceItem) -> None:
+        """Append one evidence item to its bucket."""
+
+        self.buckets.setdefault(item.bucket, []).append(item)
+
+    def items_for(
+        self,
+        bucket: SupportingEvidenceBucket | str,
+    ) -> list[SupportingDocumentEvidenceItem]:
+        """Return evidence items for one bucket."""
+
+        resolved = bucket if isinstance(bucket, SupportingEvidenceBucket) else SupportingEvidenceBucket(str(bucket))
+        return list(self.buckets.get(resolved, []))
+
+    def all_items(self) -> list[SupportingDocumentEvidenceItem]:
+        """Return every stored evidence item preserving bucket order."""
+
+        items: list[SupportingDocumentEvidenceItem] = []
+        for bucket in SupportingEvidenceBucket:
+            items.extend(self.buckets.get(bucket, []))
+        return items
+
+
 class DocumentEvidencePolicy(BaseModel):
     """Legal-use policy for one customs document family.
 
@@ -618,6 +719,129 @@ def _dedupe_document_uses(values: list[DocumentEvidenceUse]) -> list[DocumentEvi
         if value not in deduped:
             deduped.append(value)
     return deduped
+
+
+def _is_transport_evidence_field(normalized_field: str) -> bool:
+    """Return whether a field belongs to shipment transport evidence."""
+
+    return normalized_field.startswith("transport.") or normalized_field in {
+        "reference.transport_reference",
+        "reference.container_number",
+        "valuation.freight_amount",
+        "currency.freight_currency",
+    }
+
+
+def _is_atr_movement_reference_field(normalized_field: str) -> bool:
+    """Return whether a field may identify A.TR movement evidence by value."""
+
+    return normalized_field.startswith("movement.") or normalized_field in {
+        "origin.proof_type",
+        "origin.movement_certificate_number",
+        "reference.atr_number",
+        "reference.movement_certificate_number",
+    }
+
+
+def supporting_evidence_bucket_for_field(
+    document_type: DocumentType,
+    field_key: str,
+    *,
+    value: object | None = None,
+    legal_function: str = "",
+) -> SupportingEvidenceBucket:
+    """Return the evidence-store bucket for a supporting document field.
+
+    Args:
+        document_type: Document family that supplied the evidence.
+        field_key: Stable declaration/review field key.
+        value: Optional extracted value for A.TR movement routing.
+        legal_function: Optional document legal-function label.
+
+    Returns:
+        Supporting evidence bucket used by review and export contracts.
+    """
+
+    normalized = (field_key or "").strip().casefold()
+    function = (legal_function or document_legal_function(document_type)).casefold()
+    if document_type in {
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    } and _is_transport_evidence_field(normalized):
+        return SupportingEvidenceBucket.TRANSPORT
+    if document_type in {
+        DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    }:
+        return SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON
+    if document_type == DocumentType.SERVICE_INVOICE or "service_charge" in function:
+        return SupportingEvidenceBucket.SERVICE_CHARGES
+    if (
+        document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
+        or "movement" in function
+        or (
+            _is_atr_movement_reference_field(normalized)
+            and _is_atr_reference_value(value)
+        )
+    ):
+        return SupportingEvidenceBucket.MOVEMENT_FREE_CIRCULATION
+    if normalized.startswith("document."):
+        if document_type == DocumentType.PACKING_LIST:
+            return SupportingEvidenceBucket.QUANTITY_WEIGHT
+        if document_type in {
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+            DocumentType.FREIGHT_INVOICE,
+        }:
+            return SupportingEvidenceBucket.TRANSPORT
+        if document_type == DocumentType.INSURANCE_CERTIFICATE:
+            return SupportingEvidenceBucket.INSURANCE
+        if document_type in {
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.NON_MANIPULATION_STATEMENT,
+            DocumentType.SUPPLIER_DECLARATION,
+        }:
+            return SupportingEvidenceBucket.ORIGIN
+        if document_type in _TECHNICAL_GOODS_DETAIL_TYPES or document_type == DocumentType.BILL_OF_MATERIALS:
+            return SupportingEvidenceBucket.ANALYSIS_CLASSIFICATION
+    if (
+        normalized.startswith("package.")
+        or any(token in normalized for token in ("quantity", "weight", "package"))
+        or (document_type == DocumentType.PACKING_LIST and normalized.startswith("goods."))
+    ):
+        return SupportingEvidenceBucket.QUANTITY_WEIGHT
+    if _is_transport_evidence_field(normalized):
+        return SupportingEvidenceBucket.TRANSPORT
+    if normalized.startswith("insurance.") or normalized == "valuation.insurance_amount":
+        return SupportingEvidenceBucket.INSURANCE
+    if normalized.startswith("origin.") or normalized in {
+        "country.origin_country",
+        "country.dispatch_country",
+        "goods.origin_country",
+    }:
+        return SupportingEvidenceBucket.ORIGIN
+    if normalized.startswith("goods.") or document_type in {
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        DocumentType.CERTIFICATE_OF_QUALITY,
+        DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.TECHNICAL_SHEET,
+        DocumentType.BILL_OF_MATERIALS,
+    }:
+        return SupportingEvidenceBucket.ANALYSIS_CLASSIFICATION
+    if document_type in {
+        DocumentType.PAYMENT_ORDER,
+        DocumentType.RULES_OR_GUIDANCE,
+        DocumentType.INSTRUCTION_PAGE,
+        DocumentType.OTHER,
+        DocumentType.UNKNOWN,
+    }:
+        return SupportingEvidenceBucket.NOTIFICATION_AUDIT
+    return SupportingEvidenceBucket.NOTIFICATION_AUDIT
 
 
 class DocumentSegmentPageText(BaseModel):
@@ -2174,6 +2398,8 @@ class DocumentBundle(BaseModel):
         valuation_evidence: Valuation evidence separated from goods candidates.
         origin_evidence: Origin evidence separated from goods candidates.
         transport_evidence: Transport and freight evidence.
+        supporting_evidence_store: Typed review store for supporting-document
+            facts and candidates that must not auto-create goods rows.
         declaration_facts: Structured declaration facts with source anchors.
         missing_information: Shipment-level missing fields.
         conflicts: Contradictory evidence requiring review.
@@ -2195,6 +2421,9 @@ class DocumentBundle(BaseModel):
     valuation_evidence: ValuationEvidence = Field(default_factory=ValuationEvidence)
     origin_evidence: DocumentOriginEvidence = Field(default_factory=DocumentOriginEvidence)
     transport_evidence: TransportEvidence = Field(default_factory=TransportEvidence)
+    supporting_evidence_store: SupportingDocumentEvidenceStore = Field(
+        default_factory=SupportingDocumentEvidenceStore
+    )
     declaration_facts: DeclarationFactBundle = Field(default_factory=DeclarationFactBundle)
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)

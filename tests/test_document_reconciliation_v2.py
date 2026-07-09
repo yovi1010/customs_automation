@@ -13,11 +13,15 @@ from customs_assistant.batch.document_intelligence import (
     DocumentRecord,
     DocumentReconciler,
     DocumentRole,
+    SupportingEvidenceBucket,
     DocumentType,
     DocumentValidationEngine,
     DocumentValidationStatus,
     TransportEvidence,
     ValuationEvidence,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    supporting_evidence_bucket_for_field,
 )
 from customs_assistant.batch.origin import build_ocr_fields_from_context
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
@@ -801,6 +805,332 @@ def test_reconcile_documents_selects_primary_and_links_supporting_documents():
         "Zitrusfrüchte",
     }
     assert bundle.transport_evidence.freight_amounts
+
+
+def test_reconcile_documents_builds_supporting_document_evidence_store():
+    """Supporting documents stay reviewable evidence without creating goods lines."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-2026-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="packing_list.pdf",
+                text="""
+                Packing List
+                Invoice No CI-2026-431
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Net Weight 950 kg
+                Gross Weight 1000 kg
+                """,
+                confirmed_document_type=DocumentType.PACKING_LIST,
+                confirmed_role=DocumentRole.SUPPORTING_PACKING,
+            ),
+            DocumentInput(
+                filename="certificate_of_analysis.pdf",
+                text="""
+                Certificate of Analysis
+                Invoice No CI-2026-431
+                Product Citrus concentrate
+                Composition: citrus solids 64 percent
+                Brix 64
+                """,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+                confirmed_role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+            ),
+            DocumentInput(
+                filename="unrelated_certificate_of_analysis.pdf",
+                text="""
+                Certificate of Analysis
+                Product Industrial resin pellets
+                Composition: polyethylene 95 percent
+                """,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+                confirmed_role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+            ),
+            DocumentInput(
+                filename="service_invoice.pdf",
+                text="""
+                Service Invoice
+                Customs representation service charge 150.00 EUR
+                """,
+                confirmed_document_type=DocumentType.SERVICE_INVOICE,
+                confirmed_role=DocumentRole.IGNORE,
+            ),
+            DocumentInput(
+                filename="customs_output.pdf",
+                text="""
+                Customs declaration comparison copy
+                Commodity code 2009890000
+                """,
+                confirmed_document_type=DocumentType.CUSTOMS_DECLARATION,
+                confirmed_role=DocumentRole.IGNORE,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "commercial_invoice.pdf"
+    assert [
+        (item["description"], item["value"], item["currency"])
+        for item in bundle.extraction_items()
+    ] == [("Citrus concentrate", 1200.0, "EUR")]
+
+    store = bundle.supporting_evidence_store
+    assert set(store.buckets) == set(SupportingEvidenceBucket)
+
+    quantity_items = store.items_for(SupportingEvidenceBucket.QUANTITY_WEIGHT)
+    assert any(item.source_document == "packing_list.pdf" for item in quantity_items)
+    assert all(not item.can_create_goods_line for item in quantity_items)
+    assert any(
+        item.kind == "goods_candidate"
+        and item.source_document == "packing_list.pdf"
+        and item.requires_review
+        for item in quantity_items
+    )
+
+    analysis_items = store.items_for(SupportingEvidenceBucket.ANALYSIS_CLASSIFICATION)
+    assert any(
+        item.source_document == "certificate_of_analysis.pdf"
+        and DocumentEvidenceUse.CLASSIFICATION in item.usable_for
+        for item in analysis_items
+    )
+    unrelated_analysis_items = [
+        item
+        for item in analysis_items
+        if item.source_document == "unrelated_certificate_of_analysis.pdf"
+    ]
+    assert unrelated_analysis_items
+    assert all(
+        item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+        and item.link_applicability in {
+            DocumentLinkApplicability.NEEDS_REVIEW,
+            DocumentLinkApplicability.UNLINKED,
+        }
+        for item in unrelated_analysis_items
+    )
+
+    service_items = store.items_for(SupportingEvidenceBucket.SERVICE_CHARGES)
+    assert any(item.source_document == "service_invoice.pdf" for item in service_items)
+    assert all(item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY] for item in service_items)
+
+    customs_items = store.items_for(SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON)
+    assert any(item.source_document == "customs_output.pdf" for item in customs_items)
+
+
+def test_atr_value_heuristic_does_not_rebucket_goods_or_technical_values():
+    """A.TR substring matches in goods text must not override evidence buckets."""
+
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            "goods.candidate",
+            value={"description": "matrix polymer"},
+        )
+        == SupportingEvidenceBucket.ANALYSIS_CLASSIFICATION
+    )
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.PACKING_LIST,
+            "goods.candidate",
+            value={"description": "patrol spare parts"},
+        )
+        == SupportingEvidenceBucket.QUANTITY_WEIGHT
+    )
+
+
+def test_atr_value_heuristic_still_routes_movement_reference_fields():
+    """A.TR references and A.TR documents stay in movement/free-circulation."""
+
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            "origin.proof_type",
+            value="A.TR",
+        )
+        == SupportingEvidenceBucket.MOVEMENT_FREE_CIRCULATION
+    )
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            "goods.candidate",
+            value={"description": "matrix polymer"},
+        )
+        == SupportingEvidenceBucket.MOVEMENT_FREE_CIRCULATION
+    )
+
+
+def test_carried_document_record_values_refresh_after_metadata_override():
+    """Carried child-store document records must not expose stale role metadata."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-2026-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="certificate_of_analysis.pdf",
+                text="""
+                Certificate of Analysis
+                Invoice No CI-2026-431
+                Product Citrus concentrate
+                Composition: citrus solids 64 percent
+                Brix 64
+                """,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+                confirmed_role=DocumentRole.IGNORE,
+                reviewer_confirmed=True,
+            ),
+        ]
+    )
+
+    document_items = [
+        item
+        for item in bundle.supporting_evidence_store.all_items()
+        if item.kind == "document_record"
+        and item.source_document == "certificate_of_analysis.pdf"
+    ]
+
+    assert len(document_items) == 1
+    assert document_items[0].source_role == DocumentRole.IGNORE
+    assert document_items[0].value == {
+        "document_type": DocumentType.CERTIFICATE_OF_ANALYSIS.value,
+        "role": DocumentRole.IGNORE.value,
+        "legal_function": "technical_quality_evidence",
+    }
+
+
+def test_reconcile_documents_preserves_downgraded_supporting_candidate_in_store():
+    """Unconfirmed triage disagreements keep extracted support evidence reviewable."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-2026-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="packing_list.pdf",
+                text="""
+                Packing List
+                Invoice No CI-2026-431
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Net Weight 950 kg
+                Gross Weight 1000 kg
+                """,
+                confirmed_document_type=DocumentType.PACKING_LIST,
+                confirmed_role=DocumentRole.SUPPORTING_PACKING,
+                triage_disagreement_scope=["legal_use"],
+                reviewer_confirmed=False,
+            ),
+        ]
+    )
+
+    assert not any(
+        candidate.source_document_type == DocumentType.PACKING_LIST
+        for candidate in bundle.goods_candidates
+    )
+    quantity_items = bundle.supporting_evidence_store.items_for(
+        SupportingEvidenceBucket.QUANTITY_WEIGHT
+    )
+    downgraded_candidates = [
+        item
+        for item in quantity_items
+        if item.kind == "goods_candidate" and item.source_document == "packing_list.pdf"
+    ]
+    assert downgraded_candidates
+    assert all(
+        item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+        for item in downgraded_candidates
+    )
+    assert all(not item.can_create_goods_line for item in downgraded_candidates)
+
+
+def test_transit_transport_facts_route_to_transport_supporting_evidence_bucket():
+    """Transit movement facts should be discoverable through the transport bucket."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-2026-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="transit_declaration.pdf",
+                text="""
+                Transit Declaration
+                Invoice No CI-2026-431
+                Container N : GLDU7337000
+                From: Istanbul
+                To: Sofia
+                """,
+                confirmed_document_type=DocumentType.TRANSIT_DECLARATION,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ]
+    )
+
+    transport_items = bundle.supporting_evidence_store.items_for(
+        SupportingEvidenceBucket.TRANSPORT
+    )
+    assert any(
+        item.source_document == "transit_declaration.pdf"
+        and item.field_key == "transport.container_number"
+        for item in transport_items
+    )
+
+    customs_items = bundle.supporting_evidence_store.items_for(
+        SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON
+    )
+    assert not any(
+        item.source_document == "transit_declaration.pdf"
+        and item.field_key.startswith("transport.")
+        for item in customs_items
+    )
 
 
 def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
