@@ -12,6 +12,8 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationSourceAnchor,
     DocumentType,
     GoodsDeclarationFacts,
+    IncotermDeclarationFacts,
+    InvoiceDeclarationFacts,
 )
 
 
@@ -245,6 +247,67 @@ def test_border_incoterm_total_rows_do_not_create_goods_lines() -> None:
         )
 
         assert [line.description for line in result.lines] == ["Synthetic resin"]
+
+
+def test_suppressed_charge_with_reused_segment_line_id_blocks_total_override() -> None:
+    """Suppressed rows from another segment must not be skipped by line ID only."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="commercial_invoice.pdf#pages=2",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="commercial_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-001",
+                        "Local import handling service",
+                        source_document="commercial_invoice.pdf#pages=2",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "commercial_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+            "commercial_invoice.pdf#pages=2": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="commercial_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=[
+            "commercial_invoice.pdf#pages=1",
+            "commercial_invoice.pdf#pages=2",
+        ],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1000.00 USD"
 
 
 def test_five_invoice_grade_rows_remain_distinct_declaration_lines() -> None:

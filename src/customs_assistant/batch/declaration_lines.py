@@ -1671,9 +1671,16 @@ def _has_suppressed_financial_amount_lines(
     *,
     selected_goods_lines: list[DeclarationGoodsLine],
 ) -> bool:
-    selected_line_ids = {line.line_id for line in selected_goods_lines}
+    selected_object_ids = {id(line) for line in selected_goods_lines}
+    selected_source_keys = {
+        _goods_line_source_identity_key(line)
+        for line in selected_goods_lines
+    }
     for goods_line in fact_bundle.goods.lines:
-        if goods_line.line_id in selected_line_ids:
+        if (
+            id(goods_line) in selected_object_ids
+            or _goods_line_source_identity_key(goods_line) in selected_source_keys
+        ):
             continue
         if goods_line.source_document_type == DocumentType.CREDIT_NOTE:
             continue
@@ -1682,6 +1689,12 @@ def _has_suppressed_financial_amount_lines(
         if _money_amount_for_goods_line(goods_line) is not None:
             return True
     return False
+
+
+def _goods_line_source_identity_key(
+    goods_line: DeclarationGoodsLine,
+) -> tuple[str, tuple[str, ...]]:
+    return (goods_line.line_id, tuple(sorted(_goods_line_source_documents(goods_line))))
 
 
 def _money_amount_for_goods_line(goods_line: DeclarationGoodsLine) -> Decimal | None:
