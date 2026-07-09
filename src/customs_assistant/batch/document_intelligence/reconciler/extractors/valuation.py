@@ -336,9 +336,19 @@ class ValuationExtractorMixin:
         marker = re.search(r"(?P<marker>\d{1,3})\s*/\s*$", before)
         if marker is None:
             return False
-        return len(marker.group("marker")) == 1 or bool(
-            cls._SLASH_SEPARATOR_VALUE_CONTEXT_RE.search(before)
+        if cls._SLASH_SEPARATOR_VALUE_CONTEXT_RE.search(before):
+            return True
+        return (
+            len(marker.group("marker")) == 1
+            and cls._amount_text_is_strong_monetary_separator_value(amount_text)
         )
+
+    @staticmethod
+    def _amount_text_is_strong_monetary_separator_value(amount_text: str) -> bool:
+        """Return whether an unlabeled slash tail is likely a monetary value."""
+
+        digits = re.sub(r"\D", "", amount_text)
+        return bool(re.search(r"[,.]", amount_text)) or len(digits) >= 4
 
     def _currency_match_is_slash_ratio(self, line: str, match: re.Match[str]) -> bool:
         """Return whether a currency amount match is actually a product ratio."""
