@@ -302,6 +302,10 @@ class ValuationExtractorMixin:
     def _amount_span_is_slash_ratio(text: str, start: int, end: int) -> bool:
         """Return whether an amount span is one side of a product ratio."""
 
+        while start > 0 and text[start - 1].isdigit():
+            start -= 1
+        while end < len(text) and text[end : end + 1].isdigit():
+            end += 1
         before = text[max(0, start - 16) : start]
         after = text[end : min(len(text), end + 16)]
         return bool(
