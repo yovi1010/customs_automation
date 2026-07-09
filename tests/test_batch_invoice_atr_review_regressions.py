@@ -827,6 +827,10 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     assert reconciler._currency_from_text("Blend 12,5 / 87,5 USD") is None
     assert reconciler._amount_text_from_line("Blend 1/500 USD") is None
     assert reconciler._currency_from_text("Blend 1 / 500 USD") is None
+    assert reconciler._amount_text_from_line("Blend 10/500 USD") is None
+    assert reconciler._currency_from_text("Blend 10 / 500 USD") is None
+    assert reconciler._amount_text_from_line("10/500 USD") is None
+    assert reconciler._currency_from_text("10/500 USD") is None
     assert reconciler._amount_text_from_line("1 Soap Noodles 80/20 USD") is None
     assert reconciler._currency_from_text("1 Soap Noodles 80/20 USD") is None
     assert reconciler._amount_text_from_line("Soap Noodles 80/20 USD 22000 KG") is None
@@ -853,6 +857,12 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     small_integer_separator_line = "1 / 500 USD"
     assert reconciler._amount_text_from_line(small_integer_separator_line) == "500 USD"
     assert reconciler._currency_from_text(small_integer_separator_line) == "USD"
+    multi_digit_separator_line = "10 / 500 USD"
+    assert reconciler._amount_text_from_line(multi_digit_separator_line) == "500 USD"
+    assert reconciler._currency_from_text(multi_digit_separator_line) == "USD"
+    triple_digit_separator_line = "100 / 500 USD"
+    assert reconciler._amount_text_from_line(triple_digit_separator_line) == "500 USD"
+    assert reconciler._currency_from_text(triple_digit_separator_line) == "USD"
     grouped_integer_separator_line = "Goods value 1 / 18,581 USD"
     assert reconciler._amount_text_from_line(grouped_integer_separator_line) == "18,581 USD"
     assert reconciler._currency_from_text(grouped_integer_separator_line) == "USD"

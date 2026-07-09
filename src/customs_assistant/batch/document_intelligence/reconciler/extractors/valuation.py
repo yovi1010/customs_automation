@@ -379,7 +379,7 @@ class ValuationExtractorMixin:
         if not cls._MONETARY_AMOUNT_SHAPE_RE.search(amount_text):
             return False
         before = text[max(0, start - 64) : start]
-        marker = re.search(r"(?P<marker>\d{1,3})\s*/\s*$", before)
+        marker = re.search(r"(?P<marker>\d{1,3})(?P<separator_space>\s+)/\s*$", before)
         if marker is None:
             return False
         if cls._SLASH_SEPARATOR_VALUE_CONTEXT_RE.search(before):
@@ -387,10 +387,7 @@ class ValuationExtractorMixin:
         prefix_before_marker = before[: marker.start()]
         if re.search(r"[A-Za-zА-Яа-я]", prefix_before_marker):
             return False
-        return (
-            len(marker.group("marker")) == 1
-            and cls._amount_text_is_strong_monetary_separator_value(amount_text)
-        )
+        return cls._amount_text_is_strong_monetary_separator_value(amount_text)
 
     @staticmethod
     def _amount_text_is_strong_monetary_separator_value(amount_text: str) -> bool:
