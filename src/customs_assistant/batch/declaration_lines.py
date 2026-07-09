@@ -58,6 +58,15 @@ _CUSTOMS_VALUE_TOTAL_CONTEXT_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_BORDER_VALUE_INCOTERM_RE = re.compile(r"\b(?:cfr|cif|cip|cpt)\b", re.IGNORECASE)
+_PLAIN_TOTAL_CONTEXT_RE = re.compile(
+    r"\b(?:total|invoice\s+total|grand\s+total|amount\s+due)\b",
+    re.IGNORECASE,
+)
+_NET_INVOICE_TOTAL_CONTEXT_RE = re.compile(
+    r"\b(?:net\s+(?:invoice\s+)?total|invoice\s+net\s+total)\b",
+    re.IGNORECASE,
+)
 _INLINE_NET_MASS_RE = re.compile(
     r"\bnet(?:\s+(?:weight|wt))?\s*[:\-]?\s*([0-9][0-9.,\s']*)\s*"
     r"(kg|kgs|kgm|mt|t|ton|tons|tonne|tonnes)\b",
@@ -1623,12 +1632,37 @@ def _invoice_total_is_customs_value_basis(
 ) -> bool:
     """Return whether invoice total evidence names a customs-value basis."""
 
-    total_fact = fact_bundle.invoice.total_amount
-    contexts = []
-    if total_fact is not None:
-        contexts.append(_fact_text(total_fact) or "")
-        contexts.extend(anchor.excerpt for anchor in total_fact.anchors if anchor.excerpt)
-    return any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in contexts)
+    total_contexts = _fact_contexts(fact_bundle.invoice.total_amount)
+    if any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in total_contexts):
+        return True
+    if not any(_is_plain_invoice_total_context(context) for context in total_contexts):
+        return False
+    return _incoterm_evidence_is_customs_value_basis(fact_bundle)
+
+
+def _is_plain_invoice_total_context(context: str) -> bool:
+    return (
+        _PLAIN_TOTAL_CONTEXT_RE.search(context) is not None
+        and _NET_INVOICE_TOTAL_CONTEXT_RE.search(context) is None
+    )
+
+
+def _incoterm_evidence_is_customs_value_basis(
+    fact_bundle: DeclarationFactBundle,
+) -> bool:
+    contexts = [
+        *_fact_contexts(fact_bundle.incoterms.incoterm),
+        *_fact_contexts(fact_bundle.incoterms.named_place),
+    ]
+    return any(_BORDER_VALUE_INCOTERM_RE.search(context) for context in contexts)
+
+
+def _fact_contexts(fact: DeclarationFact | None) -> list[str]:
+    if fact is None:
+        return []
+    contexts = [_fact_text(fact) or ""]
+    contexts.extend(anchor.excerpt for anchor in fact.anchors if anchor.excerpt)
+    return [context for context in contexts if context]
 
 
 def _clean_goods_description(description: str) -> str:
