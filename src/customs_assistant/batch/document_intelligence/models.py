@@ -671,6 +671,8 @@ def document_field_evidence_uses(
         field_uses = policy.field_usable_for.get(normalized_field)
         if field_uses is not None:
             return list(field_uses)
+        if document_type == DocumentType.BILL_OF_LADING and _is_hs_code_field(normalized_field):
+            return [DocumentEvidenceUse.REVIEW_ONLY]
         if document_type == DocumentType.FREIGHT_INVOICE:
             return [DocumentEvidenceUse.REVIEW_ONLY]
         if (
@@ -756,6 +758,10 @@ def document_evidence_strength_for_field(
 
 def _normalized_field_path(field_path: str) -> str:
     return (field_path or "").strip().casefold()
+
+
+def _is_hs_code_field(normalized_field: str) -> bool:
+    return normalized_field.endswith((".hs_code", ".document_hs_code"))
 
 
 def _is_atr_reference_value(value: object | None) -> bool:

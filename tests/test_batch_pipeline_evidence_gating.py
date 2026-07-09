@@ -1051,7 +1051,12 @@ def test_supporting_extractors_expose_only_legal_function_fields() -> None:
 def test_bill_of_lading_hs_codes_are_review_only_until_validated() -> None:
     """B/L document codes stay review-only unless a later validation path approves them."""
 
-    for field_key in ("goods.hs_code", "goods.document_hs_code"):
+    for field_key in (
+        "goods.hs_code",
+        "goods.document_hs_code",
+        "goods.goods-001.hs_code",
+        "goods.goods-001.document_hs_code",
+    ):
         assert document_field_evidence_uses(
             DocumentType.BILL_OF_LADING,
             field_key,
