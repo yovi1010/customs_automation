@@ -291,6 +291,27 @@ SET6_MISTRAL_HTML_SOAP_INVOICE_LIVE_ROW_VALUE = (
 )
 
 
+def _set6_html_invoice_with_description(
+    description_html: str,
+    *,
+    extra_rows: str = "",
+) -> str:
+    """Return a synthetic one-line SET_6-style invoice table."""
+
+    return f"""
+COMMERCIAL INVOICE
+Invoice No AKK2020000000174
+Date 22.04.2020
+Country of origin Turkey
+<table>
+<tr><th>Description</th><th>Quantity</th><th>Unit</th><th>Price(Usd)</th><th>Total Amount</th></tr>
+<tr><td>{description_html}</td><td>22.000</td><td>KG</td><td>$0,85000</td><td>$18.700,00</td></tr>
+{extra_rows}
+<tr><td></td><td>22.000,00</td><td></td><td>Total CIF</td><td>$18.581,20</td></tr>
+</table>
+"""
+
+
 SET6_NOTIFICATION_LETTER_WITH_GOODS = """
 Notificaiton Letter - Global Links
 УВЕДОМИТЕЛНО ПИСМО
@@ -574,6 +595,90 @@ def test_set6_mistral_html_invoice_keeps_soap_row_and_ignores_bank_artifacts() -
     assert bundle.declaration_facts.invoice.total_amount.value == "18.581,20 USD"
     assert bundle.declaration_facts.currencies.transaction_currency is not None
     assert bundle.declaration_facts.currencies.transaction_currency.value == "USD"
+
+
+@pytest.mark.parametrize(
+    "logistics_tail",
+    [
+        "Sea container loading (CIF Port of Varna)",
+        "Container loading",
+        "Freight prepaid",
+        "Shipping marks ABCD1234567",
+        "CIF Port of Varna",
+    ],
+)
+def test_set6_product_logistics_tails_are_trimmed_before_non_goods_gate(
+    logistics_tail: str,
+) -> None:
+    """Product prefixes survive known logistics tails before non-goods filtering."""
+
+    product = "Soap Noodles 80/20 (TFM 78%, Moisture 14%)"
+    bundle = DocumentReconciler().reconcile_text(
+        _set6_html_invoice_with_description(f"{product}<br/>{logistics_tail}"),
+        filename="COMMERCIAL INVOICE.pdf#pages=1",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert [candidate.description for candidate in bundle.goods_candidates] == [product]
+    assert bundle.goods_candidates[0].quantity == 22000.0
+    assert bundle.goods_candidates[0].value == 18700.0
+
+
+def test_standalone_sea_container_loading_row_is_rejected() -> None:
+    """Standalone logistics rows must not create duplicate declaration goods."""
+
+    product = "Soap Noodles 80/20 (TFM 78%, Moisture 14%)"
+    bundle = DocumentReconciler().reconcile_text(
+        _set6_html_invoice_with_description(
+            product,
+            extra_rows=(
+                "<tr><td>Sea container loading</td><td>1</td><td>PCS</td>"
+                "<td>$20,00</td><td>$20,00</td></tr>"
+            ),
+        ),
+        filename="COMMERCIAL INVOICE.pdf#pages=1",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert [candidate.description for candidate in bundle.goods_candidates] == [product]
+
+
+def test_plain_invoice_row_logistics_tail_is_trimmed_before_non_goods_gate() -> None:
+    """Plain OCR rows also trim logistics tails before non-goods filtering."""
+
+    product = "Synthetic detergent pellets"
+    invoice_text = f"""
+COMMERCIAL INVOICE
+Description Quantity Unit Price Amount USD
+{product} Shipping marks ABCD1234567 22000 KG 0.85 18700.00 USD
+Invoice Total 18581.20 USD
+"""
+
+    bundle = DocumentReconciler().reconcile_text(
+        invoice_text,
+        filename="COMMERCIAL INVOICE.pdf#pages=1",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert [candidate.description for candidate in bundle.goods_candidates] == [product]
+    assert bundle.goods_candidates[0].value == 18700.0
+
+
+def test_container_product_name_is_not_rejected_without_logistics_evidence() -> None:
+    """Container mentions in a true product name are not broad-substring banned."""
+
+    product = "Plastic storage container set"
+    bundle = DocumentReconciler().reconcile_text(
+        _set6_html_invoice_with_description(product),
+        filename="COMMERCIAL INVOICE.pdf#pages=1",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert [candidate.description for candidate in bundle.goods_candidates] == [product]
 
 
 def test_set6_page_segments_preserve_html_invoice_table_for_goods_value() -> None:
