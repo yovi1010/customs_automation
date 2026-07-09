@@ -39,12 +39,32 @@ logger = logging.getLogger(__name__)
 
 _FOOTER_GOODS_LINE_RE = re.compile(
     r"\b(we\s+hereby\s+certify|true\s+and\s+correct|signature|cachet|signed\s+by)\b"
-    r"|\btotal\s+(?:fca|dap|cif|fob|exw)\b",
+    r"|\btotal\s+(?:cfr|cif|cip|cpt|dap|exw|fca|fob)\b",
     re.IGNORECASE,
 )
 
 _PAYMENT_BANK_TAX_OR_INCOTERM_RE = re.compile(
-    r"\b(bank|iban|swift|payment|tax|vat|kdv|incoterms?|fca|dap|cif|fob|exw)\b",
+    r"\b("
+    r"bank|iban|swift|payment|tax|vat|kdv|incoterms?|"
+    r"cfr|cif|cip|cpt|dap|exw|fca|fob|"
+    r"service|services|charge|charges|handling|clearance|brokerage|terminal"
+    r")\b",
+    re.IGNORECASE,
+)
+_CUSTOMS_VALUE_TOTAL_CONTEXT_RE = re.compile(
+    r"\b("
+    r"total\s+(?:cif|cfr|cip|cpt)|"
+    r"(?:net\s+)?(?:cif|cfr|cip|cpt)\s+(?:total|value)"
+    r")\b",
+    re.IGNORECASE,
+)
+_BORDER_VALUE_INCOTERM_RE = re.compile(r"\b(?:cfr|cif|cip|cpt)\b", re.IGNORECASE)
+_PLAIN_TOTAL_CONTEXT_RE = re.compile(
+    r"\b(?:total|invoice\s+total|grand\s+total|amount\s+due)\b",
+    re.IGNORECASE,
+)
+_NET_INVOICE_TOTAL_CONTEXT_RE = re.compile(
+    r"\b(?:net\s+(?:invoice\s+)?total|invoice\s+net\s+total)\b",
     re.IGNORECASE,
 )
 _INLINE_NET_MASS_RE = re.compile(
@@ -161,30 +181,43 @@ _PACKAGE_UNIT_TOKENS = {
 _NON_PRODUCT_DESCRIPTION_TOKENS = {
     "and",
     "bank",
+    "brokerage",
     "brut",
     "brüt",
     "certify",
+    "charge",
+    "charges",
+    "clearance",
+    "cfr",
     "cif",
+    "cip",
     "correct",
+    "cpt",
     "dap",
     "exw",
     "fca",
     "fob",
     "gross",
+    "handling",
     "hereby",
     "iban",
+    "import",
     "incoterm",
     "incoterms",
     "kdv",
+    "local",
     "net",
     "nett",
     "package",
     "payment",
+    "service",
+    "services",
     "signature",
     "subtotal",
     "swift",
     "tare",
     "tax",
+    "terminal",
     "total",
     "true",
     "vat",
@@ -192,6 +225,10 @@ _NON_PRODUCT_DESCRIPTION_TOKENS = {
     *_PACKAGE_ONLY_DESCRIPTION_TOKENS,
     *(token.casefold() for token in _MASS_UNIT_TOKENS),
     *(token.casefold() for token in _PACKAGE_UNIT_TOKENS),
+}
+
+_TERSE_PRODUCT_DESCRIPTION_TOKENS = {
+    "terminal",
 }
 
 
@@ -616,16 +653,19 @@ def normalize_declaration_lines(
     """
 
     records = product_master or []
+    primary_invoice_scope_documents = primary_invoice_scope_documents or []
     fact_bundle = _fact_bundle_with_suppressed_package_facts(fact_bundle)
     selected_goods_lines = _select_declaration_goods_lines(
         fact_bundle.goods.lines,
         source_document_types=source_document_types or {},
         primary_goods_document=primary_goods_document,
-        primary_invoice_scope_documents=primary_invoice_scope_documents or [],
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
     single_line_total_value = _single_line_invoice_total_value(
         selected_goods_lines,
         fact_bundle,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
     lines = [
         _normalize_goods_line(
@@ -945,9 +985,9 @@ def _goods_line_candidate_issue(goods_line: DeclarationGoodsLine) -> str | None:
         return "package_only_row"
     if _is_pure_weight_goods_line(goods_line, normalized_description):
         return "weight_only_row"
-    if _is_financial_or_incoterm_only_goods_line(text, description):
+    if _is_financial_or_incoterm_only_goods_line(text, goods_line, description):
         return "financial_or_incoterm_row"
-    if not _has_credible_product_description(description):
+    if not _has_credible_goods_description(goods_line, description):
         return "non_goods_description"
     return None
 
@@ -967,7 +1007,7 @@ def _is_package_only_goods_line(
     return (
         unit in _PACKAGE_UNIT_TOKENS
         and _fact_text(goods_line.quantity) is not None
-        and not _has_credible_product_description(normalized_description)
+        and not _has_credible_goods_description(goods_line, normalized_description)
     )
 
 
@@ -981,18 +1021,45 @@ def _is_pure_weight_goods_line(
     unit = _unit_token(_fact_text(goods_line.unit)) or _unit_token(_fact_text(goods_line.currency))
     has_weight_label = any(token in tokens for token in {"net", "nett", "gross", "brut", "brüt", "weight"})
     has_weight_value = _fact_text(goods_line.quantity) is not None or _fact_text(goods_line.value) is not None
+    has_credible_description = _has_credible_goods_description(goods_line, normalized_description)
     return (
         unit in _MASS_UNIT_TOKENS
         and has_weight_value
-        and (has_weight_label or not _has_credible_product_description(normalized_description))
-        and not _has_credible_product_description(normalized_description)
+        and (has_weight_label or not has_credible_description)
+        and not has_credible_description
     )
 
 
-def _is_financial_or_incoterm_only_goods_line(text: str, description: str) -> bool:
+def _is_financial_or_incoterm_only_goods_line(
+    text: str,
+    goods_line: DeclarationGoodsLine,
+    description: str,
+) -> bool:
     if not _PAYMENT_BANK_TAX_OR_INCOTERM_RE.search(text):
         return False
-    return not _has_credible_product_description(description)
+    return not _has_credible_goods_description(goods_line, description)
+
+
+def _has_credible_goods_description(
+    goods_line: DeclarationGoodsLine,
+    description: str,
+) -> bool:
+    if _has_credible_product_description(description):
+        return True
+    return _is_terse_product_goods_line(goods_line, description)
+
+
+def _is_terse_product_goods_line(
+    goods_line: DeclarationGoodsLine,
+    description: str,
+) -> bool:
+    tokens = _description_tokens(description)
+    return (
+        len(tokens) == 1
+        and tokens[0] in _TERSE_PRODUCT_DESCRIPTION_TOKENS
+        and _fact_text(goods_line.quantity) is not None
+        and _fact_text(goods_line.value) is not None
+    )
 
 
 def _has_credible_product_description(description: str) -> bool:
@@ -1566,6 +1633,9 @@ def _normalize_goods_line(
 def _single_line_invoice_total_value(
     goods_lines: list[DeclarationGoodsLine],
     fact_bundle: DeclarationFactBundle,
+    *,
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
 ) -> str | None:
     """Return invoice total as the value for a single selected invoice line."""
 
@@ -1579,15 +1649,219 @@ def _single_line_invoice_total_value(
         return None
     total_currency = total_money.currency or line_currency
     line_money = parse_money_amount(_fact_text(goods_line.value), default_currency=line_currency)
+    if line_money is None and _has_suppressed_financial_amount_lines(
+        fact_bundle,
+        selected_goods_lines=goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    ):
+        return None
     if line_money is not None:
         parsed_line_currency = line_money.currency or line_currency
         if total_currency and parsed_line_currency and total_currency != parsed_line_currency:
             return None
         if total_money.amount == line_money.amount:
             return None
+        if total_money.amount > line_money.amount and not _invoice_total_is_customs_value_basis(
+            fact_bundle,
+            selected_goods_lines=goods_lines,
+            primary_goods_document=primary_goods_document,
+            primary_invoice_scope_documents=primary_invoice_scope_documents,
+        ):
+            return None
     if total_currency and line_currency and total_currency != line_currency:
         return None
     return total_text or f"{_format_decimal(total_money.amount)} {total_currency or line_currency}"
+
+
+def _invoice_total_is_customs_value_basis(
+    fact_bundle: DeclarationFactBundle,
+    *,
+    selected_goods_lines: list[DeclarationGoodsLine],
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
+) -> bool:
+    """Return whether invoice total evidence names a customs-value basis."""
+
+    total_contexts = _fact_contexts(fact_bundle.invoice.total_amount)
+    has_suppressed_financial_amounts = _has_suppressed_financial_amount_lines(
+        fact_bundle,
+        selected_goods_lines=selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    )
+    if any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in total_contexts):
+        return not has_suppressed_financial_amounts
+    if not any(_is_plain_invoice_total_context(context) for context in total_contexts):
+        return False
+    if has_suppressed_financial_amounts:
+        return False
+    return _incoterm_evidence_is_customs_value_basis(
+        fact_bundle,
+        selected_goods_lines=selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    )
+
+
+def _is_plain_invoice_total_context(context: str) -> bool:
+    return (
+        _PLAIN_TOTAL_CONTEXT_RE.search(context) is not None
+        and _NET_INVOICE_TOTAL_CONTEXT_RE.search(context) is None
+    )
+
+
+def _incoterm_evidence_is_customs_value_basis(
+    fact_bundle: DeclarationFactBundle,
+    *,
+    selected_goods_lines: list[DeclarationGoodsLine],
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
+) -> bool:
+    invoice_scope_documents = _selected_invoice_scope_documents(
+        selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    )
+    contexts = [
+        *_fact_contexts_in_invoice_scope(
+            fact_bundle.incoterms.incoterm,
+            invoice_scope_documents,
+        ),
+        *_fact_contexts_in_invoice_scope(
+            fact_bundle.incoterms.named_place,
+            invoice_scope_documents,
+        ),
+    ]
+    return any(_BORDER_VALUE_INCOTERM_RE.search(context) for context in contexts)
+
+
+def _fact_contexts_in_invoice_scope(
+    fact: DeclarationFact | None,
+    invoice_scope_documents: set[str],
+) -> list[str]:
+    if fact is None:
+        return []
+    if not invoice_scope_documents:
+        return _fact_contexts(fact)
+    if not fact.anchors:
+        return []
+    matching_anchors = [
+        anchor
+        for anchor in fact.anchors
+        if _source_document_in_invoice_scope(anchor.source_document, invoice_scope_documents)
+    ]
+    if not matching_anchors:
+        return []
+    contexts = [_fact_text(fact) or ""]
+    contexts.extend(anchor.excerpt for anchor in matching_anchors if anchor.excerpt)
+    return [context for context in contexts if context]
+
+
+def _has_suppressed_financial_amount_lines(
+    fact_bundle: DeclarationFactBundle,
+    *,
+    selected_goods_lines: list[DeclarationGoodsLine],
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
+) -> bool:
+    selected_object_ids = {id(line) for line in selected_goods_lines}
+    invoice_scope_documents = _selected_invoice_scope_documents(
+        selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    )
+    for goods_line in fact_bundle.goods.lines:
+        if id(goods_line) in selected_object_ids:
+            continue
+        if invoice_scope_documents and not _goods_line_in_invoice_scope(goods_line, invoice_scope_documents):
+            continue
+        if goods_line.source_document_type == DocumentType.CREDIT_NOTE:
+            continue
+        if _goods_line_candidate_issue(goods_line) != "financial_or_incoterm_row":
+            continue
+        if _money_amount_for_goods_line(goods_line) is not None:
+            return True
+    return False
+
+
+def _selected_invoice_scope_documents(
+    selected_goods_lines: list[DeclarationGoodsLine],
+    *,
+    primary_goods_document: str | None,
+    primary_invoice_scope_documents: list[str] | None,
+) -> set[str]:
+    scope_documents = set(primary_invoice_scope_documents or [])
+    if primary_goods_document:
+        scope_documents.add(primary_goods_document)
+    for line in selected_goods_lines:
+        scope_documents.update(_goods_line_source_documents(line))
+    return {
+        _document_identity_key(document)
+        for document in scope_documents
+        if document
+    }
+
+
+def _goods_line_in_invoice_scope(
+    goods_line: DeclarationGoodsLine,
+    invoice_scope_documents: set[str],
+) -> bool:
+    source_documents = _goods_line_source_documents(goods_line)
+    if not source_documents:
+        return True
+    return any(
+        _source_document_in_invoice_scope(source_document, invoice_scope_documents)
+        for source_document in source_documents
+        if source_document
+    )
+
+
+def _source_document_in_invoice_scope(
+    source_document: str,
+    invoice_scope_documents: set[str],
+) -> bool:
+    if not source_document:
+        return False
+    scope_has_page_segments = any(
+        _document_has_page_scope(document)
+        for document in invoice_scope_documents
+    )
+    scope_base_keys = {
+        _document_scope_key(document)
+        for document in invoice_scope_documents
+    }
+    source_key = _document_identity_key(source_document)
+    if source_key in invoice_scope_documents:
+        return True
+    if scope_has_page_segments and _document_has_page_scope(source_document):
+        return False
+    return _document_scope_key(source_document) in scope_base_keys
+
+
+def _document_identity_key(document_name: str) -> str:
+    return " ".join(document_name.strip().casefold().split())
+
+
+def _document_has_page_scope(document_name: str) -> bool:
+    return re.search(r"#pages?=", document_name, flags=re.IGNORECASE) is not None
+
+
+def _money_amount_for_goods_line(goods_line: DeclarationGoodsLine) -> Decimal | None:
+    currency = _fact_text(goods_line.currency) or _fact_text(goods_line.value) or ""
+    for fact in (goods_line.value, goods_line.description):
+        money = parse_money_amount(_fact_text(fact), default_currency=currency)
+        if money is not None:
+            return money.amount
+    return None
+
+
+def _fact_contexts(fact: DeclarationFact | None) -> list[str]:
+    if fact is None:
+        return []
+    contexts = [_fact_text(fact) or ""]
+    contexts.extend(anchor.excerpt for anchor in fact.anchors if anchor.excerpt)
+    return [context for context in contexts if context]
 
 
 def _clean_goods_description(description: str) -> str:

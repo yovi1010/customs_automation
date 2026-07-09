@@ -12,6 +12,8 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationSourceAnchor,
     DocumentType,
     GoodsDeclarationFacts,
+    IncotermDeclarationFacts,
+    InvoiceDeclarationFacts,
 )
 
 
@@ -212,6 +214,461 @@ def test_credit_note_damage_row_does_not_create_goods_line() -> None:
     )
 
     assert [line.description for line in result.lines] == ["Soap Noodles 80/20"]
+
+
+def test_border_incoterm_total_rows_do_not_create_goods_lines() -> None:
+    """CFR/CIP/CPT invoice total footers stay out of declaration goods lines."""
+
+    for label in ("Total CFR", "Total CIP", "Total CPT"):
+        result = normalize_declaration_lines(
+            DeclarationFactBundle(
+                goods=GoodsDeclarationFacts(
+                    lines=[
+                        _line(
+                            "invoice-line-001",
+                            "Synthetic resin",
+                            value="1000.00 USD",
+                            currency="USD",
+                        ),
+                        _line(
+                            "invoice-total-001",
+                            label,
+                            row_number=2,
+                            quantity=None,
+                            unit=None,
+                            value="1050.00 USD",
+                            currency="USD",
+                        ),
+                    ]
+                )
+            ),
+            source_document_types={"commercial_invoice.pdf": DocumentType.COMMERCIAL_INVOICE},
+            primary_goods_document="commercial_invoice.pdf",
+        )
+
+        assert [line.description for line in result.lines] == ["Synthetic resin"]
+
+
+def test_bare_terminal_product_line_is_not_suppressed_as_service_charge() -> None:
+    """A terse Terminal goods row stays, while terminal handling remains service."""
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Terminal",
+                        quantity="10",
+                        unit="PCS",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-002",
+                        "Terminal handling service",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            )
+        ),
+        source_document_types={"commercial_invoice.pdf": DocumentType.COMMERCIAL_INVOICE},
+        primary_goods_document="commercial_invoice.pdf",
+    )
+
+    assert [line.description for line in result.lines] == ["Terminal"]
+    assert result.lines[0].quantity == 10.0
+    assert result.lines[0].value == "1000.00 USD"
+
+
+def test_suppressed_charge_with_reused_segment_line_id_blocks_total_override() -> None:
+    """Suppressed rows from another segment must not be skipped by line ID only."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="commercial_invoice.pdf#pages=2",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="commercial_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-001",
+                        "Local import handling service",
+                        source_document="commercial_invoice.pdf#pages=2",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "commercial_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+            "commercial_invoice.pdf#pages=2": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="commercial_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=[
+            "commercial_invoice.pdf#pages=1",
+            "commercial_invoice.pdf#pages=2",
+        ],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1000.00 USD"
+
+
+def test_suppressed_charge_with_reused_same_page_line_id_blocks_total_override() -> None:
+    """Same-page duplicate line IDs must not hide suppressed service rows."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="commercial_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="commercial_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-001",
+                        "Local import handling service",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "commercial_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="commercial_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["commercial_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1000.00 USD"
+
+
+def test_missing_line_value_with_suppressed_charge_does_not_use_total() -> None:
+    """Missing product line values must not inherit service-inclusive totals."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="commercial_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total CIF 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="commercial_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        value=None,
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-002",
+                        "Local import handling service",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "commercial_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="commercial_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["commercial_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value is None
+
+
+def test_unrelated_suppressed_charge_does_not_block_selected_invoice_total() -> None:
+    """Suppressed financial rows outside the selected invoice scope are ignored."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="primary_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="primary_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="primary_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-001",
+                        "Local import handling service",
+                        source_document="unrelated_invoice.pdf#pages=1",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "primary_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+            "unrelated_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="primary_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["primary_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1,050.00 USD"
+
+
+def test_excluded_same_pdf_segment_charge_does_not_block_selected_total() -> None:
+    """Page-scoped invoice scopes must ignore excluded same-PDF service pages."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="commercial_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="commercial_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-001",
+                        "Local import handling service",
+                        source_document="commercial_invoice.pdf#pages=2",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "commercial_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+            "commercial_invoice.pdf#pages=2": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="commercial_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["commercial_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1,050.00 USD"
+
+
+def test_excluded_invoice_incoterm_does_not_promote_plain_selected_total() -> None:
+    """Header incoterm evidence must come from the selected invoice scope."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="selected_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="excluded_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="selected_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "selected_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+            "excluded_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="selected_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["selected_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1000.00 USD"
+
+
+def test_unanchored_incoterm_does_not_promote_scoped_plain_total() -> None:
+    """Scoped invoice totals require anchored incoterm evidence."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="selected_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=DeclarationFact(
+                    key="incoterms.incoterm",
+                    category=DeclarationFactCategory.INCOTERM,
+                    value="CIF",
+                    confidence=0.9,
+                    material=True,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="selected_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "selected_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="selected_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["selected_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1000.00 USD"
 
 
 def test_five_invoice_grade_rows_remain_distinct_declaration_lines() -> None:
