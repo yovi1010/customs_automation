@@ -39,14 +39,14 @@ logger = logging.getLogger(__name__)
 
 _FOOTER_GOODS_LINE_RE = re.compile(
     r"\b(we\s+hereby\s+certify|true\s+and\s+correct|signature|cachet|signed\s+by)\b"
-    r"|\btotal\s+(?:fca|dap|cif|fob|exw)\b",
+    r"|\btotal\s+(?:cfr|cif|cip|cpt|dap|exw|fca|fob)\b",
     re.IGNORECASE,
 )
 
 _PAYMENT_BANK_TAX_OR_INCOTERM_RE = re.compile(
     r"\b("
     r"bank|iban|swift|payment|tax|vat|kdv|incoterms?|"
-    r"fca|dap|cif|fob|exw|"
+    r"cfr|cif|cip|cpt|dap|exw|fca|fob|"
     r"service|services|charge|charges|handling|clearance|brokerage|terminal"
     r")\b",
     re.IGNORECASE,
@@ -179,8 +179,11 @@ _NON_PRODUCT_DESCRIPTION_TOKENS = {
     "charge",
     "charges",
     "clearance",
+    "cfr",
     "cif",
+    "cip",
     "correct",
+    "cpt",
     "dap",
     "exw",
     "fca",

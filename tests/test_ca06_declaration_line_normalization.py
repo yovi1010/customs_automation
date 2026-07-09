@@ -214,6 +214,39 @@ def test_credit_note_damage_row_does_not_create_goods_line() -> None:
     assert [line.description for line in result.lines] == ["Soap Noodles 80/20"]
 
 
+def test_border_incoterm_total_rows_do_not_create_goods_lines() -> None:
+    """CFR/CIP/CPT invoice total footers stay out of declaration goods lines."""
+
+    for label in ("Total CFR", "Total CIP", "Total CPT"):
+        result = normalize_declaration_lines(
+            DeclarationFactBundle(
+                goods=GoodsDeclarationFacts(
+                    lines=[
+                        _line(
+                            "invoice-line-001",
+                            "Synthetic resin",
+                            value="1000.00 USD",
+                            currency="USD",
+                        ),
+                        _line(
+                            "invoice-total-001",
+                            label,
+                            row_number=2,
+                            quantity=None,
+                            unit=None,
+                            value="1050.00 USD",
+                            currency="USD",
+                        ),
+                    ]
+                )
+            ),
+            source_document_types={"commercial_invoice.pdf": DocumentType.COMMERCIAL_INVOICE},
+            primary_goods_document="commercial_invoice.pdf",
+        )
+
+        assert [line.description for line in result.lines] == ["Synthetic resin"]
+
+
 def test_five_invoice_grade_rows_remain_distinct_declaration_lines() -> None:
     """Multi-row invoice tables keep each product-grade row."""
 
