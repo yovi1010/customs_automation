@@ -44,7 +44,19 @@ _FOOTER_GOODS_LINE_RE = re.compile(
 )
 
 _PAYMENT_BANK_TAX_OR_INCOTERM_RE = re.compile(
-    r"\b(bank|iban|swift|payment|tax|vat|kdv|incoterms?|fca|dap|cif|fob|exw)\b",
+    r"\b("
+    r"bank|iban|swift|payment|tax|vat|kdv|incoterms?|"
+    r"fca|dap|cif|fob|exw|"
+    r"service|services|charge|charges|handling|clearance|brokerage|terminal"
+    r")\b",
+    re.IGNORECASE,
+)
+_CUSTOMS_VALUE_TOTAL_CONTEXT_RE = re.compile(
+    r"\b("
+    r"total\s+(?:cif|cfr|cip|cpt)|"
+    r"(?:net\s+)?(?:cif|cfr|cip|cpt)\s+(?:total|value)|"
+    r"net\s+(?:invoice\s+)?total|invoice\s+net\s+total"
+    r")\b",
     re.IGNORECASE,
 )
 _INLINE_NET_MASS_RE = re.compile(
@@ -161,9 +173,13 @@ _PACKAGE_UNIT_TOKENS = {
 _NON_PRODUCT_DESCRIPTION_TOKENS = {
     "and",
     "bank",
+    "brokerage",
     "brut",
     "brüt",
     "certify",
+    "charge",
+    "charges",
+    "clearance",
     "cif",
     "correct",
     "dap",
@@ -171,20 +187,26 @@ _NON_PRODUCT_DESCRIPTION_TOKENS = {
     "fca",
     "fob",
     "gross",
+    "handling",
     "hereby",
     "iban",
+    "import",
     "incoterm",
     "incoterms",
     "kdv",
+    "local",
     "net",
     "nett",
     "package",
     "payment",
+    "service",
+    "services",
     "signature",
     "subtotal",
     "swift",
     "tare",
     "tax",
+    "terminal",
     "total",
     "true",
     "vat",
@@ -1585,9 +1607,26 @@ def _single_line_invoice_total_value(
             return None
         if total_money.amount == line_money.amount:
             return None
+        if total_money.amount > line_money.amount and not _invoice_total_is_customs_value_basis(
+            fact_bundle,
+        ):
+            return None
     if total_currency and line_currency and total_currency != line_currency:
         return None
     return total_text or f"{_format_decimal(total_money.amount)} {total_currency or line_currency}"
+
+
+def _invoice_total_is_customs_value_basis(
+    fact_bundle: DeclarationFactBundle,
+) -> bool:
+    """Return whether invoice total evidence names a customs-value basis."""
+
+    total_fact = fact_bundle.invoice.total_amount
+    contexts = []
+    if total_fact is not None:
+        contexts.append(_fact_text(total_fact) or "")
+        contexts.extend(anchor.excerpt for anchor in total_fact.anchors if anchor.excerpt)
+    return any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in contexts)
 
 
 def _clean_goods_description(description: str) -> str:

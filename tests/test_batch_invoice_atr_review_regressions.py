@@ -26,6 +26,7 @@ from customs_assistant.batch.declaration_origin import (
     determine_declaration_origin_preference,
 )
 from customs_assistant.batch.declaration_valuation import (
+    declaration_valuation_input_from_bundle,
     value_declaration_lines_from_bundle,
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
@@ -769,6 +770,59 @@ def test_set6_single_line_invoice_uses_total_amount_as_valuation_basis() -> None
     assert len(normalization.lines) == 1
     assert normalization.lines[0].value == "18.581,20 USD"
     assert normalization.lines[0].currency == "USD"
+
+    valuation_input = declaration_valuation_input_from_bundle(
+        normalization.lines,
+        bundle,
+        fallback_shipment_id="set6-single-line-cif",
+    )
+
+    assert valuation_input.lines[0].invoice_value == Decimal("18581.20")
+    assert valuation_input.shipment.incoterm == "CIF"
+
+
+def test_single_line_invoice_total_with_local_service_charge_keeps_goods_value() -> None:
+    """Local/import service charges must not replace the goods row value."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        Invoice No INV-LOCAL-1
+        Invoice Date 2026-05-01
+        Delivery terms FCA Istanbul
+        Description Quantity Unit Price Amount
+        Synthetic resin 100 KG 10.00 USD 1,000.00 USD
+        Local import handling service 1 EA 50.00 USD 50.00 USD
+        Invoice Total 1,050.00 USD
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    normalization = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={
+            document.filename: document.document_type
+            for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(
+            include_adjustments=False
+        ),
+        document_links=bundle.document_links,
+    )
+
+    assert [line.description for line in normalization.lines] == ["Synthetic resin"]
+    assert normalization.lines[0].value == "1000.0 USD"
+
+    valuation_input = declaration_valuation_input_from_bundle(
+        normalization.lines,
+        bundle,
+        fallback_shipment_id="service-charge-not-goods",
+    )
+
+    assert valuation_input.lines[0].invoice_value == Decimal("1000.00")
 
 
 def test_set6_date_header_fragment_is_not_goods_candidate() -> None:
