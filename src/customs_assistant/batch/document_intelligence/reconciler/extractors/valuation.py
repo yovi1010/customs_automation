@@ -353,7 +353,7 @@ class ValuationExtractorMixin:
     def _currency_match_is_slash_ratio(self, line: str, match: re.Match[str]) -> bool:
         """Return whether a currency amount match is actually a product ratio."""
 
-        if self._currency_prefix_match_has_per_unit_denominator(line, match):
+        if self._currency_match_has_per_unit_denominator(line, match):
             return False
         return self._amount_span_is_slash_ratio(
             line,
@@ -361,17 +361,16 @@ class ValuationExtractorMixin:
             match.end("amount"),
         )
 
-    def _currency_prefix_match_has_per_unit_denominator(
+    def _currency_match_has_per_unit_denominator(
         self,
         line: str,
         match: re.Match[str],
     ) -> bool:
-        """Return whether a prefix-currency match is a per-unit price."""
+        """Return whether a currency amount match is a per-unit price."""
 
-        if match.start("currency") > match.start("amount"):
-            return False
-        after_amount = line[match.end("amount") : min(len(line), match.end("amount") + 32)]
-        return bool(self._PER_UNIT_DENOMINATOR_RE.search(after_amount))
+        denominator_start = max(match.end("amount"), match.end("currency"))
+        denominator_window = line[denominator_start : min(len(line), denominator_start + 32)]
+        return bool(self._PER_UNIT_DENOMINATOR_RE.search(denominator_window))
 
     def _line_is_amount_words_currency_artifact(self, line: str) -> bool:
         """Return whether a line is an amount-in-words OCR artifact."""
