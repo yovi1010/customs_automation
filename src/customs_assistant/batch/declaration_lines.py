@@ -1696,7 +1696,12 @@ def _invoice_total_is_customs_value_basis(
         return False
     if has_suppressed_financial_amounts:
         return False
-    return _incoterm_evidence_is_customs_value_basis(fact_bundle)
+    return _incoterm_evidence_is_customs_value_basis(
+        fact_bundle,
+        selected_goods_lines=selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    )
 
 
 def _is_plain_invoice_total_context(context: str) -> bool:
@@ -1708,12 +1713,47 @@ def _is_plain_invoice_total_context(context: str) -> bool:
 
 def _incoterm_evidence_is_customs_value_basis(
     fact_bundle: DeclarationFactBundle,
+    *,
+    selected_goods_lines: list[DeclarationGoodsLine],
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
 ) -> bool:
+    invoice_scope_documents = _selected_invoice_scope_documents(
+        selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    )
     contexts = [
-        *_fact_contexts(fact_bundle.incoterms.incoterm),
-        *_fact_contexts(fact_bundle.incoterms.named_place),
+        *_fact_contexts_in_invoice_scope(
+            fact_bundle.incoterms.incoterm,
+            invoice_scope_documents,
+        ),
+        *_fact_contexts_in_invoice_scope(
+            fact_bundle.incoterms.named_place,
+            invoice_scope_documents,
+        ),
     ]
     return any(_BORDER_VALUE_INCOTERM_RE.search(context) for context in contexts)
+
+
+def _fact_contexts_in_invoice_scope(
+    fact: DeclarationFact | None,
+    invoice_scope_documents: set[str],
+) -> list[str]:
+    if fact is None:
+        return []
+    if not invoice_scope_documents or not fact.anchors:
+        return _fact_contexts(fact)
+    matching_anchors = [
+        anchor
+        for anchor in fact.anchors
+        if _source_document_in_invoice_scope(anchor.source_document, invoice_scope_documents)
+    ]
+    if not matching_anchors:
+        return []
+    contexts = [_fact_text(fact) or ""]
+    contexts.extend(anchor.excerpt for anchor in matching_anchors if anchor.excerpt)
+    return [context for context in contexts if context]
 
 
 def _has_suppressed_financial_amount_lines(
@@ -1775,6 +1815,19 @@ def _goods_line_in_invoice_scope(
     source_documents = _goods_line_source_documents(goods_line)
     if not source_documents:
         return True
+    return any(
+        _source_document_in_invoice_scope(source_document, invoice_scope_documents)
+        for source_document in source_documents
+        if source_document
+    )
+
+
+def _source_document_in_invoice_scope(
+    source_document: str,
+    invoice_scope_documents: set[str],
+) -> bool:
+    if not source_document:
+        return False
     scope_has_page_segments = any(
         _document_has_page_scope(document)
         for document in invoice_scope_documents
@@ -1783,15 +1836,12 @@ def _goods_line_in_invoice_scope(
         _document_scope_key(document)
         for document in invoice_scope_documents
     }
-    for source_document in source_documents:
-        source_key = _document_identity_key(source_document)
-        if source_key in invoice_scope_documents:
-            return True
-        if scope_has_page_segments and _document_has_page_scope(source_document):
-            continue
-        if _document_scope_key(source_document) in scope_base_keys:
-            return True
-    return False
+    source_key = _document_identity_key(source_document)
+    if source_key in invoice_scope_documents:
+        return True
+    if scope_has_page_segments and _document_has_page_scope(source_document):
+        return False
+    return _document_scope_key(source_document) in scope_base_keys
 
 
 def _document_identity_key(document_name: str) -> str:
