@@ -813,7 +813,7 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
                 filename="commercial_invoice.pdf",
                 text="""
                 Commercial Invoice
-                Invoice No CI-431
+                Invoice No CI-2026-431
                 Seller: Synthetic Exporter Ltd
                 Buyer: Synthetic Importer Ltd
                 Product Citrus concentrate
@@ -827,7 +827,7 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
                 filename="packing_list.pdf",
                 text="""
                 Packing List
-                Invoice No CI-431
+                Invoice No CI-2026-431
                 Product Citrus concentrate
                 Quantity 100 cartons
                 Net Weight 950 kg
@@ -840,9 +840,20 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
                 filename="certificate_of_analysis.pdf",
                 text="""
                 Certificate of Analysis
+                Invoice No CI-2026-431
                 Product Citrus concentrate
                 Composition: citrus solids 64 percent
                 Brix 64
+                """,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+                confirmed_role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+            ),
+            DocumentInput(
+                filename="unrelated_certificate_of_analysis.pdf",
+                text="""
+                Certificate of Analysis
+                Product Industrial resin pellets
+                Composition: polyethylene 95 percent
                 """,
                 confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
                 confirmed_role=DocumentRole.SUPPORTING_GOODS_DETAIL,
@@ -892,6 +903,20 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
         item.source_document == "certificate_of_analysis.pdf"
         and DocumentEvidenceUse.CLASSIFICATION in item.usable_for
         for item in analysis_items
+    )
+    unrelated_analysis_items = [
+        item
+        for item in analysis_items
+        if item.source_document == "unrelated_certificate_of_analysis.pdf"
+    ]
+    assert unrelated_analysis_items
+    assert all(
+        item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+        and item.link_applicability in {
+            DocumentLinkApplicability.NEEDS_REVIEW,
+            DocumentLinkApplicability.UNLINKED,
+        }
+        for item in unrelated_analysis_items
     )
 
     service_items = store.items_for(SupportingEvidenceBucket.SERVICE_CHARGES)

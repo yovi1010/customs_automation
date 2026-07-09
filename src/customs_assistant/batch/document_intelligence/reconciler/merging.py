@@ -1208,7 +1208,10 @@ class ReconcilerMergingMixin:
 
         legal_function = record.legal_function or document_legal_function(record.document_type)
         field_key = "document.legal_function"
-        uses = record.usable_for or document_evidence_uses(record.document_type, record.role)
+        uses = self._effective_supporting_evidence_uses(
+            record.usable_for or document_evidence_uses(record.document_type, record.role),
+            link,
+        )
         reliability = (
             "review_only"
             if uses == [DocumentEvidenceUse.REVIEW_ONLY]
@@ -1258,17 +1261,34 @@ class ReconcilerMergingMixin:
         """Return a store item for one supporting declaration fact."""
 
         legal_function = record.legal_function or document_legal_function(record.document_type)
-        uses = document_field_evidence_uses(
-            record.document_type,
-            fact.key,
-            value=fact.value,
-            role=record.role,
+        uses = self._effective_supporting_evidence_uses(
+            document_field_evidence_uses(
+                record.document_type,
+                fact.key,
+                value=fact.value,
+                role=record.role,
+            ),
+            link,
         )
-        reliability = document_source_reliability_for_field(
-            record.document_type,
-            fact.key,
-            value=fact.value,
-            role=record.role,
+        reliability = (
+            "review_only"
+            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
+            else document_source_reliability_for_field(
+                record.document_type,
+                fact.key,
+                value=fact.value,
+                role=record.role,
+            )
+        )
+        strength = (
+            "audit_only"
+            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
+            else document_evidence_strength_for_field(
+                record.document_type,
+                fact.key,
+                value=fact.value,
+                role=record.role,
+            )
         )
         provenance = [
             anchor.to_provenance()
@@ -1294,12 +1314,7 @@ class ReconcilerMergingMixin:
             provenance=provenance,
             usable_for=uses,
             source_reliability_for_field=reliability,
-            evidence_strength=document_evidence_strength_for_field(
-                record.document_type,
-                fact.key,
-                value=fact.value,
-                role=record.role,
-            ),
+            evidence_strength=strength,
             requires_review=True,
             can_create_goods_line=False,
             link_applicability=self._link_applicability(link),
@@ -1317,11 +1332,34 @@ class ReconcilerMergingMixin:
 
         legal_function = record.legal_function or document_legal_function(record.document_type)
         field_key = "goods.candidate"
-        uses = document_field_evidence_uses(
-            record.document_type,
-            "goods.description",
-            value=candidate.description,
-            role=record.role,
+        uses = self._effective_supporting_evidence_uses(
+            document_field_evidence_uses(
+                record.document_type,
+                "goods.description",
+                value=candidate.description,
+                role=record.role,
+            ),
+            link,
+        )
+        reliability = (
+            "review_only"
+            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
+            else document_source_reliability_for_field(
+                record.document_type,
+                "goods.description",
+                value=candidate.description,
+                role=record.role,
+            )
+        )
+        strength = (
+            "audit_only"
+            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
+            else document_evidence_strength_for_field(
+                record.document_type,
+                "goods.description",
+                value=candidate.description,
+                role=record.role,
+            )
         )
         candidate_provenance = [
             provenance
@@ -1352,24 +1390,28 @@ class ReconcilerMergingMixin:
             excerpt=excerpt or candidate.description,
             provenance=candidate_provenance,
             usable_for=uses,
-            source_reliability_for_field=document_source_reliability_for_field(
-                record.document_type,
-                "goods.description",
-                value=candidate.description,
-                role=record.role,
-            ),
-            evidence_strength=document_evidence_strength_for_field(
-                record.document_type,
-                "goods.description",
-                value=candidate.description,
-                role=record.role,
-            ),
+            source_reliability_for_field=reliability,
+            evidence_strength=strength,
             requires_review=True,
             can_create_goods_line=False,
             link_applicability=self._link_applicability(link),
             shipment_linkage=self._link_shipment_linkage(link),
             notes="Supporting goods candidate retained for review and not auto-promoted.",
         )
+
+    @staticmethod
+    def _effective_supporting_evidence_uses(
+        policy_uses: list[DocumentEvidenceUse],
+        link: DocumentLink | None,
+    ) -> list[DocumentEvidenceUse]:
+        """Return evidence uses allowed by the primary-document link."""
+
+        if link is None or link.applicability != DocumentLinkApplicability.LINKED:
+            return [DocumentEvidenceUse.REVIEW_ONLY]
+        if not link.usable_for:
+            return list(policy_uses) or [DocumentEvidenceUse.REVIEW_ONLY]
+        allowed = [use for use in policy_uses if use in link.usable_for]
+        return allowed or [DocumentEvidenceUse.REVIEW_ONLY]
 
     @staticmethod
     def _candidate_source_documents(candidate: GoodsLineCandidate) -> list[str]:
