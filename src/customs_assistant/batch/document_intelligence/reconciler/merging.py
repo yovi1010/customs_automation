@@ -1436,6 +1436,13 @@ class ReconcilerMergingMixin:
             if uses == [DocumentEvidenceUse.REVIEW_ONLY]
             else item.evidence_strength
         )
+        value = item.value
+        if item.kind == "document_record":
+            value = {
+                "document_type": record.document_type.value,
+                "role": record.role.value,
+                "legal_function": legal_function,
+            }
         return item.model_copy(
             update={
                 "bucket": supporting_evidence_bucket_for_field(
@@ -1447,6 +1454,7 @@ class ReconcilerMergingMixin:
                 "source_document_type": record.document_type,
                 "source_role": record.role,
                 "legal_function": legal_function,
+                "value": value,
                 "usable_for": uses,
                 "source_reliability_for_field": reliability,
                 "evidence_strength": strength,

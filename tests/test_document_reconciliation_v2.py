@@ -972,6 +972,57 @@ def test_atr_value_heuristic_still_routes_movement_reference_fields():
     )
 
 
+def test_carried_document_record_values_refresh_after_metadata_override():
+    """Carried child-store document records must not expose stale role metadata."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-2026-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="certificate_of_analysis.pdf",
+                text="""
+                Certificate of Analysis
+                Invoice No CI-2026-431
+                Product Citrus concentrate
+                Composition: citrus solids 64 percent
+                Brix 64
+                """,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+                confirmed_role=DocumentRole.IGNORE,
+                reviewer_confirmed=True,
+            ),
+        ]
+    )
+
+    document_items = [
+        item
+        for item in bundle.supporting_evidence_store.all_items()
+        if item.kind == "document_record"
+        and item.source_document == "certificate_of_analysis.pdf"
+    ]
+
+    assert len(document_items) == 1
+    assert document_items[0].source_role == DocumentRole.IGNORE
+    assert document_items[0].value == {
+        "document_type": DocumentType.CERTIFICATE_OF_ANALYSIS.value,
+        "role": DocumentRole.IGNORE.value,
+        "legal_function": "technical_quality_evidence",
+    }
+
+
 def test_reconcile_documents_preserves_downgraded_supporting_candidate_in_store():
     """Unconfirmed triage disagreements keep extracted support evidence reviewable."""
 
