@@ -74,8 +74,18 @@ class ValuationExtractorMixin:
     )
     _PER_UNIT_DENOMINATOR_RE = re.compile(
         r"^\s*/\s*\d{1,6}(?:[.,]\d+)?\s*"
-        r"(?:kg|kgs|kgm|g|grams?|mt|t|tons?|tonnes?|pcs?|pieces?|units?)\b",
+        r"(?:kg|kgs|kgm|g|grams?|mt|t|tons?|tonnes?|pcs?|pieces?|units?|"
+        r"packages?|pallets?|big\s*bags?|bigbags?|bags?|cartons?|cases?|"
+        r"boxes?|colli|kolli)\b",
         flags=re.IGNORECASE,
+    )
+    _SLASH_SEPARATOR_VALUE_CONTEXT_RE = re.compile(
+        r"\b(?:goods\s+value|invoice\s+total|grand\s+total|line\s+total|"
+        r"subtotal|total|value)\b",
+        flags=re.IGNORECASE,
+    )
+    _MONETARY_AMOUNT_SHAPE_RE = re.compile(
+        r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)[.,]\d{2}$"
     )
     _STANDALONE_CURRENCY_CONTEXT_RE = re.compile(
         r"\b(?:currency|curr\.?|ccy|amount|total|invoice\s+total|grand\s+total|"
@@ -298,19 +308,36 @@ class ValuationExtractorMixin:
             return True
         return currency in {"KG", "KGM"}
 
-    @staticmethod
-    def _amount_span_is_slash_ratio(text: str, start: int, end: int) -> bool:
+    @classmethod
+    def _amount_span_is_slash_ratio(cls, text: str, start: int, end: int) -> bool:
         """Return whether an amount span is one side of a product ratio."""
 
         while start > 0 and text[start - 1].isdigit():
             start -= 1
         while end < len(text) and text[end : end + 1].isdigit():
             end += 1
+        if cls._amount_span_is_numbered_separator(text, start, end):
+            return False
         before = text[max(0, start - 16) : start]
         after = text[end : min(len(text), end + 16)]
         return bool(
             re.search(r"\d\s*/\s*$", before)
             or re.search(r"^\s*/\s*\d", after)
+        )
+
+    @classmethod
+    def _amount_span_is_numbered_separator(cls, text: str, start: int, end: int) -> bool:
+        """Return whether a slash before an amount is a row/field separator."""
+
+        amount_text = text[start:end].strip()
+        if not cls._MONETARY_AMOUNT_SHAPE_RE.search(amount_text):
+            return False
+        before = text[max(0, start - 64) : start]
+        marker = re.search(r"(?P<marker>\d{1,3})\s*/\s*$", before)
+        if marker is None:
+            return False
+        return len(marker.group("marker")) == 1 or bool(
+            cls._SLASH_SEPARATOR_VALUE_CONTEXT_RE.search(before)
         )
 
     def _currency_match_is_slash_ratio(self, line: str, match: re.Match[str]) -> bool:
