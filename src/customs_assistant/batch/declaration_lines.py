@@ -649,16 +649,19 @@ def normalize_declaration_lines(
     """
 
     records = product_master or []
+    primary_invoice_scope_documents = primary_invoice_scope_documents or []
     fact_bundle = _fact_bundle_with_suppressed_package_facts(fact_bundle)
     selected_goods_lines = _select_declaration_goods_lines(
         fact_bundle.goods.lines,
         source_document_types=source_document_types or {},
         primary_goods_document=primary_goods_document,
-        primary_invoice_scope_documents=primary_invoice_scope_documents or [],
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
     single_line_total_value = _single_line_invoice_total_value(
         selected_goods_lines,
         fact_bundle,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
     lines = [
         _normalize_goods_line(
@@ -1599,6 +1602,9 @@ def _normalize_goods_line(
 def _single_line_invoice_total_value(
     goods_lines: list[DeclarationGoodsLine],
     fact_bundle: DeclarationFactBundle,
+    *,
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
 ) -> str | None:
     """Return invoice total as the value for a single selected invoice line."""
 
@@ -1612,6 +1618,13 @@ def _single_line_invoice_total_value(
         return None
     total_currency = total_money.currency or line_currency
     line_money = parse_money_amount(_fact_text(goods_line.value), default_currency=line_currency)
+    if line_money is None and _has_suppressed_financial_amount_lines(
+        fact_bundle,
+        selected_goods_lines=goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    ):
+        return None
     if line_money is not None:
         parsed_line_currency = line_money.currency or line_currency
         if total_currency and parsed_line_currency and total_currency != parsed_line_currency:
@@ -1621,6 +1634,8 @@ def _single_line_invoice_total_value(
         if total_money.amount > line_money.amount and not _invoice_total_is_customs_value_basis(
             fact_bundle,
             selected_goods_lines=goods_lines,
+            primary_goods_document=primary_goods_document,
+            primary_invoice_scope_documents=primary_invoice_scope_documents,
         ):
             return None
     if total_currency and line_currency and total_currency != line_currency:
@@ -1632,6 +1647,8 @@ def _invoice_total_is_customs_value_basis(
     fact_bundle: DeclarationFactBundle,
     *,
     selected_goods_lines: list[DeclarationGoodsLine],
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
 ) -> bool:
     """Return whether invoice total evidence names a customs-value basis."""
 
@@ -1639,6 +1656,8 @@ def _invoice_total_is_customs_value_basis(
     has_suppressed_financial_amounts = _has_suppressed_financial_amount_lines(
         fact_bundle,
         selected_goods_lines=selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
     if any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in total_contexts):
         return not has_suppressed_financial_amounts
@@ -1670,17 +1689,26 @@ def _has_suppressed_financial_amount_lines(
     fact_bundle: DeclarationFactBundle,
     *,
     selected_goods_lines: list[DeclarationGoodsLine],
+    primary_goods_document: str | None = None,
+    primary_invoice_scope_documents: list[str] | None = None,
 ) -> bool:
     selected_object_ids = {id(line) for line in selected_goods_lines}
     selected_source_keys = {
         _goods_line_source_identity_key(line)
         for line in selected_goods_lines
     }
+    invoice_scope_keys = _selected_invoice_scope_keys(
+        selected_goods_lines,
+        primary_goods_document=primary_goods_document,
+        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    )
     for goods_line in fact_bundle.goods.lines:
         if (
             id(goods_line) in selected_object_ids
             or _goods_line_source_identity_key(goods_line) in selected_source_keys
         ):
+            continue
+        if invoice_scope_keys and not _goods_line_in_invoice_scope(goods_line, invoice_scope_keys):
             continue
         if goods_line.source_document_type == DocumentType.CREDIT_NOTE:
             continue
@@ -1689,6 +1717,38 @@ def _has_suppressed_financial_amount_lines(
         if _money_amount_for_goods_line(goods_line) is not None:
             return True
     return False
+
+
+def _selected_invoice_scope_keys(
+    selected_goods_lines: list[DeclarationGoodsLine],
+    *,
+    primary_goods_document: str | None,
+    primary_invoice_scope_documents: list[str] | None,
+) -> set[str]:
+    scope_documents = set(primary_invoice_scope_documents or [])
+    if primary_goods_document:
+        scope_documents.add(primary_goods_document)
+    for line in selected_goods_lines:
+        scope_documents.update(_goods_line_source_documents(line))
+    return {
+        _document_scope_key(document)
+        for document in scope_documents
+        if document
+    }
+
+
+def _goods_line_in_invoice_scope(
+    goods_line: DeclarationGoodsLine,
+    invoice_scope_keys: set[str],
+) -> bool:
+    source_documents = _goods_line_source_documents(goods_line)
+    if not source_documents:
+        return True
+    return any(
+        _document_scope_key(source_document) in invoice_scope_keys
+        for source_document in source_documents
+        if source_document
+    )
 
 
 def _goods_line_source_identity_key(
