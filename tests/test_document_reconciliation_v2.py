@@ -20,6 +20,9 @@ from customs_assistant.batch.document_intelligence import (
     TransportEvidence,
     ValuationEvidence,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    supporting_evidence_bucket_for_field,
+)
 from customs_assistant.batch.origin import build_ocr_fields_from_context
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 
@@ -925,6 +928,48 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
 
     customs_items = store.items_for(SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON)
     assert any(item.source_document == "customs_output.pdf" for item in customs_items)
+
+
+def test_atr_value_heuristic_does_not_rebucket_goods_or_technical_values():
+    """A.TR substring matches in goods text must not override evidence buckets."""
+
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            "goods.candidate",
+            value={"description": "matrix polymer"},
+        )
+        == SupportingEvidenceBucket.ANALYSIS_CLASSIFICATION
+    )
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.PACKING_LIST,
+            "goods.candidate",
+            value={"description": "patrol spare parts"},
+        )
+        == SupportingEvidenceBucket.QUANTITY_WEIGHT
+    )
+
+
+def test_atr_value_heuristic_still_routes_movement_reference_fields():
+    """A.TR references and A.TR documents stay in movement/free-circulation."""
+
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            "origin.proof_type",
+            value="A.TR",
+        )
+        == SupportingEvidenceBucket.MOVEMENT_FREE_CIRCULATION
+    )
+    assert (
+        supporting_evidence_bucket_for_field(
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            "goods.candidate",
+            value={"description": "matrix polymer"},
+        )
+        == SupportingEvidenceBucket.MOVEMENT_FREE_CIRCULATION
+    )
 
 
 def test_reconcile_documents_preserves_downgraded_supporting_candidate_in_store():

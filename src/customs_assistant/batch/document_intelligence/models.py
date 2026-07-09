@@ -732,6 +732,17 @@ def _is_transport_evidence_field(normalized_field: str) -> bool:
     }
 
 
+def _is_atr_movement_reference_field(normalized_field: str) -> bool:
+    """Return whether a field may identify A.TR movement evidence by value."""
+
+    return normalized_field.startswith("movement.") or normalized_field in {
+        "origin.proof_type",
+        "origin.movement_certificate_number",
+        "reference.atr_number",
+        "reference.movement_certificate_number",
+    }
+
+
 def supporting_evidence_bucket_for_field(
     document_type: DocumentType,
     field_key: str,
@@ -770,7 +781,10 @@ def supporting_evidence_bucket_for_field(
     if (
         document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
         or "movement" in function
-        or _is_atr_reference_value(value)
+        or (
+            _is_atr_movement_reference_field(normalized)
+            and _is_atr_reference_value(value)
+        )
     ):
         return SupportingEvidenceBucket.MOVEMENT_FREE_CIRCULATION
     if normalized.startswith("document."):
