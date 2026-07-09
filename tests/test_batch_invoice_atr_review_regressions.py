@@ -820,6 +820,12 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     slash_separator_line = "Goods value / 18.581,20 USD"
     assert reconciler._amount_text_from_line(slash_separator_line) == "18.581,20 USD"
     assert reconciler._currency_from_text(slash_separator_line) == "USD"
+    eur_per_unit_line = "Unit price EUR 20 / 100 kg"
+    assert reconciler._amount_text_from_line(eur_per_unit_line) == "20 EUR"
+    assert reconciler._currency_from_text(eur_per_unit_line) == "EUR"
+    usd_per_unit_line = "Unit price USD 50 / 1000 pcs"
+    assert reconciler._amount_text_from_line(usd_per_unit_line) == "50 USD"
+    assert reconciler._currency_from_text(usd_per_unit_line) == "USD"
 
 
 def test_set6_notification_letter_is_ignored_for_goods_extraction_and_triage() -> None:
