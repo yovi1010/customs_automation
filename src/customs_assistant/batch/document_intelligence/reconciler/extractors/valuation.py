@@ -478,7 +478,10 @@ class ValuationExtractorMixin:
                     return None
                 if self._context_has_slash_ratio_currency(
                     context,
-                ) and not self._EXPLICIT_CURRENCY_LABEL_RE.search(context):
+                ) and not (
+                    self._EXPLICIT_CURRENCY_LABEL_RE.search(context)
+                    or self._context_has_monetary_amount_signal(context)
+                ):
                     return None
                 if not (
                     self._STANDALONE_CURRENCY_CONTEXT_RE.search(context)
@@ -494,6 +497,30 @@ class ValuationExtractorMixin:
             self._CURRENCY_PREFIX_RE.finditer(context)
         )
         return any(self._currency_match_is_slash_ratio(context, match) for match in matches)
+
+    def _context_has_monetary_amount_signal(self, context: str) -> bool:
+        """Return whether context has a non-ratio amount that can support currency."""
+
+        for amount_match in re.finditer(self._AMOUNT_PATTERN, context):
+            if self._amount_span_is_slash_ratio(
+                context,
+                amount_match.start(),
+                amount_match.end(),
+            ):
+                continue
+            if self._bare_amount_match_is_quantity(context, amount_match):
+                continue
+            if self._amount_text_is_strong_monetary_separator_value(
+                amount_match.group(0)
+            ):
+                return True
+        return False
+
+    def _bare_amount_match_is_quantity(self, line: str, match: re.Match[str]) -> bool:
+        """Return whether a bare amount is followed by a quantity unit."""
+
+        after_amount = line[match.end() : min(len(line), match.end() + 32)]
+        return bool(self._MEASUREMENT_UNIT_AFTER_AMOUNT_RE.search(after_amount))
 
     def _context_has_non_ratio_amount(self, context: str) -> bool:
         """Return whether context has an amount-like token that is not a ratio."""

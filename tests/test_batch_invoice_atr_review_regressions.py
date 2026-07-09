@@ -831,6 +831,9 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     assert reconciler._currency_from_text("1 Soap Noodles 80/20 USD") is None
     assert reconciler._amount_text_from_line("Soap Noodles 80/20 USD 22000 KG") is None
     assert reconciler._currency_from_text("Soap Noodles 80/20 USD 22000 KG") is None
+    ratio_with_line_amount = "Soap Noodles 80/20 USD 22000 KG 16700.00"
+    assert reconciler._amount_text_from_line(ratio_with_line_amount) == "16700.00 USD"
+    assert reconciler._currency_from_text(ratio_with_line_amount) == "USD"
 
     valid_line = "Total CIF $18.581,20"
     assert reconciler._amount_text_from_line(valid_line) == "18.581,20 USD"
