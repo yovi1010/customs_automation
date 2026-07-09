@@ -871,6 +871,50 @@ def test_single_line_invoice_total_with_local_service_charge_keeps_goods_value()
     assert valuation_input.lines[0].invoice_value == Decimal("1000.00")
 
 
+def test_header_cif_plain_total_with_service_charge_keeps_goods_value() -> None:
+    """Header CIF evidence must not promote a service-inclusive plain total."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        Invoice No INV-CIF-SERVICE-1
+        Invoice Date 2026-05-01
+        Terms of Delivery: CIF Burgas
+        Description Quantity Unit Price Amount
+        Synthetic resin 100 KG 10.00 USD 1,000.00 USD
+        Local import handling service 1 EA 50.00 USD 50.00 USD
+        Total 1,050.00 USD
+        """,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    normalization = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={
+            document.filename: document.document_type
+            for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(
+            include_adjustments=False
+        ),
+        document_links=bundle.document_links,
+    )
+
+    assert [line.description for line in normalization.lines] == ["Synthetic resin"]
+    assert normalization.lines[0].value == "1000.0 USD"
+
+    valuation_input = declaration_valuation_input_from_bundle(
+        normalization.lines,
+        bundle,
+        fallback_shipment_id="header-cif-service-charge",
+    )
+
+    assert valuation_input.lines[0].invoice_value == Decimal("1000.00")
+
+
 def test_set6_date_header_fragment_is_not_goods_candidate() -> None:
     """OCR date/header fragments such as DATE :04.2020 are not goods rows."""
 

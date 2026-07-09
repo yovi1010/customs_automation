@@ -1620,6 +1620,7 @@ def _single_line_invoice_total_value(
             return None
         if total_money.amount > line_money.amount and not _invoice_total_is_customs_value_basis(
             fact_bundle,
+            selected_goods_lines=goods_lines,
         ):
             return None
     if total_currency and line_currency and total_currency != line_currency:
@@ -1629,6 +1630,8 @@ def _single_line_invoice_total_value(
 
 def _invoice_total_is_customs_value_basis(
     fact_bundle: DeclarationFactBundle,
+    *,
+    selected_goods_lines: list[DeclarationGoodsLine],
 ) -> bool:
     """Return whether invoice total evidence names a customs-value basis."""
 
@@ -1636,6 +1639,11 @@ def _invoice_total_is_customs_value_basis(
     if any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in total_contexts):
         return True
     if not any(_is_plain_invoice_total_context(context) for context in total_contexts):
+        return False
+    if _has_suppressed_financial_amount_lines(
+        fact_bundle,
+        selected_goods_lines=selected_goods_lines,
+    ):
         return False
     return _incoterm_evidence_is_customs_value_basis(fact_bundle)
 
@@ -1655,6 +1663,33 @@ def _incoterm_evidence_is_customs_value_basis(
         *_fact_contexts(fact_bundle.incoterms.named_place),
     ]
     return any(_BORDER_VALUE_INCOTERM_RE.search(context) for context in contexts)
+
+
+def _has_suppressed_financial_amount_lines(
+    fact_bundle: DeclarationFactBundle,
+    *,
+    selected_goods_lines: list[DeclarationGoodsLine],
+) -> bool:
+    selected_line_ids = {line.line_id for line in selected_goods_lines}
+    for goods_line in fact_bundle.goods.lines:
+        if goods_line.line_id in selected_line_ids:
+            continue
+        if goods_line.source_document_type == DocumentType.CREDIT_NOTE:
+            continue
+        if _goods_line_candidate_issue(goods_line) != "financial_or_incoterm_row":
+            continue
+        if _money_amount_for_goods_line(goods_line) is not None:
+            return True
+    return False
+
+
+def _money_amount_for_goods_line(goods_line: DeclarationGoodsLine) -> Decimal | None:
+    currency = _fact_text(goods_line.currency) or _fact_text(goods_line.value) or ""
+    for fact in (goods_line.value, goods_line.description):
+        money = parse_money_amount(_fact_text(fact), default_currency=currency)
+        if money is not None:
+            return money.amount
+    return None
 
 
 def _fact_contexts(fact: DeclarationFact | None) -> list[str]:
