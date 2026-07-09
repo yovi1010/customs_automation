@@ -247,10 +247,18 @@ class GoodsExtractorMixin:
         flags=re.IGNORECASE,
     )
     _LOGISTICS_DESCRIPTION_TAIL_RE = re.compile(
-        r"\s+\b(?:sea\s+)?container\s+loading\b.*$",
+        r"(?:\s+(?:[-,;:/]\s*)?|\(\s*|[-,;:/]\s*)\b(?:(?:sea\s+)?container\s+loading|"
+        r"freight\s+prepaid|shipping\s+marks?|cif\s+port\s+of)\b.*$",
+        flags=re.IGNORECASE,
+    )
+    _LOGISTICS_ONLY_DESCRIPTION_RE = re.compile(
+        r"^\s*(?:(?:sea\s+)?container\s+loading|freight\s+prepaid|"
+        r"shipping\s+marks?|cif\s+port\s+of)\b.*$",
         flags=re.IGNORECASE,
     )
     _LOGISTICS_ROW_RE = re.compile(
+        r"^(?:(?:sea\s+)?container\s+loading|freight\s+prepaid|"
+        r"shipping\s+marks?|cif\s+port\s+of)\b|"
         r"^(?:sea\s+)?container(?:\s+(?:loading|no\.?|number|nr\.?|seal|"
         r"type|details?|stuffing)|\b)|"
         r"\bcontainer\s+(?:loading|no\.?|number|nr\.?|seal|type|details?|stuffing)\b|"
@@ -2601,10 +2609,14 @@ class GoodsExtractorMixin:
     def _non_goods_description(self, description: str) -> bool:
         """Return whether text is a charge, footer, party, or payment row."""
 
-        lowered = description.casefold().strip()
+        gate_description = self._description_before_logistics_tail(description)
+        if gate_description is None:
+            return True
+
+        lowered = gate_description.casefold().strip()
         if not lowered:
             return True
-        if self._DATE_HEADER_FRAGMENT_RE.match(description):
+        if self._DATE_HEADER_FRAGMENT_RE.match(gate_description):
             return True
         normalized = re.sub(r"[^a-zа-я0-9]+", " ", lowered).strip()
         if normalized in {
@@ -2825,8 +2837,9 @@ class GoodsExtractorMixin:
     def _clean_product_description(self, raw_description: str) -> str | None:
         """Remove package/count/freight tails from a product row."""
 
-        description = re.sub(r"\s+", " ", raw_description).strip(" :-")
-        description = self._LOGISTICS_DESCRIPTION_TAIL_RE.sub("", description).strip(" :-")
+        description = self._description_before_logistics_tail(raw_description)
+        if description is None:
+            return None
         description = re.sub(
             r"(?:^|\s)/\s*(?:mt|kg|kgs|t|tons?|tonnes?|pcs?|pieces?|units?)\s*$",
             " ",
@@ -2879,6 +2892,15 @@ class GoodsExtractorMixin:
         if any(term in description.lower() for term in self._STOP_TERMS):
             return None
         return description
+
+    def _description_before_logistics_tail(self, raw_description: str) -> str | None:
+        """Return product text before a known logistics tail, or None for logistics-only text."""
+
+        description = re.sub(r"\s+", " ", raw_description).strip(" :-")
+        if self._LOGISTICS_ONLY_DESCRIPTION_RE.match(description):
+            return None
+        description = self._LOGISTICS_DESCRIPTION_TAIL_RE.sub("", description).strip(" :-")
+        return description or None
 
     def _quantity_from_candidate(
         self,
