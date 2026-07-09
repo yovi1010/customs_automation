@@ -684,7 +684,7 @@ class DocumentReconciler(
                 )
             )
 
-        return DocumentBundle(
+        bundle = DocumentBundle(
             bundle_id=self._bundle_id([filename or "document"]),
             documents=[document_record],
             goods_candidates=goods_candidates,
@@ -697,6 +697,13 @@ class DocumentReconciler(
             missing_information=missing_information,
             confirmation_requests=confirmations,
         )
+        bundle.supporting_evidence_store = self._build_supporting_evidence_store(
+            [bundle],
+            [document_record],
+            document_record if document_record.role == DocumentRole.PRIMARY_GOODS_INVOICE else None,
+            [],
+        )
+        return bundle
 
     @staticmethod
     def _should_prompt_for_supporting_goods_confirmation(
@@ -1407,6 +1414,12 @@ class DocumentReconciler(
             and "commercial_invoice_value" not in valuation_evidence.missing_fields
         ):
             valuation_evidence.missing_fields.append("commercial_invoice_value")
+        supporting_evidence_store = self._build_supporting_evidence_store(
+            child_bundles,
+            document_records,
+            primary_record,
+            document_links,
+        )
 
         return DocumentBundle(
             bundle_id=self._bundle_id([document.filename for document in documents]),
@@ -1421,6 +1434,7 @@ class DocumentReconciler(
             valuation_evidence=valuation_evidence,
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
+            supporting_evidence_store=supporting_evidence_store,
             declaration_facts=declaration_facts,
             missing_information=missing_information,
             conflicts=conflicts,

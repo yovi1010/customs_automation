@@ -34,9 +34,16 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     PrimaryInvoiceScope,
     PrimaryInvoiceScopeSegment,
+    SupportingDocumentEvidenceItem,
+    SupportingDocumentEvidenceStore,
     TransportEvidence,
     ValuationEvidence,
     document_evidence_uses,
+    document_evidence_strength_for_field,
+    document_field_evidence_uses,
+    document_legal_function,
+    document_source_reliability_for_field,
+    supporting_evidence_bucket_for_field,
 )
 from customs_assistant.batch.document_intelligence.source_priority import (
     source_authority_for_field,
@@ -1106,6 +1113,354 @@ class ReconcilerMergingMixin:
                     missing.append(item)
                     seen.add(item)
         return missing
+
+    def _build_supporting_evidence_store(
+        self,
+        child_bundles: Sequence[DocumentBundle],
+        records: Sequence[DocumentRecord],
+        primary_record: DocumentRecord | None,
+        document_links: Sequence[DocumentLink],
+    ) -> SupportingDocumentEvidenceStore:
+        """Build a typed store for supporting facts and candidates."""
+
+        store = SupportingDocumentEvidenceStore()
+        records_by_document = {
+            record.filename: record
+            for record in records
+            if record.filename
+        }
+        links_by_source = {
+            link.source_filename: link
+            for link in document_links
+            if link.source_filename
+        }
+        seen: set[tuple[str, str, str, str, str]] = set()
+
+        def add_item(item: SupportingDocumentEvidenceItem) -> None:
+            key = (
+                item.kind,
+                item.field_key,
+                item.source_document,
+                repr(item.value),
+                item.excerpt,
+            )
+            if key in seen:
+                return
+            store.add_item(item)
+            seen.add(key)
+
+        for record in records:
+            if not self._is_supporting_evidence_record(record, primary_record):
+                continue
+            add_item(
+                self._supporting_record_evidence_item(
+                    record,
+                    links_by_source.get(record.filename),
+                )
+            )
+
+        for bundle in child_bundles:
+            for candidate in bundle.goods_candidates:
+                for source_document in self._candidate_source_documents(candidate):
+                    record = records_by_document.get(source_document)
+                    if record is None or not self._is_supporting_evidence_record(record, primary_record):
+                        continue
+                    add_item(
+                        self._supporting_candidate_evidence_item(
+                            candidate,
+                            record,
+                            links_by_source.get(source_document),
+                        )
+                    )
+
+            for fact in (*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives):
+                for source_document in self._fact_source_documents(fact):
+                    record = records_by_document.get(source_document)
+                    if record is None or not self._is_supporting_evidence_record(record, primary_record):
+                        continue
+                    add_item(
+                        self._supporting_fact_evidence_item(
+                            fact,
+                            record,
+                            links_by_source.get(source_document),
+                        )
+                    )
+
+        return store
+
+    @staticmethod
+    def _is_supporting_evidence_record(
+        record: DocumentRecord,
+        primary_record: DocumentRecord | None,
+    ) -> bool:
+        """Return whether a record belongs in the supporting evidence store."""
+
+        if primary_record is not None and record.filename == primary_record.filename:
+            return False
+        return record.role != DocumentRole.PRIMARY_GOODS_INVOICE
+
+    def _supporting_record_evidence_item(
+        self,
+        record: DocumentRecord,
+        link: DocumentLink | None,
+    ) -> SupportingDocumentEvidenceItem:
+        """Return a store item that preserves document-level evidence."""
+
+        legal_function = record.legal_function or document_legal_function(record.document_type)
+        field_key = "document.legal_function"
+        uses = record.usable_for or document_evidence_uses(record.document_type, record.role)
+        reliability = (
+            "review_only"
+            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
+            else document_source_reliability_for_field(
+                record.document_type,
+                field_key,
+                role=record.role,
+            )
+        )
+        strength = "audit_only" if reliability == "review_only" else "corroborating"
+        excerpt = self._record_evidence_excerpt(record, legal_function)
+        return SupportingDocumentEvidenceItem(
+            bucket=supporting_evidence_bucket_for_field(
+                record.document_type,
+                field_key,
+                legal_function=legal_function,
+            ),
+            kind="document_record",
+            field_key=field_key,
+            source_document=record.filename,
+            source_document_type=record.document_type,
+            source_role=record.role,
+            legal_function=legal_function,
+            value={
+                "document_type": record.document_type.value,
+                "role": record.role.value,
+                "legal_function": legal_function,
+            },
+            excerpt=excerpt,
+            provenance=self._record_evidence_provenance(record, field_key, excerpt),
+            usable_for=list(uses),
+            source_reliability_for_field=reliability,
+            evidence_strength=strength,
+            requires_review=True,
+            can_create_goods_line=False,
+            link_applicability=self._link_applicability(link),
+            shipment_linkage=self._link_shipment_linkage(link),
+            notes="Supporting document retained as reviewable evidence.",
+        )
+
+    def _supporting_fact_evidence_item(
+        self,
+        fact: DeclarationFact,
+        record: DocumentRecord,
+        link: DocumentLink | None,
+    ) -> SupportingDocumentEvidenceItem:
+        """Return a store item for one supporting declaration fact."""
+
+        legal_function = record.legal_function or document_legal_function(record.document_type)
+        uses = document_field_evidence_uses(
+            record.document_type,
+            fact.key,
+            value=fact.value,
+            role=record.role,
+        )
+        reliability = document_source_reliability_for_field(
+            record.document_type,
+            fact.key,
+            value=fact.value,
+            role=record.role,
+        )
+        provenance = [
+            anchor.to_provenance()
+            for anchor in fact.anchors
+            if anchor.source_document == record.filename
+        ] or [anchor.to_provenance() for anchor in fact.anchors]
+        excerpt = self._fact_evidence_excerpt(fact, record.filename)
+        return SupportingDocumentEvidenceItem(
+            bucket=supporting_evidence_bucket_for_field(
+                record.document_type,
+                fact.key,
+                value=fact.value,
+                legal_function=legal_function,
+            ),
+            kind="declaration_fact",
+            field_key=fact.key,
+            source_document=record.filename,
+            source_document_type=record.document_type,
+            source_role=record.role,
+            legal_function=legal_function,
+            value=fact.value,
+            excerpt=excerpt,
+            provenance=provenance,
+            usable_for=uses,
+            source_reliability_for_field=reliability,
+            evidence_strength=document_evidence_strength_for_field(
+                record.document_type,
+                fact.key,
+                value=fact.value,
+                role=record.role,
+            ),
+            requires_review=True,
+            can_create_goods_line=False,
+            link_applicability=self._link_applicability(link),
+            shipment_linkage=self._link_shipment_linkage(link),
+            notes=fact.notes or "Supporting fact retained without auto-promotion.",
+        )
+
+    def _supporting_candidate_evidence_item(
+        self,
+        candidate: GoodsLineCandidate,
+        record: DocumentRecord,
+        link: DocumentLink | None,
+    ) -> SupportingDocumentEvidenceItem:
+        """Return a store item for a supporting goods candidate."""
+
+        legal_function = record.legal_function or document_legal_function(record.document_type)
+        field_key = "goods.candidate"
+        uses = document_field_evidence_uses(
+            record.document_type,
+            "goods.description",
+            value=candidate.description,
+            role=record.role,
+        )
+        candidate_provenance = [
+            provenance
+            for provenance in candidate.provenance
+            if provenance.source_document == record.filename
+        ] or list(candidate.provenance)
+        excerpt = next((provenance.excerpt for provenance in candidate_provenance if provenance.excerpt), "")
+        return SupportingDocumentEvidenceItem(
+            bucket=supporting_evidence_bucket_for_field(
+                record.document_type,
+                field_key,
+                value=candidate.description,
+                legal_function=legal_function,
+            ),
+            kind="goods_candidate",
+            field_key=field_key,
+            source_document=record.filename,
+            source_document_type=record.document_type,
+            source_role=record.role,
+            legal_function=legal_function,
+            value={
+                "description": candidate.description,
+                "value": candidate.value,
+                "currency": candidate.currency,
+                "quantity": candidate.quantity,
+                "unit": candidate.unit,
+            },
+            excerpt=excerpt or candidate.description,
+            provenance=candidate_provenance,
+            usable_for=uses,
+            source_reliability_for_field=document_source_reliability_for_field(
+                record.document_type,
+                "goods.description",
+                value=candidate.description,
+                role=record.role,
+            ),
+            evidence_strength=document_evidence_strength_for_field(
+                record.document_type,
+                "goods.description",
+                value=candidate.description,
+                role=record.role,
+            ),
+            requires_review=True,
+            can_create_goods_line=False,
+            link_applicability=self._link_applicability(link),
+            shipment_linkage=self._link_shipment_linkage(link),
+            notes="Supporting goods candidate retained for review and not auto-promoted.",
+        )
+
+    @staticmethod
+    def _candidate_source_documents(candidate: GoodsLineCandidate) -> list[str]:
+        """Return source documents referenced by a goods candidate."""
+
+        sources: list[str] = []
+        for provenance in candidate.provenance:
+            if provenance.source_document and provenance.source_document not in sources:
+                sources.append(provenance.source_document)
+        return sources
+
+    @staticmethod
+    def _fact_source_documents(fact: DeclarationFact) -> list[str]:
+        """Return source documents referenced by a declaration fact."""
+
+        sources: list[str] = []
+        for anchor in fact.anchors:
+            if anchor.source_document and anchor.source_document not in sources:
+                sources.append(anchor.source_document)
+        return sources
+
+    @staticmethod
+    def _record_evidence_excerpt(
+        record: DocumentRecord,
+        legal_function: str,
+    ) -> str:
+        """Return a compact source excerpt for a document-level item."""
+
+        for provenance in record.provenance:
+            if provenance.excerpt:
+                return provenance.excerpt
+        for fact in record.facts:
+            for provenance in fact.provenance:
+                if provenance.excerpt:
+                    return provenance.excerpt
+        return record.title or legal_function or record.document_type.value
+
+    @staticmethod
+    def _record_evidence_provenance(
+        record: DocumentRecord,
+        field_key: str,
+        excerpt: str,
+    ) -> list[EvidenceProvenance]:
+        """Return provenance for a document-level item."""
+
+        if record.provenance:
+            return [
+                provenance.model_copy(update={"field_path": field_key})
+                for provenance in record.provenance[:3]
+            ]
+        return [
+            EvidenceProvenance(
+                source_document=record.filename,
+                source_type="document_reconciliation",
+                field_path=field_key,
+                excerpt=excerpt,
+                page_number=record.page_range[0] if record.page_range else None,
+                confidence=record.confidence,
+            )
+        ]
+
+    @staticmethod
+    def _fact_evidence_excerpt(
+        fact: DeclarationFact,
+        source_document: str,
+    ) -> str:
+        """Return the best excerpt for a fact/source pair."""
+
+        for anchor in fact.anchors:
+            if anchor.source_document == source_document and anchor.excerpt:
+                return anchor.excerpt
+        for anchor in fact.anchors:
+            if anchor.excerpt:
+                return anchor.excerpt
+        return str(fact.value or "")[:240]
+
+    @staticmethod
+    def _link_applicability(
+        link: DocumentLink | None,
+    ) -> DocumentLinkApplicability:
+        """Return link applicability for a store item."""
+
+        return link.applicability if link is not None else DocumentLinkApplicability.NEEDS_REVIEW
+
+    @staticmethod
+    def _link_shipment_linkage(
+        link: DocumentLink | None,
+    ) -> DocumentShipmentLinkage:
+        """Return shipment linkage for a store item."""
+
+        return link.shipment_linkage if link is not None else DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
 
     def _build_document_links(
         self,

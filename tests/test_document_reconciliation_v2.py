@@ -13,6 +13,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentRecord,
     DocumentReconciler,
     DocumentRole,
+    SupportingEvidenceBucket,
     DocumentType,
     DocumentValidationEngine,
     DocumentValidationStatus,
@@ -801,6 +802,104 @@ def test_reconcile_documents_selects_primary_and_links_supporting_documents():
         "Zitrusfrüchte",
     }
     assert bundle.transport_evidence.freight_amounts
+
+
+def test_reconcile_documents_builds_supporting_document_evidence_store():
+    """Supporting documents stay reviewable evidence without creating goods lines."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="packing_list.pdf",
+                text="""
+                Packing List
+                Invoice No CI-431
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Net Weight 950 kg
+                Gross Weight 1000 kg
+                """,
+                confirmed_document_type=DocumentType.PACKING_LIST,
+                confirmed_role=DocumentRole.SUPPORTING_PACKING,
+            ),
+            DocumentInput(
+                filename="certificate_of_analysis.pdf",
+                text="""
+                Certificate of Analysis
+                Product Citrus concentrate
+                Composition: citrus solids 64 percent
+                Brix 64
+                """,
+                confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
+                confirmed_role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+            ),
+            DocumentInput(
+                filename="service_invoice.pdf",
+                text="""
+                Service Invoice
+                Customs representation service charge 150.00 EUR
+                """,
+                confirmed_document_type=DocumentType.SERVICE_INVOICE,
+                confirmed_role=DocumentRole.IGNORE,
+            ),
+            DocumentInput(
+                filename="customs_output.pdf",
+                text="""
+                Customs declaration comparison copy
+                Commodity code 2009890000
+                """,
+                confirmed_document_type=DocumentType.CUSTOMS_DECLARATION,
+                confirmed_role=DocumentRole.IGNORE,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "commercial_invoice.pdf"
+    assert [
+        (item["description"], item["value"], item["currency"])
+        for item in bundle.extraction_items()
+    ] == [("Citrus concentrate", 1200.0, "EUR")]
+
+    store = bundle.supporting_evidence_store
+    assert set(store.buckets) == set(SupportingEvidenceBucket)
+
+    quantity_items = store.items_for(SupportingEvidenceBucket.QUANTITY_WEIGHT)
+    assert any(item.source_document == "packing_list.pdf" for item in quantity_items)
+    assert all(not item.can_create_goods_line for item in quantity_items)
+    assert any(
+        item.kind == "goods_candidate"
+        and item.source_document == "packing_list.pdf"
+        and item.requires_review
+        for item in quantity_items
+    )
+
+    analysis_items = store.items_for(SupportingEvidenceBucket.ANALYSIS_CLASSIFICATION)
+    assert any(
+        item.source_document == "certificate_of_analysis.pdf"
+        and DocumentEvidenceUse.CLASSIFICATION in item.usable_for
+        for item in analysis_items
+    )
+
+    service_items = store.items_for(SupportingEvidenceBucket.SERVICE_CHARGES)
+    assert any(item.source_document == "service_invoice.pdf" for item in service_items)
+    assert all(item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY] for item in service_items)
+
+    customs_items = store.items_for(SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON)
+    assert any(item.source_document == "customs_output.pdf" for item in customs_items)
 
 
 def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
