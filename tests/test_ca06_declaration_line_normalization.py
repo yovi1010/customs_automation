@@ -249,6 +249,42 @@ def test_border_incoterm_total_rows_do_not_create_goods_lines() -> None:
         assert [line.description for line in result.lines] == ["Synthetic resin"]
 
 
+def test_bare_terminal_product_line_is_not_suppressed_as_service_charge() -> None:
+    """A terse Terminal goods row stays, while terminal handling remains service."""
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Terminal",
+                        quantity="10",
+                        unit="PCS",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-002",
+                        "Terminal handling service",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            )
+        ),
+        source_document_types={"commercial_invoice.pdf": DocumentType.COMMERCIAL_INVOICE},
+        primary_goods_document="commercial_invoice.pdf",
+    )
+
+    assert [line.description for line in result.lines] == ["Terminal"]
+    assert result.lines[0].quantity == 10.0
+    assert result.lines[0].value == "1000.00 USD"
+
+
 def test_suppressed_charge_with_reused_segment_line_id_blocks_total_override() -> None:
     """Suppressed rows from another segment must not be skipped by line ID only."""
 

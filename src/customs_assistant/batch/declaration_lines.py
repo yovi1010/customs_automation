@@ -227,6 +227,10 @@ _NON_PRODUCT_DESCRIPTION_TOKENS = {
     *(token.casefold() for token in _PACKAGE_UNIT_TOKENS),
 }
 
+_TERSE_PRODUCT_DESCRIPTION_TOKENS = {
+    "terminal",
+}
+
 
 @dataclass(frozen=True)
 class _OriginCountryCandidate:
@@ -981,9 +985,9 @@ def _goods_line_candidate_issue(goods_line: DeclarationGoodsLine) -> str | None:
         return "package_only_row"
     if _is_pure_weight_goods_line(goods_line, normalized_description):
         return "weight_only_row"
-    if _is_financial_or_incoterm_only_goods_line(text, description):
+    if _is_financial_or_incoterm_only_goods_line(text, goods_line, description):
         return "financial_or_incoterm_row"
-    if not _has_credible_product_description(description):
+    if not _has_credible_goods_description(goods_line, description):
         return "non_goods_description"
     return None
 
@@ -1003,7 +1007,7 @@ def _is_package_only_goods_line(
     return (
         unit in _PACKAGE_UNIT_TOKENS
         and _fact_text(goods_line.quantity) is not None
-        and not _has_credible_product_description(normalized_description)
+        and not _has_credible_goods_description(goods_line, normalized_description)
     )
 
 
@@ -1017,18 +1021,45 @@ def _is_pure_weight_goods_line(
     unit = _unit_token(_fact_text(goods_line.unit)) or _unit_token(_fact_text(goods_line.currency))
     has_weight_label = any(token in tokens for token in {"net", "nett", "gross", "brut", "brüt", "weight"})
     has_weight_value = _fact_text(goods_line.quantity) is not None or _fact_text(goods_line.value) is not None
+    has_credible_description = _has_credible_goods_description(goods_line, normalized_description)
     return (
         unit in _MASS_UNIT_TOKENS
         and has_weight_value
-        and (has_weight_label or not _has_credible_product_description(normalized_description))
-        and not _has_credible_product_description(normalized_description)
+        and (has_weight_label or not has_credible_description)
+        and not has_credible_description
     )
 
 
-def _is_financial_or_incoterm_only_goods_line(text: str, description: str) -> bool:
+def _is_financial_or_incoterm_only_goods_line(
+    text: str,
+    goods_line: DeclarationGoodsLine,
+    description: str,
+) -> bool:
     if not _PAYMENT_BANK_TAX_OR_INCOTERM_RE.search(text):
         return False
-    return not _has_credible_product_description(description)
+    return not _has_credible_goods_description(goods_line, description)
+
+
+def _has_credible_goods_description(
+    goods_line: DeclarationGoodsLine,
+    description: str,
+) -> bool:
+    if _has_credible_product_description(description):
+        return True
+    return _is_terse_product_goods_line(goods_line, description)
+
+
+def _is_terse_product_goods_line(
+    goods_line: DeclarationGoodsLine,
+    description: str,
+) -> bool:
+    tokens = _description_tokens(description)
+    return (
+        len(tokens) == 1
+        and tokens[0] in _TERSE_PRODUCT_DESCRIPTION_TOKENS
+        and _fact_text(goods_line.quantity) is not None
+        and _fact_text(goods_line.value) is not None
+    )
 
 
 def _has_credible_product_description(description: str) -> bool:
