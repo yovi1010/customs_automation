@@ -1728,7 +1728,7 @@ def _has_suppressed_financial_amount_lines(
         _goods_line_source_identity_key(line)
         for line in selected_goods_lines
     }
-    invoice_scope_keys = _selected_invoice_scope_keys(
+    invoice_scope_documents = _selected_invoice_scope_documents(
         selected_goods_lines,
         primary_goods_document=primary_goods_document,
         primary_invoice_scope_documents=primary_invoice_scope_documents,
@@ -1739,7 +1739,7 @@ def _has_suppressed_financial_amount_lines(
             or _goods_line_source_identity_key(goods_line) in selected_source_keys
         ):
             continue
-        if invoice_scope_keys and not _goods_line_in_invoice_scope(goods_line, invoice_scope_keys):
+        if invoice_scope_documents and not _goods_line_in_invoice_scope(goods_line, invoice_scope_documents):
             continue
         if goods_line.source_document_type == DocumentType.CREDIT_NOTE:
             continue
@@ -1750,7 +1750,7 @@ def _has_suppressed_financial_amount_lines(
     return False
 
 
-def _selected_invoice_scope_keys(
+def _selected_invoice_scope_documents(
     selected_goods_lines: list[DeclarationGoodsLine],
     *,
     primary_goods_document: str | None,
@@ -1762,7 +1762,7 @@ def _selected_invoice_scope_keys(
     for line in selected_goods_lines:
         scope_documents.update(_goods_line_source_documents(line))
     return {
-        _document_scope_key(document)
+        _document_identity_key(document)
         for document in scope_documents
         if document
     }
@@ -1770,16 +1770,36 @@ def _selected_invoice_scope_keys(
 
 def _goods_line_in_invoice_scope(
     goods_line: DeclarationGoodsLine,
-    invoice_scope_keys: set[str],
+    invoice_scope_documents: set[str],
 ) -> bool:
     source_documents = _goods_line_source_documents(goods_line)
     if not source_documents:
         return True
-    return any(
-        _document_scope_key(source_document) in invoice_scope_keys
-        for source_document in source_documents
-        if source_document
+    scope_has_page_segments = any(
+        _document_has_page_scope(document)
+        for document in invoice_scope_documents
     )
+    scope_base_keys = {
+        _document_scope_key(document)
+        for document in invoice_scope_documents
+    }
+    for source_document in source_documents:
+        source_key = _document_identity_key(source_document)
+        if source_key in invoice_scope_documents:
+            return True
+        if scope_has_page_segments and _document_has_page_scope(source_document):
+            continue
+        if _document_scope_key(source_document) in scope_base_keys:
+            return True
+    return False
+
+
+def _document_identity_key(document_name: str) -> str:
+    return " ".join(document_name.strip().casefold().split())
+
+
+def _document_has_page_scope(document_name: str) -> bool:
+    return re.search(r"#pages?=", document_name, flags=re.IGNORECASE) is not None
 
 
 def _goods_line_source_identity_key(
