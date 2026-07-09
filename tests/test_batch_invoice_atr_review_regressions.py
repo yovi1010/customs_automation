@@ -821,6 +821,10 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     assert reconciler._amount_text_from_line("Grade 1/2 USD") is None
     assert reconciler._currency_from_text("Blend 5 / 95 USD") is None
     assert reconciler._currency_from_text("Grade 1 / 2 USD") is None
+    assert reconciler._amount_text_from_line("Blend 12.5/87.5 USD") is None
+    assert reconciler._amount_text_from_line("Blend 12,5/87,5 USD") is None
+    assert reconciler._currency_from_text("Blend 12.5 / 87.5 USD") is None
+    assert reconciler._currency_from_text("Blend 12,5 / 87,5 USD") is None
     assert reconciler._amount_text_from_line("Blend 1/500 USD") is None
     assert reconciler._currency_from_text("Blend 1 / 500 USD") is None
     assert reconciler._amount_text_from_line("1 Soap Noodles 80/20 USD") is None

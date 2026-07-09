@@ -325,10 +325,7 @@ class ValuationExtractorMixin:
     def _amount_span_is_slash_ratio(cls, text: str, start: int, end: int) -> bool:
         """Return whether an amount span is one side of a product ratio."""
 
-        while start > 0 and text[start - 1].isdigit():
-            start -= 1
-        while end < len(text) and text[end : end + 1].isdigit():
-            end += 1
+        start, end = cls._expand_numeric_token_span(text, start, end)
         if cls._amount_span_is_numbered_separator(text, start, end):
             return False
         before = text[max(0, start - 16) : start]
@@ -337,6 +334,42 @@ class ValuationExtractorMixin:
             re.search(r"\d\s*/\s*$", before)
             or re.search(r"^\s*/\s*\d", after)
         )
+
+    @staticmethod
+    def _expand_numeric_token_span(text: str, start: int, end: int) -> tuple[int, int]:
+        """Expand a partial amount span to include decimal separators."""
+
+        while start > 0:
+            previous = text[start - 1]
+            if previous.isdigit():
+                start -= 1
+                continue
+            if (
+                previous in ".,"
+                and start > 1
+                and text[start - 2].isdigit()
+                and end > start
+                and text[start : start + 1].isdigit()
+            ):
+                start -= 1
+                continue
+            break
+        while end < len(text):
+            current = text[end : end + 1]
+            if current.isdigit():
+                end += 1
+                continue
+            if (
+                current in ".,"
+                and end > start
+                and text[end - 1].isdigit()
+                and end + 1 < len(text)
+                and text[end + 1].isdigit()
+            ):
+                end += 1
+                continue
+            break
+        return start, end
 
     @classmethod
     def _amount_span_is_numbered_separator(cls, text: str, start: int, end: int) -> bool:
