@@ -85,7 +85,7 @@ class ValuationExtractorMixin:
         flags=re.IGNORECASE,
     )
     _MONETARY_AMOUNT_SHAPE_RE = re.compile(
-        r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)[.,]\d{2}$"
+        r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)(?:[.,]\d{2})?$"
     )
     _STANDALONE_CURRENCY_CONTEXT_RE = re.compile(
         r"\b(?:currency|curr\.?|ccy|amount|total|invoice\s+total|grand\s+total|"
