@@ -106,7 +106,7 @@ class DocumentReconciler(
 ):
     """Reconcile OCR text into a typed document evidence bundle."""
 
-    _AMOUNT_PATTERN = r"\d{1,3}(?:[,\.\s]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?"
+    _AMOUNT_PATTERN = r"\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?"
     _ISO_CURRENCY_CODES = (
         "AED",
         "AFN",

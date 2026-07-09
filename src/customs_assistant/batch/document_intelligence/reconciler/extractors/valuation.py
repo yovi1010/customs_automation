@@ -72,6 +72,27 @@ class ValuationExtractorMixin:
         r"cases?|boxes?|colli|kolli|quantity|qty|miktar|количество|тегло)\b",
         flags=re.IGNORECASE,
     )
+    _PER_UNIT_DENOMINATOR_RE = re.compile(
+        r"^\s*/\s*\d{1,6}(?:[.,]\d+)?\s*"
+        r"(?:kg|kgs|kgm|g|grams?|lb|lbs|pounds?|mt|t|tons?|tonnes?|pcs?|pieces?|units?|"
+        r"packages?|pallets?|big\s*bags?|bigbags?|bags?|cartons?|cases?|"
+        r"boxes?|colli|kolli)\b",
+        flags=re.IGNORECASE,
+    )
+    _MEASUREMENT_UNIT_AFTER_AMOUNT_RE = re.compile(
+        r"^\s*(?:kg|kgs|kgm|g|grams?|lb|lbs|pounds?|mt|t|tons?|tonnes?|"
+        r"pcs?|pieces?|units?|packages?|pallets?|big\s*bags?|bigbags?|"
+        r"bags?|cartons?|cases?|boxes?|colli|kolli)\b",
+        flags=re.IGNORECASE,
+    )
+    _SLASH_SEPARATOR_VALUE_CONTEXT_RE = re.compile(
+        r"\b(?:goods\s+value|invoice\s+total|grand\s+total|line\s+total|"
+        r"subtotal|total|value)\b",
+        flags=re.IGNORECASE,
+    )
+    _MONETARY_AMOUNT_SHAPE_RE = re.compile(
+        r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)(?:[.,]\d{2})?$"
+    )
     _STANDALONE_CURRENCY_CONTEXT_RE = re.compile(
         r"\b(?:currency|curr\.?|ccy|amount|total|invoice\s+total|grand\s+total|"
         r"goods\s+value|value|price|unit\s+price|line\s+total|subtotal|"
@@ -167,6 +188,8 @@ class ValuationExtractorMixin:
             for match in matches
             if not self._currency_match_is_measurement_unit(line, match)
             and not self._currency_match_is_artifact(line, match)
+            and not self._currency_match_is_slash_ratio(line, match)
+            and not self._currency_amount_match_is_quantity(line, match)
         ]
         if matches:
             match = sorted(matches, key=lambda item: item.start())[-1]
@@ -226,10 +249,22 @@ class ValuationExtractorMixin:
             if not self._currency_match_is_measurement_unit(
                 value,
                 suffix_match,
+            ) and not self._currency_match_is_slash_ratio(
+                value,
+                suffix_match,
+            ) and not self._currency_amount_match_is_quantity(
+                value,
+                suffix_match,
             ) and not self._currency_match_is_artifact(value, suffix_match):
                 return self._normalize_currency_token(suffix_match.group("currency"))
         for prefix_match in self._CURRENCY_PREFIX_RE.finditer(value):
             if not self._currency_match_is_measurement_unit(
+                value,
+                prefix_match,
+            ) and not self._currency_match_is_slash_ratio(
+                value,
+                prefix_match,
+            ) and not self._currency_amount_match_is_quantity(
                 value,
                 prefix_match,
             ) and not self._currency_match_is_artifact(value, prefix_match):
@@ -256,6 +291,12 @@ class ValuationExtractorMixin:
         """Return amount text when a nearby header/name supplies currency."""
 
         for amount_match in reversed(list(re.finditer(self._AMOUNT_PATTERN, line or ""))):
+            if self._amount_span_is_slash_ratio(
+                line,
+                amount_match.start(),
+                amount_match.end(),
+            ):
+                continue
             window = line[
                 max(0, amount_match.start() - 64) : min(
                     len(line),
@@ -279,6 +320,109 @@ class ValuationExtractorMixin:
         if self._MEASUREMENT_CONTEXT_RE.search(window):
             return True
         return currency in {"KG", "KGM"}
+
+    @classmethod
+    def _amount_span_is_slash_ratio(cls, text: str, start: int, end: int) -> bool:
+        """Return whether an amount span is one side of a product ratio."""
+
+        start, end = cls._expand_numeric_token_span(text, start, end)
+        if cls._amount_span_is_numbered_separator(text, start, end):
+            return False
+        before = text[max(0, start - 16) : start]
+        after = text[end : min(len(text), end + 16)]
+        return bool(
+            re.search(r"\d\s*/\s*$", before)
+            or re.search(r"^\s*/\s*\d", after)
+        )
+
+    @staticmethod
+    def _expand_numeric_token_span(text: str, start: int, end: int) -> tuple[int, int]:
+        """Expand a partial amount span to include decimal separators."""
+
+        while start > 0:
+            previous = text[start - 1]
+            if previous.isdigit():
+                start -= 1
+                continue
+            if (
+                previous in ".,"
+                and start > 1
+                and text[start - 2].isdigit()
+                and end > start
+                and text[start : start + 1].isdigit()
+            ):
+                start -= 1
+                continue
+            break
+        while end < len(text):
+            current = text[end : end + 1]
+            if current.isdigit():
+                end += 1
+                continue
+            if (
+                current in ".,"
+                and end > start
+                and text[end - 1].isdigit()
+                and end + 1 < len(text)
+                and text[end + 1].isdigit()
+            ):
+                end += 1
+                continue
+            break
+        return start, end
+
+    @classmethod
+    def _amount_span_is_numbered_separator(cls, text: str, start: int, end: int) -> bool:
+        """Return whether a slash before an amount is a row/field separator."""
+
+        amount_text = text[start:end].strip()
+        if not cls._MONETARY_AMOUNT_SHAPE_RE.search(amount_text):
+            return False
+        before = text[max(0, start - 64) : start]
+        marker = re.search(r"(?P<marker>\d{1,3})(?P<separator_space>\s+)/\s*$", before)
+        if marker is None:
+            return False
+        if cls._SLASH_SEPARATOR_VALUE_CONTEXT_RE.search(before):
+            return True
+        prefix_before_marker = before[: marker.start()]
+        if re.search(r"[A-Za-zА-Яа-я]", prefix_before_marker):
+            return False
+        return cls._amount_text_is_strong_monetary_separator_value(amount_text)
+
+    @staticmethod
+    def _amount_text_is_strong_monetary_separator_value(amount_text: str) -> bool:
+        """Return whether an unlabeled slash tail is likely a monetary value."""
+
+        digits = re.sub(r"\D", "", amount_text)
+        return bool(re.search(r"[,.]", amount_text)) or len(digits) >= 3
+
+    def _currency_match_is_slash_ratio(self, line: str, match: re.Match[str]) -> bool:
+        """Return whether a currency amount match is actually a product ratio."""
+
+        if self._currency_match_has_per_unit_denominator(line, match):
+            return False
+        return self._amount_span_is_slash_ratio(
+            line,
+            match.start("amount"),
+            match.end("amount"),
+        )
+
+    def _currency_match_has_per_unit_denominator(
+        self,
+        line: str,
+        match: re.Match[str],
+    ) -> bool:
+        """Return whether a currency amount match is a per-unit price."""
+
+        denominator_start = max(match.end("amount"), match.end("currency"))
+        denominator_window = line[denominator_start : min(len(line), denominator_start + 32)]
+        return bool(self._PER_UNIT_DENOMINATOR_RE.search(denominator_window))
+
+    def _currency_amount_match_is_quantity(self, line: str, match: re.Match[str]) -> bool:
+        """Return whether a currency amount match is followed by a quantity unit."""
+
+        after_amount = line[match.end("amount") : min(len(line), match.end("amount") + 32)]
+        return bool(self._MEASUREMENT_UNIT_AFTER_AMOUNT_RE.search(after_amount))
 
     def _line_is_amount_words_currency_artifact(self, line: str) -> bool:
         """Return whether a line is an amount-in-words OCR artifact."""
@@ -329,9 +473,60 @@ class ValuationExtractorMixin:
                     context,
                 ) and not self._EXPLICIT_CURRENCY_LABEL_RE.search(context):
                     return None
+                if self._context_has_slash_ratio_currency(
+                    context,
+                ) and not (
+                    self._EXPLICIT_CURRENCY_LABEL_RE.search(context)
+                    or self._context_has_monetary_amount_signal(context)
+                ):
+                    return None
                 if not (
                     self._STANDALONE_CURRENCY_CONTEXT_RE.search(context)
-                    or re.search(self._AMOUNT_PATTERN, context)
+                    or self._context_has_non_ratio_amount(context)
                 ):
                     return None
         return normalized
+
+    def _context_has_slash_ratio_currency(self, context: str) -> bool:
+        """Return whether context has a currency match rejected as a ratio."""
+
+        matches = list(self._CURRENCY_RE.finditer(context)) + list(
+            self._CURRENCY_PREFIX_RE.finditer(context)
+        )
+        return any(self._currency_match_is_slash_ratio(context, match) for match in matches)
+
+    def _context_has_monetary_amount_signal(self, context: str) -> bool:
+        """Return whether context has a non-ratio amount that can support currency."""
+
+        for amount_match in re.finditer(self._AMOUNT_PATTERN, context):
+            if self._amount_span_is_slash_ratio(
+                context,
+                amount_match.start(),
+                amount_match.end(),
+            ):
+                continue
+            if self._bare_amount_match_is_quantity(context, amount_match):
+                continue
+            if self._amount_text_is_strong_monetary_separator_value(
+                amount_match.group(0)
+            ):
+                return True
+        return False
+
+    def _bare_amount_match_is_quantity(self, line: str, match: re.Match[str]) -> bool:
+        """Return whether a bare amount is followed by a quantity unit."""
+
+        after_amount = line[match.end() : min(len(line), match.end() + 32)]
+        return bool(self._MEASUREMENT_UNIT_AFTER_AMOUNT_RE.search(after_amount))
+
+    def _context_has_non_ratio_amount(self, context: str) -> bool:
+        """Return whether context has an amount-like token that is not a ratio."""
+
+        for amount_match in re.finditer(self._AMOUNT_PATTERN, context):
+            if not self._amount_span_is_slash_ratio(
+                context,
+                amount_match.start(),
+                amount_match.end(),
+            ):
+                return True
+        return False
