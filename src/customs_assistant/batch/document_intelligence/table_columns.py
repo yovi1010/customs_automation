@@ -84,6 +84,12 @@ _DESCRIPTION_ALIASES = frozenset(
         "warenbezeichnung",
         "aciklama",
         "açıklama",
+        "mal tanimi",
+        "mal tanımı",
+        "mallarin tanimi",
+        "malların tanımı",
+        "malin tanimi",
+        "malın tanımı",
         "mal hizmet aciklamasi",
         "mal hizmet açıklaması",
         "malzeme hizmet aciklamasi",
@@ -175,6 +181,14 @@ _NET_WEIGHT_ALIASES = frozenset(
         "нето",
         "nettogewicht",
         "poids net",
+        "net agirlik",
+        "net ağırlık",
+        "net agirlik kg",
+        "net ağırlık kg",
+        "net agirlik net weight",
+        "net agirlik net weight kg",
+        "net ağırlık net weight",
+        "net ağırlık net weight kg",
     }
 )
 _GROSS_WEIGHT_ALIASES = frozenset(
@@ -191,6 +205,14 @@ _GROSS_WEIGHT_ALIASES = frozenset(
         "бруто",
         "bruttogewicht",
         "poids brut",
+        "brut agirlik",
+        "brüt ağırlık",
+        "brut agirlik kg",
+        "brüt ağırlık kg",
+        "brut agirlik gross weight",
+        "brut agirlik gross weight kg",
+        "brüt ağırlık gross weight",
+        "brüt ağırlık gross weight kg",
     }
 )
 _UNIT_PRICE_ALIASES = frozenset(

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,8 @@ from tests.regression.packet_runner import (
 ROOT = Path(__file__).parents[2]
 PACKET_ROOT = ROOT / "tests" / "fixtures" / "packets"
 PACKET_IDS = ("SET_5", "SET_6", "SET_7", "SET_8", "SET_9")
+INV006_PACKET_IDS = ("SET_6", "SET_7", "SET_8", "SET_9")
+INV006_EMPTY_INVOICE_BLOCKER = "primary commercial invoice did not yield declaration goods lines"
 SNAPSHOT_FIELDS = {
     "primary_invoice_segments",
     "document_types_roles",
@@ -53,6 +57,38 @@ def test_all_historical_packets_have_committed_sanitized_snapshots() -> None:
         assert manifest["packet_id"] == packet_id
         assert snapshot["packet_id"] == packet_id
         assert SNAPSHOT_FIELDS.issubset(snapshot)
+
+
+def test_inv006_packet_snapshots_keep_valued_invoice_derived_lines() -> None:
+    """SET_6 to SET_9 snapshots must not regress to empty primary-invoice goods."""
+
+    for packet_id in INV006_PACKET_IDS:
+        snapshot_path = PACKET_ROOT / packet_id / "expected_snapshot.json"
+        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+
+        valued_invoice_lines = [
+            line
+            for line in snapshot["goods_line_candidates"]
+            if line["source_document_type"] == "commercial_invoice"
+            and line["value"] is not None
+            and _positive_snapshot_number(line["value"])
+            and line["currency"]
+        ]
+
+        assert valued_invoice_lines, f"{packet_id} has no valued commercial-invoice goods lines"
+        assert INV006_EMPTY_INVOICE_BLOCKER not in json.dumps(snapshot).casefold()
+
+
+def _positive_snapshot_number(value: object) -> bool:
+    """Return whether a sanitized snapshot value is numeric and positive."""
+
+    match = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(value))
+    if match is None:
+        return False
+    try:
+        return Decimal(match.group(0).replace(",", "")) > 0
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def test_ci_has_offline_packet_regression_job() -> None:

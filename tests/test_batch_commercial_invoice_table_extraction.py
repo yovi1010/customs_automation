@@ -20,6 +20,11 @@ from customs_assistant.batch.document_intelligence.review_schemas import get_rev
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
+from tests.fixtures.multi_invoice_fixture_suite import (
+    MULTI_INVOICE_FIXTURES,
+    REQUIRED_INV006_FEATURES,
+    MultiInvoiceFixture,
+)
 from tests.fixtures.ocr_table_invoice_case import (
     EXPECTED_GOODS_LINE,
     EXPECTED_INVOICE,
@@ -504,6 +509,77 @@ def test_net_price_table_footer_populates_invoice_total() -> None:
     assert total_amount.value == "40,192.00 USD"
 
 
+def test_inv006_fixture_suite_covers_required_invoice_layout_features() -> None:
+    """The committed INV-006 suite should cover known invoice layout families."""
+
+    covered_features = frozenset(
+        feature for fixture in MULTI_INVOICE_FIXTURES for feature in fixture.feature_tags
+    )
+
+    assert covered_features >= REQUIRED_INV006_FEATURES
+    assert {fixture.fixture_id for fixture in MULTI_INVOICE_FIXTURES} >= {
+        "set6_soap_noodles_plain_grid",
+        "set7_eps_multilingual_net_price_table",
+        "set8_phosphoric_acid_rowspan_packaging",
+        "set9_perlite_net_weight_bilingual_packaging",
+    }
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    MULTI_INVOICE_FIXTURES,
+    ids=[fixture.fixture_id for fixture in MULTI_INVOICE_FIXTURES],
+)
+def test_inv006_multi_invoice_fixture_suite_extracts_expected_values(
+    fixture: MultiInvoiceFixture,
+) -> None:
+    """INV-006 fixtures should extract expected invoice fields and valued rows."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        fixture.ocr_text,
+        filename=fixture.filename,
+        source_type=fixture.source_type,
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+    document = bundle.documents[0]
+
+    assert document.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert document.role == fixture.expected_role
+    assert document.filename == fixture.filename
+
+    facts = bundle.declaration_facts
+    assert _fact_payload(facts.invoice.invoice_number) == fixture.expected_invoice_number
+    assert _parsed_invoice_date(facts.invoice.invoice_date) == fixture.expected_invoice_date
+    assert _fact_payload(facts.currencies.transaction_currency) == fixture.expected_currency
+    assert _fact_payload(facts.invoice.total_amount) == fixture.expected_total_amount
+    assert tuple(bundle.invoice_line_extraction.warnings) == fixture.expected_warnings
+
+    assert len(bundle.goods_candidates) == len(fixture.expected_lines)
+    for candidate, expected in zip(
+        bundle.goods_candidates,
+        fixture.expected_lines,
+        strict=True,
+    ):
+        assert candidate.description == expected.description
+        assert candidate.quantity == pytest.approx(expected.quantity)
+        assert candidate.unit == expected.unit
+        assert candidate.value == pytest.approx(expected.value)
+        assert candidate.currency == expected.currency
+        assert candidate.strategy_name == expected.strategy_name
+        assert candidate.source_document_type == DocumentType.COMMERCIAL_INVOICE
+
+    assert any(
+        candidate.value is not None
+        and candidate.value > 0
+        and candidate.currency
+        and candidate.source_document_type == DocumentType.COMMERCIAL_INVOICE
+        for candidate in bundle.goods_candidates
+    )
+    assert "primary commercial invoice did not yield declaration goods lines" not in (
+        " ".join(bundle.invoice_line_extraction.warnings).casefold()
+    )
+
+
 def test_schema_parser_salvages_line_items_from_drifted_payload_shape() -> None:
     """Malformed collection shapes should not drop otherwise valid invoice rows."""
 
@@ -721,6 +797,23 @@ def _schema_value(extraction: SchemaExtractionResult, key: str) -> object:
         if value.key == key:
             return value.value
     pytest.fail(f"Missing schema value for {key}.")
+
+
+def _fact_payload(fact: object) -> object:
+    """Return the raw value payload from a declaration fact."""
+
+    if fact is None:
+        return None
+    return getattr(fact, "value", None)
+
+
+def _parsed_invoice_date(fact: object) -> object:
+    """Return the parsed date from a date fact payload when present."""
+
+    value = _fact_payload(fact)
+    if isinstance(value, dict):
+        return value.get("parsed_date")
+    return value
 
 
 def _schema_extraction(

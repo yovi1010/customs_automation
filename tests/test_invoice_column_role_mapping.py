@@ -59,9 +59,12 @@ _LANGUAGE_CODES = ["en", "bg", "de", "tr"]
         ("Einzelpreis", "unit_price"),
         ("Betrag", "line_value"),
         ("Açıklama", "description"),
+        ("Mal Tanimi / Description of Goods", "description"),
         ("Miktar", "quantity"),
         ("Birim Fiyat", "unit_price"),
         ("Tutar", "line_value"),
+        ("Net Agirlik / Net Weight", "net_weight"),
+        ("Brut Agirlik / Gross Weight", "gross_weight"),
     ],
 )
 def test_layout_and_goods_column_roles_match_multilingual_invoice_headers(
