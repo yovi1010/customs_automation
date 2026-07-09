@@ -451,6 +451,20 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     DocumentType.SERVICE_INVOICE: DocumentEvidencePolicy(
         legal_function="service_charge",
         usable_for=_REVIEW_ONLY_USES,
+        field_usable_for={
+            "valuation.service_charge": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "valuation.service_amount": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "currency.service_currency": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+        },
     ),
     DocumentType.INSURANCE_CERTIFICATE: DocumentEvidencePolicy(
         legal_function="insurance_cost_evidence",
@@ -479,6 +493,54 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     DocumentType.BILL_OF_LADING: DocumentEvidencePolicy(
         legal_function="transport_route_evidence",
         usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.CLASSIFICATION),
+        field_usable_for={
+            "goods.hs_code": _REVIEW_ONLY_USES,
+            "goods.document_hs_code": _REVIEW_ONLY_USES,
+            "package.package_count": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.net_weight": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.gross_weight": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_from": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_to": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_summary": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.container_number": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "reference.container_number": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "reference.transport_reference": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+        },
+        source_reliability_for_field={
+            "goods.hs_code": "review_only",
+            "goods.document_hs_code": "review_only",
+        },
+        evidence_strength_for_field={
+            "goods.hs_code": "audit_only",
+            "goods.document_hs_code": "audit_only",
+        },
     ),
     DocumentType.AIR_WAYBILL: DocumentEvidencePolicy(
         legal_function="transport_route_evidence",

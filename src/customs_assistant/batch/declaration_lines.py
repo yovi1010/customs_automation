@@ -2563,6 +2563,13 @@ def _classification_evidence_metadata(
                 field_key,
             )
         ]
+    validated_document_code_uses = _validated_document_code_classification_uses(
+        document_type=document_type,
+        field_key=field_key,
+        link=link,
+    )
+    if validated_document_code_uses:
+        policy_uses = [DocumentEvidenceUse.CLASSIFICATION.value]
     if link is None:
         status = "linked"
         score = 1.0
@@ -2594,7 +2601,11 @@ def _classification_evidence_metadata(
         document_type,
         field_key,
     )
-    if document_type != DocumentType.UNKNOWN and policy_strength == "audit_only":
+    if (
+        document_type != DocumentType.UNKNOWN
+        and policy_strength == "audit_only"
+        and not validated_document_code_uses
+    ):
         evidence_strength = "audit_only"
     return {
         "source_role": source_role,
@@ -2605,6 +2616,23 @@ def _classification_evidence_metadata(
         "evidence_strength": evidence_strength,
         "normalization_status": "normalized",
     }
+
+
+def _validated_document_code_classification_uses(
+    *,
+    document_type: DocumentType,
+    field_key: str,
+    link: DocumentLink | None,
+) -> bool:
+    """Return whether a review-only transport code has been validated for classification."""
+
+    if document_type != DocumentType.BILL_OF_LADING or link is None:
+        return False
+    if not field_key.casefold().endswith((".hs_code", ".document_hs_code")):
+        return False
+    if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
+        return False
+    return DocumentEvidenceUse.CLASSIFICATION in link.usable_for
 
 
 def _source_reliability_for_classification_field(
