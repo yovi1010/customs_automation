@@ -1207,6 +1207,9 @@ class DocumentLink(BaseModel):
         scope: Whether the relationship applies to the whole shipment or a
             particular item.
         usable_for: Domain workflows allowed to consume the evidence.
+        classification_code_validated: Whether a reviewer or deterministic
+            validator has confirmed source HS/CN/TARIC codes from this link
+            may feed classification candidates.
         shipment_linkage: Per-shipment linkage class used to gate decisive
             fact extraction.
         exclusion_reasons: Reviewer-facing reasons the document was not used.
@@ -1220,6 +1223,7 @@ class DocumentLink(BaseModel):
     applicability: DocumentLinkApplicability = DocumentLinkApplicability.LINKED
     scope: DocumentLinkScope = DocumentLinkScope.SHIPMENT
     usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
+    classification_code_validated: bool = False
     shipment_linkage: DocumentShipmentLinkage = DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
     exclusion_reasons: list[str] = Field(default_factory=list)
 

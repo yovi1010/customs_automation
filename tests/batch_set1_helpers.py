@@ -715,6 +715,7 @@ def _hostalen_document_links() -> list[DocumentLink]:
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.VALUATION,
             ],
+            classification_code_validated=True,
         ),
         DocumentLink(
             source_filename="CMR.pdf",

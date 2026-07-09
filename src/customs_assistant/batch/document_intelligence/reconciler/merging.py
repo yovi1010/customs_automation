@@ -1225,6 +1225,8 @@ class ReconcilerMergingMixin:
         uses = self._effective_supporting_evidence_uses(
             record.usable_for or document_evidence_uses(record.document_type, record.role),
             link,
+            document_type=record.document_type,
+            field_key=field_key,
         )
         reliability = (
             "review_only"
@@ -1283,6 +1285,8 @@ class ReconcilerMergingMixin:
                 role=record.role,
             ),
             link,
+            document_type=record.document_type,
+            field_key=fact.key,
         )
         reliability = (
             "review_only"
@@ -1354,6 +1358,8 @@ class ReconcilerMergingMixin:
                 role=record.role,
             ),
             link,
+            document_type=record.document_type,
+            field_key="goods.description",
         )
         reliability = (
             "review_only"
@@ -1425,7 +1431,12 @@ class ReconcilerMergingMixin:
         policy_uses = list(item.usable_for) or [DocumentEvidenceUse.REVIEW_ONLY]
         if record.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]:
             policy_uses = [DocumentEvidenceUse.REVIEW_ONLY]
-        uses = self._effective_supporting_evidence_uses(policy_uses, link)
+        uses = self._effective_supporting_evidence_uses(
+            policy_uses,
+            link,
+            document_type=record.document_type,
+            field_key=item.field_key,
+        )
         reliability = (
             "review_only"
             if uses == [DocumentEvidenceUse.REVIEW_ONLY]
@@ -1469,15 +1480,42 @@ class ReconcilerMergingMixin:
     def _effective_supporting_evidence_uses(
         policy_uses: list[DocumentEvidenceUse],
         link: DocumentLink | None,
+        *,
+        document_type: DocumentType = DocumentType.UNKNOWN,
+        field_key: str = "",
     ) -> list[DocumentEvidenceUse]:
         """Return evidence uses allowed by the primary-document link."""
 
         if link is None or link.applicability != DocumentLinkApplicability.LINKED:
             return [DocumentEvidenceUse.REVIEW_ONLY]
+        if ReconcilerMergingMixin._is_linked_service_charge_field(
+            document_type,
+            field_key,
+            policy_uses,
+        ):
+            return list(policy_uses)
         if not link.usable_for:
             return list(policy_uses) or [DocumentEvidenceUse.REVIEW_ONLY]
         allowed = [use for use in policy_uses if use in link.usable_for]
         return allowed or [DocumentEvidenceUse.REVIEW_ONLY]
+
+    @staticmethod
+    def _is_linked_service_charge_field(
+        document_type: DocumentType,
+        field_key: str,
+        policy_uses: list[DocumentEvidenceUse],
+    ) -> bool:
+        """Return whether a linked service-invoice charge may support valuation."""
+
+        if document_type != DocumentType.SERVICE_INVOICE:
+            return False
+        if DocumentEvidenceUse.VALUATION not in policy_uses:
+            return False
+        return field_key.casefold() in {
+            "valuation.service_charge",
+            "valuation.service_amount",
+            "currency.service_currency",
+        }
 
     @staticmethod
     def _candidate_source_documents(candidate: GoodsLineCandidate) -> list[str]:

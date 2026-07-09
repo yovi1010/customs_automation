@@ -2632,7 +2632,10 @@ def _validated_document_code_classification_uses(
         return False
     if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
         return False
-    return DocumentEvidenceUse.CLASSIFICATION in link.usable_for
+    return (
+        link.classification_code_validated
+        and DocumentEvidenceUse.CLASSIFICATION in link.usable_for
+    )
 
 
 def _source_reliability_for_classification_field(
