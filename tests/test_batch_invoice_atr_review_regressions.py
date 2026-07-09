@@ -821,6 +821,12 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     assert reconciler._amount_text_from_line("Grade 1/2 USD") is None
     assert reconciler._currency_from_text("Blend 5 / 95 USD") is None
     assert reconciler._currency_from_text("Grade 1 / 2 USD") is None
+    assert reconciler._amount_text_from_line("Blend 1/500 USD") is None
+    assert reconciler._currency_from_text("Blend 1 / 500 USD") is None
+    assert reconciler._amount_text_from_line("1 Soap Noodles 80/20 USD") is None
+    assert reconciler._currency_from_text("1 Soap Noodles 80/20 USD") is None
+    assert reconciler._amount_text_from_line("Soap Noodles 80/20 USD 22000 KG") is None
+    assert reconciler._currency_from_text("Soap Noodles 80/20 USD 22000 KG") is None
 
     valid_line = "Total CIF $18.581,20"
     assert reconciler._amount_text_from_line(valid_line) == "18.581,20 USD"
@@ -837,6 +843,9 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     whole_number_separator_line = "1 / 18581 USD"
     assert reconciler._amount_text_from_line(whole_number_separator_line) == "18581 USD"
     assert reconciler._currency_from_text(whole_number_separator_line) == "USD"
+    small_integer_separator_line = "1 / 500 USD"
+    assert reconciler._amount_text_from_line(small_integer_separator_line) == "500 USD"
+    assert reconciler._currency_from_text(small_integer_separator_line) == "USD"
     grouped_integer_separator_line = "Goods value 1 / 18,581 USD"
     assert reconciler._amount_text_from_line(grouped_integer_separator_line) == "18,581 USD"
     assert reconciler._currency_from_text(grouped_integer_separator_line) == "USD"
@@ -855,6 +864,12 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     compact_suffix_per_unit_line = "Unit price 50USD/1000pcs"
     assert reconciler._amount_text_from_line(compact_suffix_per_unit_line) == "50 USD"
     assert reconciler._currency_from_text(compact_suffix_per_unit_line) == "USD"
+    pound_per_unit_line = "Unit price USD 50 / 100 lbs"
+    assert reconciler._amount_text_from_line(pound_per_unit_line) == "50 USD"
+    assert reconciler._currency_from_text(pound_per_unit_line) == "USD"
+    suffix_pound_per_unit_line = "Unit price 50 USD / 100 lb"
+    assert reconciler._amount_text_from_line(suffix_pound_per_unit_line) == "50 USD"
+    assert reconciler._currency_from_text(suffix_pound_per_unit_line) == "USD"
     carton_per_unit_line = "Unit price USD 20 / 100 cartons"
     assert reconciler._amount_text_from_line(carton_per_unit_line) == "20 USD"
     assert reconciler._currency_from_text(carton_per_unit_line) == "USD"
