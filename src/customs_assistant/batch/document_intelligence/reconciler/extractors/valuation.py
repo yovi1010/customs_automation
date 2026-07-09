@@ -167,6 +167,7 @@ class ValuationExtractorMixin:
             for match in matches
             if not self._currency_match_is_measurement_unit(line, match)
             and not self._currency_match_is_artifact(line, match)
+            and not self._currency_match_is_slash_ratio(line, match)
         ]
         if matches:
             match = sorted(matches, key=lambda item: item.start())[-1]
@@ -226,10 +227,16 @@ class ValuationExtractorMixin:
             if not self._currency_match_is_measurement_unit(
                 value,
                 suffix_match,
+            ) and not self._currency_match_is_slash_ratio(
+                value,
+                suffix_match,
             ) and not self._currency_match_is_artifact(value, suffix_match):
                 return self._normalize_currency_token(suffix_match.group("currency"))
         for prefix_match in self._CURRENCY_PREFIX_RE.finditer(value):
             if not self._currency_match_is_measurement_unit(
+                value,
+                prefix_match,
+            ) and not self._currency_match_is_slash_ratio(
                 value,
                 prefix_match,
             ) and not self._currency_match_is_artifact(value, prefix_match):
@@ -256,6 +263,12 @@ class ValuationExtractorMixin:
         """Return amount text when a nearby header/name supplies currency."""
 
         for amount_match in reversed(list(re.finditer(self._AMOUNT_PATTERN, line or ""))):
+            if self._amount_span_is_slash_ratio(
+                line,
+                amount_match.start(),
+                amount_match.end(),
+            ):
+                continue
             window = line[
                 max(0, amount_match.start() - 64) : min(
                     len(line),
@@ -279,6 +292,27 @@ class ValuationExtractorMixin:
         if self._MEASUREMENT_CONTEXT_RE.search(window):
             return True
         return currency in {"KG", "KGM"}
+
+    @staticmethod
+    def _amount_span_is_slash_ratio(text: str, start: int, end: int) -> bool:
+        """Return whether an amount span is one side of a product ratio."""
+
+        before = text[max(0, start - 16) : start]
+        after = text[end : min(len(text), end + 16)]
+        return bool(
+            re.search(r"\d\s*/\s*$", before)
+            or re.search(r"/\s*$", before)
+            or re.search(r"^\s*/\s*\d", after)
+        )
+
+    def _currency_match_is_slash_ratio(self, line: str, match: re.Match[str]) -> bool:
+        """Return whether a currency amount match is actually a product ratio."""
+
+        return self._amount_span_is_slash_ratio(
+            line,
+            match.start("amount"),
+            match.end("amount"),
+        )
 
     def _line_is_amount_words_currency_artifact(self, line: str) -> bool:
         """Return whether a line is an amount-in-words OCR artifact."""
@@ -331,7 +365,19 @@ class ValuationExtractorMixin:
                     return None
                 if not (
                     self._STANDALONE_CURRENCY_CONTEXT_RE.search(context)
-                    or re.search(self._AMOUNT_PATTERN, context)
+                    or self._context_has_non_ratio_amount(context)
                 ):
                     return None
         return normalized
+
+    def _context_has_non_ratio_amount(self, context: str) -> bool:
+        """Return whether context has an amount-like token that is not a ratio."""
+
+        for amount_match in re.finditer(self._AMOUNT_PATTERN, context):
+            if not self._amount_span_is_slash_ratio(
+                context,
+                amount_match.start(),
+                amount_match.end(),
+            ):
+                return True
+        return False
