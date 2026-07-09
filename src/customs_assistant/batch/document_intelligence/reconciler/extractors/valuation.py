@@ -301,7 +301,6 @@ class ValuationExtractorMixin:
         after = text[end : min(len(text), end + 16)]
         return bool(
             re.search(r"\d\s*/\s*$", before)
-            or re.search(r"/\s*$", before)
             or re.search(r"^\s*/\s*\d", after)
         )
 

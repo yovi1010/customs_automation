@@ -817,6 +817,9 @@ def test_set6_currency_parser_rejects_bank_and_amount_words_artifacts() -> None:
     valid_line = "Total CIF $18.581,20"
     assert reconciler._amount_text_from_line(valid_line) == "18.581,20 USD"
     assert reconciler._currency_from_text(valid_line) == "USD"
+    slash_separator_line = "Goods value / 18.581,20 USD"
+    assert reconciler._amount_text_from_line(slash_separator_line) == "18.581,20 USD"
+    assert reconciler._currency_from_text(slash_separator_line) == "USD"
 
 
 def test_set6_notification_letter_is_ignored_for_goods_extraction_and_triage() -> None:
