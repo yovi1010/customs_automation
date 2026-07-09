@@ -203,7 +203,7 @@ Destination country Bulgaria
 Currency EUR
 <table>
   <tr>
-    <th>No</th><th>Description of Goods / Mal Tanimi</th><th>Unit Price (Ton)</th>
+    <th>No</th><th>Mal Tanimi / Description of Goods</th><th>Unit Price (Ton)</th>
     <th>Quantity (box)</th><th>Net Weight</th><th>Gross Weight (kg)</th><th>Total Price</th>
   </tr>
   <tr>
