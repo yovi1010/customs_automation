@@ -793,7 +793,7 @@ def test_single_line_invoice_total_with_local_service_charge_keeps_goods_value()
         Description Quantity Unit Price Amount
         Synthetic resin 100 KG 10.00 USD 1,000.00 USD
         Local import handling service 1 EA 50.00 USD 50.00 USD
-        Invoice Total 1,050.00 USD
+        Net invoice total 1,050.00 USD
         """,
         filename="commercial_invoice.pdf",
         source_type="synthetic_ocr",

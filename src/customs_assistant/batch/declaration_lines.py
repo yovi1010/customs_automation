@@ -54,8 +54,7 @@ _PAYMENT_BANK_TAX_OR_INCOTERM_RE = re.compile(
 _CUSTOMS_VALUE_TOTAL_CONTEXT_RE = re.compile(
     r"\b("
     r"total\s+(?:cif|cfr|cip|cpt)|"
-    r"(?:net\s+)?(?:cif|cfr|cip|cpt)\s+(?:total|value)|"
-    r"net\s+(?:invoice\s+)?total|invoice\s+net\s+total"
+    r"(?:net\s+)?(?:cif|cfr|cip|cpt)\s+(?:total|value)"
     r")\b",
     re.IGNORECASE,
 )
