@@ -1636,14 +1636,15 @@ def _invoice_total_is_customs_value_basis(
     """Return whether invoice total evidence names a customs-value basis."""
 
     total_contexts = _fact_contexts(fact_bundle.invoice.total_amount)
-    if any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in total_contexts):
-        return True
-    if not any(_is_plain_invoice_total_context(context) for context in total_contexts):
-        return False
-    if _has_suppressed_financial_amount_lines(
+    has_suppressed_financial_amounts = _has_suppressed_financial_amount_lines(
         fact_bundle,
         selected_goods_lines=selected_goods_lines,
-    ):
+    )
+    if any(_CUSTOMS_VALUE_TOTAL_CONTEXT_RE.search(context) for context in total_contexts):
+        return not has_suppressed_financial_amounts
+    if not any(_is_plain_invoice_total_context(context) for context in total_contexts):
+        return False
+    if has_suppressed_financial_amounts:
         return False
     return _incoterm_evidence_is_customs_value_basis(fact_bundle)
 
