@@ -1042,6 +1042,17 @@ def test_supporting_extractors_expose_only_legal_function_fields() -> None:
         DocumentType.BILL_OF_LADING,
         "transport.route_to",
     ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    for field_key in (
+        "package.package_type",
+        "package.pallet_count",
+        "package.bags_count",
+        "package.package_form",
+        "package.physical_presentation",
+    ):
+        assert document_field_evidence_uses(
+            DocumentType.BILL_OF_LADING,
+            field_key,
+        ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
     assert document_field_evidence_uses(
         DocumentType.SERVICE_INVOICE,
         "valuation.service_charge",

@@ -500,11 +500,31 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
+            "package.package_type": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.pallet_count": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.bags_count": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
             "package.net_weight": (
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
             "package.gross_weight": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.package_form": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.physical_presentation": (
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
