@@ -1186,6 +1186,18 @@ class ReconcilerMergingMixin:
                         )
                     )
 
+            for item in bundle.supporting_evidence_store.all_items():
+                record = records_by_document.get(item.source_document)
+                if record is None or not self._is_supporting_evidence_record(record, primary_record):
+                    continue
+                add_item(
+                    self._supporting_existing_evidence_item(
+                        item,
+                        record,
+                        links_by_source.get(item.source_document),
+                    )
+                )
+
         return store
 
     @staticmethod
@@ -1206,7 +1218,9 @@ class ReconcilerMergingMixin:
     ) -> SupportingDocumentEvidenceItem:
         """Return a store item that preserves document-level evidence."""
 
-        legal_function = record.legal_function or document_legal_function(record.document_type)
+        legal_function = record.legal_function or document_legal_function(
+            record.document_type
+        )
         field_key = "document.legal_function"
         uses = self._effective_supporting_evidence_uses(
             record.usable_for or document_evidence_uses(record.document_type, record.role),
@@ -1397,6 +1411,50 @@ class ReconcilerMergingMixin:
             link_applicability=self._link_applicability(link),
             shipment_linkage=self._link_shipment_linkage(link),
             notes="Supporting goods candidate retained for review and not auto-promoted.",
+        )
+
+    def _supporting_existing_evidence_item(
+        self,
+        item: SupportingDocumentEvidenceItem,
+        record: DocumentRecord,
+        link: DocumentLink | None,
+    ) -> SupportingDocumentEvidenceItem:
+        """Return a carried-forward child-store item gated by packet metadata."""
+
+        legal_function = record.legal_function or document_legal_function(record.document_type)
+        policy_uses = list(item.usable_for) or [DocumentEvidenceUse.REVIEW_ONLY]
+        if record.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]:
+            policy_uses = [DocumentEvidenceUse.REVIEW_ONLY]
+        uses = self._effective_supporting_evidence_uses(policy_uses, link)
+        reliability = (
+            "review_only"
+            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
+            else item.source_reliability_for_field
+        )
+        strength = (
+            "audit_only"
+            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
+            else item.evidence_strength
+        )
+        return item.model_copy(
+            update={
+                "bucket": supporting_evidence_bucket_for_field(
+                    record.document_type,
+                    item.field_key,
+                    value=item.value,
+                    legal_function=legal_function,
+                ),
+                "source_document_type": record.document_type,
+                "source_role": record.role,
+                "legal_function": legal_function,
+                "usable_for": uses,
+                "source_reliability_for_field": reliability,
+                "evidence_strength": strength,
+                "requires_review": True,
+                "can_create_goods_line": False,
+                "link_applicability": self._link_applicability(link),
+                "shipment_linkage": self._link_shipment_linkage(link),
+            }
         )
 
     @staticmethod

@@ -927,6 +927,116 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
     assert any(item.source_document == "customs_output.pdf" for item in customs_items)
 
 
+def test_reconcile_documents_preserves_downgraded_supporting_candidate_in_store():
+    """Unconfirmed triage disagreements keep extracted support evidence reviewable."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-2026-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="packing_list.pdf",
+                text="""
+                Packing List
+                Invoice No CI-2026-431
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Net Weight 950 kg
+                Gross Weight 1000 kg
+                """,
+                confirmed_document_type=DocumentType.PACKING_LIST,
+                confirmed_role=DocumentRole.SUPPORTING_PACKING,
+                triage_disagreement_scope=["legal_use"],
+                reviewer_confirmed=False,
+            ),
+        ]
+    )
+
+    assert not any(
+        candidate.source_document_type == DocumentType.PACKING_LIST
+        for candidate in bundle.goods_candidates
+    )
+    quantity_items = bundle.supporting_evidence_store.items_for(
+        SupportingEvidenceBucket.QUANTITY_WEIGHT
+    )
+    downgraded_candidates = [
+        item
+        for item in quantity_items
+        if item.kind == "goods_candidate" and item.source_document == "packing_list.pdf"
+    ]
+    assert downgraded_candidates
+    assert all(
+        item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+        for item in downgraded_candidates
+    )
+    assert all(not item.can_create_goods_line for item in downgraded_candidates)
+
+
+def test_transit_transport_facts_route_to_transport_supporting_evidence_bucket():
+    """Transit movement facts should be discoverable through the transport bucket."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice No CI-2026-431
+                Seller: Synthetic Exporter Ltd
+                Buyer: Synthetic Importer Ltd
+                Product Citrus concentrate
+                Quantity 100 cartons
+                Goods value 1200.00 EUR
+                Invoice Total 1200.00 EUR
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="transit_declaration.pdf",
+                text="""
+                Transit Declaration
+                Invoice No CI-2026-431
+                Container N : GLDU7337000
+                From: Istanbul
+                To: Sofia
+                """,
+                confirmed_document_type=DocumentType.TRANSIT_DECLARATION,
+                confirmed_role=DocumentRole.SUPPORTING_TRANSPORT,
+            ),
+        ]
+    )
+
+    transport_items = bundle.supporting_evidence_store.items_for(
+        SupportingEvidenceBucket.TRANSPORT
+    )
+    assert any(
+        item.source_document == "transit_declaration.pdf"
+        and item.field_key == "transport.container_number"
+        for item in transport_items
+    )
+
+    customs_items = bundle.supporting_evidence_store.items_for(
+        SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON
+    )
+    assert not any(
+        item.source_document == "transit_declaration.pdf"
+        and item.field_key.startswith("transport.")
+        for item in customs_items
+    )
+
+
 def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
     """A single reviewer-selected invoice should override auto primary roles."""
 

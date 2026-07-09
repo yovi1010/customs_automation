@@ -721,6 +721,17 @@ def _dedupe_document_uses(values: list[DocumentEvidenceUse]) -> list[DocumentEvi
     return deduped
 
 
+def _is_transport_evidence_field(normalized_field: str) -> bool:
+    """Return whether a field belongs to shipment transport evidence."""
+
+    return normalized_field.startswith("transport.") or normalized_field in {
+        "reference.transport_reference",
+        "reference.container_number",
+        "valuation.freight_amount",
+        "currency.freight_currency",
+    }
+
+
 def supporting_evidence_bucket_for_field(
     document_type: DocumentType,
     field_key: str,
@@ -742,6 +753,11 @@ def supporting_evidence_bucket_for_field(
 
     normalized = (field_key or "").strip().casefold()
     function = (legal_function or document_legal_function(document_type)).casefold()
+    if document_type in {
+        DocumentType.TRANSIT_DECLARATION,
+        DocumentType.TRANSIT_ITEM_LIST,
+    } and _is_transport_evidence_field(normalized):
+        return SupportingEvidenceBucket.TRANSPORT
     if document_type in {
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
@@ -785,12 +801,7 @@ def supporting_evidence_bucket_for_field(
         or (document_type == DocumentType.PACKING_LIST and normalized.startswith("goods."))
     ):
         return SupportingEvidenceBucket.QUANTITY_WEIGHT
-    if normalized.startswith("transport.") or normalized in {
-        "reference.transport_reference",
-        "reference.container_number",
-        "valuation.freight_amount",
-        "currency.freight_currency",
-    }:
+    if _is_transport_evidence_field(normalized):
         return SupportingEvidenceBucket.TRANSPORT
     if normalized.startswith("insurance.") or normalized == "valuation.insurance_amount":
         return SupportingEvidenceBucket.INSURANCE
