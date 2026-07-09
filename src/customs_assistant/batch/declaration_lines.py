@@ -1742,8 +1742,10 @@ def _fact_contexts_in_invoice_scope(
 ) -> list[str]:
     if fact is None:
         return []
-    if not invoice_scope_documents or not fact.anchors:
+    if not invoice_scope_documents:
         return _fact_contexts(fact)
+    if not fact.anchors:
+        return []
     matching_anchors = [
         anchor
         for anchor in fact.anchors
@@ -1764,20 +1766,13 @@ def _has_suppressed_financial_amount_lines(
     primary_invoice_scope_documents: list[str] | None = None,
 ) -> bool:
     selected_object_ids = {id(line) for line in selected_goods_lines}
-    selected_source_keys = {
-        _goods_line_source_identity_key(line)
-        for line in selected_goods_lines
-    }
     invoice_scope_documents = _selected_invoice_scope_documents(
         selected_goods_lines,
         primary_goods_document=primary_goods_document,
         primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
     for goods_line in fact_bundle.goods.lines:
-        if (
-            id(goods_line) in selected_object_ids
-            or _goods_line_source_identity_key(goods_line) in selected_source_keys
-        ):
+        if id(goods_line) in selected_object_ids:
             continue
         if invoice_scope_documents and not _goods_line_in_invoice_scope(goods_line, invoice_scope_documents):
             continue
@@ -1850,12 +1845,6 @@ def _document_identity_key(document_name: str) -> str:
 
 def _document_has_page_scope(document_name: str) -> bool:
     return re.search(r"#pages?=", document_name, flags=re.IGNORECASE) is not None
-
-
-def _goods_line_source_identity_key(
-    goods_line: DeclarationGoodsLine,
-) -> tuple[str, tuple[str, ...]]:
-    return (goods_line.line_id, tuple(sorted(_goods_line_source_documents(goods_line))))
 
 
 def _money_amount_for_goods_line(goods_line: DeclarationGoodsLine) -> Decimal | None:

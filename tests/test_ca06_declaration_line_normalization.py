@@ -346,6 +346,63 @@ def test_suppressed_charge_with_reused_segment_line_id_blocks_total_override() -
     assert result.lines[0].value == "1000.00 USD"
 
 
+def test_suppressed_charge_with_reused_same_page_line_id_blocks_total_override() -> None:
+    """Same-page duplicate line IDs must not hide suppressed service rows."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="commercial_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=_fact(
+                    "incoterms.incoterm",
+                    "CIF",
+                    source_document="commercial_invoice.pdf#pages=1",
+                    row_number=1,
+                    category=DeclarationFactCategory.INCOTERM,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                    _line(
+                        "goods-001",
+                        "Local import handling service",
+                        source_document="commercial_invoice.pdf#pages=1",
+                        row_number=2,
+                        quantity="1",
+                        unit="EA",
+                        value="50.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "commercial_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="commercial_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["commercial_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1000.00 USD"
+
+
 def test_missing_line_value_with_suppressed_charge_does_not_use_total() -> None:
     """Missing product line values must not inherit service-inclusive totals."""
 
@@ -558,6 +615,53 @@ def test_excluded_invoice_incoterm_does_not_promote_plain_selected_total() -> No
         source_document_types={
             "selected_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
             "excluded_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
+        },
+        primary_goods_document="selected_invoice.pdf#pages=1",
+        primary_invoice_scope_documents=["selected_invoice.pdf#pages=1"],
+    )
+
+    assert [line.description for line in result.lines] == ["Synthetic resin"]
+    assert result.lines[0].value == "1000.00 USD"
+
+
+def test_unanchored_incoterm_does_not_promote_scoped_plain_total() -> None:
+    """Scoped invoice totals require anchored incoterm evidence."""
+
+    invoice_total = _fact(
+        "invoice.total_amount",
+        "1,050.00 USD",
+        source_document="selected_invoice.pdf#pages=1",
+        row_number=3,
+        category=DeclarationFactCategory.INVOICE,
+    )
+    invoice_total.anchors[0].excerpt = "Total 1,050.00 USD"
+
+    result = normalize_declaration_lines(
+        DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(total_amount=invoice_total),
+            incoterms=IncotermDeclarationFacts(
+                incoterm=DeclarationFact(
+                    key="incoterms.incoterm",
+                    category=DeclarationFactCategory.INCOTERM,
+                    value="CIF",
+                    confidence=0.9,
+                    material=True,
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    _line(
+                        "goods-001",
+                        "Synthetic resin",
+                        source_document="selected_invoice.pdf#pages=1",
+                        value="1000.00 USD",
+                        currency="USD",
+                    ),
+                ]
+            ),
+        ),
+        source_document_types={
+            "selected_invoice.pdf#pages=1": DocumentType.COMMERCIAL_INVOICE,
         },
         primary_goods_document="selected_invoice.pdf#pages=1",
         primary_invoice_scope_documents=["selected_invoice.pdf#pages=1"],
