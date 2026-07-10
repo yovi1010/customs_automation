@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidate,
+    DeclarationClassificationCandidateSource,
     DeclarationClassificationCandidateStatus,
     DocumentCodeCandidateExpansion,
     build_classification_evidence_dossier,
@@ -65,6 +67,24 @@ class SoapExpansionProvider:
                 )
             ]
         return []
+
+
+def test_candidate_status_backfills_existing_constructor_payloads() -> None:
+    """Legacy constructors receive a derived status without migration failures."""
+
+    candidate = DeclarationClassificationCandidate(
+        rank=1,
+        taric_code="3401209000",
+        source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+    )
+    placeholder = DeclarationClassificationCandidate(
+        rank=2,
+        taric_code="0000000000",
+        source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+    )
+
+    assert candidate.status is DeclarationClassificationCandidateStatus.DECLARABLE_TARIC
+    assert placeholder.status is DeclarationClassificationCandidateStatus.HISTORICAL_OR_UNKNOWN
 
 
 def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_noise() -> None:

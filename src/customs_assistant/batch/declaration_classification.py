@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.batch.declaration_lines import (
     classification_eligible_line_hs_code,
@@ -260,8 +260,16 @@ class DeclarationClassificationCandidate(BaseModel):
     source: DeclarationClassificationCandidateSource
     reasoning: str = ""
     hierarchy: DeclarationClassificationHierarchy = Field(default_factory=DeclarationClassificationHierarchy)
-    status: DeclarationClassificationCandidateStatus
+    status: DeclarationClassificationCandidateStatus | None = None
     selected: bool = False
+
+    @model_validator(mode="after")
+    def derive_status(self) -> DeclarationClassificationCandidate:
+        """Backfill status for existing constructors and persisted payloads."""
+
+        if self.status is None:
+            self.status = _candidate_status(_digits(self.taric_code), self.source)
+        return self
 
 
 class DeclarationClassificationReviewAction(BaseModel):
@@ -1236,6 +1244,8 @@ def _candidate_status(
 
     if source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED:
         return DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
+    if not digits or set(digits) == {"0"}:
+        return DeclarationClassificationCandidateStatus.HISTORICAL_OR_UNKNOWN
     if len(digits) == 10:
         return DeclarationClassificationCandidateStatus.DECLARABLE_TARIC
     if len(digits) == 8:
