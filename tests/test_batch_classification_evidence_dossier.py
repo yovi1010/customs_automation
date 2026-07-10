@@ -87,6 +87,20 @@ def test_candidate_status_backfills_existing_constructor_payloads() -> None:
     assert placeholder.status is DeclarationClassificationCandidateStatus.HISTORICAL_OR_UNKNOWN
 
 
+def test_dossier_candidate_status_backfills_persisted_payload() -> None:
+    """A pre-status dossier payload remains readable from stored decision traces."""
+
+    dossier = build_classification_evidence_dossier(_soap_line())
+    payload = dossier.model_dump(mode="json")
+    for candidate in payload["candidate_codes"]:
+        candidate.pop("status", None)
+
+    restored = type(dossier).model_validate(payload)
+    statuses = {candidate.code: candidate.status for candidate in restored.candidate_codes}
+
+    assert statuses["34012030"] is DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
+
+
 def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_noise() -> None:
     """SET_6-style dossier keeps classification facts and suppresses non-classification facts."""
 

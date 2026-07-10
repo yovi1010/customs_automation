@@ -124,12 +124,20 @@ class ClassificationEvidenceDossierCandidate(BaseModel):
     code: str
     description: str = ""
     source: str
-    status: DeclarationClassificationCandidateStatus
+    status: DeclarationClassificationCandidateStatus | None = None
     source_document: str = ""
     reliability: str = "medium"
     evidence_strength: str = "corroborating"
     usable_for: list[str] = Field(default_factory=lambda: ["classification"])
     note: str = ""
+
+    @model_validator(mode="after")
+    def derive_status(self) -> ClassificationEvidenceDossierCandidate:
+        """Backfill status when reopening pre-status decision traces."""
+
+        if self.status is None:
+            self.status = _dossier_candidate_status(_digits(self.code), self.source)
+        return self
 
 
 class ClassificationEvidenceDossier(BaseModel):
