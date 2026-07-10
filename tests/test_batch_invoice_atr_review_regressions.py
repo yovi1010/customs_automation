@@ -1486,6 +1486,48 @@ async def test_atr_in_proof_channel_is_normalized_to_movement_workbench(
 
 
 @pytest.mark.asyncio
+async def test_mixed_misrouted_atr_preserves_remaining_origin_proof() -> None:
+    """Dropping A.TR cannot hide a valid Certificate of Origin."""
+
+    result = await determine_declaration_origin_preference(
+        DeclarationOriginLineContext(
+            line_id="set5-line-mixed-origin-evidence",
+            taric_code="3904100080",
+            description="PVC INOVYN 267RC",
+            source_country="BE",
+            destination_market="BG",
+            proof_type="A.TR",
+            proof_evidence=[
+                OriginEvidence(
+                    evidence_type="other",
+                    status="present",
+                    value="A.TR movement certificate",
+                    document_reference="a_tr.pdf",
+                ),
+                OriginEvidence(
+                    evidence_type="other",
+                    status="present",
+                    value="certificate_of_origin",
+                    country="BE",
+                    document_reference="certificate_of_origin.pdf",
+                ),
+            ],
+        )
+    )
+
+    assert result.origin_workbench is not None
+    assert [
+        evidence.value for evidence in result.origin_workbench.origin_evidence
+    ] == ["certificate_of_origin"]
+    assert [
+        evidence.value
+        for evidence in result.origin_workbench.movement_free_circulation_evidence
+    ] == ["A.TR movement certificate"]
+    assert result.proof_type == "certificate_of_origin"
+    assert result.preferential_origin_statement is None
+
+
+@pytest.mark.asyncio
 async def test_set5_invoice_date_and_freight_value_convert_to_bgn() -> None:
     """SET_5 valuation uses invoice date, freight, and fixed EUR/BGN declaration output."""
 

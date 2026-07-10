@@ -1112,9 +1112,12 @@ def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str
 def _published_origin_proof_type(context: DeclarationOriginLineContext) -> str | None:
     """Return a product-origin proof type without publishing A.TR movement labels."""
 
-    if not context.proof_type or _is_atr_proof_value(context.proof_type):
-        return None
-    return context.proof_type
+    if context.proof_type and not _is_atr_proof_value(context.proof_type):
+        return context.proof_type
+    for evidence in _origin_evidence(context):
+        if evidence.value:
+            return str(evidence.value)
+    return None
 
 
 def _is_generic_certificate_of_origin_value(value: str) -> bool:
