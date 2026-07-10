@@ -541,6 +541,38 @@ def test_supporting_charges_use_source_currency_and_review_inland_route() -> Non
     assert inland_charge.review_required is True
 
 
+def test_addable_freight_ledger_marks_unconsumed_candidates_for_review() -> None:
+    """Only freight consumed by deterministic mapping is labeled included."""
+
+    shipment = declaration_valuation_shipment_input_from_bundle(
+        _bundle(
+            currency="EUR",
+            incoterm="EXW",
+            named_place="Istanbul",
+            valuation_evidence=ValuationEvidence(
+                freight_amounts=[
+                    _evidence_fact("valuation.freight_amount", "100.00 EUR"),
+                    _evidence_fact("valuation.freight_amount", "40.00 EUR"),
+                ]
+            ),
+        ),
+        fallback_shipment_id="val-001-multiple-addable-freight",
+    )
+
+    freight = [
+        decision
+        for decision in shipment.charge_decisions
+        if decision.section_key == "freight"
+        and decision.source_field == "valuation.freight_amount"
+    ]
+    assert shipment.freight_to_eu_border == Decimal("100.00")
+    assert len(freight) == 2
+    assert freight[0].decision == "include"
+    assert freight[1].decision == "review_required"
+    assert freight[1].review_required is True
+    assert "not consumed" in freight[1].reason.casefold()
+
+
 @pytest.mark.asyncio
 async def test_bgn_declaration_currency_output_uses_fixed_eur_bgn_basis() -> None:
     """BG declaration output exposes converted customs value and exchange basis."""

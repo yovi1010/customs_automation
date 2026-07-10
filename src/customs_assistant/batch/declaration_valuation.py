@@ -378,7 +378,7 @@ def _valuation_charge_decisions_from_bundle(
             or currency
         ),
     )
-    for freight in freight_candidates:
+    for index, freight in enumerate(freight_candidates):
         decisions.append(
             _freight_charge_decision(
                 freight,
@@ -386,6 +386,7 @@ def _valuation_charge_decisions_from_bundle(
                 incoterm=incoterm,
                 incoterm_named_place=incoterm_named_place,
                 multiple=len(freight_candidates) > 1,
+                consumed=index == 0,
             )
         )
 
@@ -434,6 +435,7 @@ def _freight_charge_decision(
     incoterm: str | None,
     incoterm_named_place: str | None,
     multiple: bool,
+    consumed: bool,
 ) -> DeclarationValuationChargeDecision:
     """Build one source-backed freight treatment decision."""
 
@@ -444,6 +446,22 @@ def _freight_charge_decision(
     currency_conflict = bool(
         currency and freight.currency and freight.currency != currency
     )
+    unconsumed = not cif_included and not consumed
+    reason = _charge_evidence_reason(
+        (
+            "CIF/CIP/CFR/CPT price to the named EU place already includes "
+            "border freight, so do not add it again."
+            if cif_included
+            else "Freight to the EU border is an Article 71 addition when not included in price."
+        ),
+        freight,
+    )
+    if unconsumed:
+        reason = (
+            f"{reason} This additional freight fact was not consumed by the "
+            "deterministic valuation mapping; a reviewer must select or "
+            "aggregate the applicable freight before use."
+        )
     return DeclarationValuationChargeDecision(
         charge_id=_evidence_charge_id("freight-to-border", freight, multiple=multiple),
         section_key="cif_included_charges" if cif_included else "freight",
@@ -456,22 +474,15 @@ def _freight_charge_decision(
             "already_included"
             if cif_included
             else "review_required"
-            if currency_conflict
+            if currency_conflict or unconsumed
             else "include"
         ),
-        reason=_charge_evidence_reason(
-            (
-                "CIF/CIP/CFR/CPT price to the named EU place already includes "
-                "border freight, so do not add it again."
-                if cif_included
-                else "Freight to the EU border is an Article 71 addition when not included in price."
-            ),
-            freight,
-        ),
+        reason=reason,
         legal_category="UCC Article 71(1)(e)(i)",
         review_required=(
             freight.requires_confirmation
             or currency_conflict
+            or unconsumed
             or not bool(freight.source_document)
         ),
     )
