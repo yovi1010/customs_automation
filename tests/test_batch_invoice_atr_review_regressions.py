@@ -1428,6 +1428,57 @@ async def test_set5_atr_with_generic_co_keeps_preferential_statement_empty() -> 
     assert result.duty_treatment_result.route == "customs_union"
     assert result.duty_treatment_result.preferential_origin_statement is None
     assert result.duty_treatment_result.movement_free_circulation_document == "A.TR"
+    assert result.origin_workbench is not None
+    assert result.origin_workbench.non_preferential_origin.country_code == "BE"
+    assert result.origin_workbench.preferential_origin.preference_eligible is None
+    assert [
+        evidence.value for evidence in result.origin_workbench.origin_evidence
+    ] == ["certificate_of_origin"]
+    assert [
+        evidence.value
+        for evidence in result.origin_workbench.movement_free_circulation_evidence
+    ] == ["A.TR"]
+    assert result.origin_workbench.duty_treatment.route == "customs_union"
+    assert (
+        result.origin_workbench.duty_treatment.non_preferential_origin_country
+        == "BE"
+    )
+
+
+@pytest.mark.asyncio
+async def test_atr_in_proof_channel_is_normalized_to_movement_workbench() -> None:
+    """A.TR cannot become product-origin evidence through a misrouted input."""
+
+    result = await determine_declaration_origin_preference(
+        DeclarationOriginLineContext(
+            line_id="set5-line-misrouted-atr",
+            taric_code="3904100080",
+            description="PVC INOVYN 267RC",
+            source_country="BE",
+            destination_market="BG",
+            proof_type="A.TR",
+            proof_evidence=[
+                OriginEvidence(
+                    evidence_type="atr",
+                    status="present",
+                    value="A.TR",
+                    document_reference="a_tr.pdf",
+                    notes="A.TR movement/free-circulation evidence.",
+                )
+            ],
+        )
+    )
+
+    assert result.origin_workbench is not None
+    assert result.origin_workbench.origin_evidence == []
+    assert [
+        evidence.value
+        for evidence in result.origin_workbench.movement_free_circulation_evidence
+    ] == ["A.TR"]
+    assert result.origin_workbench.non_preferential_origin.country_code == "BE"
+    assert result.origin_workbench.non_preferential_origin.confidence == ConfidenceLevel.LOW
+    assert result.origin_workbench.duty_treatment.route == "customs_union"
+    assert result.preferential_origin_statement is None
 
 
 @pytest.mark.asyncio

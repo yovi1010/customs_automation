@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from customs_assistant.batch.origin_results import (
     CountryOfOriginResult,
     DutyTreatmentResult,
+    OriginWorkbenchResult,
     PreferenceOriginResult,
 )
 from customs_assistant.core.countries import normalize_country_code
@@ -256,6 +257,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
         country_of_origin_result: Product country result independent from preference.
         duty_treatment_result: Duty treatment route/state independent from preference.
         preference_origin_result: Preferential-origin/PSR result state.
+        origin_workbench: Reviewer workbench with separate origin and movement evidence.
         origin_evidence_pack: Filing-prep proof, authorization, and document pack.
         non_preferential_origin_country: Product country origin, independent of preference.
         preferential_origin_country: Preferential origin country when filing-ready.
@@ -295,6 +297,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
     country_of_origin_result: CountryOfOriginResult | None = None
     duty_treatment_result: DutyTreatmentResult | None = None
     preference_origin_result: PreferenceOriginResult | None = None
+    origin_workbench: OriginWorkbenchResult | None = None
     origin_evidence_pack: OriginClaimEvidencePack | None = None
     non_preferential_origin_country: str | None = None
     preferential_origin_country: str | None = None
@@ -1005,6 +1008,50 @@ def _rule_citation(
     )
 
 
+def _is_atr_evidence(evidence: OriginEvidence) -> bool:
+    """Return whether an evidence item belongs to the A.TR movement channel."""
+
+    return evidence.evidence_type == "atr" or bool(
+        evidence.value and _is_atr_proof_value(str(evidence.value))
+    )
+
+
+def _origin_evidence(context: DeclarationOriginLineContext) -> list[OriginEvidence]:
+    """Return product-origin evidence with A.TR items removed."""
+
+    return [
+        evidence
+        for evidence in context.proof_evidence
+        if not _is_atr_evidence(evidence)
+    ]
+
+
+def _movement_evidence(context: DeclarationOriginLineContext) -> list[OriginEvidence]:
+    """Return deduplicated movement evidence, including misrouted A.TR items."""
+
+    candidates = [
+        *context.movement_evidence,
+        *(
+            evidence
+            for evidence in context.proof_evidence
+            if _is_atr_evidence(evidence)
+        ),
+    ]
+    evidence_items: list[OriginEvidence] = []
+    seen: set[tuple[str, str | None, str | None]] = set()
+    for evidence in candidates:
+        key = (
+            evidence.evidence_type,
+            evidence.value,
+            evidence.document_reference,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        evidence_items.append(evidence)
+    return evidence_items
+
+
 def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryOfOriginResult:
     """Return product country result without preference/agreement blockers."""
 
@@ -1018,9 +1065,10 @@ def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryO
             evidence=["Product country of origin is missing or unreadable."],
         )
 
+    origin_evidence = _origin_evidence(context)
     evidence: list[str] = []
     citations: list[str] = []
-    for proof in context.proof_evidence:
+    for proof in origin_evidence:
         if proof.notes:
             evidence.append(proof.notes)
         if proof.document_reference:
@@ -1036,7 +1084,7 @@ def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryO
         country_code=country_code,
         source_value=context.source_country,
         status="present",
-        confidence=ConfidenceLevel.HIGH if context.proof_evidence else ConfidenceLevel.LOW,
+        confidence=ConfidenceLevel.HIGH if origin_evidence else ConfidenceLevel.LOW,
         evidence=_dedupe(evidence),
         citations=_dedupe(citations),
     )
@@ -1051,7 +1099,7 @@ def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str
         and not _is_generic_certificate_of_origin_value(context.proof_type)
     ):
         return context.proof_type
-    for evidence in context.proof_evidence:
+    for evidence in _origin_evidence(context):
         if (
             evidence.value
             and not _is_atr_proof_value(str(evidence.value))
@@ -1083,8 +1131,8 @@ def _is_atr_proof_value(value: str) -> bool:
 def _movement_free_circulation_document(context: DeclarationOriginLineContext) -> str | None:
     """Return the movement/free-circulation document type, when present."""
 
-    for evidence in context.movement_evidence:
-        if evidence.evidence_type == "atr":
+    for evidence in _movement_evidence(context):
+        if _is_atr_evidence(evidence):
             return "A.TR"
     return None
 
@@ -1109,8 +1157,8 @@ def _duty_treatment_result(
     preferential_statement = _preferential_origin_statement(context)
     movement_evidence = [
         evidence
-        for evidence in context.movement_evidence
-        if evidence.evidence_type == "atr"
+        for evidence in _movement_evidence(context)
+        if _is_atr_evidence(evidence)
     ]
     if movement_evidence:
         evidence_values = _dedupe(
@@ -1279,6 +1327,19 @@ def _build_result(
     result.override_applied = canonical_flow.override_applied
     result.applied_override = canonical_flow.applied_override
     result.preference_origin_result = _preference_origin_result(result)
+    if (
+        result.country_of_origin_result is not None
+        and result.preference_origin_result is not None
+        and result.duty_treatment_result is not None
+    ):
+        result.origin_workbench = OriginWorkbenchResult(
+            line_id=result.line_id,
+            non_preferential_origin=result.country_of_origin_result,
+            preferential_origin=result.preference_origin_result,
+            origin_evidence=_origin_evidence(context),
+            movement_free_circulation_evidence=_movement_evidence(context),
+            duty_treatment=result.duty_treatment_result,
+        )
     return result
 
 

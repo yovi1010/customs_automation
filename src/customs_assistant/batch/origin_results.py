@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.models import ConfidenceLevel
+from customs_assistant.core.models import ConfidenceLevel, OriginEvidence
 
 CountryOfOriginStatus = Literal["present", "missing", "conflicting"]
 DutyTreatmentRoute = Literal[
@@ -129,3 +129,25 @@ class PreferenceOriginResult(BaseModel):
     required_evidence: list[str] = Field(default_factory=list)
     blocking_reasons: list[str] = Field(default_factory=list)
     summary: str = ""
+
+
+class OriginWorkbenchResult(BaseModel):
+    """Reviewer workbench with origin and movement evidence kept separate.
+
+    Args:
+        line_id: Declaration line identifier.
+        non_preferential_origin: Product country-origin determination.
+        preferential_origin: Preferential-origin and PSR determination.
+        origin_evidence: Invoice and certificate evidence about product origin.
+        movement_free_circulation_evidence: A.TR or equivalent movement evidence.
+        duty_treatment: Duty route consuming the appropriate evidence channel.
+    """
+
+    line_id: str
+    non_preferential_origin: CountryOfOriginResult
+    preferential_origin: PreferenceOriginResult
+    origin_evidence: list[OriginEvidence] = Field(default_factory=list)
+    movement_free_circulation_evidence: list[OriginEvidence] = Field(
+        default_factory=list
+    )
+    duty_treatment: DutyTreatmentResult
