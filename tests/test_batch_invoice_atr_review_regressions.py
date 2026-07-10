@@ -1524,6 +1524,36 @@ async def test_atr_in_proof_channel_is_normalized_to_movement_workbench(
 
 
 @pytest.mark.asyncio
+async def test_unseparated_atr_model_reference_stays_origin_evidence() -> None:
+    """An ATR-prefixed goods/model value is not an A.TR movement certificate."""
+
+    result = await determine_declaration_origin_preference(
+        DeclarationOriginLineContext(
+            line_id="atr-model-origin-evidence",
+            taric_code="8807300090",
+            description="ATR 72 aircraft part",
+            source_country="FR",
+            destination_market="BG",
+            proof_evidence=[
+                OriginEvidence(
+                    evidence_type="other",
+                    status="present",
+                    value="ATR 72 model certificate of origin",
+                    document_reference="certificate_of_origin.pdf",
+                )
+            ],
+        )
+    )
+
+    assert result.origin_workbench is not None
+    assert [
+        evidence.value for evidence in result.origin_workbench.origin_evidence
+    ] == ["ATR 72 model certificate of origin"]
+    assert result.origin_workbench.movement_free_circulation_evidence == []
+    assert result.origin_workbench.duty_treatment.route == "ordinary_duty"
+
+
+@pytest.mark.asyncio
 async def test_mixed_misrouted_atr_preserves_remaining_origin_proof() -> None:
     """Dropping A.TR cannot hide a valid Certificate of Origin."""
 

@@ -1225,12 +1225,13 @@ def _is_atr_proof_value(value: str) -> bool:
         "movementcertificateatr",
     }:
         return True
-    return bool(
-        re.fullmatch(
-            r"atr(?:(?:certificate|movementcertificate)?(?:no)?)?[a-z]*\d+[a-z0-9]*",
-            key,
-        )
-    )
+    text = value.strip().casefold()
+    if re.match(
+        r"^a(?:[^a-z0-9]+t[^a-z0-9]*r|t[^a-z0-9]+r)(?:$|[^a-z0-9])",
+        text,
+    ):
+        return True
+    return bool(re.match(r"^atr\s+(?:certificate|movement\s+certificate|no\.?|number)\b", text))
 
 
 def _movement_free_circulation_document(context: DeclarationOriginLineContext) -> str | None:
