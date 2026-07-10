@@ -21,6 +21,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     DocumentValidationEngine,
     DocumentValidationStatus,
+    SupportingDocumentEvidenceItem,
+    SupportingDocumentEvidenceStore,
     SupportingEvidenceBucket,
     TransportEvidence,
     ValuationEvidence,
@@ -995,6 +997,75 @@ def test_linked_service_invoice_charge_retains_valuation_field_use() -> None:
         DocumentEvidenceUse.VALUATION,
         DocumentEvidenceUse.REVIEW_ONLY,
     ]
+    assert charge_item.can_create_goods_line is False
+
+
+def test_carried_forward_service_invoice_charge_retains_valuation_field_use() -> None:
+    """Linked carried-forward service charges recover field-level valuation use."""
+
+    primary = DocumentRecord(
+        filename="commercial_invoice.pdf",
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        role=DocumentRole.PRIMARY_GOODS_INVOICE,
+    )
+    service = DocumentRecord(
+        filename="service_invoice.pdf",
+        document_type=DocumentType.SERVICE_INVOICE,
+        role=DocumentRole.IGNORE,
+        usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+    )
+    child_store = SupportingDocumentEvidenceStore()
+    child_store.add_item(
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+            kind="declaration_fact",
+            field_key="valuation.service_charge",
+            source_document="service_invoice.pdf",
+            source_document_type=DocumentType.SERVICE_INVOICE,
+            source_role=DocumentRole.IGNORE,
+            legal_function="service_charge",
+            value="150.00 EUR",
+            excerpt="Customs representation service charge 150.00 EUR",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            source_reliability_for_field="review_only",
+            evidence_strength="audit_only",
+            requires_review=True,
+            can_create_goods_line=False,
+        )
+    )
+    service_bundle = DocumentBundle(
+        bundle_id="carried-forward-service-charge",
+        documents=[service],
+        supporting_evidence_store=child_store,
+    )
+
+    store = DocumentReconciler()._build_supporting_evidence_store(
+        [service_bundle],
+        [primary, service],
+        primary,
+        [
+            DocumentLink(
+                source_filename="service_invoice.pdf",
+                target_filename="commercial_invoice.pdf",
+                relation="same invoice reference; service charge evidence only",
+                applicability=DocumentLinkApplicability.LINKED,
+                usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            )
+        ],
+    )
+
+    charge_item = next(
+        item
+        for item in store.items_for(SupportingEvidenceBucket.SERVICE_CHARGES)
+        if item.field_key == "valuation.service_charge"
+        and item.kind == "declaration_fact"
+    )
+    assert charge_item.usable_for == [
+        DocumentEvidenceUse.VALUATION,
+        DocumentEvidenceUse.REVIEW_ONLY,
+    ]
+    assert charge_item.source_reliability_for_field == "low"
+    assert charge_item.evidence_strength == "corroborating"
     assert charge_item.can_create_goods_line is False
 
 

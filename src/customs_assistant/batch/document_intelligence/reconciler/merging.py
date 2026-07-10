@@ -1429,7 +1429,20 @@ class ReconcilerMergingMixin:
 
         legal_function = record.legal_function or document_legal_function(record.document_type)
         policy_uses = list(item.usable_for) or [DocumentEvidenceUse.REVIEW_ONLY]
-        if record.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]:
+        field_policy_uses = document_field_evidence_uses(
+            record.document_type,
+            item.field_key,
+            value=item.value,
+            role=record.role,
+        )
+        use_field_policy = self._is_linked_service_charge_field(
+            record.document_type,
+            item.field_key,
+            field_policy_uses,
+        )
+        if use_field_policy:
+            policy_uses = field_policy_uses
+        elif record.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]:
             policy_uses = [DocumentEvidenceUse.REVIEW_ONLY]
         uses = self._effective_supporting_evidence_uses(
             policy_uses,
@@ -1437,16 +1450,25 @@ class ReconcilerMergingMixin:
             document_type=record.document_type,
             field_key=item.field_key,
         )
-        reliability = (
-            "review_only"
-            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
-            else item.source_reliability_for_field
-        )
-        strength = (
-            "audit_only"
-            if uses == [DocumentEvidenceUse.REVIEW_ONLY]
-            else item.evidence_strength
-        )
+        if uses == [DocumentEvidenceUse.REVIEW_ONLY]:
+            reliability = "review_only"
+            strength = "audit_only"
+        elif use_field_policy:
+            reliability = document_source_reliability_for_field(
+                record.document_type,
+                item.field_key,
+                value=item.value,
+                role=record.role,
+            )
+            strength = document_evidence_strength_for_field(
+                record.document_type,
+                item.field_key,
+                value=item.value,
+                role=record.role,
+            )
+        else:
+            reliability = item.source_reliability_for_field
+            strength = item.evidence_strength
         value = item.value
         if item.kind == "document_record":
             value = {
