@@ -256,6 +256,45 @@ async def test_provisional_enrichment_does_not_fallback_from_selected_8_digit_co
 
 
 @pytest.mark.asyncio
+async def test_enrichment_does_not_fallback_to_unselected_ten_digit_candidate() -> None:
+    """An available 10-digit alternative is never a substitute for a selection."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-unselected",
+        source_line_id="goods-unselected",
+        description="Synthetic soap product",
+        hs_code="34012030",
+        origin_country="TR",
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="3401190000",
+                description="Unselected alternative",
+                source=DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE,
+                selected=False,
+            )
+        ],
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+    provider = FakeTaricRiskProvider()
+
+    enrichments = await enrich_approved_declaration_taric_lines(
+        [line],
+        [workbench],
+        duty_service=provider,
+        include_provisional=True,
+    )
+
+    assert provider.calls == []
+    assert enrichments == []
+
+
+@pytest.mark.asyncio
 async def test_provider_failure_becomes_needs_review_not_success() -> None:
     """Provider failure is represented as reviewable TARIC state, not a clean check."""
 
