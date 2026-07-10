@@ -2230,9 +2230,9 @@ def _single_packet_level_hs_fact_ids(facts: list[DeclarationFact]) -> set[int]:
     normalized_codes: set[str] = set()
     for fact in facts:
         key = fact.key.casefold()
-        if not key.endswith((".document_hs_code", ".hs_code")):
+        if not _is_hs_code_field_key(key):
             continue
-        if not (key.endswith(".document_hs_code") or _fact_has_no_row_scope(fact)):
+        if not (_is_document_hs_code_field_key(key) or _fact_has_no_row_scope(fact)):
             continue
         normalized_code = _digits(_fact_value_text(fact))
         if not normalized_code:
@@ -2355,7 +2355,7 @@ def _is_classification_fact(fact: DeclarationFact) -> bool:
     key = fact.key.casefold()
     if key in _CLASSIFICATION_FACT_KEYS:
         return True
-    return key.endswith((".document_hs_code", ".hs_code")) or (
+    return _is_hs_code_field_key(key) or (
         key.startswith(("goods.", "package."))
         and any(
             token in key
@@ -2404,7 +2404,7 @@ def _document_hs_codes(
 ) -> list[DocumentSuppliedClassificationCode]:
     codes: list[DocumentSuppliedClassificationCode] = []
     seen: set[tuple[str, str]] = set()
-    hs_facts = [fact for fact in facts if fact.key.casefold().endswith((".hs_code", ".document_hs_code"))]
+    hs_facts = [fact for fact in facts if _is_hs_code_field_key(fact.key)]
     if goods_line.hs_code is not None and goods_line.hs_code not in hs_facts:
         hs_facts.insert(0, goods_line.hs_code)
 
@@ -2666,7 +2666,7 @@ def _validated_document_code_classification_uses(
 
     if document_type != DocumentType.BILL_OF_LADING or link is None:
         return False
-    if not field_key.casefold().endswith((".hs_code", ".document_hs_code")):
+    if not _is_hs_code_field_key(field_key):
         return False
     if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
         return False
@@ -2689,7 +2689,7 @@ def _source_reliability_for_classification_field(
         return "review_only"
     if status == "needs_review":
         return "low"
-    if field_key.casefold().endswith((".hs_code", ".document_hs_code")):
+    if _is_hs_code_field_key(field_key):
         if document_type in {
             DocumentType.COMMERCIAL_INVOICE,
             DocumentType.BILL_OF_LADING,
@@ -2713,6 +2713,16 @@ def _source_reliability_for_classification_field(
     if document_type in {DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.COMMERCIAL_INVOICE}:
         return "medium"
     return "low"
+
+
+def _is_hs_code_field_key(field_key: str) -> bool:
+    key = field_key.casefold()
+    return key in {"hs_code", "document_hs_code"} or key.endswith((".hs_code", ".document_hs_code"))
+
+
+def _is_document_hs_code_field_key(field_key: str) -> bool:
+    key = field_key.casefold()
+    return key == "document_hs_code" or key.endswith(".document_hs_code")
 
 
 def _classification_status_for_link(
