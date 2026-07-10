@@ -434,6 +434,77 @@ async def test_shipment_overrides_refresh_charge_ledger() -> None:
 
 
 @pytest.mark.asyncio
+async def test_internal_eu_freight_override_refreshes_deduction_ledger() -> None:
+    """Post-entry freight overrides remain explicit and source-auditable."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-internal-freight-override",
+                invoice_date=date(2026, 5, 20),
+                currency="EUR",
+                charge_decisions=[
+                    DeclarationValuationChargeDecision(
+                        charge_id="support-charge-original-internal-freight",
+                        section_key="post_import_transport",
+                        label="Post-import transport",
+                        amount=Decimal("20.00"),
+                        currency="EUR",
+                        source_document="transport.pdf",
+                        source_field="valuation.post_import_transport",
+                        decision="exclude",
+                        reason="Source amount evidenced after EU entry.",
+                        legal_category="UCC Article 72(a)",
+                    )
+                ],
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Internal freight override",
+                    invoice_value=Decimal("1000.00"),
+                    taric_code="8471300000",
+                    origin_country="US",
+                )
+            ],
+            reviewer_overrides=[
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-internal-freight",
+                    scope="shipment",
+                    field_path="freight_internal_eu",
+                    value="55.00",
+                    reason="Reviewer confirmed post-entry transport amount.",
+                )
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=0.0)),
+    )
+
+    charges = [
+        charge
+        for section in worksheet.charge_sections
+        for charge in section.charges
+        if charge.section_key == "post_import_transport"
+    ]
+    override_charge = next(
+        charge
+        for charge in charges
+        if charge.source_document == "reviewer_override:ovr-internal-freight"
+    )
+    original_charge = next(
+        charge for charge in charges if charge.source_document == "transport.pdf"
+    )
+    assert worksheet.lines[0].valuation_input.freight_internal_eu == Decimal("55.00")
+    assert override_charge.amount == Decimal("55.00")
+    assert override_charge.decision == "exclude"
+    assert override_charge.legal_category == "UCC Article 72(a)"
+    assert override_charge.review_required is False
+    assert original_charge.decision == "review_required"
+    assert original_charge.review_required is True
+    assert "superseded" in original_charge.reason.casefold()
+
+
+@pytest.mark.asyncio
 async def test_incoterm_only_override_keeps_unallocated_charges_for_review() -> None:
     """Incoterm changes cannot include border charges absent from calculation."""
 
