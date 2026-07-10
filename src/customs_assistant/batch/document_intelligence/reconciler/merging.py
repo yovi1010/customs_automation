@@ -36,9 +36,11 @@ from customs_assistant.batch.document_intelligence.models import (
     PrimaryInvoiceScopeSegment,
     SupportingDocumentEvidenceItem,
     SupportingDocumentEvidenceStore,
+    SupportingFactReliability,
     TransportEvidence,
     ValuationEvidence,
     document_evidence_uses,
+    document_fact_reliability,
     document_evidence_strength_for_field,
     document_field_evidence_uses,
     document_legal_function,
@@ -1238,6 +1240,12 @@ class ReconcilerMergingMixin:
             )
         )
         strength = "audit_only" if reliability == "review_only" else "corroborating"
+        fact_reliability = document_fact_reliability(
+            record.document_type,
+            field_key,
+            role=record.role,
+            allowed_uses=list(uses),
+        )
         excerpt = self._record_evidence_excerpt(record, legal_function)
         return SupportingDocumentEvidenceItem(
             bucket=supporting_evidence_bucket_for_field(
@@ -1261,11 +1269,17 @@ class ReconcilerMergingMixin:
             usable_for=list(uses),
             source_reliability_for_field=reliability,
             evidence_strength=strength,
+            reliability=fact_reliability,
             requires_review=True,
             can_create_goods_line=False,
             link_applicability=self._link_applicability(link),
             shipment_linkage=self._link_shipment_linkage(link),
             notes="Supporting document retained as reviewable evidence.",
+            use_explanation=self._supporting_fact_use_explanation(
+                fact_reliability,
+                uses,
+                link,
+            ),
         )
 
     def _supporting_fact_evidence_item(
@@ -1308,6 +1322,13 @@ class ReconcilerMergingMixin:
                 role=record.role,
             )
         )
+        fact_reliability = document_fact_reliability(
+            record.document_type,
+            fact.key,
+            value=fact.value,
+            role=record.role,
+            allowed_uses=list(uses),
+        )
         provenance = [
             anchor.to_provenance()
             for anchor in fact.anchors
@@ -1333,11 +1354,17 @@ class ReconcilerMergingMixin:
             usable_for=uses,
             source_reliability_for_field=reliability,
             evidence_strength=strength,
+            reliability=fact_reliability,
             requires_review=True,
             can_create_goods_line=False,
             link_applicability=self._link_applicability(link),
             shipment_linkage=self._link_shipment_linkage(link),
             notes=fact.notes or "Supporting fact retained without auto-promotion.",
+            use_explanation=self._supporting_fact_use_explanation(
+                fact_reliability,
+                uses,
+                link,
+            ),
         )
 
     def _supporting_candidate_evidence_item(
@@ -1381,6 +1408,13 @@ class ReconcilerMergingMixin:
                 role=record.role,
             )
         )
+        fact_reliability = document_fact_reliability(
+            record.document_type,
+            "goods.description",
+            value=candidate.description,
+            role=record.role,
+            allowed_uses=list(uses),
+        )
         candidate_provenance = [
             provenance
             for provenance in candidate.provenance
@@ -1412,11 +1446,17 @@ class ReconcilerMergingMixin:
             usable_for=uses,
             source_reliability_for_field=reliability,
             evidence_strength=strength,
+            reliability=fact_reliability,
             requires_review=True,
             can_create_goods_line=False,
             link_applicability=self._link_applicability(link),
             shipment_linkage=self._link_shipment_linkage(link),
             notes="Supporting goods candidate retained for review and not auto-promoted.",
+            use_explanation=self._supporting_fact_use_explanation(
+                fact_reliability,
+                uses,
+                link,
+            ),
         )
 
     def _supporting_existing_evidence_item(
@@ -1469,6 +1509,13 @@ class ReconcilerMergingMixin:
         else:
             reliability = item.source_reliability_for_field
             strength = item.evidence_strength
+        fact_reliability = document_fact_reliability(
+            record.document_type,
+            item.field_key,
+            value=item.value,
+            role=record.role,
+            allowed_uses=list(uses),
+        )
         value = item.value
         if item.kind == "document_record":
             value = {
@@ -1491,10 +1538,16 @@ class ReconcilerMergingMixin:
                 "usable_for": uses,
                 "source_reliability_for_field": reliability,
                 "evidence_strength": strength,
+                "reliability": fact_reliability,
                 "requires_review": True,
                 "can_create_goods_line": False,
                 "link_applicability": self._link_applicability(link),
                 "shipment_linkage": self._link_shipment_linkage(link),
+                "use_explanation": self._supporting_fact_use_explanation(
+                    fact_reliability,
+                    uses,
+                    link,
+                ),
             }
         )
 
@@ -1538,6 +1591,43 @@ class ReconcilerMergingMixin:
             "valuation.service_amount",
             "currency.service_currency",
         }
+
+    @staticmethod
+    def _supporting_fact_use_explanation(
+        reliability: SupportingFactReliability,
+        allowed_uses: list[DocumentEvidenceUse],
+        link: DocumentLink | None,
+    ) -> str:
+        """Return a deterministic reviewer explanation for fact disposition."""
+
+        if reliability is SupportingFactReliability.IGNORE:
+            return "Ignored by document policy; no downstream use is allowed."
+        if reliability is SupportingFactReliability.AUDIT_ONLY:
+            return (
+                "Retained for audit context only; it cannot support declaration "
+                "facts or final decisions."
+            )
+        exclusion_reasons = list(link.exclusion_reasons) if link is not None else []
+        if reliability is SupportingFactReliability.REVIEW_ONLY:
+            reason = "; ".join(exclusion_reasons) or (
+                "document or field policy requires explicit reviewer confirmation"
+            )
+            return f"Visible for reviewer rescue only; not auto-used because {reason}."
+        domain_uses = [
+            use.value
+            for use in allowed_uses
+            if use is not DocumentEvidenceUse.REVIEW_ONLY
+        ]
+        uses_text = ", ".join(domain_uses) or "no automated workflow"
+        if reliability is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD:
+            return (
+                f"Authoritative only for this field and allowed for {uses_text}; "
+                "it cannot create a declaration goods line."
+            )
+        return (
+            f"May corroborate {uses_text}; it cannot silently create or replace "
+            "a declaration goods line."
+        )
 
     @staticmethod
     def _candidate_source_documents(candidate: GoodsLineCandidate) -> list[str]:

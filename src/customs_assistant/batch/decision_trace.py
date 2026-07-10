@@ -26,9 +26,12 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentEvidenceUse,
     DocumentRecord,
     DocumentRole,
     DocumentType,
+    SupportingDocumentEvidenceItem,
+    SupportingFactReliability,
     TriageDecisionAudit,
 )
 from customs_assistant.batch.document_intelligence.validation import (  # noqa: TC001
@@ -133,6 +136,26 @@ class PacketTracePrimaryInvoiceCandidate(BaseModel):
     decision_reason: str = ""
 
 
+class PacketTraceSupportingFactDecision(BaseModel):
+    """Supporting fact reliability and allowed-use decision retained for audit."""
+
+    field_key: str
+    source_document: str = ""
+    document_type: DocumentType = DocumentType.UNKNOWN
+    value_text: str = ""
+    reliability: SupportingFactReliability
+    allowed_uses: list[DocumentEvidenceUse] = Field(default_factory=list)
+    disposition: Literal[
+        "allowed_support",
+        "reviewer_rescue",
+        "audit_only",
+        "ignored",
+    ]
+    can_create_goods_line: bool = False
+    source_refs: list[PacketTraceSourceReference] = Field(default_factory=list)
+    use_explanation: str = ""
+
+
 class PacketTraceTaricEnrichmentInput(BaseModel):
     """TARIC enrichment input reconstructed from the approved line context."""
 
@@ -184,6 +207,9 @@ class PacketDecisionTrace(BaseModel):
     extracted_facts: list[PacketTraceFact] = Field(default_factory=list)
     candidate_facts_considered: list[PacketTraceFact] = Field(default_factory=list)
     rejected_facts: list[PacketTraceRejectedFact] = Field(default_factory=list)
+    supporting_fact_decisions: list[PacketTraceSupportingFactDecision] = Field(
+        default_factory=list
+    )
     normalized_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
     classification_dossiers: list[DeclarationClassificationWorkbench] = Field(
         default_factory=list
@@ -277,6 +303,7 @@ def build_packet_decision_trace(
         extracted_facts=extracted_facts,
         candidate_facts_considered=candidate_facts,
         rejected_facts=rejected_facts,
+        supporting_fact_decisions=_supporting_fact_decisions(document_bundle),
         normalized_lines=normalized_line_copies,
         classification_dossiers=classification_copies,
         taric_enrichment_traces=_taric_enrichment_traces(
@@ -503,6 +530,54 @@ def _rejected_fact_snapshot(
         **snapshot.model_dump(mode="python"),
         rejection_reason=reason,
     )
+
+
+def _supporting_fact_decisions(
+    document_bundle: DocumentBundle,
+) -> list[PacketTraceSupportingFactDecision]:
+    """Return supporting fact policy decisions in deterministic store order."""
+
+    return [
+        PacketTraceSupportingFactDecision(
+            field_key=item.field_key,
+            source_document=item.source_document,
+            document_type=item.source_document_type,
+            value_text=_value_text(item.value),
+            reliability=item.reliability,
+            allowed_uses=list(item.usable_for),
+            disposition=_supporting_fact_disposition(item),
+            can_create_goods_line=item.can_create_goods_line,
+            source_refs=[
+                PacketTraceSourceReference(
+                    source_document=reference.source_document,
+                    source_type=reference.source_type,
+                    field_path=reference.field_path,
+                    excerpt=_bounded_text(reference.excerpt),
+                    page_number=reference.page_number,
+                    line_number=reference.line_number,
+                    table_id=reference.table_id,
+                    confidence=reference.confidence,
+                )
+                for reference in item.provenance
+            ],
+            use_explanation=_bounded_text(item.use_explanation),
+        )
+        for item in document_bundle.supporting_evidence_store.all_items()
+    ]
+
+
+def _supporting_fact_disposition(
+    item: SupportingDocumentEvidenceItem,
+) -> Literal["allowed_support", "reviewer_rescue", "audit_only", "ignored"]:
+    """Return the audit disposition for one supporting fact."""
+
+    if item.reliability is SupportingFactReliability.IGNORE:
+        return "ignored"
+    if item.reliability is SupportingFactReliability.AUDIT_ONLY:
+        return "audit_only"
+    if item.reliability is SupportingFactReliability.REVIEW_ONLY:
+        return "reviewer_rescue"
+    return "allowed_support"
 
 
 def _source_refs(

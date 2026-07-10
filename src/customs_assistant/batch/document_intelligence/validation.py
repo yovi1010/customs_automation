@@ -19,6 +19,7 @@ from customs_assistant.batch.document_intelligence.models import (
     PacketDocumentChecklist,
     PacketDocumentChecklistItem,
     PacketDocumentChecklistStatus,
+    SupportingFactReliability,
     TriageDecisionAudit,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
@@ -949,9 +950,9 @@ class DocumentValidationEngine:
                 "supporting-document candidates require reviewer promotion before processing."
             )
             suggested_action = (
-                "Select primary invoice scope, promote a candidate goods line only "
-                "after confirming it belongs to the primary commercial invoice, or "
-                "re-run OCR for the invoice page."
+                "Have a reviewer select primary invoice scope and explicitly promote "
+                "a candidate goods line only after confirming it belongs to the primary "
+                "commercial invoice, or re-run OCR for the invoice page."
             )
         else:
             message = (
@@ -983,12 +984,12 @@ class DocumentValidationEngine:
 
         from customs_assistant.batch.declaration_lines import normalize_declaration_lines
 
+        snippets = self._supporting_store_goods_candidate_snippets(bundle)
         all_lines = normalize_declaration_lines(
             bundle.declaration_facts,
             source_document_types={},
             document_links=bundle.document_links,
         ).lines
-        snippets: list[str] = []
         for line in all_lines:
             source_documents = {
                 reference.source_document
@@ -1011,6 +1012,47 @@ class DocumentValidationEngine:
             if len(snippets) >= 5:
                 break
         return self._dedupe_strings(snippets, limit=5, max_len=180)
+
+    def _supporting_store_goods_candidate_snippets(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[str]:
+        """Return explicit reviewer-rescue suggestions from the evidence store."""
+
+        snippets: list[str] = []
+        for item in bundle.supporting_evidence_store.all_items():
+            if item.kind != "goods_candidate" or item.can_create_goods_line:
+                continue
+            if item.reliability not in {
+                SupportingFactReliability.CORROBORATING,
+                SupportingFactReliability.REVIEW_ONLY,
+            }:
+                continue
+            value = item.value if isinstance(item.value, dict) else {}
+            description = str(value.get("description") or item.excerpt or "").strip()
+            if not description:
+                continue
+            detail_parts = [description]
+            quantity = value.get("quantity")
+            unit = str(value.get("unit") or "").strip()
+            if quantity not in (None, ""):
+                detail_parts.append(
+                    f"qty {quantity}{(' ' + unit) if unit else ''}"
+                )
+            allowed_uses = ",".join(use.value for use in item.usable_for) or "none"
+            source_label = item.source_document or "supporting document"
+            if item.source_document_type is not DocumentType.UNKNOWN:
+                source_label = (
+                    f"{source_label} ({item.source_document_type.value}; "
+                    f"reliability={item.reliability.value}; "
+                    f"allowed_uses={allowed_uses})"
+                )
+            snippets.append(
+                f"Candidate from {source_label}: {' | '.join(detail_parts)}"
+            )
+            if len(snippets) >= 5:
+                break
+        return snippets
 
     def _supporting_line_document(
         self,

@@ -53,8 +53,10 @@ from customs_assistant.batch.document_intelligence import (
     TransportDeclarationFacts,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    SupportingFactReliability,
     document_evidence_strength_for_field,
     document_evidence_uses,
+    document_fact_reliability,
     document_field_evidence_uses,
     document_legal_function,
     document_source_reliability_for_field,
@@ -1056,6 +1058,82 @@ def test_supporting_extractors_expose_only_legal_function_fields() -> None:
         DocumentType.SERVICE_INVOICE,
         "valuation.service_charge",
     ) == [DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY]
+
+
+@pytest.mark.parametrize(
+    ("document_type", "role", "field_key", "expected"),
+    [
+        (
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentRole.PRIMARY_GOODS_INVOICE,
+            "invoice.total_amount",
+            SupportingFactReliability.AUTHORITATIVE_FOR_FIELD,
+        ),
+        (
+            DocumentType.PACKING_LIST,
+            DocumentRole.SUPPORTING_PACKING,
+            "package.net_weight",
+            SupportingFactReliability.CORROBORATING,
+        ),
+        (
+            DocumentType.BILL_OF_LADING,
+            DocumentRole.SUPPORTING_TRANSPORT,
+            "goods.hs_code",
+            SupportingFactReliability.REVIEW_ONLY,
+        ),
+        (
+            DocumentType.OTHER,
+            DocumentRole.IGNORE,
+            "document.legal_function",
+            SupportingFactReliability.AUDIT_ONLY,
+        ),
+        (
+            DocumentType.CUSTOMS_DECLARATION,
+            DocumentRole.IGNORE,
+            "goods.hs_code",
+            SupportingFactReliability.AUDIT_ONLY,
+        ),
+        (
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            "goods.composition",
+            SupportingFactReliability.CORROBORATING,
+        ),
+        (
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+            DocumentRole.SUPPORTING_ORIGIN,
+            "origin.claimed_origin",
+            SupportingFactReliability.REVIEW_ONLY,
+        ),
+        (
+            DocumentType.INSURANCE_CERTIFICATE,
+            DocumentRole.SUPPORTING_VALUATION,
+            "valuation.insurance_amount",
+            SupportingFactReliability.AUTHORITATIVE_FOR_FIELD,
+        ),
+        (
+            DocumentType.SERVICE_INVOICE,
+            DocumentRole.IGNORE,
+            "valuation.service_charge",
+            SupportingFactReliability.AUTHORITATIVE_FOR_FIELD,
+        ),
+        (
+            DocumentType.RULES_OR_GUIDANCE,
+            DocumentRole.IGNORE,
+            "document.legal_function",
+            SupportingFactReliability.IGNORE,
+        ),
+    ],
+)
+def test_supporting_fact_reliability_policy_is_explicit(
+    document_type: DocumentType,
+    role: DocumentRole,
+    field_key: str,
+    expected: SupportingFactReliability,
+) -> None:
+    """SUP-003 assigns one explicit reliability level per field use."""
+
+    assert document_fact_reliability(document_type, field_key, role=role) is expected
 
 
 def test_bill_of_lading_hs_codes_are_review_only_until_validated() -> None:
