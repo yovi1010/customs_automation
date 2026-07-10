@@ -29,10 +29,65 @@ OverrideScope: TypeAlias = Literal["shipment", "line"]
 OverrideValue: TypeAlias = str | int | float | bool | None
 ReviewSeverity: TypeAlias = Literal["info", "review_required", "blocking"]
 DutyWorksheetStatus: TypeAlias = Literal["calculated", "manual_required", "missing"]
+ValuationChargeDecision: TypeAlias = Literal[
+    "include",
+    "exclude",
+    "already_included",
+    "review_required",
+]
+ValuationChargeSectionKey: TypeAlias = Literal[
+    "invoice_value",
+    "deductions_credit_notes",
+    "cif_included_charges",
+    "insurance",
+    "freight",
+    "port_service_charges",
+    "post_import_transport",
+    "vat_only_charges",
+]
 
 _MONEY = Decimal("0.01")
 _EUR_TO_BGN_FIXED_RATE = Decimal("1.95583")
 _EUR_TO_BGN_FIXED_RATE_SOURCE = "Bulgarian National Bank fixed EUR/BGN rate"
+
+
+class DeclarationValuationChargeDecision(BaseModel):
+    """Source-backed inclusion decision for one valuation amount.
+
+    Args:
+        charge_id: Stable charge identifier.
+        section_key: Worksheet section that owns the charge.
+        label: Reviewer-facing charge label.
+        amount: Positive source amount.
+        currency: Source currency.
+        source_document: Document or segment that supplied the amount.
+        source_field: Stable source field path.
+        decision: Whether the amount is included, excluded, already included,
+            or requires review.
+        reason: Reviewer-facing reason for the decision.
+        legal_category: UCC or tax-basis category supporting the decision.
+        review_required: Whether a reviewer must confirm the treatment.
+    """
+
+    charge_id: str = Field(min_length=1)
+    section_key: ValuationChargeSectionKey
+    label: str = Field(min_length=1)
+    amount: Decimal = Field(ge=0)
+    currency: str = ""
+    source_document: str = Field(min_length=1)
+    source_field: str = ""
+    decision: ValuationChargeDecision
+    reason: str = Field(min_length=1)
+    legal_category: str = Field(min_length=1)
+    review_required: bool = False
+
+
+class DeclarationValuationChargeSection(BaseModel):
+    """Fixed worksheet section containing source-backed charge decisions."""
+
+    section_key: ValuationChargeSectionKey
+    label: str
+    charges: list[DeclarationValuationChargeDecision] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -199,6 +254,7 @@ class DeclarationValuationShipmentInput(BaseModel):
         reverse_d_e: Whether Method E should be reviewed before Method D.
         valuation_adjustments: Shipment-level valuation adjustments such as
             primary-scope credit notes applied before the worksheet runs.
+        charge_decisions: Source-backed inclusion and exclusion decisions.
         declaration_currency: Target declaration currency for customs value
             presentation. EUR preserves the existing worksheet behavior.
         declaration_exchange_rate: Exchange rate from EUR to declaration
@@ -226,6 +282,9 @@ class DeclarationValuationShipmentInput(BaseModel):
     method_a_evidence: DeclarationMethodAEvidenceProfile | None = None
     reverse_d_e: bool = False
     valuation_adjustments: list[DeclarationValuationAdjustment] = Field(default_factory=list)
+    charge_decisions: list[DeclarationValuationChargeDecision] = Field(
+        default_factory=list
+    )
     declaration_currency: str = "EUR"
     declaration_exchange_rate: Decimal | None = Field(default=None, ge=0)
     declaration_exchange_rate_source: str = ""
@@ -515,6 +574,7 @@ class DeclarationValuationWorksheet(BaseModel):
         lines: Line worksheets.
         reviewer_overrides: All applied reviewer overrides.
         review_actions: Shipment and line review actions.
+        charge_sections: Fixed decision sections for every valuation charge family.
         total_customs_value_eur: Sum of line customs values in EUR.
         total_duty_amount_eur: Sum of calculated or overridden duty amounts.
         total_landed_cost_eur: Customs value plus duty where available.
@@ -538,6 +598,7 @@ class DeclarationValuationWorksheet(BaseModel):
     lines: list[DeclarationValuationLineWorksheet] = Field(default_factory=list)
     reviewer_overrides: list[DeclarationValuationReviewerOverride] = Field(default_factory=list)
     review_actions: list[DeclarationValuationReviewAction] = Field(default_factory=list)
+    charge_sections: list[DeclarationValuationChargeSection] = Field(default_factory=list)
     total_customs_value_eur: Decimal = Decimal("0")
     total_duty_amount_eur: Decimal = Decimal("0")
     total_landed_cost_eur: Decimal | None = None
@@ -592,6 +653,10 @@ async def build_declaration_valuation_worksheet(
     provider = orchestrator or ValuationService()
 
     shipment, lines = _apply_overrides(worksheet_input)
+    _refresh_charge_decisions_after_overrides(
+        shipment,
+        worksheet_input.reviewer_overrides,
+    )
     allocations = _shipment_line_allocations(shipment, lines)
     line_worksheets = await asyncio.gather(
         *(
@@ -628,6 +693,7 @@ async def build_declaration_valuation_worksheet(
         lines=line_worksheets,
         reviewer_overrides=list(worksheet_input.reviewer_overrides),
         review_actions=all_actions,
+        charge_sections=_valuation_charge_sections(shipment.charge_decisions),
         total_customs_value_eur=_money(total_customs),
         total_duty_amount_eur=_money(total_duty),
         total_landed_cost_eur=_money(total_landed) if total_landed is not None else None,
@@ -650,6 +716,40 @@ async def build_declaration_valuation_worksheet(
         can_approve=can_approve,
         summary=_worksheet_summary(line_worksheets, all_actions, total_customs, total_duty),
     )
+
+
+_VALUATION_CHARGE_SECTION_LABELS: tuple[
+    tuple[ValuationChargeSectionKey, str],
+    ...,
+] = (
+    ("invoice_value", "Invoice value"),
+    ("deductions_credit_notes", "Deductions and credit notes"),
+    ("cif_included_charges", "Charges already included in CIF/CIP value"),
+    ("insurance", "Insurance"),
+    ("freight", "Freight to the EU border"),
+    ("port_service_charges", "Port and service charges"),
+    ("post_import_transport", "Post-import transport"),
+    ("vat_only_charges", "VAT-only charges"),
+)
+
+
+def _valuation_charge_sections(
+    decisions: list[DeclarationValuationChargeDecision],
+) -> list[DeclarationValuationChargeSection]:
+    """Group charge decisions into a stable, complete section order."""
+
+    return [
+        DeclarationValuationChargeSection(
+            section_key=section_key,
+            label=label,
+            charges=[
+                decision.model_copy(deep=True)
+                for decision in decisions
+                if decision.section_key == section_key
+            ],
+        )
+        for section_key, label in _VALUATION_CHARGE_SECTION_LABELS
+    ]
 
 
 def build_declaration_valuation_line_worksheet(
@@ -882,6 +982,245 @@ def _apply_overrides(
             raise ValueError(f"line override {override.override_id} references an unknown line")
         _apply_override_to_model(line_by_id[override.line_id], override, shipment_scope=False)
     return shipment, lines
+
+
+def _refresh_charge_decisions_after_overrides(
+    shipment: DeclarationValuationShipmentInput,
+    overrides: list[DeclarationValuationReviewerOverride],
+) -> None:
+    """Refresh the charge ledger after shipment valuation facts are overridden."""
+
+    relevant = {
+        override.field_path: override
+        for override in overrides
+        if override.scope == "shipment"
+        and override.field_path
+        in {
+            "currency",
+            "freight_to_eu_border",
+            "incoterm",
+            "incoterm_named_place",
+            "insurance_cost",
+        }
+    }
+    if not relevant:
+        return
+
+    decisions = [decision.model_copy(deep=True) for decision in shipment.charge_decisions]
+    for field_path, prefix, section_key, label in (
+        (
+            "freight_to_eu_border",
+            "freight-to-border",
+            "freight",
+            "Freight to the EU border",
+        ),
+        (
+            "insurance_cost",
+            "insurance-to-border",
+            "insurance",
+            "Insurance to the EU border",
+        ),
+    ):
+        override = relevant.get(field_path)
+        if override is None:
+            continue
+        for index, decision in enumerate(decisions):
+            if not decision.charge_id.startswith(prefix):
+                continue
+            decisions[index] = decision.model_copy(
+                update={
+                    "section_key": section_key,
+                    "decision": "review_required",
+                    "reason": (
+                        f"{decision.reason} Original source amount superseded by "
+                        f"reviewer override {override.override_id}; retained for audit."
+                    ),
+                    "review_required": True,
+                }
+            )
+        amount = getattr(shipment, field_path)
+        if amount is None:
+            continue
+        decisions.append(
+            DeclarationValuationChargeDecision(
+                charge_id=f"{prefix}-override-{override.override_id}",
+                section_key=section_key,
+                label=label,
+                amount=amount,
+                currency=shipment.currency,
+                source_document=f"reviewer_override:{override.override_id}",
+                source_field=field_path,
+                decision="include",
+                reason=f"Reviewer override: {override.reason}",
+                legal_category="UCC Article 71(1)(e)(i)",
+                review_required=False,
+            )
+        )
+
+    incoterm_changed = bool(
+        {"incoterm", "incoterm_named_place"}.intersection(relevant)
+    )
+    freight_treatment_changed = incoterm_changed or "freight_to_eu_border" in relevant
+    insurance_treatment_changed = incoterm_changed or "insurance_cost" in relevant
+    refreshed: list[DeclarationValuationChargeDecision] = []
+    for decision in decisions:
+        refresh_treatment = (
+            freight_treatment_changed
+            and decision.charge_id.startswith("freight-to-border")
+        ) or (
+            insurance_treatment_changed
+            and decision.charge_id.startswith("insurance-to-border")
+        )
+        refreshed_decision = (
+            _refresh_border_charge_treatment(decision, shipment)
+            if refresh_treatment
+            else decision
+        )
+        if (
+            shipment.currency
+            and refreshed_decision.currency
+            and refreshed_decision.currency != shipment.currency
+        ):
+            refreshed_decision = refreshed_decision.model_copy(
+                update={
+                    "reason": (
+                        f"{refreshed_decision.reason} Source currency "
+                        f"{refreshed_decision.currency} differs from overridden "
+                        f"transaction currency {shipment.currency}; confirm conversion."
+                    ),
+                    "review_required": True,
+                }
+            )
+        refreshed.append(refreshed_decision)
+    shipment.charge_decisions = refreshed
+
+
+def _refresh_border_charge_treatment(
+    decision: DeclarationValuationChargeDecision,
+    shipment: DeclarationValuationShipmentInput,
+) -> DeclarationValuationChargeDecision:
+    """Apply overridden Incoterm treatment to one operational border charge."""
+
+    if "superseded by reviewer override" in decision.reason.casefold():
+        return decision
+    if decision.charge_id.startswith("freight-to-border"):
+        included = _override_incoterm_includes_freight(shipment)
+        unallocated = not included and shipment.freight_to_eu_border is None
+        allocated_under_included_terms = (
+            included and shipment.freight_to_eu_border is not None
+        )
+        return decision.model_copy(
+            update={
+                "section_key": (
+                    "cif_included_charges"
+                    if included and not allocated_under_included_terms
+                    else "freight"
+                ),
+                "decision": (
+                    decision.decision
+                    if decision.decision == "review_required"
+                    else "review_required"
+                    if allocated_under_included_terms
+                    else "already_included"
+                    if included
+                    else "review_required"
+                    if unallocated
+                    else "include"
+                ),
+                "reason": f"{decision.reason} " + (
+                    "Current reviewed terms include freight, but the operational amount remains allocated into the valuation; confirm whether to remove it to prevent double counting."
+                    if allocated_under_included_terms
+                    else
+                    "Current reviewed terms include freight to the EU border; do not add it again."
+                    if included
+                    else "Current reviewed terms exclude freight from the price, but this source amount is not allocated into the valuation; reviewer action is required."
+                    if unallocated
+                    else "Current reviewed terms do not include freight to the EU border; treat it as an Article 71 addition."
+                ),
+                "review_required": (
+                    decision.review_required
+                    or unallocated
+                    or allocated_under_included_terms
+                ),
+            }
+        )
+    if decision.charge_id.startswith("insurance-to-border"):
+        included = _override_incoterm_includes_insurance(shipment)
+        unallocated = not included and shipment.insurance_cost is None
+        allocated_under_included_terms = included and shipment.insurance_cost is not None
+        return decision.model_copy(
+            update={
+                "section_key": (
+                    "cif_included_charges"
+                    if included and not allocated_under_included_terms
+                    else "insurance"
+                ),
+                "decision": (
+                    decision.decision
+                    if decision.decision == "review_required"
+                    else "review_required"
+                    if allocated_under_included_terms
+                    else "already_included"
+                    if included
+                    else "review_required"
+                    if unallocated
+                    else "include"
+                ),
+                "reason": f"{decision.reason} " + (
+                    "Current reviewed terms include insurance, but the operational amount remains allocated into the valuation; confirm whether to remove it to prevent double counting."
+                    if allocated_under_included_terms
+                    else
+                    "Current reviewed terms include border insurance; do not add it again."
+                    if included
+                    else "Current reviewed terms exclude insurance from the price, but this source amount is not allocated into the valuation; reviewer action is required."
+                    if unallocated
+                    else "Current reviewed terms do not include border insurance; treat it as an Article 71 addition."
+                ),
+                "review_required": (
+                    decision.review_required
+                    or unallocated
+                    or allocated_under_included_terms
+                ),
+            }
+        )
+    return decision
+
+
+def _override_incoterm_includes_freight(
+    shipment: DeclarationValuationShipmentInput,
+) -> bool:
+    code = (shipment.incoterm or "").upper()
+    if code in {"CFR", "CPT"}:
+        return True
+    return code in {"CIF", "CIP"} and _override_named_place_is_eu(
+        shipment.incoterm_named_place
+    )
+
+
+def _override_incoterm_includes_insurance(
+    shipment: DeclarationValuationShipmentInput,
+) -> bool:
+    return (shipment.incoterm or "").upper() in {
+        "CIF",
+        "CIP",
+    } and _override_named_place_is_eu(shipment.incoterm_named_place)
+
+
+def _override_named_place_is_eu(named_place: str | None) -> bool:
+    text = (named_place or "").casefold()
+    return any(
+        token in text
+        for token in (
+            "varna",
+            "burgas",
+            "sofia",
+            "bulgaria",
+            "българия",
+            "rotterdam",
+            "hamburg",
+            "piraeus",
+        )
+    )
 
 
 def _apply_override_to_model(
@@ -1379,6 +1718,20 @@ def _shipment_review_actions(
                 ),
                 field_path="declaration_exchange_rate",
                 blocking=True,
+            )
+        )
+    for charge in shipment.charge_decisions:
+        if not charge.review_required:
+            continue
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{shipment.shipment_id}:charge:{charge.charge_id}",
+                label=f"Review {charge.label.casefold()} treatment",
+                severity="review_required",
+                reason=charge.reason,
+                field_path=charge.source_field or None,
+                article=charge.legal_category,
+                blocking=False,
             )
         )
     return actions

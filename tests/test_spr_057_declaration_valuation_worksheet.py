@@ -17,6 +17,7 @@ from customs_assistant.core.duty_service import DutyResult
 from customs_assistant.core.models import ValuationResult
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.declaration_worksheet import (
+    DeclarationValuationChargeDecision,
     DeclarationValuationLineInput,
     DeclarationValuationReviewerOverride,
     DeclarationValuationShipmentInput,
@@ -322,6 +323,265 @@ async def test_worksheet_applies_reviewer_overrides_and_specific_duty_override()
     assert line.duty.duty_expression_text == "203.3 EUR/100 kg"
     assert not any(action.action_id.endswith("manual_duty_required") for action in line.review_actions)
     assert {override.override_id for override in line.reviewer_overrides} == {"ovr-assist", "ovr-duty"}
+
+
+@pytest.mark.asyncio
+async def test_shipment_overrides_refresh_charge_ledger() -> None:
+    """Shipment overrides keep operational and superseded charges auditable."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-charge-overrides",
+                invoice_date=date(2026, 5, 20),
+                currency="EUR",
+                incoterm="CIF",
+                incoterm_named_place="Varna",
+                freight_to_eu_border=Decimal("100.00"),
+                insurance_cost=Decimal("10.00"),
+                charge_decisions=[
+                    DeclarationValuationChargeDecision(
+                        charge_id="freight-to-border",
+                        section_key="cif_included_charges",
+                        label="Freight to the EU border",
+                        amount=Decimal("100.00"),
+                        currency="EUR",
+                        source_document="freight.pdf",
+                        source_field="valuation.freight_amount",
+                        decision="already_included",
+                        reason="CIF price includes border freight.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                    DeclarationValuationChargeDecision(
+                        charge_id="insurance-to-border",
+                        section_key="cif_included_charges",
+                        label="Insurance to the EU border",
+                        amount=Decimal("10.00"),
+                        currency="EUR",
+                        source_document="insurance.pdf",
+                        source_field="valuation.insurance_amount",
+                        decision="already_included",
+                        reason="CIF price includes insurance.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                ],
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Override example",
+                    invoice_value=Decimal("1000.00"),
+                    taric_code="8471300000",
+                    origin_country="US",
+                )
+            ],
+            reviewer_overrides=[
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-incoterm",
+                    scope="shipment",
+                    field_path="incoterm",
+                    value="EXW",
+                    reason="Reviewer confirmed ex-works terms.",
+                ),
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-freight",
+                    scope="shipment",
+                    field_path="freight_to_eu_border",
+                    value="220.00",
+                    reason="Reviewer confirmed freight invoice total.",
+                ),
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-currency",
+                    scope="shipment",
+                    field_path="currency",
+                    value="USD",
+                    reason="Reviewer confirmed transaction currency.",
+                ),
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=0.0)),
+    )
+
+    charges = [
+        charge
+        for section in worksheet.charge_sections
+        for charge in section.charges
+    ]
+    override_charge = next(
+        charge
+        for charge in charges
+        if charge.source_document == "reviewer_override:ovr-freight"
+    )
+    assert worksheet.shipment.incoterm == "EXW"
+    assert worksheet.shipment.freight_to_eu_border == Decimal("220.00")
+    assert override_charge.section_key == "freight"
+    assert override_charge.amount == Decimal("220.00")
+    assert override_charge.currency == "USD"
+    assert override_charge.decision == "include"
+    original_freight = next(
+        charge for charge in charges if charge.source_document == "freight.pdf"
+    )
+    assert original_freight.decision == "review_required"
+    assert original_freight.review_required is True
+    assert "superseded" in original_freight.reason.casefold()
+    insurance = next(
+        charge for charge in charges if charge.source_document == "insurance.pdf"
+    )
+    assert insurance.section_key == "insurance"
+    assert insurance.decision == "include"
+    assert insurance.review_required is True
+    assert not any(section.charges for section in worksheet.charge_sections if section.section_key == "cif_included_charges")
+
+
+@pytest.mark.asyncio
+async def test_incoterm_only_override_keeps_unallocated_charges_for_review() -> None:
+    """Incoterm changes cannot include border charges absent from calculation."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-incoterm-only",
+                invoice_date=date(2026, 5, 20),
+                currency="EUR",
+                incoterm="CIF",
+                incoterm_named_place="Varna",
+                charge_decisions=[
+                    DeclarationValuationChargeDecision(
+                        charge_id="freight-to-border",
+                        section_key="cif_included_charges",
+                        label="Freight to the EU border",
+                        amount=Decimal("100.00"),
+                        currency="EUR",
+                        source_document="freight.pdf",
+                        source_field="valuation.freight_amount",
+                        decision="already_included",
+                        reason="CIF price includes border freight.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                    DeclarationValuationChargeDecision(
+                        charge_id="insurance-to-border",
+                        section_key="cif_included_charges",
+                        label="Insurance to the EU border",
+                        amount=Decimal("10.00"),
+                        currency="EUR",
+                        source_document="insurance.pdf",
+                        source_field="valuation.insurance_amount",
+                        decision="already_included",
+                        reason="CIF price includes insurance.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                ],
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Incoterm-only override",
+                    invoice_value=Decimal("1000.00"),
+                    taric_code="8471300000",
+                    origin_country="US",
+                )
+            ],
+            reviewer_overrides=[
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-incoterm-only",
+                    scope="shipment",
+                    field_path="incoterm",
+                    value="EXW",
+                    reason="Reviewer confirmed ex-works terms.",
+                )
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=0.0)),
+    )
+
+    charges = [
+        charge
+        for section in worksheet.charge_sections
+        for charge in section.charges
+        if charge.charge_id in {"freight-to-border", "insurance-to-border"}
+    ]
+    assert worksheet.shipment.freight_to_eu_border is None
+    assert worksheet.shipment.insurance_cost is None
+    assert {charge.decision for charge in charges} == {"review_required"}
+    assert all(charge.review_required for charge in charges)
+    assert all("not allocated" in charge.reason.casefold() for charge in charges)
+
+
+@pytest.mark.asyncio
+async def test_incoterm_override_flags_allocated_charges_under_included_terms() -> None:
+    """Included terms cannot hide border charges still added to valuation."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-included-with-allocations",
+                invoice_date=date(2026, 5, 20),
+                currency="EUR",
+                incoterm="EXW",
+                incoterm_named_place="Varna",
+                freight_to_eu_border=Decimal("100.00"),
+                insurance_cost=Decimal("10.00"),
+                charge_decisions=[
+                    DeclarationValuationChargeDecision(
+                        charge_id="freight-to-border",
+                        section_key="freight",
+                        label="Freight to the EU border",
+                        amount=Decimal("100.00"),
+                        currency="EUR",
+                        source_document="freight.pdf",
+                        source_field="valuation.freight_amount",
+                        decision="include",
+                        reason="EXW price excludes border freight.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                    DeclarationValuationChargeDecision(
+                        charge_id="insurance-to-border",
+                        section_key="insurance",
+                        label="Insurance to the EU border",
+                        amount=Decimal("10.00"),
+                        currency="EUR",
+                        source_document="insurance.pdf",
+                        source_field="valuation.insurance_amount",
+                        decision="include",
+                        reason="EXW price excludes insurance.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                ],
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Allocated charge after Incoterm override",
+                    invoice_value=Decimal("1000.00"),
+                    taric_code="8471300000",
+                    origin_country="US",
+                )
+            ],
+            reviewer_overrides=[
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-included-incoterm",
+                    scope="shipment",
+                    field_path="incoterm",
+                    value="CIF",
+                    reason="Reviewer confirmed CIF terms.",
+                )
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=0.0)),
+    )
+
+    charges = [
+        charge
+        for section in worksheet.charge_sections
+        for charge in section.charges
+        if charge.charge_id in {"freight-to-border", "insurance-to-border"}
+    ]
+    assert worksheet.lines[0].valuation_input.freight_to_eu_border == Decimal("100.00")
+    assert worksheet.lines[0].valuation_input.insurance_cost == Decimal("10.00")
+    assert {charge.section_key for charge in charges} == {"freight", "insurance"}
+    assert {charge.decision for charge in charges} == {"review_required"}
+    assert all(charge.review_required for charge in charges)
+    assert all("remains allocated" in charge.reason.casefold() for charge in charges)
 
 
 @pytest.mark.asyncio

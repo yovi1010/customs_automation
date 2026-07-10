@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
@@ -13,18 +14,22 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationGoodsLine,
     DocumentBundle,
     DocumentType,
+    SupportingDocumentEvidenceItem,
+    SupportingEvidenceBucket,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
-from customs_assistant.core.money import normalize_monetary_currency
+from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationMethodAEvidenceProfile,
     DeclarationValuationAdjustment,
+    DeclarationValuationChargeDecision,
     DeclarationValuationLineInput,
     DeclarationValuationProvider,
     DeclarationValuationReviewerOverride,
     DeclarationValuationShipmentInput,
     DeclarationValuationWorksheet,
     DeclarationValuationWorksheetInput,
+    ValuationChargeDecision,
     build_declaration_valuation_worksheet,
 )
 from customs_assistant.valuation.freight_policy import apply_unsplit_freight_policy
@@ -92,6 +97,13 @@ def declaration_valuation_shipment_input_from_bundle(
             if adjustment.reviewer_status == "applied"
             else f"credit_note_review_required={_format_decimal(adjustment.amount)} {adjustment.currency}"
         )
+    charge_decisions = _valuation_charge_decisions_from_bundle(
+        bundle,
+        currency=currency,
+        incoterm=incoterm,
+        incoterm_named_place=incoterm_named_place,
+        adjustments=adjustments,
+    )
     return DeclarationValuationShipmentInput(
         shipment_id=bundle.bundle_id or fallback_shipment_id,
         invoice_date=invoice_date,
@@ -103,6 +115,7 @@ def declaration_valuation_shipment_input_from_bundle(
         freight_split_detected=freight.freight_split_detected,
         insurance_cost=insurance.insurance_cost,
         valuation_adjustments=adjustments,
+        charge_decisions=charge_decisions,
         declaration_currency=(declaration_currency or "EUR").upper(),
         notes=list(dict.fromkeys(notes)),
     )
@@ -289,6 +302,480 @@ class _MoneyCandidate:
     field_path: str = ""
     excerpt: str = ""
     source_type: str = ""
+    requires_confirmation: bool = False
+
+
+def _valuation_charge_decisions_from_bundle(
+    bundle: DocumentBundle,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+    adjustments: list[DeclarationValuationAdjustment],
+) -> list[DeclarationValuationChargeDecision]:
+    """Build the source-backed valuation charge ledger for one packet."""
+
+    decisions: list[DeclarationValuationChargeDecision] = []
+    invoice = _money_candidate_from_declaration_fact(
+        bundle.declaration_facts.invoice.goods_value
+        or bundle.declaration_facts.invoice.total_amount,
+        fallback_currency=currency,
+    )
+    if invoice is not None:
+        decisions.append(
+            DeclarationValuationChargeDecision(
+                charge_id="invoice-value",
+                section_key="invoice_value",
+                label="Commercial invoice goods value",
+                amount=invoice.amount,
+                currency=invoice.currency or currency,
+                source_document=invoice.source_document or "source_not_recorded",
+                source_field=invoice.field_path or "invoice.goods_value",
+                decision="include",
+                reason=_charge_evidence_reason(
+                    (
+                        "Use the primary commercial invoice price as the Article 70 "
+                        "transaction-value starting point."
+                    ),
+                    invoice,
+                ),
+                legal_category="UCC Article 70(1)",
+                review_required=(
+                    invoice.requires_confirmation
+                    or not bool(invoice.source_document)
+                ),
+            )
+        )
+
+    for adjustment in adjustments:
+        decisions.append(
+            DeclarationValuationChargeDecision(
+                charge_id=adjustment.adjustment_id,
+                section_key="deductions_credit_notes",
+                label="Credit note" if adjustment.adjustment_type == "credit_note" else "Valuation adjustment",
+                amount=adjustment.amount,
+                currency=adjustment.currency or currency,
+                source_document=adjustment.source_document or "source_not_recorded",
+                source_field=f"valuation_adjustments.{adjustment.adjustment_type}",
+                decision=(
+                    "exclude"
+                    if adjustment.reviewer_status == "applied"
+                    else "review_required"
+                ),
+                reason=adjustment.reason,
+                legal_category="UCC Article 70(1) price actually paid or payable",
+                review_required=adjustment.reviewer_status != "applied",
+            )
+        )
+
+    freight_candidates = _money_candidates(
+        [
+            *bundle.valuation_evidence.freight_amounts,
+            *bundle.transport_evidence.freight_amounts,
+        ],
+        fallback_currency=(
+            _fact_text(bundle.declaration_facts.currencies.freight_currency)
+            or currency
+        ),
+    )
+    for index, freight in enumerate(freight_candidates):
+        decisions.append(
+            _freight_charge_decision(
+                freight,
+                currency=currency,
+                incoterm=incoterm,
+                incoterm_named_place=incoterm_named_place,
+                multiple=len(freight_candidates) > 1,
+                consumed=index == 0,
+            )
+        )
+
+    insurance_candidates = _money_candidates(
+        bundle.valuation_evidence.insurance_amounts,
+        fallback_currency=currency,
+    )
+    for index, insurance in enumerate(insurance_candidates):
+        decisions.append(
+            _insurance_charge_decision(
+                insurance,
+                currency=currency,
+                incoterm=incoterm,
+                incoterm_named_place=incoterm_named_place,
+                multiple=len(insurance_candidates) > 1,
+                consumed=index == 0,
+            )
+        )
+
+    supporting_items = bundle.supporting_evidence_store.all_items()
+    supporting_currencies = _supporting_source_currencies(supporting_items)
+    for item in supporting_items:
+        decision = _supporting_charge_decision(
+            item,
+            fallback_currency=(
+                supporting_currencies.get(item.source_document) or currency
+            ),
+            transaction_currency=currency,
+        )
+        if decision is not None:
+            decisions.append(decision)
+    return decisions
+
+
+def _charge_evidence_reason(reason: str, candidate: _MoneyCandidate) -> str:
+    """Append the upstream confirmation requirement to a charge reason."""
+
+    if not candidate.requires_confirmation:
+        return reason
+    return f"{reason} The source evidence requires reviewer confirmation."
+
+
+def _freight_charge_decision(
+    freight: _MoneyCandidate,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+    multiple: bool,
+    consumed: bool,
+) -> DeclarationValuationChargeDecision:
+    """Build one source-backed freight treatment decision."""
+
+    cif_included = _incoterm_price_includes_border_freight(
+        incoterm,
+        incoterm_named_place,
+    )
+    currency_conflict = bool(
+        currency and freight.currency and freight.currency != currency
+    )
+    unconsumed = not cif_included and not consumed
+    reason = _charge_evidence_reason(
+        (
+            "CIF/CIP/CFR/CPT price to the named EU place already includes "
+            "border freight, so do not add it again."
+            if cif_included
+            else "Freight to the EU border is an Article 71 addition when not included in price."
+        ),
+        freight,
+    )
+    if unconsumed:
+        reason = (
+            f"{reason} This additional freight fact was not consumed by the "
+            "deterministic valuation mapping; a reviewer must select or "
+            "aggregate the applicable freight before use."
+        )
+    return DeclarationValuationChargeDecision(
+        charge_id=_evidence_charge_id("freight-to-border", freight, multiple=multiple),
+        section_key="cif_included_charges" if cif_included else "freight",
+        label="Freight to the EU border",
+        amount=freight.amount,
+        currency=freight.currency or currency,
+        source_document=freight.source_document or "source_not_recorded",
+        source_field=freight.field_path or "valuation.freight_amount",
+        decision=(
+            "already_included"
+            if cif_included
+            else "review_required"
+            if currency_conflict or unconsumed
+            else "include"
+        ),
+        reason=reason,
+        legal_category="UCC Article 71(1)(e)(i)",
+        review_required=(
+            freight.requires_confirmation
+            or currency_conflict
+            or unconsumed
+            or not bool(freight.source_document)
+        ),
+    )
+
+
+def _insurance_charge_decision(
+    insurance: _MoneyCandidate,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+    multiple: bool,
+    consumed: bool,
+) -> DeclarationValuationChargeDecision:
+    """Build one source-backed insurance treatment decision."""
+
+    cif_included = _incoterm_price_includes_border_insurance(
+        incoterm,
+        incoterm_named_place,
+    )
+    insured_value = _insurance_fact_is_insured_amount(insurance)
+    currency_conflict = bool(
+        currency and insurance.currency and insurance.currency != currency
+    )
+    unconsumed = not cif_included and not consumed
+    reason = _charge_evidence_reason(
+        (
+            "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
+            if cif_included and not insured_value
+            else "Confirm that the source amount is an insurance premium rather than the insured goods value."
+            if insured_value
+            else "Insurance to the EU border is an Article 71 addition when not included in price."
+        ),
+        insurance,
+    )
+    if unconsumed:
+        reason = (
+            f"{reason} This additional insurance fact was not consumed by the "
+            "deterministic valuation mapping; a reviewer must select or "
+            "aggregate the applicable insurance before use."
+        )
+    return DeclarationValuationChargeDecision(
+        charge_id=_evidence_charge_id(
+            "insurance-to-border",
+            insurance,
+            multiple=multiple,
+        ),
+        section_key="cif_included_charges" if cif_included else "insurance",
+        label="Insurance to the EU border",
+        amount=insurance.amount,
+        currency=insurance.currency or currency,
+        source_document=insurance.source_document or "source_not_recorded",
+        source_field=insurance.field_path or "valuation.insurance_amount",
+        decision=(
+            "review_required"
+            if insured_value or currency_conflict or unconsumed
+            else "already_included"
+            if cif_included
+            else "include"
+        ),
+        reason=reason,
+        legal_category="UCC Article 71(1)(e)(i)",
+        review_required=(
+            insured_value
+            or insurance.requires_confirmation
+            or currency_conflict
+            or unconsumed
+            or not bool(insurance.source_document)
+        ),
+    )
+
+
+def _evidence_charge_id(
+    prefix: str,
+    candidate: _MoneyCandidate,
+    *,
+    multiple: bool,
+) -> str:
+    """Return a stable evidence-derived ID when a charge family has many facts."""
+
+    if not multiple:
+        return prefix
+    identity = "\x1f".join(
+        (
+            candidate.source_document,
+            candidate.field_path,
+            _format_decimal(candidate.amount),
+            candidate.currency,
+            candidate.excerpt,
+            candidate.source_type,
+        )
+    )
+    return f"{prefix}-{sha256(identity.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _supporting_source_currencies(
+    items: list[SupportingDocumentEvidenceItem],
+) -> dict[str, str]:
+    """Return unambiguous currency facts keyed by supporting source document."""
+
+    currencies: dict[str, set[str]] = {}
+    for item in items:
+        if not item.source_document or "currency" not in item.field_key.casefold():
+            continue
+        currency = _currency_from_text(str(item.value or "")) or _currency_from_text(
+            item.excerpt
+        )
+        if currency:
+            currencies.setdefault(item.source_document, set()).add(currency)
+    return {
+        source_document: next(iter(source_currencies))
+        for source_document, source_currencies in currencies.items()
+        if len(source_currencies) == 1
+    }
+
+
+def _supporting_charge_decision(
+    item: SupportingDocumentEvidenceItem,
+    *,
+    fallback_currency: str,
+    transaction_currency: str,
+) -> DeclarationValuationChargeDecision | None:
+    """Return an explicit non-goods decision for one supporting charge fact."""
+
+    if item.kind != "declaration_fact":
+        return None
+    semantic_text = " ".join(
+        part
+        for part in (
+            item.field_key,
+            str(item.value or ""),
+        )
+        if part
+    )
+    normalized = semantic_text.casefold().replace("-", "_")
+    normalized_field = item.field_key.casefold().replace("-", "_")
+
+    if any(
+        token in normalized
+        for token in (
+            "post_import",
+            "after import",
+            "after entry",
+            "internal_eu",
+        )
+    ):
+        section_key = "post_import_transport"
+        label = "Post-import inland transport"
+        legal_category = "UCC Article 72(a)"
+        reason = (
+            "Transport after entry into the Union customs territory is excluded "
+            "from customs value."
+        )
+        review_required = item.requires_review
+        charge_decision: ValuationChargeDecision = "exclude"
+    elif any(
+        token in normalized for token in ("inland transport", "inland_transport")
+    ):
+        section_key = "freight"
+        label = "Inland transport with unconfirmed route"
+        legal_category = "UCC Articles 71(1)(e) and 72(a) route review"
+        reason = (
+            "Confirm whether the inland leg occurred before or after entry into "
+            "the Union customs territory before including or excluding it."
+        )
+        review_required = True
+        charge_decision = "review_required"
+    elif any(token in normalized for token in ("vat_only", "vat-only", "vat base")):
+        section_key = "vat_only_charges"
+        label = "VAT-base supporting charge"
+        legal_category = "Import VAT base support (not Article 70 goods price)"
+        reason = (
+            "Retain the amount for VAT review without treating the service charge "
+            "as commercial-invoice goods value."
+        )
+        review_required = item.requires_review
+        charge_decision = "exclude"
+    elif any(
+        token in normalized_field
+        for token in (
+            "handling_amount",
+            "handling_charge",
+            "handling_cost",
+            "port_charge",
+            "port_fee",
+            "port_handling",
+            "port_service",
+            "service_charge",
+            "service_fee",
+            "terminal_charge",
+            "terminal_cost",
+            "terminal_fee",
+        )
+    ) or (
+        item.bucket == SupportingEvidenceBucket.SERVICE_CHARGES
+        and any(
+            token in normalized_field
+            for token in ("amount", "charge", "cost", "fee", "total", "value")
+        )
+    ):
+        section_key = "port_service_charges"
+        label = "Port or service charge"
+        legal_category = "UCC Article 71(1)(e) applicability review"
+        reason = (
+            "Exclude from Article 70 goods price unless a reviewer confirms the "
+            "charge is a pre-entry transport, loading, or handling addition."
+        )
+        review_required = True
+        charge_decision = "exclude"
+    else:
+        return None
+
+    value_text = str(item.value or "")
+    money = _money_candidate_from_supporting_text(
+        value_text,
+        fallback_currency=fallback_currency,
+    )
+    if money is not None and _currency_from_text(value_text) is None:
+        excerpt_currency = _currency_from_text(item.excerpt)
+        if excerpt_currency is not None:
+            money = _MoneyCandidate(
+                amount=money.amount,
+                currency=excerpt_currency,
+            )
+    if money is None:
+        money = _money_candidate_from_supporting_text(
+            item.excerpt,
+            fallback_currency=fallback_currency,
+        )
+    if money is None:
+        return None
+    currency_conflict = bool(
+        transaction_currency
+        and money.currency
+        and money.currency != transaction_currency
+    )
+    if currency_conflict:
+        reason = (
+            f"{reason} Source currency {money.currency} differs from transaction "
+            f"currency {transaction_currency}; confirm the conversion basis."
+        )
+
+    return DeclarationValuationChargeDecision(
+        charge_id=_supporting_charge_id(item, money),
+        section_key=section_key,
+        label=label,
+        amount=money.amount,
+        currency=money.currency or fallback_currency,
+        source_document=item.source_document or "source_not_recorded",
+        source_field=item.field_key,
+        decision=charge_decision,
+        reason=reason,
+        legal_category=legal_category,
+        review_required=(
+            review_required or currency_conflict or not bool(item.source_document)
+        ),
+    )
+
+
+def _supporting_charge_id(
+    item: SupportingDocumentEvidenceItem,
+    money: _MoneyCandidate,
+) -> str:
+    """Return an order-independent audit identifier for a supporting charge."""
+
+    identity = "\x1f".join(
+        (
+            item.source_document,
+            item.field_key,
+            _format_decimal(money.amount),
+            money.currency,
+            item.excerpt,
+            "\x1e".join(
+                sorted(
+                    "\x1d".join(
+                        (
+                            provenance.source_document,
+                            provenance.source_type,
+                            provenance.field_path,
+                            str(provenance.page_number or ""),
+                            str(provenance.table_id or ""),
+                            str(provenance.row_number or ""),
+                            str(provenance.line_number or ""),
+                            provenance.excerpt,
+                        )
+                    )
+                    for provenance in item.provenance
+                )
+            ),
+        )
+    )
+    return f"support-charge-{sha256(identity.encode('utf-8')).hexdigest()[:16]}"
 
 
 def _freight_mapping_from_bundle(
@@ -497,7 +984,19 @@ def _first_money_candidate(
     *,
     fallback_currency: str,
 ) -> _MoneyCandidate | None:
-    seen: set[tuple[Decimal, str, str]] = set()
+    candidates = _money_candidates(facts, fallback_currency=fallback_currency)
+    return candidates[0] if candidates else None
+
+
+def _money_candidates(
+    facts: list[EvidenceFact],
+    *,
+    fallback_currency: str,
+) -> list[_MoneyCandidate]:
+    """Return all distinct document-derived money candidates in source order."""
+
+    seen: set[tuple[Decimal, str, str, str, str]] = set()
+    candidates: list[_MoneyCandidate] = []
     for fact in facts:
         candidate = _money_candidate_from_evidence_fact(
             fact,
@@ -505,12 +1004,18 @@ def _first_money_candidate(
         )
         if candidate is None:
             continue
-        key = (candidate.amount, candidate.currency, candidate.source_document)
+        key = (
+            candidate.amount,
+            candidate.currency,
+            candidate.source_document,
+            candidate.field_path,
+            candidate.excerpt,
+        )
         if key in seen:
             continue
         seen.add(key)
-        return candidate
-    return None
+        candidates.append(candidate)
+    return candidates
 
 
 def _money_candidate_from_evidence_fact(
@@ -532,6 +1037,7 @@ def _money_candidate_from_evidence_fact(
         field_path=provenance.field_path if provenance is not None else fact.key,
         excerpt=provenance.excerpt if provenance is not None else "",
         source_type=provenance.source_type if provenance is not None else "",
+        requires_confirmation=fact.requires_confirmation,
     )
 
 
@@ -553,9 +1059,10 @@ def _money_candidate_from_declaration_fact(
         amount=candidate.amount,
         currency=candidate.currency,
         source_document=anchor.source_document if anchor is not None else "",
-        field_path=anchor.field_path if anchor is not None else fact.key,
+        field_path=fact.key,
         excerpt=anchor.excerpt if anchor is not None else "",
         source_type=anchor.source_type if anchor is not None else "",
+        requires_confirmation=fact.requires_confirmation,
     )
 
 
@@ -569,6 +1076,89 @@ def _money_candidate_from_text(
         return None
     currency = _currency_from_text(value) or normalize_monetary_currency(fallback_currency) or ""
     return _MoneyCandidate(amount=abs(amount), currency=currency)
+
+
+def _money_candidate_from_supporting_text(
+    value: str,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    """Parse a charge amount without mistaking references or dates for money."""
+
+    number_pattern = r"[-\u2212]?\s*\d(?:[\d\s.,]*\d)?"
+    currency_pattern = r"(?:\b[A-Z]{3}\b|€|\$|£|\bEuro\b|\bUSDollars\b)"
+    qualified: list[tuple[int, _MoneyCandidate]] = []
+    for pattern in (
+        rf"(?P<amount>{number_pattern})\s*(?P<currency>{currency_pattern})",
+        rf"(?P<currency>{currency_pattern})\s*(?P<amount>{number_pattern})",
+    ):
+        for match in re.finditer(pattern, value, flags=re.IGNORECASE):
+            candidate = _money_candidate_from_shared_parser(
+                match.group(0),
+                fallback_currency=fallback_currency,
+            )
+            if candidate is not None and candidate.currency:
+                qualified.append((match.start(), candidate))
+    labels = list(
+        re.finditer(
+            r"\b(?:amount|charge|cost|fee|freight|handling|insurance|premium|transport|total|value)\b",
+            value,
+            flags=re.IGNORECASE,
+        )
+    )
+    for label in reversed(labels):
+        qualified_after_label = [
+            candidate
+            for candidate in qualified
+            if candidate[0] >= label.end()
+        ]
+        if qualified_after_label:
+            return min(
+                qualified_after_label,
+                key=lambda candidate: candidate[0],
+            )[1]
+        direct_amount = re.match(
+            rf"\s*(?:[:=]\s*)?(?P<amount>{number_pattern})",
+            value[label.end() :],
+        )
+        if direct_amount is not None:
+            return _money_candidate_from_shared_parser(
+                direct_amount.group("amount"),
+                fallback_currency=fallback_currency,
+            )
+
+    if qualified:
+        return max(qualified, key=lambda candidate: candidate[0])[1]
+
+    numbers = list(re.finditer(number_pattern, value))
+    if len(numbers) != 1:
+        return None
+    return _money_candidate_from_shared_parser(
+        numbers[0].group(0),
+        fallback_currency=fallback_currency,
+    )
+
+
+def _money_candidate_from_shared_parser(
+    value: str,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    """Adapt the shared locale-tolerant money parser to a ledger candidate."""
+
+    parsed = parse_money_amount(value, default_currency=fallback_currency)
+    if parsed is None:
+        return None
+    explicit_currency = _currency_from_text(value)
+    return _MoneyCandidate(
+        amount=parsed.amount,
+        currency=(
+            explicit_currency
+            or parsed.currency
+            or normalize_monetary_currency(fallback_currency)
+            or ""
+        ),
+    )
 
 
 def _signed_decimal_from_text(value: str | None) -> Decimal | None:
@@ -597,6 +1187,12 @@ def _currency_from_text(value: str | None) -> str | None:
     if not value:
         return None
     for token in re.findall(r"\b[A-Z]{3}\b|€|\$|£|\bEuro\b|\bUSDollars\b", value, flags=re.IGNORECASE):
+        alias = {
+            "euro": "EUR",
+            "usdollars": "USD",
+        }.get(token.casefold())
+        if alias is not None:
+            return alias
         normalized = normalize_monetary_currency(token)
         if normalized:
             return normalized
