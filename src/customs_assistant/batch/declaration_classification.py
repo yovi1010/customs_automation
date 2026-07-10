@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field
 
-from customs_assistant.batch.declaration_lines import classification_eligible_line_hs_code
+from customs_assistant.batch.declaration_lines import (
+    classification_eligible_line_hs_code,
+    document_code_may_support_classification,
+)
 from customs_assistant.classification.attribute_schema import (
     AttributeRequirement,
     AttributeSchemaRegistry,
@@ -2458,11 +2461,23 @@ def _document_code_can_feed_classification(
     usable_for = set(getattr(document_code, "usable_for", ["classification"]))
     evidence_strength = getattr(document_code, "evidence_strength", "corroborating")
     normalization_status = getattr(document_code, "normalization_status", "normalized")
+    source_reliability = getattr(document_code, "source_reliability_for_field", "medium")
+    document_type = getattr(document_code, "document_type", "")
+    document_type_value = getattr(document_type, "value", document_type)
     if normalization_status != "normalized":
         return False
     if status == "unlinked" or evidence_strength == "audit_only":
         return False
     if "classification" not in usable_for:
+        return False
+    if not document_code_may_support_classification(document_code):
+        if (
+            document_type_value == "bill_of_lading"
+            and include_review
+            and status == "needs_review"
+            and source_reliability == "low"
+        ):
+            return True
         return False
     return status != "needs_review" or include_review
 

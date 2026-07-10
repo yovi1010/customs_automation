@@ -232,6 +232,8 @@ def _hostalen_line_with_document_cn_and_primary_form_evidence(
                     source_document="Bill_of_Landing.pdf",
                     document_type=DocumentType.BILL_OF_LADING,
                     role="transport",
+                    source_reliability_for_field="high",
+                    evidence_strength="decisive",
                 )
             ],
             primary_form_indicators=[
@@ -711,6 +713,8 @@ async def test_classification_input_includes_attached_evidence_profile() -> None
                     source_document="Bill_of_Landing.pdf",
                     document_type=DocumentType.BILL_OF_LADING,
                     role="transport",
+                    source_reliability_for_field="high",
+                    evidence_strength="decisive",
                 )
             ],
             primary_form_indicators=[
@@ -786,6 +790,8 @@ async def test_workbench_expands_document_code_before_approval_and_blocks_confli
                     source_document="Bill_of_Landing.pdf",
                     document_type=DocumentType.BILL_OF_LADING,
                     role="transport",
+                    source_reliability_for_field="high",
+                    evidence_strength="decisive",
                 )
             ],
             primary_form_indicators=[

@@ -21,6 +21,7 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationWorkbench,
     DocumentCodeCandidateExpansion,
     _candidates_for_result,
+    classify_declaration_line,
 )
 from customs_assistant.batch.declaration_export import _commodity_code
 from customs_assistant.batch.declaration_line_grouping import (
@@ -65,6 +66,37 @@ class FakeExpansionProvider:
         """Expand the SET_1 document CN to a deterministic TARIC candidate."""
 
         _ = language
+        if code != "39012090":
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="3901209000",
+                description="Polyethylene having a specific gravity of 0.94 or more, other",
+                source_document="Bill_of_Lading.pdf",
+                confidence=0.9,
+            )
+        ]
+
+
+class RecordingExpansionProvider:
+    """Document-code expansion fake that records attempted inputs."""
+
+    def __init__(self) -> None:
+        """Initialize recorded inputs."""
+
+        self.codes: list[str] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Record and expand the SET_1 document CN."""
+
+        _ = language
+        self.codes.append(code)
         if code != "39012090":
             return []
         return [
@@ -288,6 +320,50 @@ def test_default_bill_of_lading_hs_metadata_is_not_classification_eligible() -> 
     assert document_code.usable_for == ["classification"]
     assert document_code.evidence_strength == "corroborating"
     assert classification_eligible_line_hs_code(line) is None
+    assert "39012090" not in {
+        candidate.taric_code
+        for candidate in _candidates_for_result(
+            line,
+            hostalen_classification_result(),
+            document_code_expansions=[],
+        )
+    }
+
+
+@pytest.mark.asyncio
+async def test_default_bill_of_lading_hs_metadata_is_not_expanded() -> None:
+    """Default B/L code metadata is not sent to document-code expansion."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-default-bol-expansion",
+        source_line_id="goods-default-bol-expansion",
+        description="HDPE resin",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-default-bol-expansion",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    document_type=DocumentType.BILL_OF_LADING,
+                )
+            ],
+        ),
+    )
+    expansion_provider = RecordingExpansionProvider()
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=FakeClassifier(hostalen_classification_result()),
+        document_code_expansion_provider=expansion_provider,
+    )
+
+    assert expansion_provider.codes == []
+    assert "39012090" not in {candidate.taric_code for candidate in workbench.candidates}
+    assert "3901209000" not in {
+        candidate.taric_code
+        for candidate in workbench.candidates
+        if candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    }
 
 
 @pytest.mark.asyncio

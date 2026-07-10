@@ -16,7 +16,6 @@ from customs_assistant.batch.decision_synthesis import (
     EvidenceTableEntry,
     RejectedAlternativeSynthesis,
 )
-from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceIndicator,
     ClassificationEvidenceProfile,
@@ -44,6 +43,7 @@ from customs_assistant.batch.document_intelligence import (
     PartyDeclarationFacts,
     TransportDeclarationFacts,
 )
+from customs_assistant.batch.duty_treatment import EU_TR_CUSTOMS_UNION_ATR
 from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
 from customs_assistant.batch.origin_results import DutyTreatmentResult
 from customs_assistant.core.models import (
@@ -867,6 +867,8 @@ def hostalen_line_with_classification_evidence() -> NormalizedDeclarationLine:
                 excerpt="HS Code: 39012090",
                 confidence=0.9,
                 role="transport",
+                source_reliability_for_field="high",
+                evidence_strength="decisive",
             )
         ],
         primary_form_indicators=[

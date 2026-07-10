@@ -633,7 +633,7 @@ def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str
                 continue
             if document_code.shipment_match_status != "linked":
                 continue
-            if _document_code_may_support_classification(document_code):
+            if document_code_may_support_classification(document_code):
                 return source_code
     if source_digits and not matching_document_code:
         return source_code
@@ -644,19 +644,21 @@ def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str
     return product_master_code if _digits(product_master_code or "") else None
 
 
-def _document_code_may_support_classification(
-    document_code: DocumentSuppliedClassificationCode,
-) -> bool:
+def document_code_may_support_classification(document_code: object) -> bool:
     """Return whether a document HS/CN/TARIC code may influence classification."""
 
-    if "classification" not in document_code.usable_for:
+    usable_for = set(getattr(document_code, "usable_for", ["classification"]))
+    evidence_strength = getattr(document_code, "evidence_strength", "corroborating")
+    document_type = getattr(document_code, "document_type", DocumentType.UNKNOWN)
+    document_type_value = getattr(document_type, "value", document_type)
+    if "classification" not in usable_for:
         return False
-    if document_code.evidence_strength == "audit_only":
+    if evidence_strength == "audit_only":
         return False
-    if document_code.document_type == DocumentType.BILL_OF_LADING:
+    if document_type_value == DocumentType.BILL_OF_LADING.value:
         return (
-            document_code.source_reliability_for_field == "high"
-            and document_code.evidence_strength == "decisive"
+            getattr(document_code, "source_reliability_for_field", "medium") == "high"
+            and evidence_strength == "decisive"
         )
     return True
 
