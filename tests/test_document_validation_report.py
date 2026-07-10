@@ -14,6 +14,7 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationGoodsLine,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentEvidenceUse,
     DocumentRecord,
     DocumentRole,
     DocumentTriageDecision,
@@ -27,7 +28,13 @@ from customs_assistant.batch.document_intelligence import (
     GoodsDeclarationFacts,
     InvoiceDeclarationFacts,
     PartyDeclarationFacts,
+    SupportingDocumentEvidenceItem,
+    SupportingDocumentEvidenceStore,
+    SupportingEvidenceBucket,
     TriageDecisionAudit,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    SupportingFactReliability,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyIssue,
@@ -418,6 +425,90 @@ def test_pre_decision_shows_supporting_goods_candidates_for_reviewer_rescue() ->
     assert issue.evidence_snippets == [
         "Candidate from packing.pdf (packing_list): Synthetic resin grade A | qty 1000 KG"
     ]
+
+
+def test_review_only_store_fact_becomes_traceable_reviewer_rescue() -> None:
+    """Review-only support stays visible without silently creating a declaration line."""
+
+    evidence_item = SupportingDocumentEvidenceItem(
+        bucket=SupportingEvidenceBucket.QUANTITY_WEIGHT,
+        kind="goods_candidate",
+        field_key="goods.candidate",
+        source_document="packing.pdf",
+        source_document_type=DocumentType.PACKING_LIST,
+        source_role=DocumentRole.SUPPORTING_PACKING,
+        legal_function="packing_weight_presentation_evidence",
+        value={
+            "description": "Synthetic resin grade B",
+            "quantity": 500,
+            "unit": "KG",
+        },
+        excerpt="Synthetic resin grade B 500 KG",
+        provenance=[
+            EvidenceProvenance(
+                source_document="packing.pdf",
+                source_type="ocr_table",
+                field_path="goods.candidate",
+                excerpt="Synthetic resin grade B 500 KG",
+                page_number=2,
+                table_id="packing-lines",
+                row_number=4,
+            )
+        ],
+        usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+        reliability=SupportingFactReliability.REVIEW_ONLY,
+        use_explanation=(
+            "Visible for reviewer rescue only because the supporting document "
+            "was not linked to the primary invoice."
+        ),
+        can_create_goods_line=False,
+    )
+    store = SupportingDocumentEvidenceStore()
+    store.add_item(evidence_item)
+    bundle = _valid_primary_bundle(
+        documents=[
+            _record(
+                "ci.pdf",
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+            ),
+            _record(
+                "packing.pdf",
+                DocumentType.PACKING_LIST,
+                DocumentRole.SUPPORTING_PACKING,
+            ),
+        ],
+        supporting_evidence_store=store,
+    )
+
+    report = DocumentValidationEngine().validate_pre_decision(bundle)
+    issue = next(
+        issue
+        for issue in report.issues
+        if issue.issue_id == "pre_decision_no_normalized_goods_lines"
+    )
+    trace = build_packet_decision_trace(
+        job_id="supporting-fact-reliability",
+        status="blocked_before_decision",
+        language="en",
+        document_bundle=bundle,
+        validation_report=report,
+        outcome="blocked",
+    )
+
+    assert bundle.extraction_items() == []
+    assert issue.evidence_snippets == [
+        "Candidate from packing.pdf (packing_list; reliability=review_only; "
+        "allowed_uses=review_only): Synthetic resin grade B | qty 500 KG"
+    ]
+    assert "reviewer" in issue.suggested_action.casefold()
+    assert len(trace.supporting_fact_decisions) == 1
+    decision = trace.supporting_fact_decisions[0]
+    assert decision.reliability is SupportingFactReliability.REVIEW_ONLY
+    assert decision.allowed_uses == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert decision.disposition == "reviewer_rescue"
+    assert decision.use_explanation == evidence_item.use_explanation
+    assert decision.source_refs[0].row_number == 4
 
 
 def test_pre_decision_allows_valid_primary_invoice_line() -> None:

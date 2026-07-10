@@ -28,6 +28,7 @@ from customs_assistant.batch.document_intelligence import (
     ValuationEvidence,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    SupportingFactReliability,
     supporting_evidence_bucket_for_field,
 )
 from customs_assistant.batch.origin import build_ocr_fields_from_context
@@ -997,6 +998,11 @@ def test_linked_service_invoice_charge_retains_valuation_field_use() -> None:
         DocumentEvidenceUse.VALUATION,
         DocumentEvidenceUse.REVIEW_ONLY,
     ]
+    assert (
+        charge_item.reliability
+        is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
+    )
+    assert "Authoritative only for this field" in charge_item.use_explanation
     assert charge_item.can_create_goods_line is False
 
 
@@ -1066,6 +1072,10 @@ def test_carried_forward_service_invoice_charge_retains_valuation_field_use() ->
     ]
     assert charge_item.source_reliability_for_field == "low"
     assert charge_item.evidence_strength == "corroborating"
+    assert (
+        charge_item.reliability
+        is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
+    )
     assert charge_item.can_create_goods_line is False
 
 

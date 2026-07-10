@@ -146,6 +146,16 @@ EvidenceSourceReliability = Literal["high", "medium", "low", "review_only"]
 EvidenceStrength = Literal["decisive", "corroborating", "conflicting", "audit_only"]
 
 
+class SupportingFactReliability(StrEnum):
+    """Reliability and promotion policy for one document fact."""
+
+    AUTHORITATIVE_FOR_FIELD = "authoritative_for_field"
+    CORROBORATING = "corroborating"
+    REVIEW_ONLY = "review_only"
+    AUDIT_ONLY = "audit_only"
+    IGNORE = "ignore"
+
+
 class SupportingEvidenceBucket(StrEnum):
     """Typed supporting-document evidence buckets for packet review."""
 
@@ -177,11 +187,13 @@ class SupportingDocumentEvidenceItem(BaseModel):
         usable_for: Workflows allowed to consume this evidence.
         source_reliability_for_field: Field-specific reliability label.
         evidence_strength: Field-specific evidence strength label.
+        reliability: Explicit fact-promotion reliability policy.
         requires_review: Whether reviewer confirmation is required before use.
         can_create_goods_line: Whether this item may create a final goods row.
         link_applicability: Relationship to the primary commercial invoice.
         shipment_linkage: Shipment relationship used for decisive-use gating.
         notes: Reviewer-facing explanation.
+        use_explanation: Why the fact is or is not eligible for downstream use.
     """
 
     bucket: SupportingEvidenceBucket
@@ -197,11 +209,13 @@ class SupportingDocumentEvidenceItem(BaseModel):
     usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
     source_reliability_for_field: EvidenceSourceReliability = "review_only"
     evidence_strength: EvidenceStrength = "audit_only"
+    reliability: SupportingFactReliability = SupportingFactReliability.REVIEW_ONLY
     requires_review: bool = True
     can_create_goods_line: bool = False
     link_applicability: DocumentLinkApplicability = DocumentLinkApplicability.UNLINKED
     shipment_linkage: DocumentShipmentLinkage = DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
     notes: str = ""
+    use_explanation: str = "Requires reviewer confirmation before downstream use."
 
 
 def _empty_supporting_evidence_buckets() -> dict[
@@ -778,6 +792,108 @@ def document_evidence_strength_for_field(
     if DocumentEvidenceUse.CLASSIFICATION in uses and reliability == "high":
         return "decisive"
     return "corroborating"
+
+
+_AUDIT_ONLY_DOCUMENT_TYPES = {
+    DocumentType.CUSTOMS_DECLARATION,
+    DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.TRANSIT_DECLARATION,
+    DocumentType.TRANSIT_ITEM_LIST,
+    DocumentType.PAYMENT_ORDER,
+    DocumentType.OTHER,
+}
+_IGNORED_DOCUMENT_TYPES = {
+    DocumentType.RULES_OR_GUIDANCE,
+    DocumentType.INSTRUCTION_PAGE,
+    DocumentType.UNKNOWN,
+}
+_AUTHORITATIVE_SUPPORT_FIELDS: dict[DocumentType, tuple[str, ...]] = {
+    DocumentType.FREIGHT_INVOICE: (
+        "valuation.freight_amount",
+        "currency.freight_currency",
+    ),
+    DocumentType.SERVICE_INVOICE: (
+        "valuation.service_charge",
+        "valuation.service_amount",
+        "currency.service_currency",
+    ),
+    DocumentType.INSURANCE_CERTIFICATE: (
+        "insurance.",
+        "valuation.insurance_amount",
+        "currency.insurance_currency",
+    ),
+}
+
+
+def document_fact_reliability(
+    document_type: DocumentType,
+    field_path: str,
+    *,
+    value: object | None = None,
+    role: DocumentRole = DocumentRole.UNKNOWN,
+    allowed_uses: list[DocumentEvidenceUse] | None = None,
+) -> SupportingFactReliability:
+    """Return the explicit promotion reliability for one document fact.
+
+    Args:
+        document_type: Document family that supplied the fact.
+        field_path: Stable fact path.
+        value: Optional value used by field-level legal-use policy.
+        role: Document role within the current packet.
+        allowed_uses: Effective uses after shipment-link gating, when known.
+
+    Returns:
+        One deterministic reliability level used by review and audit contracts.
+    """
+
+    normalized_field = _normalized_field_path(field_path)
+    uses = list(allowed_uses) if allowed_uses is not None else document_field_evidence_uses(
+        document_type,
+        normalized_field,
+        value=value,
+        role=role,
+    )
+
+    if document_type in _IGNORED_DOCUMENT_TYPES:
+        return SupportingFactReliability.IGNORE
+    if document_type in _AUDIT_ONLY_DOCUMENT_TYPES:
+        if (
+            document_type in {
+                DocumentType.TRANSIT_DECLARATION,
+                DocumentType.TRANSIT_ITEM_LIST,
+            }
+            and DocumentEvidenceUse.TRANSPORT in uses
+            and _is_transport_evidence_field(normalized_field)
+        ):
+            return SupportingFactReliability.CORROBORATING
+        return SupportingFactReliability.AUDIT_ONLY
+    authoritative_fields = _AUTHORITATIVE_SUPPORT_FIELDS.get(document_type, ())
+    if (
+        uses != [DocumentEvidenceUse.REVIEW_ONLY]
+        and any(
+            normalized_field == configured or (
+                configured.endswith(".") and normalized_field.startswith(configured)
+            )
+            for configured in authoritative_fields
+        )
+    ):
+        return SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
+    policy = _DOCUMENT_EVIDENCE_POLICIES.get(document_type)
+    if policy is not None and policy.source_reliability_for_field.get(
+        normalized_field
+    ) == "review_only":
+        return SupportingFactReliability.REVIEW_ONLY
+    if uses == [DocumentEvidenceUse.REVIEW_ONLY] or not uses:
+        return SupportingFactReliability.REVIEW_ONLY
+
+    if document_type == DocumentType.COMMERCIAL_INVOICE:
+        if role != DocumentRole.PRIMARY_GOODS_INVOICE:
+            return SupportingFactReliability.REVIEW_ONLY
+        if normalized_field.startswith("origin."):
+            return SupportingFactReliability.CORROBORATING
+        return SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
+
+    return SupportingFactReliability.CORROBORATING
 
 
 def _normalized_field_path(field_path: str) -> str:
