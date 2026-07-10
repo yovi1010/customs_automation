@@ -264,6 +264,32 @@ def test_pipeline_does_not_promote_review_only_bill_of_lading_hs_code() -> None:
     assert _commodity_code(line, None, None) is None
 
 
+def test_default_bill_of_lading_hs_metadata_is_not_classification_eligible() -> None:
+    """Default-constructed B/L code evidence remains review-only by policy."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-default-bol-code",
+        source_line_id="goods-default-bol-code",
+        description="HDPE resin",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-default-bol-code",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    document_type=DocumentType.BILL_OF_LADING,
+                )
+            ],
+        ),
+    )
+
+    assert line.classification_evidence is not None
+    document_code = line.classification_evidence.document_hs_codes[0]
+    assert document_code.usable_for == ["classification"]
+    assert document_code.evidence_strength == "corroborating"
+    assert classification_eligible_line_hs_code(line) is None
+
+
 @pytest.mark.asyncio
 async def test_classified_lines_clear_review_only_bol_hs_code_without_selection() -> None:
     """Audit-only B/L source codes do not leak into post-classification consumers."""

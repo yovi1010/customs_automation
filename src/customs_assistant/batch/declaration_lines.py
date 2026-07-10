@@ -633,9 +633,7 @@ def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str
                 continue
             if document_code.shipment_match_status != "linked":
                 continue
-            if document_code.evidence_strength == "audit_only":
-                continue
-            if "classification" in document_code.usable_for:
+            if _document_code_may_support_classification(document_code):
                 return source_code
     if source_digits and not matching_document_code:
         return source_code
@@ -644,6 +642,23 @@ def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str
         line.product_master_match.taric_code if line.product_master_match is not None else None
     )
     return product_master_code if _digits(product_master_code or "") else None
+
+
+def _document_code_may_support_classification(
+    document_code: DocumentSuppliedClassificationCode,
+) -> bool:
+    """Return whether a document HS/CN/TARIC code may influence classification."""
+
+    if "classification" not in document_code.usable_for:
+        return False
+    if document_code.evidence_strength == "audit_only":
+        return False
+    if document_code.document_type == DocumentType.BILL_OF_LADING:
+        return (
+            document_code.source_reliability_for_field == "high"
+            and document_code.evidence_strength == "decisive"
+        )
+    return True
 
 
 class DeclarationLineNormalizationResult(BaseModel):
