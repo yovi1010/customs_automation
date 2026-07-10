@@ -554,6 +554,7 @@ def _supporting_fact_decisions(
                     field_path=reference.field_path,
                     excerpt=_bounded_text(reference.excerpt),
                     page_number=reference.page_number,
+                    row_number=reference.row_number,
                     line_number=reference.line_number,
                     table_id=reference.table_id,
                     confidence=reference.confidence,

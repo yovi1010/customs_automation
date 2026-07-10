@@ -444,6 +444,17 @@ def test_review_only_store_fact_becomes_traceable_reviewer_rescue() -> None:
             "unit": "KG",
         },
         excerpt="Synthetic resin grade B 500 KG",
+        provenance=[
+            EvidenceProvenance(
+                source_document="packing.pdf",
+                source_type="ocr_table",
+                field_path="goods.candidate",
+                excerpt="Synthetic resin grade B 500 KG",
+                page_number=2,
+                table_id="packing-lines",
+                row_number=4,
+            )
+        ],
         usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
         reliability=SupportingFactReliability.REVIEW_ONLY,
         use_explanation=(
@@ -497,6 +508,7 @@ def test_review_only_store_fact_becomes_traceable_reviewer_rescue() -> None:
     assert decision.allowed_uses == [DocumentEvidenceUse.REVIEW_ONLY]
     assert decision.disposition == "reviewer_rescue"
     assert decision.use_explanation == evidence_item.use_explanation
+    assert decision.source_refs[0].row_number == 4
 
 
 def test_pre_decision_allows_valid_primary_invoice_line() -> None:
