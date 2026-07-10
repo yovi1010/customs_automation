@@ -18,7 +18,7 @@ from customs_assistant.batch.document_intelligence.models import (
     SupportingEvidenceBucket,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
-from customs_assistant.core.money import normalize_monetary_currency
+from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationMethodAEvidenceProfile,
     DeclarationValuationAdjustment,
@@ -368,7 +368,7 @@ def _valuation_charge_decisions_from_bundle(
             )
         )
 
-    freight = _first_money_candidate(
+    freight_candidates = _money_candidates(
         [
             *bundle.valuation_evidence.freight_amounts,
             *bundle.transport_evidence.freight_amounts,
@@ -378,96 +378,29 @@ def _valuation_charge_decisions_from_bundle(
             or currency
         ),
     )
-    if freight is not None:
-        cif_included = _incoterm_price_includes_border_freight(
-            incoterm,
-            incoterm_named_place,
-        )
-        currency_conflict = bool(
-            currency and freight.currency and freight.currency != currency
-        )
+    for freight in freight_candidates:
         decisions.append(
-            DeclarationValuationChargeDecision(
-                charge_id="freight-to-border",
-                section_key="cif_included_charges" if cif_included else "freight",
-                label="Freight to the EU border",
-                amount=freight.amount,
-                currency=freight.currency or currency,
-                source_document=freight.source_document or "source_not_recorded",
-                source_field=freight.field_path or "valuation.freight_amount",
-                decision=(
-                    "already_included"
-                    if cif_included
-                    else "review_required"
-                    if currency_conflict
-                    else "include"
-                ),
-                reason=_charge_evidence_reason(
-                    (
-                        "CIF/CIP/CFR/CPT price to the named EU place already includes "
-                        "border freight, so do not add it again."
-                        if cif_included
-                        else "Freight to the EU border is an Article 71 addition when not included in price."
-                    ),
-                    freight,
-                ),
-                legal_category="UCC Article 71(1)(e)(i)",
-                review_required=(
-                    freight.requires_confirmation
-                    or currency_conflict
-                    or not bool(freight.source_document)
-                ),
+            _freight_charge_decision(
+                freight,
+                currency=currency,
+                incoterm=incoterm,
+                incoterm_named_place=incoterm_named_place,
+                multiple=len(freight_candidates) > 1,
             )
         )
 
-    insurance = _first_money_candidate(
+    insurance_candidates = _money_candidates(
         bundle.valuation_evidence.insurance_amounts,
         fallback_currency=currency,
     )
-    if insurance is not None:
-        cif_included = _incoterm_price_includes_border_insurance(
-            incoterm,
-            incoterm_named_place,
-        )
-        insured_value = _insurance_fact_is_insured_amount(insurance)
-        currency_conflict = bool(
-            currency and insurance.currency and insurance.currency != currency
-        )
+    for insurance in insurance_candidates:
         decisions.append(
-            DeclarationValuationChargeDecision(
-                charge_id="insurance-to-border",
-                section_key=(
-                    "cif_included_charges" if cif_included else "insurance"
-                ),
-                label="Insurance to the EU border",
-                amount=insurance.amount,
-                currency=insurance.currency or currency,
-                source_document=insurance.source_document or "source_not_recorded",
-                source_field=insurance.field_path or "valuation.insurance_amount",
-                decision=(
-                    "review_required"
-                    if insured_value or currency_conflict
-                    else "already_included"
-                    if cif_included
-                    else "include"
-                ),
-                reason=_charge_evidence_reason(
-                    (
-                        "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
-                        if cif_included and not insured_value
-                        else "Confirm that the source amount is an insurance premium rather than the insured goods value."
-                        if insured_value
-                        else "Insurance to the EU border is an Article 71 addition when not included in price."
-                    ),
-                    insurance,
-                ),
-                legal_category="UCC Article 71(1)(e)(i)",
-                review_required=(
-                    insured_value
-                    or insurance.requires_confirmation
-                    or currency_conflict
-                    or not bool(insurance.source_document)
-                ),
+            _insurance_charge_decision(
+                insurance,
+                currency=currency,
+                incoterm=incoterm,
+                incoterm_named_place=incoterm_named_place,
+                multiple=len(insurance_candidates) > 1,
             )
         )
 
@@ -492,6 +425,136 @@ def _charge_evidence_reason(reason: str, candidate: _MoneyCandidate) -> str:
     if not candidate.requires_confirmation:
         return reason
     return f"{reason} The source evidence requires reviewer confirmation."
+
+
+def _freight_charge_decision(
+    freight: _MoneyCandidate,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+    multiple: bool,
+) -> DeclarationValuationChargeDecision:
+    """Build one source-backed freight treatment decision."""
+
+    cif_included = _incoterm_price_includes_border_freight(
+        incoterm,
+        incoterm_named_place,
+    )
+    currency_conflict = bool(
+        currency and freight.currency and freight.currency != currency
+    )
+    return DeclarationValuationChargeDecision(
+        charge_id=_evidence_charge_id("freight-to-border", freight, multiple=multiple),
+        section_key="cif_included_charges" if cif_included else "freight",
+        label="Freight to the EU border",
+        amount=freight.amount,
+        currency=freight.currency or currency,
+        source_document=freight.source_document or "source_not_recorded",
+        source_field=freight.field_path or "valuation.freight_amount",
+        decision=(
+            "already_included"
+            if cif_included
+            else "review_required"
+            if currency_conflict
+            else "include"
+        ),
+        reason=_charge_evidence_reason(
+            (
+                "CIF/CIP/CFR/CPT price to the named EU place already includes "
+                "border freight, so do not add it again."
+                if cif_included
+                else "Freight to the EU border is an Article 71 addition when not included in price."
+            ),
+            freight,
+        ),
+        legal_category="UCC Article 71(1)(e)(i)",
+        review_required=(
+            freight.requires_confirmation
+            or currency_conflict
+            or not bool(freight.source_document)
+        ),
+    )
+
+
+def _insurance_charge_decision(
+    insurance: _MoneyCandidate,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+    multiple: bool,
+) -> DeclarationValuationChargeDecision:
+    """Build one source-backed insurance treatment decision."""
+
+    cif_included = _incoterm_price_includes_border_insurance(
+        incoterm,
+        incoterm_named_place,
+    )
+    insured_value = _insurance_fact_is_insured_amount(insurance)
+    currency_conflict = bool(
+        currency and insurance.currency and insurance.currency != currency
+    )
+    return DeclarationValuationChargeDecision(
+        charge_id=_evidence_charge_id(
+            "insurance-to-border",
+            insurance,
+            multiple=multiple,
+        ),
+        section_key="cif_included_charges" if cif_included else "insurance",
+        label="Insurance to the EU border",
+        amount=insurance.amount,
+        currency=insurance.currency or currency,
+        source_document=insurance.source_document or "source_not_recorded",
+        source_field=insurance.field_path or "valuation.insurance_amount",
+        decision=(
+            "review_required"
+            if insured_value or currency_conflict
+            else "already_included"
+            if cif_included
+            else "include"
+        ),
+        reason=_charge_evidence_reason(
+            (
+                "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
+                if cif_included and not insured_value
+                else "Confirm that the source amount is an insurance premium rather than the insured goods value."
+                if insured_value
+                else "Insurance to the EU border is an Article 71 addition when not included in price."
+            ),
+            insurance,
+        ),
+        legal_category="UCC Article 71(1)(e)(i)",
+        review_required=(
+            insured_value
+            or insurance.requires_confirmation
+            or currency_conflict
+            or not bool(insurance.source_document)
+        ),
+    )
+
+
+def _evidence_charge_id(
+    prefix: str,
+    candidate: _MoneyCandidate,
+    *,
+    multiple: bool,
+) -> str:
+    """Return a stable evidence-derived ID when a charge family has many facts."""
+
+    if not multiple:
+        return prefix
+    identity = "\x1f".join(
+        (
+            candidate.source_document,
+            candidate.field_path,
+            _format_decimal(candidate.amount),
+            candidate.currency,
+            candidate.excerpt,
+            candidate.source_type,
+        )
+    )
+    return f"{prefix}-{sha256(identity.encode('utf-8')).hexdigest()[:16]}"
 
 
 def _supporting_source_currencies(
@@ -889,7 +952,19 @@ def _first_money_candidate(
     *,
     fallback_currency: str,
 ) -> _MoneyCandidate | None:
-    seen: set[tuple[Decimal, str, str]] = set()
+    candidates = _money_candidates(facts, fallback_currency=fallback_currency)
+    return candidates[0] if candidates else None
+
+
+def _money_candidates(
+    facts: list[EvidenceFact],
+    *,
+    fallback_currency: str,
+) -> list[_MoneyCandidate]:
+    """Return all distinct document-derived money candidates in source order."""
+
+    seen: set[tuple[Decimal, str, str, str, str]] = set()
+    candidates: list[_MoneyCandidate] = []
     for fact in facts:
         candidate = _money_candidate_from_evidence_fact(
             fact,
@@ -897,12 +972,18 @@ def _first_money_candidate(
         )
         if candidate is None:
             continue
-        key = (candidate.amount, candidate.currency, candidate.source_document)
+        key = (
+            candidate.amount,
+            candidate.currency,
+            candidate.source_document,
+            candidate.field_path,
+            candidate.excerpt,
+        )
         if key in seen:
             continue
         seen.add(key)
-        return candidate
-    return None
+        candidates.append(candidate)
+    return candidates
 
 
 def _money_candidate_from_evidence_fact(
@@ -980,15 +1061,12 @@ def _money_candidate_from_supporting_text(
         rf"(?P<currency>{currency_pattern})\s*(?P<amount>{number_pattern})",
     ):
         for match in re.finditer(pattern, value, flags=re.IGNORECASE):
-            currency = normalize_monetary_currency(match.group("currency"))
-            amount = _signed_decimal_from_text(match.group("amount"))
-            if currency and amount is not None:
-                qualified.append(
-                    (
-                        match.start(),
-                        _MoneyCandidate(amount=abs(amount), currency=currency),
-                    )
-                )
+            candidate = _money_candidate_from_shared_parser(
+                match.group(0),
+                fallback_currency=fallback_currency,
+            )
+            if candidate is not None and candidate.currency:
+                qualified.append((match.start(), candidate))
     labels = list(
         re.finditer(
             r"\b(?:amount|charge|cost|fee|freight|handling|insurance|premium|transport|total|value)\b",
@@ -997,7 +1075,7 @@ def _money_candidate_from_supporting_text(
         )
     )
     for label in reversed(labels):
-        candidate = _money_candidate_from_text(
+        candidate = _money_candidate_from_shared_parser(
             value[label.end() :],
             fallback_currency=fallback_currency,
         )
@@ -1010,11 +1088,30 @@ def _money_candidate_from_supporting_text(
     numbers = list(re.finditer(number_pattern, value))
     if len(numbers) != 1:
         return None
-    amount = _signed_decimal_from_text(numbers[-1].group(0))
-    if amount is None:
+    return _money_candidate_from_shared_parser(
+        numbers[0].group(0),
+        fallback_currency=fallback_currency,
+    )
+
+
+def _money_candidate_from_shared_parser(
+    value: str,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    """Adapt the shared locale-tolerant money parser to a ledger candidate."""
+
+    parsed = parse_money_amount(value, default_currency=fallback_currency)
+    if parsed is None:
         return None
-    currency = normalize_monetary_currency(fallback_currency) or ""
-    return _MoneyCandidate(amount=abs(amount), currency=currency)
+    return _MoneyCandidate(
+        amount=parsed.amount,
+        currency=(
+            parsed.currency
+            or normalize_monetary_currency(fallback_currency)
+            or ""
+        ),
+    )
 
 
 def _signed_decimal_from_text(value: str | None) -> Decimal | None:

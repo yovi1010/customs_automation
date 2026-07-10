@@ -197,7 +197,8 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
         credit_note_amount="118.80 USD",
         valuation_evidence=ValuationEvidence(
             freight_amounts=[
-                _evidence_fact("valuation.freight_amount", "1250.00 USD")
+                _evidence_fact("valuation.freight_amount", "1250.00 USD"),
+                _evidence_fact("valuation.freight_amount", "250.00 USD"),
             ],
             insurance_amounts=[
                 _evidence_fact(
@@ -315,13 +316,20 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
         if charge.section_key == "cif_included_charges"
     } == {
         (Decimal("1250.00"), "already_included", True),
+        (Decimal("250.00"), "already_included", True),
         (Decimal("60.00"), "already_included", True),
     }
+    required_charge_ids = {
+        charge.charge_id
+        for charge in charges
+        if charge.review_required
+        and charge.section_key in {"invoice_value", "cif_included_charges"}
+    }
     assert {
-        action.action_id.rsplit(":", 1)[-1]
+        action.action_id.split(":charge:", 1)[1]
         for action in worksheet.review_actions
         if ":charge:" in action.action_id
-    } >= {"invoice-value", "freight-to-border", "insurance-to-border"}
+    } >= required_charge_ids
     port_charge = next(
         charge
         for charge in charges
@@ -485,8 +493,8 @@ def test_supporting_charges_use_source_currency_and_review_inland_route() -> Non
             source_document_type=DocumentType.SERVICE_INVOICE,
             source_role=DocumentRole.IGNORE,
             legal_function="service_charge",
-            value="250.00",
-            excerpt="Port handling charge 250.00",
+            value="1,250",
+            excerpt="Port handling charge 1,250",
             usable_for=[DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY],
             reliability=SupportingFactReliability.REVIEW_ONLY,
         ),
@@ -518,7 +526,7 @@ def test_supporting_charges_use_source_currency_and_review_inland_route() -> Non
         for decision in shipment.charge_decisions
         if decision.section_key == "port_service_charges"
     )
-    assert port_charge.amount == Decimal("250.00")
+    assert port_charge.amount == Decimal("1250.00")
     assert port_charge.currency == "USD"
     assert port_charge.review_required is True
     inland_charge = next(
