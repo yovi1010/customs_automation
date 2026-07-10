@@ -157,10 +157,19 @@ async def test_preference_qualifies_with_psr_proof_transport_and_cumulation() ->
     assert result.review_actions == []
 
 
-async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
+@pytest.mark.parametrize(
+    ("published_proof_type", "published_proof_citation"),
+    [
+        ("A.TR", "a_tr.pdf"),
+        ("Certificate of Origin", "certificate_of_origin.pdf"),
+    ],
+)
+async def test_weaker_proof_type_uses_valid_statement_before_preference_gates(
     monkeypatch: pytest.MonkeyPatch,
+    published_proof_type: str,
+    published_proof_citation: str,
 ) -> None:
-    """A misrouted A.TR cannot hide a filing-valid statement on origin."""
+    """A movement or generic proof cannot hide a filing-valid origin statement."""
 
     captured_request: OriginClaimEvidencePackRequest | None = None
     original_build = OriginClaimRequirementService.build_evidence_pack
@@ -178,8 +187,8 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
         "build_evidence_pack",
         capture_request,
     )
-    context = _base_context(proof_type="A.TR")
-    context.proof_citation = "a_tr.pdf"
+    context = _base_context(proof_type=published_proof_type)
+    context.proof_citation = published_proof_citation
     context.proof_evidence = [
         OriginEvidence(
             evidence_type="atr",

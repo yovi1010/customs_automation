@@ -1132,32 +1132,22 @@ def _published_origin_proof(
 ) -> tuple[str | None, str | None]:
     """Return product-origin proof type and matching source citation."""
 
-    if context.proof_type and not _is_atr_proof_value(context.proof_type):
-        return context.proof_type, context.proof_citation
     candidates: list[tuple[int, str, str | None]] = []
+    if context.proof_type and not _is_atr_proof_value(context.proof_type):
+        candidates.append(
+            (
+                _origin_proof_priority(context.proof_type),
+                context.proof_type,
+                context.proof_citation,
+            )
+        )
     for evidence in _origin_evidence(context):
         if evidence.value:
             citation = evidence.document_reference
             if citation is None and evidence.citation is not None:
                 citation = evidence.citation.citation or None
             proof_type = _canonical_origin_evidence_type(evidence)
-            preference_priority = (
-                2
-                if proof_type
-                in {
-                    "eur1",
-                    "eur_med",
-                    "form_a",
-                    "importer_knowledge",
-                    "origin_declaration",
-                    "rex",
-                    "statement_on_invoice",
-                    "statement_on_origin",
-                }
-                else 0
-                if _is_generic_certificate_of_origin_value(proof_type)
-                else 1
-            )
+            preference_priority = _origin_proof_priority(proof_type)
             candidates.append((preference_priority, proof_type, citation))
     if candidates:
         _priority, proof_type, citation = max(
@@ -1166,6 +1156,26 @@ def _published_origin_proof(
         )
         return proof_type, citation
     return None, None
+
+
+def _origin_proof_priority(proof_type: str) -> int:
+    """Rank filing-valid preferential proofs above generic origin evidence."""
+
+    canonical = _proof_key(proof_type)
+    if canonical in {
+        "eur1",
+        "eurmed",
+        "forma",
+        "importerknowledge",
+        "origindeclaration",
+        "rex",
+        "statementoninvoice",
+        "statementonorigin",
+    }:
+        return 2
+    if _is_generic_certificate_of_origin_value(proof_type):
+        return 0
+    return 1
 
 
 def _published_origin_proof_type(context: DeclarationOriginLineContext) -> str | None:
