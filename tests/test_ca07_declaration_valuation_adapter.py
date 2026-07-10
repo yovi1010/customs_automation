@@ -573,6 +573,38 @@ def test_addable_freight_ledger_marks_unconsumed_candidates_for_review() -> None
     assert "not consumed" in freight[1].reason.casefold()
 
 
+def test_addable_insurance_ledger_marks_unconsumed_candidates_for_review() -> None:
+    """Only insurance consumed by deterministic mapping is labeled included."""
+
+    shipment = declaration_valuation_shipment_input_from_bundle(
+        _bundle(
+            currency="EUR",
+            incoterm="EXW",
+            named_place="Istanbul",
+            valuation_evidence=ValuationEvidence(
+                insurance_amounts=[
+                    _evidence_fact("valuation.insurance_amount", "25.00 EUR"),
+                    _evidence_fact("valuation.insurance_amount", "10.00 EUR"),
+                ]
+            ),
+        ),
+        fallback_shipment_id="val-001-multiple-addable-insurance",
+    )
+
+    insurance = [
+        decision
+        for decision in shipment.charge_decisions
+        if decision.section_key == "insurance"
+        and decision.source_field == "valuation.insurance_amount"
+    ]
+    assert shipment.insurance_cost == Decimal("25.00")
+    assert len(insurance) == 2
+    assert insurance[0].decision == "include"
+    assert insurance[1].decision == "review_required"
+    assert insurance[1].review_required is True
+    assert "not consumed" in insurance[1].reason.casefold()
+
+
 @pytest.mark.asyncio
 async def test_bgn_declaration_currency_output_uses_fixed_eur_bgn_basis() -> None:
     """BG declaration output exposes converted customs value and exchange basis."""

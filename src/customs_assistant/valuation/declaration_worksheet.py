@@ -1105,6 +1105,7 @@ def _refresh_border_charge_treatment(
         return decision
     if decision.charge_id.startswith("freight-to-border"):
         included = _override_incoterm_includes_freight(shipment)
+        unallocated = not included and shipment.freight_to_eu_border is None
         return decision.model_copy(
             update={
                 "section_key": "cif_included_charges" if included else "freight",
@@ -1113,17 +1114,23 @@ def _refresh_border_charge_treatment(
                     if decision.decision == "review_required"
                     else "already_included"
                     if included
+                    else "review_required"
+                    if unallocated
                     else "include"
                 ),
                 "reason": f"{decision.reason} " + (
                     "Current reviewed terms include freight to the EU border; do not add it again."
                     if included
+                    else "Current reviewed terms exclude freight from the price, but this source amount is not allocated into the valuation; reviewer action is required."
+                    if unallocated
                     else "Current reviewed terms do not include freight to the EU border; treat it as an Article 71 addition."
                 ),
+                "review_required": decision.review_required or unallocated,
             }
         )
     if decision.charge_id.startswith("insurance-to-border"):
         included = _override_incoterm_includes_insurance(shipment)
+        unallocated = not included and shipment.insurance_cost is None
         return decision.model_copy(
             update={
                 "section_key": "cif_included_charges" if included else "insurance",
@@ -1132,13 +1139,18 @@ def _refresh_border_charge_treatment(
                     if decision.decision == "review_required"
                     else "already_included"
                     if included
+                    else "review_required"
+                    if unallocated
                     else "include"
                 ),
                 "reason": f"{decision.reason} " + (
                     "Current reviewed terms include border insurance; do not add it again."
                     if included
+                    else "Current reviewed terms exclude insurance from the price, but this source amount is not allocated into the valuation; reviewer action is required."
+                    if unallocated
                     else "Current reviewed terms do not include border insurance; treat it as an Article 71 addition."
                 ),
+                "review_required": decision.review_required or unallocated,
             }
         )
     return decision

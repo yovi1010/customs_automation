@@ -394,7 +394,7 @@ def _valuation_charge_decisions_from_bundle(
         bundle.valuation_evidence.insurance_amounts,
         fallback_currency=currency,
     )
-    for insurance in insurance_candidates:
+    for index, insurance in enumerate(insurance_candidates):
         decisions.append(
             _insurance_charge_decision(
                 insurance,
@@ -402,6 +402,7 @@ def _valuation_charge_decisions_from_bundle(
                 incoterm=incoterm,
                 incoterm_named_place=incoterm_named_place,
                 multiple=len(insurance_candidates) > 1,
+                consumed=index == 0,
             )
         )
 
@@ -495,6 +496,7 @@ def _insurance_charge_decision(
     incoterm: str | None,
     incoterm_named_place: str | None,
     multiple: bool,
+    consumed: bool,
 ) -> DeclarationValuationChargeDecision:
     """Build one source-backed insurance treatment decision."""
 
@@ -506,6 +508,23 @@ def _insurance_charge_decision(
     currency_conflict = bool(
         currency and insurance.currency and insurance.currency != currency
     )
+    unconsumed = not cif_included and not consumed
+    reason = _charge_evidence_reason(
+        (
+            "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
+            if cif_included and not insured_value
+            else "Confirm that the source amount is an insurance premium rather than the insured goods value."
+            if insured_value
+            else "Insurance to the EU border is an Article 71 addition when not included in price."
+        ),
+        insurance,
+    )
+    if unconsumed:
+        reason = (
+            f"{reason} This additional insurance fact was not consumed by the "
+            "deterministic valuation mapping; a reviewer must select or "
+            "aggregate the applicable insurance before use."
+        )
     return DeclarationValuationChargeDecision(
         charge_id=_evidence_charge_id(
             "insurance-to-border",
@@ -520,26 +539,18 @@ def _insurance_charge_decision(
         source_field=insurance.field_path or "valuation.insurance_amount",
         decision=(
             "review_required"
-            if insured_value or currency_conflict
+            if insured_value or currency_conflict or unconsumed
             else "already_included"
             if cif_included
             else "include"
         ),
-        reason=_charge_evidence_reason(
-            (
-                "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
-                if cif_included and not insured_value
-                else "Confirm that the source amount is an insurance premium rather than the insured goods value."
-                if insured_value
-                else "Insurance to the EU border is an Article 71 addition when not included in price."
-            ),
-            insurance,
-        ),
+        reason=reason,
         legal_category="UCC Article 71(1)(e)(i)",
         review_required=(
             insured_value
             or insurance.requires_confirmation
             or currency_conflict
+            or unconsumed
             or not bool(insurance.source_document)
         ),
     )
