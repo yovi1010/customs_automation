@@ -711,8 +711,8 @@ async def test_batch_decision_pipeline_maps_bg_target_market_to_bgn_declaration_
 
 
 @pytest.mark.asyncio
-async def test_batch_decision_pipeline_promotes_set1_document_expansion_over_pipe() -> None:
-    """The pipeline promotes confirmed document-expanded primary-form candidates."""
+async def test_batch_decision_pipeline_keeps_review_only_bol_code_out_of_candidates() -> None:
+    """The pipeline does not promote a review-only B/L code into classification candidates."""
 
     bundle = _primary_invoice_bundle()
     result = await BatchDecisionPipeline().run(
@@ -726,10 +726,8 @@ async def test_batch_decision_pipeline_promotes_set1_document_expansion_over_pip
     workbench = result.classification_workbenches[0]
     candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
     assert candidates["3917211010"].selected is False
-    assert candidates["39012090"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
-    assert candidates["3901209000"].source is (
-        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
-    )
+    assert "39012090" not in candidates
+    assert candidates["3901209000"].source is DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE
     assert candidates["3901209000"].selected is True
     assert not any(action.action_id == "source_code_mismatch" for action in workbench.review_actions)
     assert workbench.can_advance_to_taric_enrichment is False

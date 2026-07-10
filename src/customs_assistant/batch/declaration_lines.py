@@ -608,6 +608,40 @@ class NormalizedDeclarationLine(BaseModel):
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
 
 
+def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str | None:
+    """Return the source code that may participate in classification decisions.
+
+    Audit-only, unlinked, and needs-review document codes remain in the
+    classification evidence profile for reviewer inspection, but cannot enter
+    the scalar ``hs_code`` field as a source value for downstream decisions.
+    A matched product-master TARIC remains an eligible deterministic fallback.
+    """
+
+    source_code = line.hs_code
+    source_digits = _digits(source_code or "")
+    evidence = line.classification_evidence
+    if source_digits and evidence is None:
+        return source_code
+    if source_digits and evidence is not None:
+        for document_code in evidence.document_hs_codes:
+            document_digits = _digits(document_code.normalized_code or document_code.code)
+            if document_digits != source_digits:
+                continue
+            if document_code.normalization_status != "normalized":
+                continue
+            if document_code.shipment_match_status != "linked":
+                continue
+            if document_code.evidence_strength == "audit_only":
+                continue
+            if "classification" in document_code.usable_for:
+                return source_code
+
+    product_master_code = (
+        line.product_master_match.taric_code if line.product_master_match is not None else None
+    )
+    return product_master_code if _digits(product_master_code or "") else None
+
+
 class DeclarationLineNormalizationResult(BaseModel):
     """Result of declaration line-item normalization.
 

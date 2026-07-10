@@ -14,7 +14,10 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationDecisionStatus,
     DeclarationClassificationWorkbench,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.declaration_lines import (
+    NormalizedDeclarationLine,
+    classification_eligible_line_hs_code,
+)
 from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
 from customs_assistant.core.duty_service import DutyResult, TaricDutyService
 from customs_assistant.core.models import ReviewFieldKey, TaricAdditionalCode, TaricMeasureRisk
@@ -262,7 +265,9 @@ def _taric_line_contexts(
         classification_approved = _workbench_can_run_taric_enrichment(workbench)
         if not classification_approved and not include_provisional:
             continue
-        taric_code = _selected_taric_code(workbench) or _digits(line.hs_code or "")
+        taric_code = _selected_taric_code(workbench) or _digits(
+            classification_eligible_line_hs_code(line) or ""
+        )
         if len(taric_code) != 10:
             continue
         contexts.append(

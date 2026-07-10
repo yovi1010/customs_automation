@@ -18,16 +18,24 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidateSource,
     DeclarationClassificationWorkbench,
     DocumentCodeCandidateExpansion,
+    _candidates_for_result,
 )
+from customs_assistant.batch.declaration_export import _commodity_code
 from customs_assistant.batch.declaration_line_grouping import (
     DeclarationLineGroupingCodeSource,
 )
+from customs_assistant.batch.declaration_lines import (
+    ClassificationEvidenceProfile,
+    DocumentSuppliedClassificationCode,
+    NormalizedDeclarationLine,
+    classification_eligible_line_hs_code,
+)
 from customs_assistant.batch.document_intelligence import DocumentBundle
+from customs_assistant.batch.document_intelligence.models import DocumentType
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.models import BatchJob, JobStatus, UploadedInvoice
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.models import ConfidenceLevel, ValuationResult
@@ -133,6 +141,19 @@ def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -
         source_line_id="goods-390410",
         description="PVC INOVYN 267RD",
         hs_code="390410",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-390410",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="390410",
+                    source_document="commercial_invoice.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    usable_for=["classification"],
+                    source_reliability_for_field="high",
+                    evidence_strength="decisive",
+                )
+            ],
+        ),
     )
     workbench = DeclarationClassificationWorkbench(
         line_id=line.line_id,
@@ -172,6 +193,115 @@ def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -
     assert item.taric_code == "390410"
     assert item.reviewer_candidate_code == "0000000000"
     assert item.classification_candidate_confirmed is False
+
+
+def test_pipeline_does_not_promote_review_only_bill_of_lading_hs_code() -> None:
+    """Audit-only B/L codes cannot replace a selected generic TARIC candidate."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-review-only-bol",
+        source_line_id="goods-review-only-bol",
+        description="HDPE resin",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-review-only-bol",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    source_document="bill_of_lading.pdf",
+                    document_type=DocumentType.BILL_OF_LADING,
+                    usable_for=["review_only"],
+                    source_reliability_for_field="review_only",
+                    evidence_strength="audit_only",
+                )
+            ],
+        ),
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        source_hs_code=line.hs_code,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="3901200000",
+                description="Polyethylene in primary forms",
+                source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                reasoning="Selected from primary invoice goods evidence.",
+                selected=True,
+            )
+        ],
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+
+    assert classification_eligible_line_hs_code(line) is None
+    assert "39012090" not in {
+        candidate.taric_code
+        for candidate in _candidates_for_result(
+            line,
+            hostalen_classification_result(),
+            document_code_expansions=[],
+        )
+    }
+    updated_line = _lines_with_selected_classification([line], [workbench])[0]
+    item = _processed_item_from_declaration(
+        updated_line,
+        workbench=workbench,
+        origin=None,
+        line_number=1,
+        job=BatchJob(job_id="review-only-bol-fallback"),
+    )
+
+    assert updated_line.hs_code == "3901200000"
+    assert item.taric_code == "3901200000"
+    assert _commodity_code(line, None, None) is None
+
+
+def test_pipeline_preserves_validated_bill_of_lading_hs_code_fallback() -> None:
+    """Explicitly validated B/L codes remain eligible for placeholder fallback."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-validated-bol",
+        source_line_id="goods-validated-bol",
+        description="HDPE resin",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-validated-bol",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    source_document="bill_of_lading.pdf",
+                    document_type=DocumentType.BILL_OF_LADING,
+                    usable_for=["classification"],
+                    shipment_match_status="linked",
+                    source_reliability_for_field="high",
+                    evidence_strength="decisive",
+                )
+            ],
+        ),
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        source_hs_code=line.hs_code,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="3901200000",
+                description="Polyethylene in primary forms",
+                source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                reasoning="Selected from primary invoice goods evidence.",
+                selected=True,
+            )
+        ],
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+
+    assert classification_eligible_line_hs_code(line) == "39012090"
+    updated_line = _lines_with_selected_classification([line], [workbench])[0]
+    assert updated_line.hs_code == "39012090"
 
 
 def test_pipeline_does_not_promote_selected_8_digit_document_code() -> None:

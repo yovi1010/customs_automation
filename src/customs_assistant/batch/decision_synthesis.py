@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationDecisionStatus,
 )
+from customs_assistant.batch.declaration_lines import classification_eligible_line_hs_code
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFactCategory,
 )
@@ -665,7 +666,7 @@ def _selected_code(
         return selected_candidate.taric_code
     if item and item.taric_code:
         return item.taric_code
-    return line.hs_code
+    return classification_eligible_line_hs_code(line)
 
 
 def _is_declarable_taric(code: str | None) -> bool:

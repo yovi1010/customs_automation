@@ -15,7 +15,10 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationDecisionStatus,
     DeclarationClassificationWorkbench,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine  # noqa: TC001
+from customs_assistant.batch.declaration_lines import (
+    NormalizedDeclarationLine,
+    classification_eligible_line_hs_code,
+)
 from customs_assistant.batch.declaration_origin import (  # noqa: TC001
     DeclarationOriginPreferenceResult,
 )
@@ -563,8 +566,9 @@ def _selected_taric_code(
     line: NormalizedDeclarationLine,
     workbench: DeclarationClassificationWorkbench | None,
 ) -> str:
-    if line.hs_code:
-        return line.hs_code
+    source_code = classification_eligible_line_hs_code(line)
+    if source_code:
+        return source_code
     if workbench is not None and workbench.decision.selected_taric_code:
         return workbench.decision.selected_taric_code
     if workbench is not None:
