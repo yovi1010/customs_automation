@@ -524,6 +524,10 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
+            "goods.package_form": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
             "package.physical_presentation": (
                 DocumentEvidenceUse.TRANSPORT,
                 DocumentEvidenceUse.REVIEW_ONLY,

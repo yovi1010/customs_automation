@@ -1048,6 +1048,7 @@ def test_supporting_extractors_expose_only_legal_function_fields() -> None:
         "package.bags_count",
         "package.package_form",
         "package.physical_presentation",
+        "goods.package_form",
     ):
         assert document_field_evidence_uses(
             DocumentType.BILL_OF_LADING,
