@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
@@ -14,6 +15,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentType,
     SupportingDocumentEvidenceItem,
+    SupportingEvidenceBucket,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.core.money import normalize_monetary_currency
@@ -450,13 +452,9 @@ def _valuation_charge_decisions_from_bundle(
             )
         )
 
-    for index, item in enumerate(
-        bundle.supporting_evidence_store.all_items(),
-        1,
-    ):
+    for item in bundle.supporting_evidence_store.all_items():
         decision = _supporting_charge_decision(
             item,
-            index=index,
             fallback_currency=currency,
         )
         if decision is not None:
@@ -467,30 +465,22 @@ def _valuation_charge_decisions_from_bundle(
 def _supporting_charge_decision(
     item: SupportingDocumentEvidenceItem,
     *,
-    index: int,
     fallback_currency: str,
 ) -> DeclarationValuationChargeDecision | None:
     """Return an explicit non-goods decision for one supporting charge fact."""
 
     if item.kind != "declaration_fact":
         return None
-    source_text = " ".join(
+    semantic_text = " ".join(
         part
         for part in (
             item.field_key,
-            item.legal_function,
-            item.excerpt,
             str(item.value or ""),
         )
         if part
     )
-    normalized = source_text.casefold().replace("-", "_")
-    money = _money_candidate_from_text(
-        source_text,
-        fallback_currency=fallback_currency,
-    )
-    if money is None:
-        return None
+    normalized = semantic_text.casefold().replace("-", "_")
+    normalized_field = item.field_key.casefold().replace("-", "_")
 
     if any(
         token in normalized
@@ -522,6 +512,12 @@ def _supporting_charge_decision(
     elif any(
         token in normalized
         for token in ("service_charge", "service charge", "port", "handling", "terminal")
+    ) or (
+        item.bucket == SupportingEvidenceBucket.SERVICE_CHARGES
+        and any(
+            token in normalized_field
+            for token in ("amount", "charge", "cost", "fee", "total", "value")
+        )
     ):
         section_key = "port_service_charges"
         label = "Port or service charge"
@@ -534,8 +530,18 @@ def _supporting_charge_decision(
     else:
         return None
 
+    money = _money_candidate_from_text(
+        str(item.value or ""),
+        fallback_currency=fallback_currency,
+    ) or _money_candidate_from_text(
+        item.excerpt,
+        fallback_currency=fallback_currency,
+    )
+    if money is None:
+        return None
+
     return DeclarationValuationChargeDecision(
-        charge_id=f"support-charge-{index:03d}",
+        charge_id=_supporting_charge_id(item, money),
         section_key=section_key,
         label=label,
         amount=money.amount,
@@ -547,6 +553,23 @@ def _supporting_charge_decision(
         legal_category=legal_category,
         review_required=review_required or not bool(item.source_document),
     )
+
+
+def _supporting_charge_id(
+    item: SupportingDocumentEvidenceItem,
+    money: _MoneyCandidate,
+) -> str:
+    """Return an order-independent audit identifier for a supporting charge."""
+
+    identity = "\x1f".join(
+        (
+            item.source_document,
+            item.field_key,
+            _format_decimal(money.amount),
+            money.currency,
+        )
+    )
+    return f"support-charge-{sha256(identity.encode('utf-8')).hexdigest()[:16]}"
 
 
 def _freight_mapping_from_bundle(

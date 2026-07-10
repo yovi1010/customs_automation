@@ -219,7 +219,10 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
             source_role=DocumentRole.IGNORE,
             legal_function="service_charge",
             value="Port handling charge 250.00 USD",
-            excerpt="Port handling charge 250.00 USD",
+            excerpt=(
+                "Invoice 2026-77 dated 2026-07-01; "
+                "port handling charge 999.00 USD"
+            ),
             usable_for=[DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY],
             reliability=SupportingFactReliability.REVIEW_ONLY,
         ),
@@ -318,6 +321,7 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
         if charge.section_key == "port_service_charges"
     )
     assert port_charge.decision == "exclude"
+    assert port_charge.amount == Decimal("250.00")
     assert port_charge.review_required is True
     assert any(
         action.action_id.endswith(f"charge:{port_charge.charge_id}")
@@ -340,6 +344,61 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
     assert vat_charge.amount == Decimal("75.00")
     assert vat_charge.decision == "exclude"
     assert "not Article 70" in vat_charge.legal_category
+
+
+def test_supporting_charge_ids_are_stable_and_ignore_non_charge_facts() -> None:
+    """Charge IDs do not depend on unrelated supporting-store positions."""
+
+    charge = SupportingDocumentEvidenceItem(
+        bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+        kind="declaration_fact",
+        field_key="valuation.port_service_charge",
+        source_document="port_service_invoice.pdf",
+        source_document_type=DocumentType.SERVICE_INVOICE,
+        source_role=DocumentRole.IGNORE,
+        legal_function="service_charge",
+        value="250.00 USD",
+        excerpt="Invoice 2026-77; port handling charge 999.00 USD",
+        usable_for=[DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY],
+        reliability=SupportingFactReliability.REVIEW_ONLY,
+    )
+    unrelated = SupportingDocumentEvidenceItem(
+        bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+        kind="declaration_fact",
+        field_key="party.buyer",
+        source_document="port_service_invoice.pdf",
+        source_document_type=DocumentType.SERVICE_INVOICE,
+        source_role=DocumentRole.IGNORE,
+        legal_function="service_charge",
+        value="Buyer reference 12345",
+        excerpt="Buyer reference 12345",
+        usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+        reliability=SupportingFactReliability.REVIEW_ONLY,
+    )
+    baseline_store = SupportingDocumentEvidenceStore()
+    baseline_store.add_item(charge)
+    shifted_store = SupportingDocumentEvidenceStore()
+    shifted_store.add_item(unrelated)
+    shifted_store.add_item(charge)
+
+    charge_ids: list[str] = []
+    for store in (baseline_store, shifted_store):
+        bundle = _bundle(currency="USD", incoterm="CIF", named_place="Varna")
+        bundle.supporting_evidence_store = store
+        shipment = declaration_valuation_shipment_input_from_bundle(
+            bundle,
+            fallback_shipment_id="val-001-stable-charge-id",
+        )
+        port_charges = [
+            decision
+            for decision in shipment.charge_decisions
+            if decision.section_key == "port_service_charges"
+        ]
+        assert len(port_charges) == 1
+        assert port_charges[0].amount == Decimal("250.00")
+        charge_ids.append(port_charges[0].charge_id)
+
+    assert charge_ids[0] == charge_ids[1]
 
 
 @pytest.mark.asyncio
