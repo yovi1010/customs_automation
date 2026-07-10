@@ -696,13 +696,23 @@ def _supporting_charge_decision(
     else:
         return None
 
+    value_text = str(item.value or "")
     money = _money_candidate_from_supporting_text(
-        str(item.value or ""),
-        fallback_currency=fallback_currency,
-    ) or _money_candidate_from_supporting_text(
-        item.excerpt,
+        value_text,
         fallback_currency=fallback_currency,
     )
+    if money is not None and _currency_from_text(value_text) is None:
+        excerpt_currency = _currency_from_text(item.excerpt)
+        if excerpt_currency is not None:
+            money = _MoneyCandidate(
+                amount=money.amount,
+                currency=excerpt_currency,
+            )
+    if money is None:
+        money = _money_candidate_from_supporting_text(
+            item.excerpt,
+            fallback_currency=fallback_currency,
+        )
     if money is None:
         return None
     currency_conflict = bool(
@@ -1097,12 +1107,25 @@ def _money_candidate_from_supporting_text(
         )
     )
     for label in reversed(labels):
-        candidate = _money_candidate_from_shared_parser(
+        qualified_after_label = [
+            candidate
+            for candidate in qualified
+            if candidate[0] >= label.end()
+        ]
+        if qualified_after_label:
+            return min(
+                qualified_after_label,
+                key=lambda candidate: candidate[0],
+            )[1]
+        direct_amount = re.match(
+            rf"\s*(?:[:=]\s*)?(?P<amount>{number_pattern})",
             value[label.end() :],
-            fallback_currency=fallback_currency,
         )
-        if candidate is not None:
-            return candidate
+        if direct_amount is not None:
+            return _money_candidate_from_shared_parser(
+                direct_amount.group("amount"),
+                fallback_currency=fallback_currency,
+            )
 
     if qualified:
         return max(qualified, key=lambda candidate: candidate[0])[1]
@@ -1126,10 +1149,12 @@ def _money_candidate_from_shared_parser(
     parsed = parse_money_amount(value, default_currency=fallback_currency)
     if parsed is None:
         return None
+    explicit_currency = _currency_from_text(value)
     return _MoneyCandidate(
         amount=parsed.amount,
         currency=(
-            parsed.currency
+            explicit_currency
+            or parsed.currency
             or normalize_monetary_currency(fallback_currency)
             or ""
         ),
@@ -1162,6 +1187,12 @@ def _currency_from_text(value: str | None) -> str | None:
     if not value:
         return None
     for token in re.findall(r"\b[A-Z]{3}\b|€|\$|£|\bEuro\b|\bUSDollars\b", value, flags=re.IGNORECASE):
+        alias = {
+            "euro": "EUR",
+            "usdollars": "USD",
+        }.get(token.casefold())
+        if alias is not None:
+            return alias
         normalized = normalize_monetary_currency(token)
         if normalized:
             return normalized

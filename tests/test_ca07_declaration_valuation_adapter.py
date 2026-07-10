@@ -467,6 +467,76 @@ def test_supporting_charge_ids_are_stable_and_ignore_non_charge_facts() -> None:
     assert len(set(repeated_ids)) == 2
 
 
+@pytest.mark.parametrize(
+    ("value", "excerpt", "expected_currency", "expects_currency_conflict"),
+    [
+        (
+            "Port handling charge USD 250 invoice 2026-77",
+            "Port handling charge USD 250 invoice 2026-77",
+            "USD",
+            False,
+        ),
+        (
+            "250.00",
+            "Port handling charge 250.00 EUR",
+            "EUR",
+            True,
+        ),
+        (
+            "Port handling charge 250 Euro",
+            "Port handling charge 250 Euro",
+            "EUR",
+            True,
+        ),
+    ],
+)
+def test_supporting_charge_parser_uses_nearest_amount_and_explicit_currency(
+    value: str,
+    excerpt: str,
+    expected_currency: str,
+    expects_currency_conflict: bool,
+) -> None:
+    """Supporting charges retain the labelled amount and source currency."""
+
+    store = SupportingDocumentEvidenceStore()
+    store.add_item(
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+            kind="declaration_fact",
+            field_key="valuation.port_service_charge",
+            source_document="port_service_invoice.pdf",
+            source_document_type=DocumentType.SERVICE_INVOICE,
+            source_role=DocumentRole.IGNORE,
+            legal_function="service_charge",
+            value=value,
+            excerpt=excerpt,
+            usable_for=[
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ],
+            reliability=SupportingFactReliability.REVIEW_ONLY,
+        )
+    )
+    bundle = _bundle(currency="USD", incoterm="CIF", named_place="Varna")
+    bundle.supporting_evidence_store = store
+
+    shipment = declaration_valuation_shipment_input_from_bundle(
+        bundle,
+        fallback_shipment_id="val-001-labelled-supporting-charge",
+    )
+
+    charge = next(
+        decision
+        for decision in shipment.charge_decisions
+        if decision.section_key == "port_service_charges"
+    )
+    assert charge.amount == Decimal("250.00")
+    assert charge.currency == expected_currency
+    assert ("differs from transaction currency" in charge.reason) is (
+        expects_currency_conflict
+    )
+
+
 def test_supporting_charges_use_source_currency_and_review_inland_route() -> None:
     """Sibling currency facts and ambiguous inland routes remain reviewable."""
 
