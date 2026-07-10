@@ -510,8 +510,21 @@ def _supporting_charge_decision(
         )
         review_required = item.requires_review
     elif any(
-        token in normalized
-        for token in ("service_charge", "service charge", "port", "handling", "terminal")
+        token in normalized_field
+        for token in (
+            "handling_amount",
+            "handling_charge",
+            "handling_cost",
+            "port_charge",
+            "port_fee",
+            "port_handling",
+            "port_service",
+            "service_charge",
+            "service_fee",
+            "terminal_charge",
+            "terminal_cost",
+            "terminal_fee",
+        )
     ) or (
         item.bucket == SupportingEvidenceBucket.SERVICE_CHARGES
         and any(
@@ -567,6 +580,21 @@ def _supporting_charge_id(
             item.field_key,
             _format_decimal(money.amount),
             money.currency,
+            item.excerpt,
+            "\x1e".join(
+                sorted(
+                    "\x1d".join(
+                        (
+                            provenance.source_document,
+                            provenance.source_type,
+                            provenance.field_path,
+                            str(provenance.page_number or ""),
+                            provenance.excerpt,
+                        )
+                    )
+                    for provenance in item.provenance
+                )
+            ),
         )
     )
     return f"support-charge-{sha256(identity.encode('utf-8')).hexdigest()[:16]}"

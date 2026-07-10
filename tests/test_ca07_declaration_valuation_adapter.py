@@ -375,10 +375,24 @@ def test_supporting_charge_ids_are_stable_and_ignore_non_charge_facts() -> None:
         usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
         reliability=SupportingFactReliability.REVIEW_ONLY,
     )
+    route_reference = SupportingDocumentEvidenceItem(
+        bucket=SupportingEvidenceBucket.TRANSPORT,
+        kind="declaration_fact",
+        field_key="transport.route_to",
+        source_document="transport_document.pdf",
+        source_document_type=DocumentType.TRANSPORT_DOCUMENT,
+        source_role=DocumentRole.SUPPORTING_TRANSPORT,
+        legal_function="transport_charge_evidence",
+        value="Port 3, Varna",
+        excerpt="Route destination: Port 3, Varna",
+        usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+        reliability=SupportingFactReliability.REVIEW_ONLY,
+    )
     baseline_store = SupportingDocumentEvidenceStore()
     baseline_store.add_item(charge)
     shifted_store = SupportingDocumentEvidenceStore()
     shifted_store.add_item(unrelated)
+    shifted_store.add_item(route_reference)
     shifted_store.add_item(charge)
 
     charge_ids: list[str] = []
@@ -399,6 +413,27 @@ def test_supporting_charge_ids_are_stable_and_ignore_non_charge_facts() -> None:
         charge_ids.append(port_charges[0].charge_id)
 
     assert charge_ids[0] == charge_ids[1]
+
+    repeated_store = SupportingDocumentEvidenceStore()
+    repeated_store.add_item(charge)
+    repeated_store.add_item(
+        charge.model_copy(
+            update={"excerpt": "Line 2: port handling charge 250.00 USD"}
+        )
+    )
+    repeated_bundle = _bundle(currency="USD", incoterm="CIF", named_place="Varna")
+    repeated_bundle.supporting_evidence_store = repeated_store
+    repeated_shipment = declaration_valuation_shipment_input_from_bundle(
+        repeated_bundle,
+        fallback_shipment_id="val-001-repeated-charge-id",
+    )
+    repeated_ids = [
+        decision.charge_id
+        for decision in repeated_shipment.charge_decisions
+        if decision.section_key == "port_service_charges"
+    ]
+    assert len(repeated_ids) == 2
+    assert len(set(repeated_ids)) == 2
 
 
 @pytest.mark.asyncio
