@@ -188,7 +188,7 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
             document_reference="a_tr.pdf",
         ),
         OriginEvidence(
-            evidence_type="statement_on_origin",
+            evidence_type="other",
             status="present",
             value="Statement on Origin; A.TR attached",
             country="GB",
@@ -207,6 +207,7 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
     assert result.preference_origin_result is not None
     assert result.preference_origin_result.missing_evidence == []
     assert result.origin_workbench is not None
+    assert result.origin_workbench.duty_treatment.route == "preferential_agreement"
     assert [
         evidence.value for evidence in result.origin_workbench.origin_evidence
     ] == ["Statement on Origin; A.TR attached"]

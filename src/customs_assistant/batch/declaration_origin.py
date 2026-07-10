@@ -1139,11 +1139,7 @@ def _published_origin_proof(
             citation = evidence.document_reference
             if citation is None and evidence.citation is not None:
                 citation = evidence.citation.citation or None
-            proof_type = (
-                evidence.evidence_type
-                if evidence.evidence_type != "other"
-                else str(evidence.value)
-            )
+            proof_type = _canonical_origin_evidence_type(evidence)
             return proof_type, citation
     return None, None
 
@@ -1152,6 +1148,24 @@ def _published_origin_proof_type(context: DeclarationOriginLineContext) -> str |
     """Return a product-origin proof type without publishing A.TR movement labels."""
 
     return _published_origin_proof(context)[0]
+
+
+def _canonical_origin_evidence_type(evidence: OriginEvidence) -> str:
+    """Return a canonical proof type while preserving unrecognized labels."""
+
+    if evidence.evidence_type != "other":
+        return evidence.evidence_type
+    value = str(evidence.value or "")
+    key = re.sub(r"[^a-z0-9]", "", value.casefold())
+    for marker, proof_type in (
+        ("statementonorigin", "statement_on_origin"),
+        ("statementoninvoice", "statement_on_invoice"),
+        ("origindeclaration", "origin_declaration"),
+        ("importerknowledge", "importer_knowledge"),
+    ):
+        if marker in key:
+            return proof_type
+    return value
 
 
 def _is_generic_certificate_of_origin_value(value: str) -> bool:
@@ -1170,13 +1184,13 @@ def _is_generic_certificate_of_origin_value(value: str) -> bool:
 def _is_atr_proof_value(value: str) -> bool:
     """Return whether a proof-looking value is actually A.TR movement evidence."""
 
-    return bool(
-        re.search(
-            r"(?<![A-Za-z0-9])A[\s._-]*T[\s._-]*R\.?(?![A-Za-z0-9])",
-            value,
-            flags=re.IGNORECASE,
-        )
-    )
+    key = re.sub(r"[^a-z0-9]", "", value.casefold())
+    return key in {
+        "atr",
+        "atrcertificate",
+        "atrmovementcertificate",
+        "movementcertificateatr",
+    }
 
 
 def _movement_free_circulation_document(context: DeclarationOriginLineContext) -> str | None:
@@ -1206,6 +1220,25 @@ def _duty_treatment_result(
     }
     preferential_origin_country = country_code if preference_available else None
     preferential_statement = _preferential_origin_statement(context)
+    if agreement_slug is not None:
+        return DutyTreatmentResult(
+            line_id=context.line_id,
+            route="preferential_agreement",
+            status="selected",
+            treatment_name=agreement_name or agreement_slug,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            required_actions=[],
+            notes=[
+                "Preferential agreement selected; PSR/proof evidence controls preference readiness."
+            ],
+            non_preferential_origin_country=country_code,
+            preferential_origin_country=preferential_origin_country,
+            preferential_origin_statement=preferential_statement,
+            preference_claimed=preference_claimed,
+            preference_available=preference_available,
+            preference_needs_review=preference_needs_review,
+        )
     movement_evidence = [
         evidence
         for evidence in _movement_evidence(context)
@@ -1239,23 +1272,6 @@ def _duty_treatment_result(
             preference_claimed=True,
             preference_available=preference_available,
             preference_needs_review=True,
-        )
-    if agreement_slug is not None:
-        return DutyTreatmentResult(
-            line_id=context.line_id,
-            route="preferential_agreement",
-            status="selected",
-            treatment_name=agreement_name or agreement_slug,
-            agreement_slug=agreement_slug,
-            agreement_name=agreement_name,
-            required_actions=[],
-            notes=["Preferential agreement selected; PSR/proof evidence controls preference readiness."],
-            non_preferential_origin_country=country_code,
-            preferential_origin_country=preferential_origin_country,
-            preferential_origin_statement=preferential_statement,
-            preference_claimed=preference_claimed,
-            preference_available=preference_available,
-            preference_needs_review=preference_needs_review,
         )
     return DutyTreatmentResult(
         line_id=context.line_id,
