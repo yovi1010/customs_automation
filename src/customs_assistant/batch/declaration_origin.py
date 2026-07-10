@@ -1127,7 +1127,7 @@ def _is_atr_proof_value(value: str) -> bool:
 
     return bool(
         re.search(
-            r"\bA\s*\.?\s*T\s*\.?\s*R\s*\.?\b",
+            r"(?<![A-Za-z0-9])A[\s._-]*T[\s._-]*R\.?(?![A-Za-z0-9])",
             value,
             flags=re.IGNORECASE,
         )

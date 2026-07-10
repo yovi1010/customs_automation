@@ -1446,7 +1446,10 @@ async def test_set5_atr_with_generic_co_keeps_preferential_statement_empty() -> 
 
 
 @pytest.mark.asyncio
-async def test_atr_in_proof_channel_is_normalized_to_movement_workbench() -> None:
+@pytest.mark.parametrize("atr_value", ["A.TR movement certificate", "a_tr"])
+async def test_atr_in_proof_channel_is_normalized_to_movement_workbench(
+    atr_value: str,
+) -> None:
     """A.TR cannot become product-origin evidence through a misrouted input."""
 
     result = await determine_declaration_origin_preference(
@@ -1461,7 +1464,7 @@ async def test_atr_in_proof_channel_is_normalized_to_movement_workbench() -> Non
                 OriginEvidence(
                     evidence_type="other",
                     status="present",
-                    value="A.TR movement certificate",
+                    value=atr_value,
                     document_reference="a_tr.pdf",
                     notes="A.TR movement/free-circulation evidence.",
                 )
@@ -1474,7 +1477,7 @@ async def test_atr_in_proof_channel_is_normalized_to_movement_workbench() -> Non
     assert [
         evidence.value
         for evidence in result.origin_workbench.movement_free_circulation_evidence
-    ] == ["A.TR movement certificate"]
+    ] == [atr_value]
     assert result.origin_workbench.non_preferential_origin.country_code == "BE"
     assert result.origin_workbench.non_preferential_origin.confidence == ConfidenceLevel.LOW
     assert result.origin_workbench.duty_treatment.route == "customs_union"
