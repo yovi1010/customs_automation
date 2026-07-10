@@ -605,10 +605,10 @@ def _supporting_charge_decision(
     else:
         return None
 
-    money = _money_candidate_from_text(
+    money = _money_candidate_from_supporting_text(
         str(item.value or ""),
         fallback_currency=fallback_currency,
-    ) or _money_candidate_from_text(
+    ) or _money_candidate_from_supporting_text(
         item.excerpt,
         fallback_currency=fallback_currency,
     )
@@ -955,6 +955,58 @@ def _money_candidate_from_text(
     if amount is None:
         return None
     currency = _currency_from_text(value) or normalize_monetary_currency(fallback_currency) or ""
+    return _MoneyCandidate(amount=abs(amount), currency=currency)
+
+
+def _money_candidate_from_supporting_text(
+    value: str,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    """Parse a charge amount without mistaking references or dates for money."""
+
+    number_pattern = r"[-\u2212]?\s*\d(?:[\d\s.,]*\d)?"
+    currency_pattern = r"(?:\b[A-Z]{3}\b|€|\$|£|\bEuro\b|\bUSDollars\b)"
+    qualified: list[tuple[int, _MoneyCandidate]] = []
+    for pattern in (
+        rf"(?P<amount>{number_pattern})\s*(?P<currency>{currency_pattern})",
+        rf"(?P<currency>{currency_pattern})\s*(?P<amount>{number_pattern})",
+    ):
+        for match in re.finditer(pattern, value, flags=re.IGNORECASE):
+            currency = normalize_monetary_currency(match.group("currency"))
+            amount = _signed_decimal_from_text(match.group("amount"))
+            if currency and amount is not None:
+                qualified.append(
+                    (
+                        match.start(),
+                        _MoneyCandidate(amount=abs(amount), currency=currency),
+                    )
+                )
+    labels = list(
+        re.finditer(
+            r"\b(?:amount|charge|cost|fee|freight|handling|insurance|premium|transport|total|value)\b",
+            value,
+            flags=re.IGNORECASE,
+        )
+    )
+    for label in reversed(labels):
+        candidate = _money_candidate_from_text(
+            value[label.end() :],
+            fallback_currency=fallback_currency,
+        )
+        if candidate is not None:
+            return candidate
+
+    if qualified:
+        return max(qualified, key=lambda candidate: candidate[0])[1]
+
+    numbers = list(re.finditer(number_pattern, value))
+    if len(numbers) != 1:
+        return None
+    amount = _signed_decimal_from_text(numbers[-1].group(0))
+    if amount is None:
+        return None
+    currency = normalize_monetary_currency(fallback_currency) or ""
     return _MoneyCandidate(amount=abs(amount), currency=currency)
 
 

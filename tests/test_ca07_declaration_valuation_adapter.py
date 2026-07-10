@@ -362,7 +362,10 @@ def test_supporting_charge_ids_are_stable_and_ignore_non_charge_facts() -> None:
         source_document_type=DocumentType.SERVICE_INVOICE,
         source_role=DocumentRole.IGNORE,
         legal_function="service_charge",
-        value="250.00 USD",
+        value=(
+            "Invoice 2026-77 dated 2026-07-01; "
+            "port handling charge 250.00 USD"
+        ),
         excerpt="Invoice 2026-77; port handling charge 999.00 USD",
         usable_for=[DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY],
         reliability=SupportingFactReliability.REVIEW_ONLY,
