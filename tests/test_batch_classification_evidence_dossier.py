@@ -81,6 +81,8 @@ def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_no
         ],
     )
     context = dossier.rendered_context
+    facts_by_type = {fact.fact_type: fact for fact in dossier.facts}
+    candidates_by_code = {candidate.code: candidate for candidate in dossier.candidate_codes}
 
     assert "Soap Noodles 80/20 (TFM 78%, Moisture 14%)" in context
     assert "22 BAGS" in context
@@ -91,6 +93,12 @@ def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_no
     assert "3401209000" in context
     assert "review-only/audit-only" in context
     assert "Candidate comparison instruction" in context
+    assert facts_by_type["physical_form"].value == "soap noodles"
+    assert facts_by_type["material_family"].value == "soap"
+    assert facts_by_type["grade_or_application"].value == "80/20; TFM 78%; moisture 14%"
+    assert candidates_by_code["34012030"].reliability == "review_only"
+    assert candidates_by_code["34012030"].evidence_strength == "audit_only"
+    assert candidates_by_code["34012030"].usable_for == ["review_only"]
 
     assert "18.581,20" not in context
     assert "CIF" not in context
@@ -166,6 +174,9 @@ def _soap_line() -> NormalizedDeclarationLine:
         hs_code="34012090",
         classification_evidence=ClassificationEvidenceProfile(
             line_id="decl-line-001",
+            material_family="soap",
+            grade_or_application="80/20; TFM 78%; moisture 14%",
+            physical_form="soap noodles",
             packaging_summary="22 BAGS",
             package_count="22",
             package_type="BAGS",
