@@ -997,6 +997,7 @@ def _refresh_charge_decisions_after_overrides(
         and override.field_path
         in {
             "currency",
+            "freight_internal_eu",
             "freight_to_eu_border",
             "incoterm",
             "incoterm_named_place",
@@ -1007,25 +1008,41 @@ def _refresh_charge_decisions_after_overrides(
         return
 
     decisions = [decision.model_copy(deep=True) for decision in shipment.charge_decisions]
-    for field_path, prefix, section_key, label in (
+    for field_path, prefix, section_key, label, charge_decision, legal_category in (
         (
             "freight_to_eu_border",
             "freight-to-border",
             "freight",
             "Freight to the EU border",
+            "include",
+            "UCC Article 71(1)(e)(i)",
+        ),
+        (
+            "freight_internal_eu",
+            "freight-internal-eu",
+            "post_import_transport",
+            "Post-import transport",
+            "exclude",
+            "UCC Article 72(a)",
         ),
         (
             "insurance_cost",
             "insurance-to-border",
             "insurance",
             "Insurance to the EU border",
+            "include",
+            "UCC Article 71(1)(e)(i)",
         ),
     ):
         override = relevant.get(field_path)
         if override is None:
             continue
         for index, decision in enumerate(decisions):
-            if not decision.charge_id.startswith(prefix):
+            matches_override = decision.charge_id.startswith(prefix) or (
+                field_path == "freight_internal_eu"
+                and decision.section_key == "post_import_transport"
+            )
+            if not matches_override:
                 continue
             decisions[index] = decision.model_copy(
                 update={
@@ -1050,9 +1067,9 @@ def _refresh_charge_decisions_after_overrides(
                 currency=shipment.currency,
                 source_document=f"reviewer_override:{override.override_id}",
                 source_field=field_path,
-                decision="include",
+                decision=charge_decision,
                 reason=f"Reviewer override: {override.reason}",
-                legal_category="UCC Article 71(1)(e)(i)",
+                legal_category=legal_category,
                 review_required=False,
             )
         )
