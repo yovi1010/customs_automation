@@ -608,6 +608,61 @@ class NormalizedDeclarationLine(BaseModel):
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
 
 
+def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str | None:
+    """Return the source code that may participate in classification decisions.
+
+    Audit-only, unlinked, and needs-review document codes remain in the
+    classification evidence profile for reviewer inspection, but cannot enter
+    the scalar ``hs_code`` field as a source value for downstream decisions.
+    A matched product-master TARIC remains an eligible deterministic fallback.
+    """
+
+    source_code = line.hs_code
+    source_digits = _digits(source_code or "")
+    evidence = line.classification_evidence
+    if source_digits and evidence is None:
+        return source_code
+    matching_document_code = False
+    if source_digits and evidence is not None:
+        for document_code in evidence.document_hs_codes:
+            document_digits = _digits(document_code.normalized_code or document_code.code)
+            if document_digits != source_digits:
+                continue
+            matching_document_code = True
+            if document_code.normalization_status != "normalized":
+                continue
+            if document_code.shipment_match_status != "linked":
+                continue
+            if document_code_may_support_classification(document_code):
+                return source_code
+    if source_digits and not matching_document_code:
+        return source_code
+
+    product_master_code = (
+        line.product_master_match.taric_code if line.product_master_match is not None else None
+    )
+    return product_master_code if _digits(product_master_code or "") else None
+
+
+def document_code_may_support_classification(document_code: object) -> bool:
+    """Return whether a document HS/CN/TARIC code may influence classification."""
+
+    usable_for = set(getattr(document_code, "usable_for", ["classification"]))
+    evidence_strength = getattr(document_code, "evidence_strength", "corroborating")
+    document_type = getattr(document_code, "document_type", DocumentType.UNKNOWN)
+    document_type_value = getattr(document_type, "value", document_type)
+    if "classification" not in usable_for:
+        return False
+    if evidence_strength == "audit_only":
+        return False
+    if document_type_value == DocumentType.BILL_OF_LADING.value:
+        return (
+            getattr(document_code, "source_reliability_for_field", "medium") == "high"
+            and evidence_strength == "decisive"
+        )
+    return True
+
+
 class DeclarationLineNormalizationResult(BaseModel):
     """Result of declaration line-item normalization.
 
@@ -2192,9 +2247,9 @@ def _single_packet_level_hs_fact_ids(facts: list[DeclarationFact]) -> set[int]:
     normalized_codes: set[str] = set()
     for fact in facts:
         key = fact.key.casefold()
-        if not key.endswith((".document_hs_code", ".hs_code")):
+        if not _is_hs_code_field_key(key):
             continue
-        if not (key.endswith(".document_hs_code") or _fact_has_no_row_scope(fact)):
+        if not (_is_document_hs_code_field_key(key) or _fact_has_no_row_scope(fact)):
             continue
         normalized_code = _digits(_fact_value_text(fact))
         if not normalized_code:
@@ -2317,7 +2372,7 @@ def _is_classification_fact(fact: DeclarationFact) -> bool:
     key = fact.key.casefold()
     if key in _CLASSIFICATION_FACT_KEYS:
         return True
-    return key.endswith((".document_hs_code", ".hs_code")) or (
+    return _is_hs_code_field_key(key) or (
         key.startswith(("goods.", "package."))
         and any(
             token in key
@@ -2366,7 +2421,7 @@ def _document_hs_codes(
 ) -> list[DocumentSuppliedClassificationCode]:
     codes: list[DocumentSuppliedClassificationCode] = []
     seen: set[tuple[str, str]] = set()
-    hs_facts = [fact for fact in facts if fact.key.casefold().endswith((".hs_code", ".document_hs_code"))]
+    hs_facts = [fact for fact in facts if _is_hs_code_field_key(fact.key)]
     if goods_line.hs_code is not None and goods_line.hs_code not in hs_facts:
         hs_facts.insert(0, goods_line.hs_code)
 
@@ -2563,6 +2618,13 @@ def _classification_evidence_metadata(
                 field_key,
             )
         ]
+    validated_document_code_uses = _validated_document_code_classification_uses(
+        document_type=document_type,
+        field_key=field_key,
+        link=link,
+    )
+    if validated_document_code_uses:
+        policy_uses = [DocumentEvidenceUse.CLASSIFICATION.value]
     if link is None:
         status = "linked"
         score = 1.0
@@ -2594,7 +2656,11 @@ def _classification_evidence_metadata(
         document_type,
         field_key,
     )
-    if document_type != DocumentType.UNKNOWN and policy_strength == "audit_only":
+    if (
+        document_type != DocumentType.UNKNOWN
+        and policy_strength == "audit_only"
+        and not validated_document_code_uses
+    ):
         evidence_strength = "audit_only"
     return {
         "source_role": source_role,
@@ -2605,6 +2671,26 @@ def _classification_evidence_metadata(
         "evidence_strength": evidence_strength,
         "normalization_status": "normalized",
     }
+
+
+def _validated_document_code_classification_uses(
+    *,
+    document_type: DocumentType,
+    field_key: str,
+    link: DocumentLink | None,
+) -> bool:
+    """Return whether a review-only transport code has been validated for classification."""
+
+    if document_type != DocumentType.BILL_OF_LADING or link is None:
+        return False
+    if not _is_hs_code_field_key(field_key):
+        return False
+    if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
+        return False
+    return (
+        link.classification_code_validated
+        and DocumentEvidenceUse.CLASSIFICATION in link.usable_for
+    )
 
 
 def _source_reliability_for_classification_field(
@@ -2620,7 +2706,7 @@ def _source_reliability_for_classification_field(
         return "review_only"
     if status == "needs_review":
         return "low"
-    if field_key.casefold().endswith((".hs_code", ".document_hs_code")):
+    if _is_hs_code_field_key(field_key):
         if document_type in {
             DocumentType.COMMERCIAL_INVOICE,
             DocumentType.BILL_OF_LADING,
@@ -2644,6 +2730,16 @@ def _source_reliability_for_classification_field(
     if document_type in {DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.COMMERCIAL_INVOICE}:
         return "medium"
     return "low"
+
+
+def _is_hs_code_field_key(field_key: str) -> bool:
+    key = field_key.casefold()
+    return key in {"hs_code", "document_hs_code"} or key.endswith((".hs_code", ".document_hs_code"))
+
+
+def _is_document_hs_code_field_key(field_key: str) -> bool:
+    key = field_key.casefold()
+    return key == "document_hs_code" or key.endswith(".document_hs_code")
 
 
 def _classification_status_for_link(

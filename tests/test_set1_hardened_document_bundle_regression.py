@@ -151,6 +151,14 @@ async def test_set1_hardened_document_bundle_preserves_decisive_evidence() -> No
 
     document_codes = {code.normalized_code for code in evidence.document_hs_codes}
     assert "39012090" in document_codes
+    bill_code = next(
+        code
+        for code in evidence.document_hs_codes
+        if code.source_document == "Bill_of_Landing.pdf"
+        and code.normalized_code == "39012090"
+    )
+    assert bill_code.usable_for == ["review_only"]
+    assert bill_code.evidence_strength == "audit_only"
     assert evidence.density_value == Decimal("0.959")
     assert evidence.finished_article_indicators == []
     assert evidence.primary_form_indicators or evidence.packaging_summary
@@ -165,13 +173,24 @@ async def test_set1_hardened_document_bundle_preserves_decisive_evidence() -> No
 
     workbench = result.classification_workbenches[0]
     selected = next(candidate for candidate in workbench.candidates if candidate.selected)
-    assert selected.taric_code == "3901209000"
-    assert selected.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+    assert selected.taric_code == "3917211010"
+    assert selected.source is DeclarationClassificationCandidateSource.MODEL_PRIMARY
     assert selected.taric_code != "3901200000"
-    rejected_pipe = next(candidate for candidate in workbench.candidates if candidate.taric_code.startswith("3917"))
-    assert rejected_pipe.selected is False
-    assert "primary-form evidence" in rejected_pipe.reasoning
-    assert "no finished pipe" in rejected_pipe.reasoning
+    assert not any(
+        candidate.source
+        is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+        for candidate in workbench.candidates
+    )
+    assert workbench.source_hs_code is None
+    assert workbench.can_advance_to_taric_enrichment is False
+    physical_form_action = next(
+        action
+        for action in workbench.review_actions
+        if action.action_id == "physical_form_conflict"
+    )
+    assert physical_form_action.blocking is True
+    assert "primary-form evidence" in physical_form_action.reason
+    assert "no linked finished pipe" in physical_form_action.reason
 
     assert line.origin_country == "DE"
     atr_link = next(link for link in bundle.document_links if link.source_filename == "A_TR.pdf")

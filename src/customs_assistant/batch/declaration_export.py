@@ -27,7 +27,10 @@ from customs_assistant.batch.declaration_completeness import (
     DeclarationCompletenessResolution,
     DeclarationCompletenessStatus,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine  # noqa: TC001
+from customs_assistant.batch.declaration_lines import (
+    NormalizedDeclarationLine,
+    classification_eligible_line_hs_code,
+)
 from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPreferenceResult,  # noqa: TC001
 )
@@ -1787,7 +1790,7 @@ def _commodity_code(
         return classification.decision.selected_taric_code
     if taric is not None:
         return taric.taric_code
-    return line.hs_code
+    return classification_eligible_line_hs_code(line)
 
 
 def _line_documents(

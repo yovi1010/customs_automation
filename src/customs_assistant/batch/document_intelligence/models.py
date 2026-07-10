@@ -451,6 +451,20 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     DocumentType.SERVICE_INVOICE: DocumentEvidencePolicy(
         legal_function="service_charge",
         usable_for=_REVIEW_ONLY_USES,
+        field_usable_for={
+            "valuation.service_charge": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "valuation.service_amount": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "currency.service_currency": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+        },
     ),
     DocumentType.INSURANCE_CERTIFICATE: DocumentEvidencePolicy(
         legal_function="insurance_cost_evidence",
@@ -479,6 +493,78 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     DocumentType.BILL_OF_LADING: DocumentEvidencePolicy(
         legal_function="transport_route_evidence",
         usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.CLASSIFICATION),
+        field_usable_for={
+            "goods.hs_code": _REVIEW_ONLY_USES,
+            "goods.document_hs_code": _REVIEW_ONLY_USES,
+            "package.package_count": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.package_type": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.pallet_count": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.bags_count": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.net_weight": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.gross_weight": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.package_form": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "goods.package_form": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "package.physical_presentation": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_from": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_to": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.route_summary": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "transport.container_number": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "reference.container_number": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "reference.transport_reference": (
+                DocumentEvidenceUse.TRANSPORT,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+        },
+        source_reliability_for_field={
+            "goods.hs_code": "review_only",
+            "goods.document_hs_code": "review_only",
+        },
+        evidence_strength_for_field={
+            "goods.hs_code": "audit_only",
+            "goods.document_hs_code": "audit_only",
+        },
     ),
     DocumentType.AIR_WAYBILL: DocumentEvidencePolicy(
         legal_function="transport_route_evidence",
@@ -609,6 +695,8 @@ def document_field_evidence_uses(
         field_uses = policy.field_usable_for.get(normalized_field)
         if field_uses is not None:
             return list(field_uses)
+        if document_type == DocumentType.BILL_OF_LADING and _is_hs_code_field(normalized_field):
+            return [DocumentEvidenceUse.REVIEW_ONLY]
         if document_type == DocumentType.FREIGHT_INVOICE:
             return [DocumentEvidenceUse.REVIEW_ONLY]
         if (
@@ -694,6 +782,12 @@ def document_evidence_strength_for_field(
 
 def _normalized_field_path(field_path: str) -> str:
     return (field_path or "").strip().casefold()
+
+
+def _is_hs_code_field(normalized_field: str) -> bool:
+    return normalized_field in {"hs_code", "document_hs_code"} or normalized_field.endswith(
+        (".hs_code", ".document_hs_code")
+    )
 
 
 def _is_atr_reference_value(value: object | None) -> bool:
@@ -1119,6 +1213,9 @@ class DocumentLink(BaseModel):
         scope: Whether the relationship applies to the whole shipment or a
             particular item.
         usable_for: Domain workflows allowed to consume the evidence.
+        classification_code_validated: Whether a reviewer or deterministic
+            validator has confirmed source HS/CN/TARIC codes from this link
+            may feed classification candidates.
         shipment_linkage: Per-shipment linkage class used to gate decisive
             fact extraction.
         exclusion_reasons: Reviewer-facing reasons the document was not used.
@@ -1132,6 +1229,7 @@ class DocumentLink(BaseModel):
     applicability: DocumentLinkApplicability = DocumentLinkApplicability.LINKED
     scope: DocumentLinkScope = DocumentLinkScope.SHIPMENT
     usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
+    classification_code_validated: bool = False
     shipment_linkage: DocumentShipmentLinkage = DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
     exclusion_reasons: list[str] = Field(default_factory=list)
 

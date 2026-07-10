@@ -63,12 +63,18 @@ class RecordingExpansionProvider:
         ]
 
 
-def test_linked_supporting_hs_code_gets_decision_metadata() -> None:
+@pytest.mark.parametrize(
+    "hs_code_key",
+    ["goods.document_hs_code", "document_hs_code", "hs_code"],
+)
+def test_linked_supporting_hs_code_gets_decision_metadata(hs_code_key: str) -> None:
     """Linked classification evidence is decisive and eligible for expansion."""
 
     line = _normalize_single_line(
         DocumentLinkApplicability.LINKED,
         usable_for=[DocumentEvidenceUse.CLASSIFICATION],
+        classification_code_validated=True,
+        hs_code_key=hs_code_key,
     )
 
     evidence = line.classification_evidence
@@ -88,6 +94,7 @@ async def test_needs_review_hs_code_creates_candidate_but_does_not_expand_or_pro
     line = _normalize_single_line(
         DocumentLinkApplicability.NEEDS_REVIEW,
         usable_for=[DocumentEvidenceUse.CLASSIFICATION],
+        classification_code_validated=True,
     )
     result = hostalen_classification_result().model_copy(
         update={
@@ -126,6 +133,28 @@ def test_unlinked_supporting_hs_code_is_audit_only_not_classification_evidence()
     assert evidence.document_hs_codes == []
 
 
+@pytest.mark.parametrize(
+    "hs_code_key",
+    ["goods.document_hs_code", "document_hs_code", "hs_code"],
+)
+def test_linked_bill_of_lading_hs_code_requires_explicit_validation(hs_code_key: str) -> None:
+    """Automatic B/L links do not validate source HS codes by themselves."""
+
+    line = _normalize_single_line(
+        DocumentLinkApplicability.LINKED,
+        usable_for=[DocumentEvidenceUse.CLASSIFICATION],
+        hs_code_key=hs_code_key,
+    )
+
+    evidence = line.classification_evidence
+    assert evidence is not None
+    assert evidence.document_hs_codes[0].normalized_code == "39012090"
+    assert evidence.document_hs_codes[0].shipment_match_status == "linked"
+    assert evidence.document_hs_codes[0].usable_for == ["review_only"]
+    assert evidence.document_hs_codes[0].source_reliability_for_field == "review_only"
+    assert evidence.document_hs_codes[0].evidence_strength == "audit_only"
+
+
 @pytest.mark.asyncio
 async def test_physical_form_conflict_blocks_classification_approval() -> None:
     """Conflicting linked physical-form evidence creates a blocker."""
@@ -133,6 +162,7 @@ async def test_physical_form_conflict_blocks_classification_approval() -> None:
     line = _normalize_single_line(
         DocumentLinkApplicability.LINKED,
         usable_for=[DocumentEvidenceUse.CLASSIFICATION],
+        classification_code_validated=True,
         add_finished_article_indicator=True,
     )
     result = ClassificationResult(
@@ -182,12 +212,16 @@ def _normalize_single_line(
     applicability: DocumentLinkApplicability,
     *,
     usable_for: list[DocumentEvidenceUse],
+    classification_code_validated: bool = False,
     add_finished_article_indicator: bool = False,
+    hs_code_key: str = "goods.document_hs_code",
 ):
     bundle = _bundle(
         applicability,
         usable_for=usable_for,
+        classification_code_validated=classification_code_validated,
         add_finished_article_indicator=add_finished_article_indicator,
+        hs_code_key=hs_code_key,
     )
     result = normalize_declaration_lines(
         bundle.declaration_facts,
@@ -203,7 +237,9 @@ def _bundle(
     applicability: DocumentLinkApplicability,
     *,
     usable_for: list[DocumentEvidenceUse],
+    classification_code_validated: bool,
     add_finished_article_indicator: bool,
+    hs_code_key: str,
 ) -> DocumentBundle:
     primary_line = DeclarationGoodsLine(
         line_id="goods-primary",
@@ -237,7 +273,7 @@ def _bundle(
             excerpt="HS-No 39012090 Hostalen CRP 100 Black 935 bags",
         ),
         hs_code=_fact(
-            "goods.document_hs_code",
+            hs_code_key,
             "39012090",
             source_document="support.pdf",
             source_type=DocumentType.BILL_OF_LADING,
@@ -301,6 +337,7 @@ def _bundle(
                 confidence=0.88 if applicability == DocumentLinkApplicability.LINKED else 0.55,
                 applicability=applicability,
                 usable_for=usable_for,
+                classification_code_validated=classification_code_validated,
                 exclusion_reasons=["requires reviewer confirmation"] if applicability != DocumentLinkApplicability.LINKED else [],
             )
         ],

@@ -53,9 +53,11 @@ from customs_assistant.batch.document_intelligence import (
     TransportDeclarationFacts,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    document_evidence_strength_for_field,
     document_evidence_uses,
     document_field_evidence_uses,
     document_legal_function,
+    document_source_reliability_for_field,
 )
 from customs_assistant.batch.models import (
     BatchJob,
@@ -709,8 +711,8 @@ async def test_batch_decision_pipeline_maps_bg_target_market_to_bgn_declaration_
 
 
 @pytest.mark.asyncio
-async def test_batch_decision_pipeline_promotes_set1_document_expansion_over_pipe() -> None:
-    """The pipeline promotes confirmed document-expanded primary-form candidates."""
+async def test_batch_decision_pipeline_keeps_review_only_bol_code_out_of_candidates() -> None:
+    """The pipeline does not promote a review-only B/L code into classification candidates."""
 
     bundle = _primary_invoice_bundle()
     result = await BatchDecisionPipeline().run(
@@ -724,10 +726,8 @@ async def test_batch_decision_pipeline_promotes_set1_document_expansion_over_pip
     workbench = result.classification_workbenches[0]
     candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
     assert candidates["3917211010"].selected is False
-    assert candidates["39012090"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
-    assert candidates["3901209000"].source is (
-        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
-    )
+    assert "39012090" not in candidates
+    assert candidates["3901209000"].source is DeclarationClassificationCandidateSource.MODEL_ALTERNATIVE
     assert candidates["3901209000"].selected is True
     assert not any(action.action_id == "source_code_mismatch" for action in workbench.review_actions)
     assert workbench.can_advance_to_taric_enrichment is False
@@ -996,6 +996,94 @@ def test_certificate_of_analysis_supports_classification_not_invoice_fields() ->
         DocumentType.CERTIFICATE_OF_ANALYSIS,
         "valuation.goods_value",
     ) == [DocumentEvidenceUse.REVIEW_ONLY]
+
+
+def test_supporting_extractors_expose_only_legal_function_fields() -> None:
+    """SUP-002 supporting evidence policy keeps legal functions separated."""
+
+    atr_origin_uses = document_field_evidence_uses(
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        "origin.claimed_origin",
+        value="Turkey",
+    )
+    assert DocumentEvidenceUse.MOVEMENT in atr_origin_uses
+    assert DocumentEvidenceUse.ORIGIN not in atr_origin_uses
+    assert document_source_reliability_for_field(
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        "origin.claimed_origin",
+        value="Turkey",
+    ) == "review_only"
+    assert document_evidence_strength_for_field(
+        DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        "origin.claimed_origin",
+        value="Turkey",
+    ) == "audit_only"
+
+    certificate_origin_uses = document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        "origin.claimed_origin",
+        value="Belgium",
+    )
+    assert DocumentEvidenceUse.ORIGIN in certificate_origin_uses
+    assert DocumentEvidenceUse.MOVEMENT not in certificate_origin_uses
+    assert document_source_reliability_for_field(
+        DocumentType.CERTIFICATE_OF_ORIGIN,
+        "origin.claimed_origin",
+        value="Belgium",
+    ) == "high"
+
+    assert document_field_evidence_uses(
+        DocumentType.CERTIFICATE_OF_ANALYSIS,
+        "goods.composition",
+    ) == [DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.BILL_OF_LADING,
+        "transport.route_to",
+    ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    for field_key in (
+        "package.package_type",
+        "package.pallet_count",
+        "package.bags_count",
+        "package.package_form",
+        "package.physical_presentation",
+        "goods.package_form",
+    ):
+        assert document_field_evidence_uses(
+            DocumentType.BILL_OF_LADING,
+            field_key,
+        ) == [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+    assert document_field_evidence_uses(
+        DocumentType.SERVICE_INVOICE,
+        "valuation.service_charge",
+    ) == [DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY]
+
+
+def test_bill_of_lading_hs_codes_are_review_only_until_validated() -> None:
+    """B/L document codes stay review-only unless a later validation path approves them."""
+
+    for field_key in (
+        "hs_code",
+        "document_hs_code",
+        "goods.hs_code",
+        "goods.document_hs_code",
+        "goods.goods-001.hs_code",
+        "goods.goods-001.document_hs_code",
+    ):
+        assert document_field_evidence_uses(
+            DocumentType.BILL_OF_LADING,
+            field_key,
+            value="39012090",
+        ) == [DocumentEvidenceUse.REVIEW_ONLY]
+        assert document_source_reliability_for_field(
+            DocumentType.BILL_OF_LADING,
+            field_key,
+            value="39012090",
+        ) == "review_only"
+        assert document_evidence_strength_for_field(
+            DocumentType.BILL_OF_LADING,
+            field_key,
+            value="39012090",
+        ) == "audit_only"
 
 
 def test_upstream_invoice_in_inspection_bundle_is_not_transaction_value_by_default() -> None:

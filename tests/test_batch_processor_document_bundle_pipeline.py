@@ -728,7 +728,7 @@ async def test_document_bundle_pipeline_uses_only_primary_invoice_goods_rows() -
 
 @pytest.mark.asyncio
 async def test_supporting_bill_of_lading_hs_code_enriches_primary_invoice_line() -> None:
-    """Product-matched B/L HS-No evidence enriches the primary invoice row."""
+    """Unvalidated B/L HS-No evidence remains review-only on the primary row."""
 
     bundle = _reconciled_hostalen_bundle_with_supporting_hs()
 
@@ -752,6 +752,15 @@ async def test_supporting_bill_of_lading_hs_code_enriches_primary_invoice_line()
         code.source_document == "bill_of_lading.pdf"
         for code in evidence.document_hs_codes
     )
+    bill_code = next(
+        code
+        for code in evidence.document_hs_codes
+        if code.source_document == "bill_of_lading.pdf"
+        and code.normalized_code == "39012090"
+    )
+    assert bill_code.usable_for == ["review_only"]
+    assert bill_code.source_reliability_for_field == "review_only"
+    assert bill_code.evidence_strength == "audit_only"
 
     generic_result = hostalen_classification_result().model_copy(
         update={
@@ -769,19 +778,18 @@ async def test_supporting_bill_of_lading_hs_code_enriches_primary_invoice_line()
         },
         deep=True,
     )
+    expansion_provider = FakeExpansionProvider()
     workbench = await classify_declaration_line(
         line,
         classifier=FakeClassifier(generic_result),
-        document_code_expansion_provider=FakeExpansionProvider(),
+        document_code_expansion_provider=expansion_provider,
     )
 
     candidates = {candidate.taric_code: candidate for candidate in workbench.candidates}
-    assert candidates["39012090"].source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED
-    assert candidates["3901209000"].source is (
-        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
-    )
-    assert candidates["3901209000"].selected is True
-    assert candidates["3901200000"].selected is False
+    assert expansion_provider.codes == []
+    assert "39012090" not in candidates
+    assert "3901209000" not in candidates
+    assert candidates["3901200000"].selected is True
 
 
 def test_supporting_helper_hs_code_enriches_without_extra_declaration_line() -> None:
@@ -814,7 +822,7 @@ def test_supporting_helper_hs_code_enriches_without_extra_declaration_line() -> 
 
 @pytest.mark.asyncio
 async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() -> None:
-    """Live OCR snippets reproduce SET_1 classification, origin, and valuation state."""
+    """Live OCR snippets keep unvalidated source CN codes review-only."""
 
     bundle = _live_run_20260618_snippet_bundle()
     source_document_types = {
@@ -847,6 +855,15 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
         if code.normalized_code == "39012090"
     }
     assert source_documents >= {"Bill_of_Landing.pdf", "helper_customs_review.pdf"}
+    source_codes = {
+        code.source_document: code
+        for code in line.classification_evidence.document_hs_codes
+        if code.normalized_code == "39012090"
+    }
+    assert source_codes["Bill_of_Landing.pdf"].usable_for == ["review_only"]
+    assert source_codes["Bill_of_Landing.pdf"].evidence_strength == "audit_only"
+    assert source_codes["helper_customs_review.pdf"].usable_for == ["review_only"]
+    assert source_codes["helper_customs_review.pdf"].evidence_strength == "audit_only"
 
     generic_result = hostalen_classification_result().model_copy(
         update={
@@ -868,16 +885,24 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
     assert len(job.items) == 1
     item = job.items[0]
     assert item.description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
-    assert item.taric_code == "3901209000"
+    assert item.taric_code == "3901200000"
+    assert item.status is ItemStatus.REQUIRES_INPUT
     assert item.origin_country == "DE"
     assert item.origin_country != "Pays d"
     assert item.invoice_value == 25712.5
     assert item.currency == "EUR"
+    candidates = {
+        candidate.taric_code: candidate
+        for candidate in job.classification_workbenches[0].candidates
+    }
+    assert "3901209000" not in candidates
+    assert candidates["3901200000"].selected is True
 
     row = review_grid_row_payload(0, item)
-    assert row["taric_code"] in {"39012090", "3901.20.90", "3901.20.90.00"}
-    assert row["taric_code"] != "3901.20.00.00"
-    assert row["taric_code_raw"] == "3901209000"
+    assert row["taric_code"] == "3901.20.00"
+    assert row["taric_code_raw"] == "3901200000"
+    assert row["approval_blocked"] is True
+    assert row["workflow_key"] == "blocked"
 
 
 @pytest.mark.asyncio

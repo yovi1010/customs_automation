@@ -38,6 +38,7 @@ from customs_assistant.batch.declaration_line_grouping import (
 )
 from customs_assistant.batch.declaration_lines import (
     NormalizedDeclarationLine,
+    classification_eligible_line_hs_code,
     normalize_declaration_lines,
 )
 from customs_assistant.batch.declaration_origin import (
@@ -944,7 +945,10 @@ def _lines_with_selected_classification(
         selected = _selected_workbench_candidate(workbench)
         selected_code = _line_classification_code(selected, line)
         updated_lines.append(
-            line.model_copy(update={"hs_code": selected_code or line.hs_code}, deep=True)
+            line.model_copy(
+                update={"hs_code": selected_code or None},
+                deep=True,
+            )
         )
     return updated_lines
 
@@ -972,7 +976,7 @@ def _line_classification_code(
     line: NormalizedDeclarationLine,
 ) -> str:
     selected_digits = _digits(selected.taric_code) if selected is not None else ""
-    source_digits = _digits(line.hs_code or "")
+    source_digits = _digits(classification_eligible_line_hs_code(line) or "")
     if len(selected_digits) == 10:
         if _is_generic_taric_placeholder(selected_digits) and source_digits:
             return source_digits

@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.declaration_lines import (
+    classification_eligible_line_hs_code,
+    document_code_may_support_classification,
+)
 from customs_assistant.classification.attribute_schema import (
     AttributeRequirement,
     AttributeSchemaRegistry,
@@ -454,7 +458,7 @@ def build_declaration_classification_workbench(
         source_line_id=line.source_line_id,
         description=line.description,
         origin_country=line.origin_country,
-        source_hs_code=line.hs_code,
+        source_hs_code=classification_eligible_line_hs_code(line),
         candidates=candidates,
         confidence=result.confidence,
         confidence_reasoning=result.confidence_reasoning,
@@ -563,11 +567,12 @@ def build_classification_evidence_dossier(
             fact_type="packaging",
             value=f"{line.package_count or ''} {line.package_type or ''}".strip(),
         )
-    if line.hs_code:
+    source_hs_code = classification_eligible_line_hs_code(line)
+    if source_hs_code:
         _append_dossier_candidate(
             candidates,
             candidate_seen,
-            code=line.hs_code,
+            code=source_hs_code,
             source="line_source_code",
             note="Source code from normalized declaration line; discuss but verify against legal nomenclature.",
         )
@@ -724,7 +729,7 @@ def _item_from_line(
     return Item(
         description=line.description,
         country_of_origin=line.origin_country,
-        taric_code=line.hs_code,
+        taric_code=classification_eligible_line_hs_code(line),
         language=language,
         additional_context=(
             evidence_dossier.rendered_context
@@ -1055,11 +1060,12 @@ def _candidates_for_result(
     )
     for alternative in result.alternatives:
         _append_alternative_candidate(candidates, seen, alternative)
-    if line.hs_code:
+    source_hs_code = classification_eligible_line_hs_code(line)
+    if source_hs_code:
         _append_candidate(
             candidates,
             seen,
-            code=line.hs_code,
+            code=source_hs_code,
             description="Source-document supplied HS/CN/TARIC code",
             source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
             reasoning="Code was extracted from declaration source documents or product master context.",
@@ -1768,7 +1774,7 @@ def _taric_child_gate_evidence_text(line: NormalizedDeclarationLine) -> str:
     evidence = line.classification_evidence
     values: list[object] = [
         line.description,
-        line.hs_code,
+        classification_eligible_line_hs_code(line),
         line.sku,
     ]
     if evidence is not None:
@@ -2374,8 +2380,9 @@ def _source_codes_for_line(
     include_review: bool = False,
 ) -> list[str]:
     codes: list[str] = []
-    if line.hs_code:
-        codes.append(line.hs_code)
+    source_hs_code = classification_eligible_line_hs_code(line)
+    if source_hs_code:
+        codes.append(source_hs_code)
     if line.classification_evidence is not None:
         for document_code in line.classification_evidence.document_hs_codes:
             if not _document_code_can_feed_classification(
@@ -2454,11 +2461,23 @@ def _document_code_can_feed_classification(
     usable_for = set(getattr(document_code, "usable_for", ["classification"]))
     evidence_strength = getattr(document_code, "evidence_strength", "corroborating")
     normalization_status = getattr(document_code, "normalization_status", "normalized")
+    source_reliability = getattr(document_code, "source_reliability_for_field", "medium")
+    document_type = getattr(document_code, "document_type", "")
+    document_type_value = getattr(document_type, "value", document_type)
     if normalization_status != "normalized":
         return False
     if status == "unlinked" or evidence_strength == "audit_only":
         return False
     if "classification" not in usable_for:
+        return False
+    if not document_code_may_support_classification(document_code):
+        if (
+            document_type_value == "bill_of_lading"
+            and include_review
+            and status == "needs_review"
+            and source_reliability == "low"
+        ):
+            return True
         return False
     return status != "needs_review" or include_review
 
