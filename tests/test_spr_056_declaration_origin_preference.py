@@ -162,6 +162,7 @@ async def test_preference_qualifies_with_psr_proof_transport_and_cumulation() ->
     [
         ("A.TR", "a_tr.pdf"),
         ("Certificate of Origin", "certificate_of_origin.pdf"),
+        ("EUR.1", "eur1.pdf"),
     ],
 )
 async def test_weaker_proof_type_uses_valid_statement_before_preference_gates(
@@ -169,7 +170,7 @@ async def test_weaker_proof_type_uses_valid_statement_before_preference_gates(
     published_proof_type: str,
     published_proof_citation: str,
 ) -> None:
-    """A movement or generic proof cannot hide a filing-valid origin statement."""
+    """A stale, movement, or generic proof cannot hide a valid origin statement."""
 
     captured_request: OriginClaimEvidencePackRequest | None = None
     original_build = OriginClaimRequirementService.build_evidence_pack

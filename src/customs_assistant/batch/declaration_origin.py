@@ -1133,14 +1133,6 @@ def _published_origin_proof(
     """Return product-origin proof type and matching source citation."""
 
     candidates: list[tuple[int, str, str | None]] = []
-    if context.proof_type and not _is_atr_proof_value(context.proof_type):
-        candidates.append(
-            (
-                _origin_proof_priority(context.proof_type),
-                context.proof_type,
-                context.proof_citation,
-            )
-        )
     for evidence in _origin_evidence(context):
         if evidence.value:
             citation = evidence.document_reference
@@ -1149,6 +1141,14 @@ def _published_origin_proof(
             proof_type = _canonical_origin_evidence_type(evidence)
             preference_priority = _origin_proof_priority(proof_type)
             candidates.append((preference_priority, proof_type, citation))
+    if context.proof_type and not _is_atr_proof_value(context.proof_type):
+        candidates.append(
+            (
+                _origin_proof_priority(context.proof_type),
+                context.proof_type,
+                context.proof_citation,
+            )
+        )
     if candidates:
         _priority, proof_type, citation = max(
             candidates,
