@@ -1025,7 +1025,11 @@ def _rule_citation(
 def _is_atr_evidence(evidence: OriginEvidence) -> bool:
     """Return whether an evidence item belongs to the A.TR movement channel."""
 
-    return evidence.evidence_type == "atr" or bool(
+    if evidence.evidence_type == "atr":
+        return True
+    if evidence.evidence_type != "other":
+        return False
+    return bool(
         evidence.value and _is_atr_proof_value(str(evidence.value))
     )
 
@@ -1135,7 +1139,12 @@ def _published_origin_proof(
             citation = evidence.document_reference
             if citation is None and evidence.citation is not None:
                 citation = evidence.citation.citation or None
-            return str(evidence.value), citation
+            proof_type = (
+                evidence.evidence_type
+                if evidence.evidence_type != "other"
+                else str(evidence.value)
+            )
+            return proof_type, citation
     return None, None
 
 

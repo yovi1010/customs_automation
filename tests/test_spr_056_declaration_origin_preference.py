@@ -190,7 +190,7 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
         OriginEvidence(
             evidence_type="statement_on_origin",
             status="present",
-            value="Statement on Origin",
+            value="Statement on Origin; A.TR attached",
             country="GB",
             document_reference="commercial_invoice.pdf",
         ),
@@ -200,7 +200,8 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
 
     assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
     assert result.preference_eligible is True
-    assert result.proof_type == "Statement on Origin"
+    assert result.proof_type == "statement_on_origin"
+    assert result.preferential_origin_statement == "statement_on_origin"
     assert captured_request is not None
     assert captured_request.proof_citation == "commercial_invoice.pdf"
     assert result.preference_origin_result is not None
@@ -208,7 +209,7 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
     assert result.origin_workbench is not None
     assert [
         evidence.value for evidence in result.origin_workbench.origin_evidence
-    ] == ["Statement on Origin"]
+    ] == ["Statement on Origin; A.TR attached"]
     assert [
         evidence.value
         for evidence in result.origin_workbench.movement_free_circulation_evidence
