@@ -1062,6 +1062,8 @@ def test_bill_of_lading_hs_codes_are_review_only_until_validated() -> None:
     """B/L document codes stay review-only unless a later validation path approves them."""
 
     for field_key in (
+        "hs_code",
+        "document_hs_code",
         "goods.hs_code",
         "goods.document_hs_code",
         "goods.goods-001.hs_code",

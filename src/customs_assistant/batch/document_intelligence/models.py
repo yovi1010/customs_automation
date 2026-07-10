@@ -785,7 +785,9 @@ def _normalized_field_path(field_path: str) -> str:
 
 
 def _is_hs_code_field(normalized_field: str) -> bool:
-    return normalized_field.endswith((".hs_code", ".document_hs_code"))
+    return normalized_field in {"hs_code", "document_hs_code"} or normalized_field.endswith(
+        (".hs_code", ".document_hs_code")
+    )
 
 
 def _is_atr_reference_value(value: object | None) -> bool:

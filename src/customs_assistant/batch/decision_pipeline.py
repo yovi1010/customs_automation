@@ -946,7 +946,7 @@ def _lines_with_selected_classification(
         selected_code = _line_classification_code(selected, line)
         updated_lines.append(
             line.model_copy(
-                update={"hs_code": selected_code or line.hs_code},
+                update={"hs_code": selected_code or None},
                 deep=True,
             )
         )

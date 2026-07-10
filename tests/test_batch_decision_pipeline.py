@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
@@ -24,6 +25,7 @@ from customs_assistant.batch.declaration_classification import (
 from customs_assistant.batch.declaration_export import _commodity_code
 from customs_assistant.batch.declaration_line_grouping import (
     DeclarationLineGroupingCodeSource,
+    group_declaration_lines_for_review,
 )
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceProfile,
@@ -32,6 +34,7 @@ from customs_assistant.batch.declaration_lines import (
     ProductMasterMatch,
     classification_eligible_line_hs_code,
 )
+from customs_assistant.batch.declaration_valuation import declaration_valuation_input_from_lines
 from customs_assistant.batch.document_intelligence import DocumentBundle
 from customs_assistant.batch.document_intelligence.models import DocumentType
 from customs_assistant.batch.document_intelligence.validation import (
@@ -41,6 +44,7 @@ from customs_assistant.batch.document_intelligence.validation import (
 from customs_assistant.batch.models import BatchJob, JobStatus, UploadedInvoice
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.models import ConfidenceLevel, ValuationResult
+from customs_assistant.valuation.declaration_worksheet import DeclarationValuationShipmentInput
 
 from .batch_set1_helpers import (
     FakeClassifier,
@@ -258,6 +262,65 @@ def test_pipeline_does_not_promote_review_only_bill_of_lading_hs_code() -> None:
     assert updated_line.hs_code == "3901200000"
     assert item.taric_code == "3901200000"
     assert _commodity_code(line, None, None) is None
+
+
+@pytest.mark.asyncio
+async def test_classified_lines_clear_review_only_bol_hs_code_without_selection() -> None:
+    """Audit-only B/L source codes do not leak into post-classification consumers."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-review-only-bol-no-selection",
+        source_line_id="goods-review-only-bol-no-selection",
+        description="HDPE resin",
+        hs_code="39012090",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-review-only-bol-no-selection",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="39012090",
+                    source_document="bill_of_lading.pdf",
+                    document_type=DocumentType.BILL_OF_LADING,
+                    usable_for=["review_only"],
+                    source_reliability_for_field="review_only",
+                    evidence_strength="audit_only",
+                )
+            ],
+        ),
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        source_hs_code=line.hs_code,
+        candidates=[],
+        confidence=ConfidenceLevel.LOW,
+    )
+
+    assert classification_eligible_line_hs_code(line) is None
+    updated_line = _lines_with_selected_classification([line], [workbench])[0]
+
+    assert updated_line.hs_code is None
+    groups = group_declaration_lines_for_review([updated_line], [workbench])
+    assert groups[0].grouping_code_source is DeclarationLineGroupingCodeSource.NO_CODE
+    assert groups[0].grouping_code is None
+
+    origin_preferences = await BatchDecisionPipeline()._determine_origin_preferences(
+        [updated_line],
+        job=BatchJob(job_id="review-only-bol-cleared"),
+        bundle=DocumentBundle(),
+        rule_provider=None,
+    )
+    assert origin_preferences == []
+
+    valuation_input = declaration_valuation_input_from_lines(
+        [updated_line],
+        DeclarationValuationShipmentInput(
+            shipment_id="review-only-bol-cleared",
+            invoice_date=date(2026, 1, 1),
+            currency="EUR",
+        ),
+    )
+    assert valuation_input.lines[0].taric_code is None
 
 
 def test_pipeline_preserves_validated_bill_of_lading_hs_code_fallback() -> None:
