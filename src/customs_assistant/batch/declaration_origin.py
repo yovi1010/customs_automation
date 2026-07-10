@@ -1125,7 +1125,13 @@ def _is_generic_certificate_of_origin_value(value: str) -> bool:
 def _is_atr_proof_value(value: str) -> bool:
     """Return whether a proof-looking value is actually A.TR movement evidence."""
 
-    return re.sub(r"[^a-z0-9]", "", value.casefold()) == "atr"
+    return bool(
+        re.search(
+            r"\bA\s*\.?\s*T\s*\.?\s*R\s*\.?\b",
+            value,
+            flags=re.IGNORECASE,
+        )
+    )
 
 
 def _movement_free_circulation_document(context: DeclarationOriginLineContext) -> str | None:

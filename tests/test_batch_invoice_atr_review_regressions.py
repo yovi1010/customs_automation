@@ -1459,9 +1459,9 @@ async def test_atr_in_proof_channel_is_normalized_to_movement_workbench() -> Non
             proof_type="A.TR",
             proof_evidence=[
                 OriginEvidence(
-                    evidence_type="atr",
+                    evidence_type="other",
                     status="present",
-                    value="A.TR",
+                    value="A.TR movement certificate",
                     document_reference="a_tr.pdf",
                     notes="A.TR movement/free-circulation evidence.",
                 )
@@ -1474,7 +1474,7 @@ async def test_atr_in_proof_channel_is_normalized_to_movement_workbench() -> Non
     assert [
         evidence.value
         for evidence in result.origin_workbench.movement_free_circulation_evidence
-    ] == ["A.TR"]
+    ] == ["A.TR movement certificate"]
     assert result.origin_workbench.non_preferential_origin.country_code == "BE"
     assert result.origin_workbench.non_preferential_origin.confidence == ConfidenceLevel.LOW
     assert result.origin_workbench.duty_treatment.route == "customs_union"
