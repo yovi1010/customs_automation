@@ -20,9 +20,15 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationGoodsLine,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentEvidenceUse,
+    DocumentRole,
     DocumentType,
     PrimaryInvoiceScope,
     PrimaryInvoiceScopeSegment,
+    SupportingDocumentEvidenceItem,
+    SupportingDocumentEvidenceStore,
+    SupportingEvidenceBucket,
+    SupportingFactReliability,
     ValuationEvidence,
 )
 from customs_assistant.core.models import ConfidenceLevel, EvidenceFact, EvidenceProvenance, ValuationResult
@@ -177,6 +183,163 @@ def test_credit_note_tied_to_primary_invoice_subtracts_invoice_value() -> None:
     assert adjustment.currency == "USD"
     assert adjustment.sign == "subtract"
     assert adjustment.reviewer_status == "applied"
+
+
+@pytest.mark.asyncio
+async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
+    """VAL-001 keeps the CIF basis while separating non-goods charges."""
+
+    bundle = _bundle(
+        currency="USD",
+        incoterm="CIF",
+        named_place="Varna",
+        credit_note_amount="118.80 USD",
+        valuation_evidence=ValuationEvidence(
+            freight_amounts=[
+                _evidence_fact("valuation.freight_amount", "1250.00 USD")
+            ],
+            insurance_amounts=[
+                _evidence_fact(
+                    "valuation.insurance_amount",
+                    "60.00 USD",
+                    excerpt="Cargo insurance premium 60.00 USD",
+                    source_type=DocumentType.INSURANCE_CERTIFICATE,
+                )
+            ],
+        ),
+    )
+    store = SupportingDocumentEvidenceStore()
+    for item in (
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+            kind="declaration_fact",
+            field_key="valuation.port_service_charge",
+            source_document="port_service_invoice.pdf",
+            source_document_type=DocumentType.SERVICE_INVOICE,
+            source_role=DocumentRole.IGNORE,
+            legal_function="service_charge",
+            value="Port handling charge 250.00 USD",
+            excerpt="Port handling charge 250.00 USD",
+            usable_for=[DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY],
+            reliability=SupportingFactReliability.REVIEW_ONLY,
+        ),
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.TRANSPORT,
+            kind="declaration_fact",
+            field_key="valuation.post_import_transport",
+            source_document="inland_transport_invoice.pdf",
+            source_document_type=DocumentType.FREIGHT_INVOICE,
+            source_role=DocumentRole.SUPPORTING_TRANSPORT,
+            legal_function="transport_charge_evidence",
+            value="Post-import inland transport 300.00 USD",
+            excerpt="Post-import inland transport 300.00 USD",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            reliability=SupportingFactReliability.REVIEW_ONLY,
+        ),
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+            kind="declaration_fact",
+            field_key="valuation.vat_only_charge",
+            source_document="vat_base_support.pdf",
+            source_document_type=DocumentType.SERVICE_INVOICE,
+            source_role=DocumentRole.IGNORE,
+            legal_function="service_charge",
+            value="VAT-only charge 75.00 USD",
+            excerpt="VAT-only charge 75.00 USD",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            reliability=SupportingFactReliability.AUDIT_ONLY,
+        ),
+    ):
+        store.add_item(item)
+    bundle.supporting_evidence_store = store
+
+    worksheet = await value_declaration_lines_from_bundle(
+        [
+            NormalizedDeclarationLine(
+                line_id="decl-line-001",
+                source_line_id="invoice-line-001",
+                description="Soap Noodles 80/20",
+                value="18700.00 USD",
+                currency="USD",
+            )
+        ],
+        bundle,
+        fallback_shipment_id="val-001-set6-style",
+        orchestrator=_FixedValuationProvider(),
+    )
+
+    assert worksheet.lines[0].valuation_input.base_price == Decimal("18581.20")
+    assert [section.section_key for section in worksheet.charge_sections] == [
+        "invoice_value",
+        "deductions_credit_notes",
+        "cif_included_charges",
+        "insurance",
+        "freight",
+        "port_service_charges",
+        "post_import_transport",
+        "vat_only_charges",
+    ]
+    charges = [
+        charge
+        for section in worksheet.charge_sections
+        for charge in section.charges
+    ]
+    assert all(
+        charge.source_document
+        and charge.decision
+        and charge.reason
+        and charge.legal_category
+        for charge in charges
+    )
+    invoice_charge = next(
+        charge for charge in charges if charge.section_key == "invoice_value"
+    )
+    assert invoice_charge.amount == Decimal("18700.00")
+    assert invoice_charge.currency == "USD"
+    assert invoice_charge.decision == "include"
+    credit_note = next(
+        charge
+        for charge in charges
+        if charge.section_key == "deductions_credit_notes"
+    )
+    assert credit_note.amount == Decimal("118.80")
+    assert credit_note.decision == "exclude"
+    assert {
+        (charge.amount, charge.decision)
+        for charge in charges
+        if charge.section_key == "cif_included_charges"
+    } == {
+        (Decimal("1250.00"), "already_included"),
+        (Decimal("60.00"), "already_included"),
+    }
+    port_charge = next(
+        charge
+        for charge in charges
+        if charge.section_key == "port_service_charges"
+    )
+    assert port_charge.decision == "exclude"
+    assert port_charge.review_required is True
+    assert any(
+        action.action_id.endswith(f"charge:{port_charge.charge_id}")
+        and action.severity == "review_required"
+        for action in worksheet.review_actions
+    )
+    inland_transport = next(
+        charge
+        for charge in charges
+        if charge.section_key == "post_import_transport"
+    )
+    assert inland_transport.amount == Decimal("300.00")
+    assert inland_transport.decision == "exclude"
+    assert inland_transport.legal_category == "UCC Article 72(a)"
+    vat_charge = next(
+        charge
+        for charge in charges
+        if charge.section_key == "vat_only_charges"
+    )
+    assert vat_charge.amount == Decimal("75.00")
+    assert vat_charge.decision == "exclude"
+    assert "not Article 70" in vat_charge.legal_category
 
 
 @pytest.mark.asyncio

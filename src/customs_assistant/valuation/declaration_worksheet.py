@@ -29,10 +29,65 @@ OverrideScope: TypeAlias = Literal["shipment", "line"]
 OverrideValue: TypeAlias = str | int | float | bool | None
 ReviewSeverity: TypeAlias = Literal["info", "review_required", "blocking"]
 DutyWorksheetStatus: TypeAlias = Literal["calculated", "manual_required", "missing"]
+ValuationChargeDecision: TypeAlias = Literal[
+    "include",
+    "exclude",
+    "already_included",
+    "review_required",
+]
+ValuationChargeSectionKey: TypeAlias = Literal[
+    "invoice_value",
+    "deductions_credit_notes",
+    "cif_included_charges",
+    "insurance",
+    "freight",
+    "port_service_charges",
+    "post_import_transport",
+    "vat_only_charges",
+]
 
 _MONEY = Decimal("0.01")
 _EUR_TO_BGN_FIXED_RATE = Decimal("1.95583")
 _EUR_TO_BGN_FIXED_RATE_SOURCE = "Bulgarian National Bank fixed EUR/BGN rate"
+
+
+class DeclarationValuationChargeDecision(BaseModel):
+    """Source-backed inclusion decision for one valuation amount.
+
+    Args:
+        charge_id: Stable charge identifier.
+        section_key: Worksheet section that owns the charge.
+        label: Reviewer-facing charge label.
+        amount: Positive source amount.
+        currency: Source currency.
+        source_document: Document or segment that supplied the amount.
+        source_field: Stable source field path.
+        decision: Whether the amount is included, excluded, already included,
+            or requires review.
+        reason: Reviewer-facing reason for the decision.
+        legal_category: UCC or tax-basis category supporting the decision.
+        review_required: Whether a reviewer must confirm the treatment.
+    """
+
+    charge_id: str = Field(min_length=1)
+    section_key: ValuationChargeSectionKey
+    label: str = Field(min_length=1)
+    amount: Decimal = Field(ge=0)
+    currency: str = ""
+    source_document: str = Field(min_length=1)
+    source_field: str = ""
+    decision: ValuationChargeDecision
+    reason: str = Field(min_length=1)
+    legal_category: str = Field(min_length=1)
+    review_required: bool = False
+
+
+class DeclarationValuationChargeSection(BaseModel):
+    """Fixed worksheet section containing source-backed charge decisions."""
+
+    section_key: ValuationChargeSectionKey
+    label: str
+    charges: list[DeclarationValuationChargeDecision] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -199,6 +254,7 @@ class DeclarationValuationShipmentInput(BaseModel):
         reverse_d_e: Whether Method E should be reviewed before Method D.
         valuation_adjustments: Shipment-level valuation adjustments such as
             primary-scope credit notes applied before the worksheet runs.
+        charge_decisions: Source-backed inclusion and exclusion decisions.
         declaration_currency: Target declaration currency for customs value
             presentation. EUR preserves the existing worksheet behavior.
         declaration_exchange_rate: Exchange rate from EUR to declaration
@@ -226,6 +282,9 @@ class DeclarationValuationShipmentInput(BaseModel):
     method_a_evidence: DeclarationMethodAEvidenceProfile | None = None
     reverse_d_e: bool = False
     valuation_adjustments: list[DeclarationValuationAdjustment] = Field(default_factory=list)
+    charge_decisions: list[DeclarationValuationChargeDecision] = Field(
+        default_factory=list
+    )
     declaration_currency: str = "EUR"
     declaration_exchange_rate: Decimal | None = Field(default=None, ge=0)
     declaration_exchange_rate_source: str = ""
@@ -515,6 +574,7 @@ class DeclarationValuationWorksheet(BaseModel):
         lines: Line worksheets.
         reviewer_overrides: All applied reviewer overrides.
         review_actions: Shipment and line review actions.
+        charge_sections: Fixed decision sections for every valuation charge family.
         total_customs_value_eur: Sum of line customs values in EUR.
         total_duty_amount_eur: Sum of calculated or overridden duty amounts.
         total_landed_cost_eur: Customs value plus duty where available.
@@ -538,6 +598,7 @@ class DeclarationValuationWorksheet(BaseModel):
     lines: list[DeclarationValuationLineWorksheet] = Field(default_factory=list)
     reviewer_overrides: list[DeclarationValuationReviewerOverride] = Field(default_factory=list)
     review_actions: list[DeclarationValuationReviewAction] = Field(default_factory=list)
+    charge_sections: list[DeclarationValuationChargeSection] = Field(default_factory=list)
     total_customs_value_eur: Decimal = Decimal("0")
     total_duty_amount_eur: Decimal = Decimal("0")
     total_landed_cost_eur: Decimal | None = None
@@ -628,6 +689,7 @@ async def build_declaration_valuation_worksheet(
         lines=line_worksheets,
         reviewer_overrides=list(worksheet_input.reviewer_overrides),
         review_actions=all_actions,
+        charge_sections=_valuation_charge_sections(shipment.charge_decisions),
         total_customs_value_eur=_money(total_customs),
         total_duty_amount_eur=_money(total_duty),
         total_landed_cost_eur=_money(total_landed) if total_landed is not None else None,
@@ -650,6 +712,40 @@ async def build_declaration_valuation_worksheet(
         can_approve=can_approve,
         summary=_worksheet_summary(line_worksheets, all_actions, total_customs, total_duty),
     )
+
+
+_VALUATION_CHARGE_SECTION_LABELS: tuple[
+    tuple[ValuationChargeSectionKey, str],
+    ...,
+] = (
+    ("invoice_value", "Invoice value"),
+    ("deductions_credit_notes", "Deductions and credit notes"),
+    ("cif_included_charges", "Charges already included in CIF/CIP value"),
+    ("insurance", "Insurance"),
+    ("freight", "Freight to the EU border"),
+    ("port_service_charges", "Port and service charges"),
+    ("post_import_transport", "Post-import transport"),
+    ("vat_only_charges", "VAT-only charges"),
+)
+
+
+def _valuation_charge_sections(
+    decisions: list[DeclarationValuationChargeDecision],
+) -> list[DeclarationValuationChargeSection]:
+    """Group charge decisions into a stable, complete section order."""
+
+    return [
+        DeclarationValuationChargeSection(
+            section_key=section_key,
+            label=label,
+            charges=[
+                decision.model_copy(deep=True)
+                for decision in decisions
+                if decision.section_key == section_key
+            ],
+        )
+        for section_key, label in _VALUATION_CHARGE_SECTION_LABELS
+    ]
 
 
 def build_declaration_valuation_line_worksheet(
@@ -1379,6 +1475,20 @@ def _shipment_review_actions(
                 ),
                 field_path="declaration_exchange_rate",
                 blocking=True,
+            )
+        )
+    for charge in shipment.charge_decisions:
+        if not charge.review_required:
+            continue
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{shipment.shipment_id}:charge:{charge.charge_id}",
+                label=f"Review {charge.label.casefold()} treatment",
+                severity="review_required",
+                reason=charge.reason,
+                field_path=charge.source_field or None,
+                article=charge.legal_category,
+                blocking=False,
             )
         )
     return actions

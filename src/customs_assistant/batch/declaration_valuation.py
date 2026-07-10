@@ -13,12 +13,14 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationGoodsLine,
     DocumentBundle,
     DocumentType,
+    SupportingDocumentEvidenceItem,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.core.money import normalize_monetary_currency
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationMethodAEvidenceProfile,
     DeclarationValuationAdjustment,
+    DeclarationValuationChargeDecision,
     DeclarationValuationLineInput,
     DeclarationValuationProvider,
     DeclarationValuationReviewerOverride,
@@ -92,6 +94,13 @@ def declaration_valuation_shipment_input_from_bundle(
             if adjustment.reviewer_status == "applied"
             else f"credit_note_review_required={_format_decimal(adjustment.amount)} {adjustment.currency}"
         )
+    charge_decisions = _valuation_charge_decisions_from_bundle(
+        bundle,
+        currency=currency,
+        incoterm=incoterm,
+        incoterm_named_place=incoterm_named_place,
+        adjustments=adjustments,
+    )
     return DeclarationValuationShipmentInput(
         shipment_id=bundle.bundle_id or fallback_shipment_id,
         invoice_date=invoice_date,
@@ -103,6 +112,7 @@ def declaration_valuation_shipment_input_from_bundle(
         freight_split_detected=freight.freight_split_detected,
         insurance_cost=insurance.insurance_cost,
         valuation_adjustments=adjustments,
+        charge_decisions=charge_decisions,
         declaration_currency=(declaration_currency or "EUR").upper(),
         notes=list(dict.fromkeys(notes)),
     )
@@ -289,6 +299,254 @@ class _MoneyCandidate:
     field_path: str = ""
     excerpt: str = ""
     source_type: str = ""
+
+
+def _valuation_charge_decisions_from_bundle(
+    bundle: DocumentBundle,
+    *,
+    currency: str,
+    incoterm: str | None,
+    incoterm_named_place: str | None,
+    adjustments: list[DeclarationValuationAdjustment],
+) -> list[DeclarationValuationChargeDecision]:
+    """Build the source-backed valuation charge ledger for one packet."""
+
+    decisions: list[DeclarationValuationChargeDecision] = []
+    invoice = _money_candidate_from_declaration_fact(
+        bundle.declaration_facts.invoice.goods_value
+        or bundle.declaration_facts.invoice.total_amount,
+        fallback_currency=currency,
+    )
+    if invoice is not None:
+        decisions.append(
+            DeclarationValuationChargeDecision(
+                charge_id="invoice-value",
+                section_key="invoice_value",
+                label="Commercial invoice goods value",
+                amount=invoice.amount,
+                currency=invoice.currency or currency,
+                source_document=invoice.source_document or "source_not_recorded",
+                source_field=invoice.field_path or "invoice.goods_value",
+                decision="include",
+                reason=(
+                    "Use the primary commercial invoice price as the Article 70 "
+                    "transaction-value starting point."
+                ),
+                legal_category="UCC Article 70(1)",
+                review_required=not bool(invoice.source_document),
+            )
+        )
+
+    for adjustment in adjustments:
+        decisions.append(
+            DeclarationValuationChargeDecision(
+                charge_id=adjustment.adjustment_id,
+                section_key="deductions_credit_notes",
+                label="Credit note" if adjustment.adjustment_type == "credit_note" else "Valuation adjustment",
+                amount=adjustment.amount,
+                currency=adjustment.currency or currency,
+                source_document=adjustment.source_document or "source_not_recorded",
+                source_field=f"valuation_adjustments.{adjustment.adjustment_type}",
+                decision=(
+                    "exclude"
+                    if adjustment.reviewer_status == "applied"
+                    else "review_required"
+                ),
+                reason=adjustment.reason,
+                legal_category="UCC Article 70(1) price actually paid or payable",
+                review_required=adjustment.reviewer_status != "applied",
+            )
+        )
+
+    freight = _first_money_candidate(
+        [
+            *bundle.valuation_evidence.freight_amounts,
+            *bundle.transport_evidence.freight_amounts,
+        ],
+        fallback_currency=(
+            _fact_text(bundle.declaration_facts.currencies.freight_currency)
+            or currency
+        ),
+    )
+    if freight is not None:
+        cif_included = _incoterm_price_includes_border_freight(
+            incoterm,
+            incoterm_named_place,
+        )
+        currency_conflict = bool(
+            currency and freight.currency and freight.currency != currency
+        )
+        decisions.append(
+            DeclarationValuationChargeDecision(
+                charge_id="freight-to-border",
+                section_key="cif_included_charges" if cif_included else "freight",
+                label="Freight to the EU border",
+                amount=freight.amount,
+                currency=freight.currency or currency,
+                source_document=freight.source_document or "source_not_recorded",
+                source_field=freight.field_path or "valuation.freight_amount",
+                decision=(
+                    "already_included"
+                    if cif_included
+                    else "review_required"
+                    if currency_conflict
+                    else "include"
+                ),
+                reason=(
+                    "CIF/CIP/CFR/CPT price to the named EU place already includes "
+                    "border freight, so do not add it again."
+                    if cif_included
+                    else "Freight to the EU border is an Article 71 addition when not included in price."
+                ),
+                legal_category="UCC Article 71(1)(e)(i)",
+                review_required=currency_conflict or not bool(freight.source_document),
+            )
+        )
+
+    insurance = _first_money_candidate(
+        bundle.valuation_evidence.insurance_amounts,
+        fallback_currency=currency,
+    )
+    if insurance is not None:
+        cif_included = _incoterm_price_includes_border_insurance(
+            incoterm,
+            incoterm_named_place,
+        )
+        insured_value = _insurance_fact_is_insured_amount(insurance)
+        currency_conflict = bool(
+            currency and insurance.currency and insurance.currency != currency
+        )
+        decisions.append(
+            DeclarationValuationChargeDecision(
+                charge_id="insurance-to-border",
+                section_key=(
+                    "cif_included_charges" if cif_included else "insurance"
+                ),
+                label="Insurance to the EU border",
+                amount=insurance.amount,
+                currency=insurance.currency or currency,
+                source_document=insurance.source_document or "source_not_recorded",
+                source_field=insurance.field_path or "valuation.insurance_amount",
+                decision=(
+                    "review_required"
+                    if insured_value or currency_conflict
+                    else "already_included"
+                    if cif_included
+                    else "include"
+                ),
+                reason=(
+                    "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
+                    if cif_included and not insured_value
+                    else "Confirm that the source amount is an insurance premium rather than the insured goods value."
+                    if insured_value
+                    else "Insurance to the EU border is an Article 71 addition when not included in price."
+                ),
+                legal_category="UCC Article 71(1)(e)(i)",
+                review_required=(
+                    insured_value
+                    or currency_conflict
+                    or not bool(insurance.source_document)
+                ),
+            )
+        )
+
+    for index, item in enumerate(
+        bundle.supporting_evidence_store.all_items(),
+        1,
+    ):
+        decision = _supporting_charge_decision(
+            item,
+            index=index,
+            fallback_currency=currency,
+        )
+        if decision is not None:
+            decisions.append(decision)
+    return decisions
+
+
+def _supporting_charge_decision(
+    item: SupportingDocumentEvidenceItem,
+    *,
+    index: int,
+    fallback_currency: str,
+) -> DeclarationValuationChargeDecision | None:
+    """Return an explicit non-goods decision for one supporting charge fact."""
+
+    if item.kind != "declaration_fact":
+        return None
+    source_text = " ".join(
+        part
+        for part in (
+            item.field_key,
+            item.legal_function,
+            item.excerpt,
+            str(item.value or ""),
+        )
+        if part
+    )
+    normalized = source_text.casefold().replace("-", "_")
+    money = _money_candidate_from_text(
+        source_text,
+        fallback_currency=fallback_currency,
+    )
+    if money is None:
+        return None
+
+    if any(
+        token in normalized
+        for token in (
+            "post_import",
+            "after import",
+            "after entry",
+            "inland transport",
+            "internal_eu",
+        )
+    ):
+        section_key = "post_import_transport"
+        label = "Post-import inland transport"
+        legal_category = "UCC Article 72(a)"
+        reason = (
+            "Transport after entry into the Union customs territory is excluded "
+            "from customs value."
+        )
+        review_required = item.requires_review
+    elif any(token in normalized for token in ("vat_only", "vat-only", "vat base")):
+        section_key = "vat_only_charges"
+        label = "VAT-base supporting charge"
+        legal_category = "Import VAT base support (not Article 70 goods price)"
+        reason = (
+            "Retain the amount for VAT review without treating the service charge "
+            "as commercial-invoice goods value."
+        )
+        review_required = item.requires_review
+    elif any(
+        token in normalized
+        for token in ("service_charge", "service charge", "port", "handling", "terminal")
+    ):
+        section_key = "port_service_charges"
+        label = "Port or service charge"
+        legal_category = "UCC Article 71(1)(e) applicability review"
+        reason = (
+            "Exclude from Article 70 goods price unless a reviewer confirms the "
+            "charge is a pre-entry transport, loading, or handling addition."
+        )
+        review_required = True
+    else:
+        return None
+
+    return DeclarationValuationChargeDecision(
+        charge_id=f"support-charge-{index:03d}",
+        section_key=section_key,
+        label=label,
+        amount=money.amount,
+        currency=money.currency or fallback_currency,
+        source_document=item.source_document or "source_not_recorded",
+        source_field=item.field_key,
+        decision="exclude",
+        reason=reason,
+        legal_category=legal_category,
+        review_required=review_required or not bool(item.source_document),
+    )
 
 
 def _freight_mapping_from_bundle(
