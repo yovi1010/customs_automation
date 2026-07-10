@@ -307,6 +307,11 @@
     ],
     "review_actions": [
       {
+        "action_id": "docbundle-36b9cde61421:charge:invoice-value",
+        "blocking": false,
+        "field_path": "invoice.goods_value"
+      },
+      {
         "action_id": "decl-line-001:cascade_blocker:1",
         "blocking": true,
         "field_path": null

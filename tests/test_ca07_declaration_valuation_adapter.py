@@ -193,6 +193,7 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
         currency="USD",
         incoterm="CIF",
         named_place="Varna",
+        invoice_requires_confirmation=True,
         credit_note_amount="118.80 USD",
         valuation_evidence=ValuationEvidence(
             freight_amounts=[
@@ -300,6 +301,7 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
     assert invoice_charge.amount == Decimal("18700.00")
     assert invoice_charge.currency == "USD"
     assert invoice_charge.decision == "include"
+    assert invoice_charge.review_required is True
     credit_note = next(
         charge
         for charge in charges
@@ -319,7 +321,7 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
         action.action_id.rsplit(":", 1)[-1]
         for action in worksheet.review_actions
         if ":charge:" in action.action_id
-    } >= {"freight-to-border", "insurance-to-border"}
+    } >= {"invoice-value", "freight-to-border", "insurance-to-border"}
     port_charge = next(
         charge
         for charge in charges
@@ -575,11 +577,16 @@ def _bundle(
     named_place: str,
     valuation_evidence: ValuationEvidence | None = None,
     credit_note_amount: str | None = None,
+    invoice_requires_confirmation: bool = False,
 ) -> DocumentBundle:
     facts = DeclarationFactBundle(
         invoice=type(DeclarationFactBundle().invoice)(
             invoice_date=_fact("invoice.invoice_date", "2024-04-15"),
-            goods_value=_fact("invoice.goods_value", f"18700.00 {currency}"),
+            goods_value=_fact(
+                "invoice.goods_value",
+                f"18700.00 {currency}",
+                requires_confirmation=invoice_requires_confirmation,
+            ),
         ),
         currencies=type(DeclarationFactBundle().currencies)(
             transaction_currency=_fact("currency.transaction_currency", currency),
@@ -642,12 +649,14 @@ def _fact(
     *,
     source_document: str = "COMMERCIAL INVOICE.pdf#pages=1",
     source_type: DocumentType = DocumentType.COMMERCIAL_INVOICE,
+    requires_confirmation: bool = False,
 ) -> DeclarationFact:
     return DeclarationFact(
         key=key,
         category=_fact_category(key),
         value=value,
         confidence=0.9,
+        requires_confirmation=requires_confirmation,
         anchors=[
             DeclarationSourceAnchor(
                 source_document=source_document,

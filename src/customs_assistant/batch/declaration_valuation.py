@@ -332,12 +332,18 @@ def _valuation_charge_decisions_from_bundle(
                 source_document=invoice.source_document or "source_not_recorded",
                 source_field=invoice.field_path or "invoice.goods_value",
                 decision="include",
-                reason=(
-                    "Use the primary commercial invoice price as the Article 70 "
-                    "transaction-value starting point."
+                reason=_charge_evidence_reason(
+                    (
+                        "Use the primary commercial invoice price as the Article 70 "
+                        "transaction-value starting point."
+                    ),
+                    invoice,
                 ),
                 legal_category="UCC Article 70(1)",
-                review_required=not bool(invoice.source_document),
+                review_required=(
+                    invoice.requires_confirmation
+                    or not bool(invoice.source_document)
+                ),
             )
         )
 
@@ -940,9 +946,10 @@ def _money_candidate_from_declaration_fact(
         amount=candidate.amount,
         currency=candidate.currency,
         source_document=anchor.source_document if anchor is not None else "",
-        field_path=anchor.field_path if anchor is not None else fact.key,
+        field_path=fact.key,
         excerpt=anchor.excerpt if anchor is not None else "",
         source_type=anchor.source_type if anchor is not None else "",
+        requires_confirmation=fact.requires_confirmation,
     )
 
 

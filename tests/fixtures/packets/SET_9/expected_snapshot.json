@@ -291,6 +291,11 @@
     ],
     "review_actions": [
       {
+        "action_id": "docbundle-8f1b2c09272d:charge:invoice-value",
+        "blocking": false,
+        "field_path": "invoice.goods_value"
+      },
+      {
         "action_id": "docbundle-8f1b2c09272d:charge:freight-to-border",
         "blocking": false,
         "field_path": "valuation.freight_amount"
