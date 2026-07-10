@@ -377,12 +377,24 @@ async def test_statement_on_origin_with_rex_can_be_filing_ready_for_gsp() -> Non
 async def test_statement_evidence_outranks_separate_rex_authorization() -> None:
     """A separate REX number cannot mask the actual statement on origin."""
 
-    context = _base_context(proof_type=None)
+    context = _base_context(
+        rule=DeclarationOriginPsrRule(
+            agreement_slug="gsp_standard",
+            agreement_name="GSP Standard",
+            hs_range="8501",
+            rule_text="CTH.",
+            source_citation="GSP origin rules, row 8501",
+        ),
+        source_country="Bangladesh",
+        proof_type=None,
+    )
+    context.agreement_slug = "gsp_standard"
+    context.agreement_name = "GSP Standard"
     context.proof_evidence = [
         OriginEvidence(
             evidence_type="other",
             status="present",
-            value="REX",
+            value="REX BDREX12345",
             document_reference="exporter_registration.pdf",
         ),
         OriginEvidence(
@@ -399,6 +411,7 @@ async def test_statement_evidence_outranks_separate_rex_authorization() -> None:
     assert result.proof_type == "statement_on_origin"
     assert result.origin_evidence_pack is not None
     assert result.origin_evidence_pack.readiness == "filing_ready"
+    assert "exporter_authorization" not in result.missing_evidence
 
 
 async def test_metadata_only_agreement_keeps_declaration_in_review_fallback() -> None:

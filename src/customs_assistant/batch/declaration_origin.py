@@ -1519,6 +1519,9 @@ def _origin_claim_evidence_pack_request(
         Core filing-prep requirement request.
     """
 
+    proof_type = context.proof_type
+    if proof_type and _has_separate_rex_evidence(context):
+        proof_type = f"{proof_type}; REX"
     return OriginClaimEvidencePackRequest(
         agreement_slug=agreement_slug,
         agreement_name=agreement_name,
@@ -1527,10 +1530,19 @@ def _origin_claim_evidence_pack_request(
         hs_code=context.taric_code,
         accepted_proofs=accepted_proofs,
         proof_available=context.proof_available,
-        proof_type=context.proof_type,
+        proof_type=proof_type,
         proof_citation=context.proof_citation,
         direct_transport=context.direct_transport,
         direct_transport_evidence=list(context.direct_transport_evidence),
+    )
+
+
+def _has_separate_rex_evidence(context: DeclarationOriginLineContext) -> bool:
+    """Return whether product-origin evidence separately supplies REX authorization."""
+
+    return any(
+        evidence.value and "rex" in _proof_key(str(evidence.value))
+        for evidence in _origin_evidence(context)
     )
 
 
