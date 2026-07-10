@@ -301,6 +301,7 @@ class _MoneyCandidate:
     field_path: str = ""
     excerpt: str = ""
     source_type: str = ""
+    requires_confirmation: bool = False
 
 
 def _valuation_charge_decisions_from_bundle(
@@ -394,14 +395,21 @@ def _valuation_charge_decisions_from_bundle(
                     if currency_conflict
                     else "include"
                 ),
-                reason=(
-                    "CIF/CIP/CFR/CPT price to the named EU place already includes "
-                    "border freight, so do not add it again."
-                    if cif_included
-                    else "Freight to the EU border is an Article 71 addition when not included in price."
+                reason=_charge_evidence_reason(
+                    (
+                        "CIF/CIP/CFR/CPT price to the named EU place already includes "
+                        "border freight, so do not add it again."
+                        if cif_included
+                        else "Freight to the EU border is an Article 71 addition when not included in price."
+                    ),
+                    freight,
                 ),
                 legal_category="UCC Article 71(1)(e)(i)",
-                review_required=currency_conflict or not bool(freight.source_document),
+                review_required=(
+                    freight.requires_confirmation
+                    or currency_conflict
+                    or not bool(freight.source_document)
+                ),
             )
         )
 
@@ -436,16 +444,20 @@ def _valuation_charge_decisions_from_bundle(
                     if cif_included
                     else "include"
                 ),
-                reason=(
-                    "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
-                    if cif_included and not insured_value
-                    else "Confirm that the source amount is an insurance premium rather than the insured goods value."
-                    if insured_value
-                    else "Insurance to the EU border is an Article 71 addition when not included in price."
+                reason=_charge_evidence_reason(
+                    (
+                        "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
+                        if cif_included and not insured_value
+                        else "Confirm that the source amount is an insurance premium rather than the insured goods value."
+                        if insured_value
+                        else "Insurance to the EU border is an Article 71 addition when not included in price."
+                    ),
+                    insurance,
                 ),
                 legal_category="UCC Article 71(1)(e)(i)",
                 review_required=(
                     insured_value
+                    or insurance.requires_confirmation
                     or currency_conflict
                     or not bool(insurance.source_document)
                 ),
@@ -460,6 +472,14 @@ def _valuation_charge_decisions_from_bundle(
         if decision is not None:
             decisions.append(decision)
     return decisions
+
+
+def _charge_evidence_reason(reason: str, candidate: _MoneyCandidate) -> str:
+    """Append the upstream confirmation requirement to a charge reason."""
+
+    if not candidate.requires_confirmation:
+        return reason
+    return f"{reason} The source evidence requires reviewer confirmation."
 
 
 def _supporting_charge_decision(
@@ -841,6 +861,7 @@ def _money_candidate_from_evidence_fact(
         field_path=provenance.field_path if provenance is not None else fact.key,
         excerpt=provenance.excerpt if provenance is not None else "",
         source_type=provenance.source_type if provenance is not None else "",
+        requires_confirmation=fact.requires_confirmation,
     )
 
 

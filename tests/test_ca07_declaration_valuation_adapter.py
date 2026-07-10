@@ -308,13 +308,18 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
     assert credit_note.amount == Decimal("118.80")
     assert credit_note.decision == "exclude"
     assert {
-        (charge.amount, charge.decision)
+        (charge.amount, charge.decision, charge.review_required)
         for charge in charges
         if charge.section_key == "cif_included_charges"
     } == {
-        (Decimal("1250.00"), "already_included"),
-        (Decimal("60.00"), "already_included"),
+        (Decimal("1250.00"), "already_included", True),
+        (Decimal("60.00"), "already_included", True),
     }
+    assert {
+        action.action_id.rsplit(":", 1)[-1]
+        for action in worksheet.review_actions
+        if ":charge:" in action.action_id
+    } >= {"freight-to-border", "insurance-to-border"}
     port_charge = next(
         charge
         for charge in charges
