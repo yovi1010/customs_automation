@@ -374,6 +374,33 @@ async def test_statement_on_origin_with_rex_can_be_filing_ready_for_gsp() -> Non
     assert result.origin_evidence_pack.readiness == "filing_ready"
 
 
+async def test_statement_evidence_outranks_separate_rex_authorization() -> None:
+    """A separate REX number cannot mask the actual statement on origin."""
+
+    context = _base_context(proof_type=None)
+    context.proof_evidence = [
+        OriginEvidence(
+            evidence_type="other",
+            status="present",
+            value="REX",
+            document_reference="exporter_registration.pdf",
+        ),
+        OriginEvidence(
+            evidence_type="other",
+            status="present",
+            value="Statement on Origin",
+            document_reference="commercial_invoice.pdf",
+        ),
+    ]
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.proof_type == "statement_on_origin"
+    assert result.origin_evidence_pack is not None
+    assert result.origin_evidence_pack.readiness == "filing_ready"
+
+
 async def test_metadata_only_agreement_keeps_declaration_in_review_fallback() -> None:
     """Metadata-only source coverage prevents direct filing readiness."""
 

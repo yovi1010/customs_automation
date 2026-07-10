@@ -1168,7 +1168,6 @@ def _origin_proof_priority(proof_type: str) -> int:
         "forma",
         "importerknowledge",
         "origindeclaration",
-        "rex",
         "statementoninvoice",
         "statementonorigin",
     }:
@@ -1219,12 +1218,19 @@ def _is_atr_proof_value(value: str) -> bool:
     """Return whether a proof-looking value is actually A.TR movement evidence."""
 
     key = re.sub(r"[^a-z0-9]", "", value.casefold())
-    return key in {
+    if key in {
         "atr",
         "atrcertificate",
         "atrmovementcertificate",
         "movementcertificateatr",
-    }
+    }:
+        return True
+    return bool(
+        re.fullmatch(
+            r"atr(?:(?:certificate|movementcertificate)?(?:no)?)?[a-z]*\d+[a-z0-9]*",
+            key,
+        )
+    )
 
 
 def _movement_free_circulation_document(context: DeclarationOriginLineContext) -> str | None:

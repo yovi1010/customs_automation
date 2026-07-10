@@ -1476,7 +1476,15 @@ async def test_eu_turkey_selection_with_atr_uses_customs_union_route() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("atr_value", ["A.TR movement certificate", "a_tr"])
+@pytest.mark.parametrize(
+    "atr_value",
+    [
+        "A.TR movement certificate",
+        "a_tr",
+        "A.TR 123456",
+        "A.TR NO: G 1156424",
+    ],
+)
 async def test_atr_in_proof_channel_is_normalized_to_movement_workbench(
     atr_value: str,
 ) -> None:
