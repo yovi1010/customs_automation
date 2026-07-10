@@ -1446,6 +1446,36 @@ async def test_set5_atr_with_generic_co_keeps_preferential_statement_empty() -> 
 
 
 @pytest.mark.asyncio
+async def test_eu_turkey_selection_with_atr_uses_customs_union_route() -> None:
+    """The EU-Turkey selection consumes A.TR as customs-union evidence."""
+
+    result = await determine_declaration_origin_preference(
+        DeclarationOriginLineContext(
+            line_id="eu-turkey-atr-line",
+            taric_code="3904100080",
+            description="PVC resin",
+            source_country="TR",
+            destination_market="BG",
+            agreement_slug="eu_turkey",
+            movement_evidence=[
+                OriginEvidence(
+                    evidence_type="atr",
+                    status="present",
+                    value="A.TR",
+                    document_reference="a_tr.pdf",
+                )
+            ],
+        )
+    )
+
+    assert result.duty_treatment_result is not None
+    assert result.duty_treatment_result.route == "customs_union"
+    assert result.duty_treatment_result.movement_free_circulation_document == "A.TR"
+    assert result.origin_workbench is not None
+    assert result.origin_workbench.duty_treatment.route == "customs_union"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("atr_value", ["A.TR movement certificate", "a_tr"])
 async def test_atr_in_proof_channel_is_normalized_to_movement_workbench(
     atr_value: str,

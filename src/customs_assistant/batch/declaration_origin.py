@@ -1134,13 +1134,37 @@ def _published_origin_proof(
 
     if context.proof_type and not _is_atr_proof_value(context.proof_type):
         return context.proof_type, context.proof_citation
+    candidates: list[tuple[int, str, str | None]] = []
     for evidence in _origin_evidence(context):
         if evidence.value:
             citation = evidence.document_reference
             if citation is None and evidence.citation is not None:
                 citation = evidence.citation.citation or None
             proof_type = _canonical_origin_evidence_type(evidence)
-            return proof_type, citation
+            preference_priority = (
+                2
+                if proof_type
+                in {
+                    "eur1",
+                    "eur_med",
+                    "form_a",
+                    "importer_knowledge",
+                    "origin_declaration",
+                    "rex",
+                    "statement_on_invoice",
+                    "statement_on_origin",
+                }
+                else 0
+                if _is_generic_certificate_of_origin_value(proof_type)
+                else 1
+            )
+            candidates.append((preference_priority, proof_type, citation))
+    if candidates:
+        _priority, proof_type, citation = max(
+            candidates,
+            key=lambda candidate: candidate[0],
+        )
+        return proof_type, citation
     return None, None
 
 
@@ -1220,7 +1244,16 @@ def _duty_treatment_result(
     }
     preferential_origin_country = country_code if preference_available else None
     preferential_statement = _preferential_origin_statement(context)
-    if agreement_slug is not None:
+    movement_evidence = [
+        evidence
+        for evidence in _movement_evidence(context)
+        if _is_atr_evidence(evidence)
+    ]
+    customs_union_selected = bool(movement_evidence) and agreement_slug in {
+        None,
+        "eu_turkey",
+    }
+    if agreement_slug is not None and not customs_union_selected:
         return DutyTreatmentResult(
             line_id=context.line_id,
             route="preferential_agreement",
@@ -1239,12 +1272,7 @@ def _duty_treatment_result(
             preference_available=preference_available,
             preference_needs_review=preference_needs_review,
         )
-    movement_evidence = [
-        evidence
-        for evidence in _movement_evidence(context)
-        if _is_atr_evidence(evidence)
-    ]
-    if movement_evidence:
+    if customs_union_selected:
         evidence_values = _dedupe(
             [
                 value

@@ -190,6 +190,13 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
         OriginEvidence(
             evidence_type="other",
             status="present",
+            value="certificate_of_origin",
+            country="GB",
+            document_reference="certificate_of_origin.pdf",
+        ),
+        OriginEvidence(
+            evidence_type="other",
+            status="present",
             value="Statement on Origin; A.TR attached",
             country="GB",
             document_reference="commercial_invoice.pdf",
@@ -210,7 +217,7 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
     assert result.origin_workbench.duty_treatment.route == "preferential_agreement"
     assert [
         evidence.value for evidence in result.origin_workbench.origin_evidence
-    ] == ["Statement on Origin; A.TR attached"]
+    ] == ["certificate_of_origin", "Statement on Origin; A.TR attached"]
     assert [
         evidence.value
         for evidence in result.origin_workbench.movement_free_circulation_evidence
