@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from customs_assistant.batch.origin_results import (
     CountryOfOriginResult,
     DutyTreatmentResult,
+    OriginWorkbenchResult,
     PreferenceOriginResult,
 )
 from customs_assistant.core.countries import normalize_country_code
@@ -256,6 +257,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
         country_of_origin_result: Product country result independent from preference.
         duty_treatment_result: Duty treatment route/state independent from preference.
         preference_origin_result: Preferential-origin/PSR result state.
+        origin_workbench: Reviewer workbench with separate origin and movement evidence.
         origin_evidence_pack: Filing-prep proof, authorization, and document pack.
         non_preferential_origin_country: Product country origin, independent of preference.
         preferential_origin_country: Preferential origin country when filing-ready.
@@ -295,6 +297,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
     country_of_origin_result: CountryOfOriginResult | None = None
     duty_treatment_result: DutyTreatmentResult | None = None
     preference_origin_result: PreferenceOriginResult | None = None
+    origin_workbench: OriginWorkbenchResult | None = None
     origin_evidence_pack: OriginClaimEvidencePack | None = None
     non_preferential_origin_country: str | None = None
     preferential_origin_country: str | None = None
@@ -429,6 +432,20 @@ async def determine_declaration_origin_preference(
         ContentRepositoryDeclarationOriginRuleProvider,
     ):
         content_repository = rule_provider.repository
+    effective_proof_type, effective_proof_citation = _published_origin_proof(
+        context
+    )
+    if (
+        effective_proof_type != context.proof_type
+        or effective_proof_citation != context.proof_citation
+    ):
+        context = context.model_copy(
+            update={
+                "proof_type": effective_proof_type,
+                "proof_citation": effective_proof_citation,
+            },
+            deep=True,
+        )
     agreement_slug = _resolve_agreement_slug(context)
     agreement_name = _agreement_name(agreement_slug, context.agreement_name)
     accepted_proofs = _accepted_proofs(agreement_slug)
@@ -1005,6 +1022,54 @@ def _rule_citation(
     )
 
 
+def _is_atr_evidence(evidence: OriginEvidence) -> bool:
+    """Return whether an evidence item belongs to the A.TR movement channel."""
+
+    if evidence.evidence_type == "atr":
+        return True
+    if evidence.evidence_type != "other":
+        return False
+    return bool(
+        evidence.value and _is_atr_proof_value(str(evidence.value))
+    )
+
+
+def _origin_evidence(context: DeclarationOriginLineContext) -> list[OriginEvidence]:
+    """Return product-origin evidence with A.TR items removed."""
+
+    return [
+        evidence
+        for evidence in context.proof_evidence
+        if not _is_atr_evidence(evidence)
+    ]
+
+
+def _movement_evidence(context: DeclarationOriginLineContext) -> list[OriginEvidence]:
+    """Return deduplicated movement evidence, including misrouted A.TR items."""
+
+    candidates = [
+        *context.movement_evidence,
+        *(
+            evidence
+            for evidence in context.proof_evidence
+            if _is_atr_evidence(evidence)
+        ),
+    ]
+    evidence_items: list[OriginEvidence] = []
+    seen: set[tuple[str, str | None, str | None]] = set()
+    for evidence in candidates:
+        key = (
+            evidence.evidence_type,
+            evidence.value,
+            evidence.document_reference,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        evidence_items.append(evidence)
+    return evidence_items
+
+
 def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryOfOriginResult:
     """Return product country result without preference/agreement blockers."""
 
@@ -1018,9 +1083,10 @@ def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryO
             evidence=["Product country of origin is missing or unreadable."],
         )
 
+    origin_evidence = _origin_evidence(context)
     evidence: list[str] = []
     citations: list[str] = []
-    for proof in context.proof_evidence:
+    for proof in origin_evidence:
         if proof.notes:
             evidence.append(proof.notes)
         if proof.document_reference:
@@ -1036,7 +1102,7 @@ def _country_of_origin_result(context: DeclarationOriginLineContext) -> CountryO
         country_code=country_code,
         source_value=context.source_country,
         status="present",
-        confidence=ConfidenceLevel.HIGH if context.proof_evidence else ConfidenceLevel.LOW,
+        confidence=ConfidenceLevel.HIGH if origin_evidence else ConfidenceLevel.LOW,
         evidence=_dedupe(evidence),
         citations=_dedupe(citations),
     )
@@ -1051,7 +1117,7 @@ def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str
         and not _is_generic_certificate_of_origin_value(context.proof_type)
     ):
         return context.proof_type
-    for evidence in context.proof_evidence:
+    for evidence in _origin_evidence(context):
         if (
             evidence.value
             and not _is_atr_proof_value(str(evidence.value))
@@ -1059,6 +1125,80 @@ def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str
         ):
             return str(evidence.value)
     return None
+
+
+def _published_origin_proof(
+    context: DeclarationOriginLineContext,
+) -> tuple[str | None, str | None]:
+    """Return product-origin proof type and matching source citation."""
+
+    candidates: list[tuple[int, str, str | None]] = []
+    for evidence in _origin_evidence(context):
+        if evidence.value:
+            citation = evidence.document_reference
+            if citation is None and evidence.citation is not None:
+                citation = evidence.citation.citation or None
+            proof_type = _canonical_origin_evidence_type(evidence)
+            preference_priority = _origin_proof_priority(proof_type)
+            candidates.append((preference_priority, proof_type, citation))
+    if context.proof_type and not _is_atr_proof_value(context.proof_type):
+        candidates.append(
+            (
+                _origin_proof_priority(context.proof_type),
+                context.proof_type,
+                context.proof_citation,
+            )
+        )
+    if candidates:
+        _priority, proof_type, citation = max(
+            candidates,
+            key=lambda candidate: candidate[0],
+        )
+        return proof_type, citation
+    return None, None
+
+
+def _origin_proof_priority(proof_type: str) -> int:
+    """Rank filing-valid preferential proofs above generic origin evidence."""
+
+    canonical = _proof_key(proof_type)
+    if canonical in {
+        "eur1",
+        "eurmed",
+        "forma",
+        "importerknowledge",
+        "origindeclaration",
+        "statementoninvoice",
+        "statementonorigin",
+    }:
+        return 2
+    if _is_generic_certificate_of_origin_value(proof_type):
+        return 0
+    return 1
+
+
+def _published_origin_proof_type(context: DeclarationOriginLineContext) -> str | None:
+    """Return a product-origin proof type without publishing A.TR movement labels."""
+
+    return _published_origin_proof(context)[0]
+
+
+def _canonical_origin_evidence_type(evidence: OriginEvidence) -> str:
+    """Return a canonical proof type while preserving unrecognized labels."""
+
+    if evidence.evidence_type != "other":
+        return evidence.evidence_type
+    value = str(evidence.value or "")
+    key = re.sub(r"[^a-z0-9]", "", value.casefold())
+    for marker, proof_type in (
+        ("statementonorigin", "statement_on_origin"),
+        ("statementoninvoice", "statement_on_invoice"),
+        ("origindeclaration", "origin_declaration"),
+        ("importerknowledge", "importer_knowledge"),
+    ):
+        if marker in key:
+            return proof_type
+    return value
 
 
 def _is_generic_certificate_of_origin_value(value: str) -> bool:
@@ -1077,14 +1217,28 @@ def _is_generic_certificate_of_origin_value(value: str) -> bool:
 def _is_atr_proof_value(value: str) -> bool:
     """Return whether a proof-looking value is actually A.TR movement evidence."""
 
-    return re.sub(r"[^a-z0-9]", "", value.casefold()) == "atr"
+    key = re.sub(r"[^a-z0-9]", "", value.casefold())
+    if key in {
+        "atr",
+        "atrcertificate",
+        "atrmovementcertificate",
+        "movementcertificateatr",
+    }:
+        return True
+    text = value.strip().casefold()
+    if re.match(
+        r"^a(?:[^a-z0-9]+t[^a-z0-9]*r|t[^a-z0-9]+r)(?:$|[^a-z0-9])",
+        text,
+    ):
+        return True
+    return bool(re.match(r"^atr\s+(?:certificate|movement\s+certificate|no\.?|number)\b", text))
 
 
 def _movement_free_circulation_document(context: DeclarationOriginLineContext) -> str | None:
     """Return the movement/free-circulation document type, when present."""
 
-    for evidence in context.movement_evidence:
-        if evidence.evidence_type == "atr":
+    for evidence in _movement_evidence(context):
+        if _is_atr_evidence(evidence):
             return "A.TR"
     return None
 
@@ -1109,10 +1263,33 @@ def _duty_treatment_result(
     preferential_statement = _preferential_origin_statement(context)
     movement_evidence = [
         evidence
-        for evidence in context.movement_evidence
-        if evidence.evidence_type == "atr"
+        for evidence in _movement_evidence(context)
+        if _is_atr_evidence(evidence)
     ]
-    if movement_evidence:
+    customs_union_selected = bool(movement_evidence) and agreement_slug in {
+        None,
+        "eu_turkey",
+    }
+    if agreement_slug is not None and not customs_union_selected:
+        return DutyTreatmentResult(
+            line_id=context.line_id,
+            route="preferential_agreement",
+            status="selected",
+            treatment_name=agreement_name or agreement_slug,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            required_actions=[],
+            notes=[
+                "Preferential agreement selected; PSR/proof evidence controls preference readiness."
+            ],
+            non_preferential_origin_country=country_code,
+            preferential_origin_country=preferential_origin_country,
+            preferential_origin_statement=preferential_statement,
+            preference_claimed=preference_claimed,
+            preference_available=preference_available,
+            preference_needs_review=preference_needs_review,
+        )
+    if customs_union_selected:
         evidence_values = _dedupe(
             [
                 value
@@ -1140,23 +1317,6 @@ def _duty_treatment_result(
             preference_claimed=True,
             preference_available=preference_available,
             preference_needs_review=True,
-        )
-    if agreement_slug is not None:
-        return DutyTreatmentResult(
-            line_id=context.line_id,
-            route="preferential_agreement",
-            status="selected",
-            treatment_name=agreement_name or agreement_slug,
-            agreement_slug=agreement_slug,
-            agreement_name=agreement_name,
-            required_actions=[],
-            notes=["Preferential agreement selected; PSR/proof evidence controls preference readiness."],
-            non_preferential_origin_country=country_code,
-            preferential_origin_country=preferential_origin_country,
-            preferential_origin_statement=preferential_statement,
-            preference_claimed=preference_claimed,
-            preference_available=preference_available,
-            preference_needs_review=preference_needs_review,
         )
     return DutyTreatmentResult(
         line_id=context.line_id,
@@ -1238,7 +1398,7 @@ def _build_result(
         selected_rule=selected_rule,
         deterministic_status=evaluation.status if evaluation is not None else None,
         psr_evaluation=evaluation,
-        proof_type=context.proof_type,
+        proof_type=_published_origin_proof_type(context),
         accepted_proofs=accepted_proofs,
         direct_transport=context.direct_transport,
         missing_evidence=missing,
@@ -1279,6 +1439,19 @@ def _build_result(
     result.override_applied = canonical_flow.override_applied
     result.applied_override = canonical_flow.applied_override
     result.preference_origin_result = _preference_origin_result(result)
+    if (
+        result.country_of_origin_result is not None
+        and result.preference_origin_result is not None
+        and result.duty_treatment_result is not None
+    ):
+        result.origin_workbench = OriginWorkbenchResult(
+            line_id=result.line_id,
+            non_preferential_origin=result.country_of_origin_result,
+            preferential_origin=result.preference_origin_result,
+            origin_evidence=_origin_evidence(context),
+            movement_free_circulation_evidence=_movement_evidence(context),
+            duty_treatment=result.duty_treatment_result,
+        )
     return result
 
 
@@ -1347,6 +1520,9 @@ def _origin_claim_evidence_pack_request(
         Core filing-prep requirement request.
     """
 
+    proof_type = context.proof_type
+    if proof_type and _has_separate_rex_evidence(context):
+        proof_type = f"{proof_type}; REX"
     return OriginClaimEvidencePackRequest(
         agreement_slug=agreement_slug,
         agreement_name=agreement_name,
@@ -1355,10 +1531,19 @@ def _origin_claim_evidence_pack_request(
         hs_code=context.taric_code,
         accepted_proofs=accepted_proofs,
         proof_available=context.proof_available,
-        proof_type=context.proof_type,
+        proof_type=proof_type,
         proof_citation=context.proof_citation,
         direct_transport=context.direct_transport,
         direct_transport_evidence=list(context.direct_transport_evidence),
+    )
+
+
+def _has_separate_rex_evidence(context: DeclarationOriginLineContext) -> bool:
+    """Return whether product-origin evidence separately supplies REX authorization."""
+
+    return any(
+        evidence.value and "rex" in _proof_key(str(evidence.value))
+        for evidence in _origin_evidence(context)
     )
 
 

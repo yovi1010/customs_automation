@@ -13,6 +13,12 @@ from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPsrRule,
     determine_declaration_origin_preference,
 )
+from customs_assistant.core.models import (
+    OriginClaimEvidencePack,
+    OriginClaimEvidencePackRequest,
+    OriginEvidence,
+)
+from customs_assistant.origin.filing_requirements import OriginClaimRequirementService
 from customs_assistant.origin.deterministic_evaluator import (
     DeterministicOriginStatus,
     MaterialOriginStatus,
@@ -149,6 +155,83 @@ async def test_preference_qualifies_with_psr_proof_transport_and_cumulation() ->
     assert result.required_evidence == []
     assert result.to_origin_flow_result().status == "preferential"
     assert result.review_actions == []
+
+
+@pytest.mark.parametrize(
+    ("published_proof_type", "published_proof_citation"),
+    [
+        ("A.TR", "a_tr.pdf"),
+        ("Certificate of Origin", "certificate_of_origin.pdf"),
+        ("EUR.1", "eur1.pdf"),
+    ],
+)
+async def test_weaker_proof_type_uses_valid_statement_before_preference_gates(
+    monkeypatch: pytest.MonkeyPatch,
+    published_proof_type: str,
+    published_proof_citation: str,
+) -> None:
+    """A stale, movement, or generic proof cannot hide a valid origin statement."""
+
+    captured_request: OriginClaimEvidencePackRequest | None = None
+    original_build = OriginClaimRequirementService.build_evidence_pack
+
+    async def capture_request(
+        service: OriginClaimRequirementService,
+        request: OriginClaimEvidencePackRequest,
+    ) -> OriginClaimEvidencePack:
+        nonlocal captured_request
+        captured_request = request
+        return await original_build(service, request)
+
+    monkeypatch.setattr(
+        OriginClaimRequirementService,
+        "build_evidence_pack",
+        capture_request,
+    )
+    context = _base_context(proof_type=published_proof_type)
+    context.proof_citation = published_proof_citation
+    context.proof_evidence = [
+        OriginEvidence(
+            evidence_type="atr",
+            status="present",
+            value="A.TR movement certificate",
+            document_reference="a_tr.pdf",
+        ),
+        OriginEvidence(
+            evidence_type="other",
+            status="present",
+            value="certificate_of_origin",
+            country="GB",
+            document_reference="certificate_of_origin.pdf",
+        ),
+        OriginEvidence(
+            evidence_type="other",
+            status="present",
+            value="Statement on Origin; A.TR attached",
+            country="GB",
+            document_reference="commercial_invoice.pdf",
+        ),
+    ]
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.preference_eligible is True
+    assert result.proof_type == "statement_on_origin"
+    assert result.preferential_origin_statement == "statement_on_origin"
+    assert captured_request is not None
+    assert captured_request.proof_citation == "commercial_invoice.pdf"
+    assert result.preference_origin_result is not None
+    assert result.preference_origin_result.missing_evidence == []
+    assert result.origin_workbench is not None
+    assert result.origin_workbench.duty_treatment.route == "preferential_agreement"
+    assert [
+        evidence.value for evidence in result.origin_workbench.origin_evidence
+    ] == ["certificate_of_origin", "Statement on Origin; A.TR attached"]
+    assert [
+        evidence.value
+        for evidence in result.origin_workbench.movement_free_circulation_evidence
+    ] == ["A.TR movement certificate"]
 
 
 async def test_preference_fails_when_deterministic_psr_fails() -> None:
@@ -290,6 +373,46 @@ async def test_statement_on_origin_with_rex_can_be_filing_ready_for_gsp() -> Non
     assert result.preference_eligible is True
     assert result.origin_evidence_pack is not None
     assert result.origin_evidence_pack.readiness == "filing_ready"
+
+
+async def test_statement_evidence_outranks_separate_rex_authorization() -> None:
+    """A separate REX number cannot mask the actual statement on origin."""
+
+    context = _base_context(
+        rule=DeclarationOriginPsrRule(
+            agreement_slug="gsp_standard",
+            agreement_name="GSP Standard",
+            hs_range="8501",
+            rule_text="CTH.",
+            source_citation="GSP origin rules, row 8501",
+        ),
+        source_country="Bangladesh",
+        proof_type=None,
+    )
+    context.agreement_slug = "gsp_standard"
+    context.agreement_name = "GSP Standard"
+    context.proof_evidence = [
+        OriginEvidence(
+            evidence_type="other",
+            status="present",
+            value="REX BDREX12345",
+            document_reference="exporter_registration.pdf",
+        ),
+        OriginEvidence(
+            evidence_type="other",
+            status="present",
+            value="Statement on Origin",
+            document_reference="commercial_invoice.pdf",
+        ),
+    ]
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.proof_type == "statement_on_origin"
+    assert result.origin_evidence_pack is not None
+    assert result.origin_evidence_pack.readiness == "filing_ready"
+    assert "exporter_authorization" not in result.missing_evidence
 
 
 async def test_metadata_only_agreement_keeps_declaration_in_review_fallback() -> None:
