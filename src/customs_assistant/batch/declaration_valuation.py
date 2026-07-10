@@ -548,7 +548,9 @@ def _supporting_charge_decision(
         )
         review_required = item.requires_review
         charge_decision: ValuationChargeDecision = "exclude"
-    elif "inland transport" in normalized:
+    elif any(
+        token in normalized for token in ("inland transport", "inland_transport")
+    ):
         section_key = "freight"
         label = "Inland transport with unconfirmed route"
         legal_category = "UCC Articles 71(1)(e) and 72(a) route review"
@@ -661,6 +663,9 @@ def _supporting_charge_id(
                             provenance.source_type,
                             provenance.field_path,
                             str(provenance.page_number or ""),
+                            str(provenance.table_id or ""),
+                            str(provenance.row_number or ""),
+                            str(provenance.line_number or ""),
                             provenance.excerpt,
                         )
                     )

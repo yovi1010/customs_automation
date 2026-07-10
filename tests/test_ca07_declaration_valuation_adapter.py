@@ -420,12 +420,25 @@ def test_supporting_charge_ids_are_stable_and_ignore_non_charge_facts() -> None:
     assert charge_ids[0] == charge_ids[1]
 
     repeated_store = SupportingDocumentEvidenceStore()
-    repeated_store.add_item(charge)
-    repeated_store.add_item(
-        charge.model_copy(
-            update={"excerpt": "Line 2: port handling charge 250.00 USD"}
+    for row_number in (1, 2):
+        repeated_store.add_item(
+            charge.model_copy(
+                update={
+                    "excerpt": "Port handling charge 250.00 USD",
+                    "provenance": [
+                        EvidenceProvenance(
+                            source_document="port_service_invoice.pdf",
+                            source_type="table",
+                            field_path="valuation.port_service_charge",
+                            excerpt="Port handling charge 250.00 USD",
+                            page_number=1,
+                            table_id="charges-table",
+                            row_number=row_number,
+                        )
+                    ],
+                }
+            )
         )
-    )
     repeated_bundle = _bundle(currency="USD", incoterm="CIF", named_place="Varna")
     repeated_bundle.supporting_evidence_store = repeated_store
     repeated_shipment = declaration_valuation_shipment_input_from_bundle(
@@ -480,7 +493,7 @@ def test_supporting_charges_use_source_currency_and_review_inland_route() -> Non
             source_document_type=DocumentType.FREIGHT_INVOICE,
             source_role=DocumentRole.SUPPORTING_TRANSPORT,
             legal_function="transport_charge_evidence",
-            value="100.00 USD inland transport",
+            value="100.00 USD",
             excerpt="Factory to export port inland transport 100.00 USD",
             usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
             reliability=SupportingFactReliability.REVIEW_ONLY,
