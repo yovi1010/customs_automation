@@ -432,10 +432,18 @@ async def determine_declaration_origin_preference(
         ContentRepositoryDeclarationOriginRuleProvider,
     ):
         content_repository = rule_provider.repository
-    effective_proof_type = _published_origin_proof_type(context)
-    if effective_proof_type != context.proof_type:
+    effective_proof_type, effective_proof_citation = _published_origin_proof(
+        context
+    )
+    if (
+        effective_proof_type != context.proof_type
+        or effective_proof_citation != context.proof_citation
+    ):
         context = context.model_copy(
-            update={"proof_type": effective_proof_type},
+            update={
+                "proof_type": effective_proof_type,
+                "proof_citation": effective_proof_citation,
+            },
             deep=True,
         )
     agreement_slug = _resolve_agreement_slug(context)
@@ -1115,15 +1123,26 @@ def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str
     return None
 
 
+def _published_origin_proof(
+    context: DeclarationOriginLineContext,
+) -> tuple[str | None, str | None]:
+    """Return product-origin proof type and matching source citation."""
+
+    if context.proof_type and not _is_atr_proof_value(context.proof_type):
+        return context.proof_type, context.proof_citation
+    for evidence in _origin_evidence(context):
+        if evidence.value:
+            citation = evidence.document_reference
+            if citation is None and evidence.citation is not None:
+                citation = evidence.citation.citation or None
+            return str(evidence.value), citation
+    return None, None
+
+
 def _published_origin_proof_type(context: DeclarationOriginLineContext) -> str | None:
     """Return a product-origin proof type without publishing A.TR movement labels."""
 
-    if context.proof_type and not _is_atr_proof_value(context.proof_type):
-        return context.proof_type
-    for evidence in _origin_evidence(context):
-        if evidence.value:
-            return str(evidence.value)
-    return None
+    return _published_origin_proof(context)[0]
 
 
 def _is_generic_certificate_of_origin_value(value: str) -> bool:

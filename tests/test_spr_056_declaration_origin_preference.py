@@ -13,7 +13,12 @@ from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPsrRule,
     determine_declaration_origin_preference,
 )
-from customs_assistant.core.models import OriginEvidence
+from customs_assistant.core.models import (
+    OriginClaimEvidencePack,
+    OriginClaimEvidencePackRequest,
+    OriginEvidence,
+)
+from customs_assistant.origin.filing_requirements import OriginClaimRequirementService
 from customs_assistant.origin.deterministic_evaluator import (
     DeterministicOriginStatus,
     MaterialOriginStatus,
@@ -152,10 +157,29 @@ async def test_preference_qualifies_with_psr_proof_transport_and_cumulation() ->
     assert result.review_actions == []
 
 
-async def test_atr_proof_type_uses_valid_statement_before_preference_gates() -> None:
+async def test_atr_proof_type_uses_valid_statement_before_preference_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A misrouted A.TR cannot hide a filing-valid statement on origin."""
 
+    captured_request: OriginClaimEvidencePackRequest | None = None
+    original_build = OriginClaimRequirementService.build_evidence_pack
+
+    async def capture_request(
+        service: OriginClaimRequirementService,
+        request: OriginClaimEvidencePackRequest,
+    ) -> OriginClaimEvidencePack:
+        nonlocal captured_request
+        captured_request = request
+        return await original_build(service, request)
+
+    monkeypatch.setattr(
+        OriginClaimRequirementService,
+        "build_evidence_pack",
+        capture_request,
+    )
     context = _base_context(proof_type="A.TR")
+    context.proof_citation = "a_tr.pdf"
     context.proof_evidence = [
         OriginEvidence(
             evidence_type="atr",
@@ -177,6 +201,8 @@ async def test_atr_proof_type_uses_valid_statement_before_preference_gates() -> 
     assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
     assert result.preference_eligible is True
     assert result.proof_type == "Statement on Origin"
+    assert captured_request is not None
+    assert captured_request.proof_citation == "commercial_invoice.pdf"
     assert result.preference_origin_result is not None
     assert result.preference_origin_result.missing_evidence == []
     assert result.origin_workbench is not None
