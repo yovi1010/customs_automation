@@ -29,6 +29,7 @@ from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationShipmentInput,
     DeclarationValuationWorksheet,
     DeclarationValuationWorksheetInput,
+    ValuationChargeDecision,
     build_declaration_valuation_worksheet,
 )
 from customs_assistant.valuation.freight_policy import apply_unsplit_freight_policy
@@ -464,10 +465,15 @@ def _valuation_charge_decisions_from_bundle(
             )
         )
 
-    for item in bundle.supporting_evidence_store.all_items():
+    supporting_items = bundle.supporting_evidence_store.all_items()
+    supporting_currencies = _supporting_source_currencies(supporting_items)
+    for item in supporting_items:
         decision = _supporting_charge_decision(
             item,
-            fallback_currency=currency,
+            fallback_currency=(
+                supporting_currencies.get(item.source_document) or currency
+            ),
+            transaction_currency=currency,
         )
         if decision is not None:
             decisions.append(decision)
@@ -482,10 +488,32 @@ def _charge_evidence_reason(reason: str, candidate: _MoneyCandidate) -> str:
     return f"{reason} The source evidence requires reviewer confirmation."
 
 
+def _supporting_source_currencies(
+    items: list[SupportingDocumentEvidenceItem],
+) -> dict[str, str]:
+    """Return unambiguous currency facts keyed by supporting source document."""
+
+    currencies: dict[str, set[str]] = {}
+    for item in items:
+        if not item.source_document or "currency" not in item.field_key.casefold():
+            continue
+        currency = _currency_from_text(str(item.value or "")) or _currency_from_text(
+            item.excerpt
+        )
+        if currency:
+            currencies.setdefault(item.source_document, set()).add(currency)
+    return {
+        source_document: next(iter(source_currencies))
+        for source_document, source_currencies in currencies.items()
+        if len(source_currencies) == 1
+    }
+
+
 def _supporting_charge_decision(
     item: SupportingDocumentEvidenceItem,
     *,
     fallback_currency: str,
+    transaction_currency: str,
 ) -> DeclarationValuationChargeDecision | None:
     """Return an explicit non-goods decision for one supporting charge fact."""
 
@@ -508,7 +536,6 @@ def _supporting_charge_decision(
             "post_import",
             "after import",
             "after entry",
-            "inland transport",
             "internal_eu",
         )
     ):
@@ -520,6 +547,17 @@ def _supporting_charge_decision(
             "from customs value."
         )
         review_required = item.requires_review
+        charge_decision: ValuationChargeDecision = "exclude"
+    elif "inland transport" in normalized:
+        section_key = "freight"
+        label = "Inland transport with unconfirmed route"
+        legal_category = "UCC Articles 71(1)(e) and 72(a) route review"
+        reason = (
+            "Confirm whether the inland leg occurred before or after entry into "
+            "the Union customs territory before including or excluding it."
+        )
+        review_required = True
+        charge_decision = "review_required"
     elif any(token in normalized for token in ("vat_only", "vat-only", "vat base")):
         section_key = "vat_only_charges"
         label = "VAT-base supporting charge"
@@ -529,6 +567,7 @@ def _supporting_charge_decision(
             "as commercial-invoice goods value."
         )
         review_required = item.requires_review
+        charge_decision = "exclude"
     elif any(
         token in normalized_field
         for token in (
@@ -560,6 +599,7 @@ def _supporting_charge_decision(
             "charge is a pre-entry transport, loading, or handling addition."
         )
         review_required = True
+        charge_decision = "exclude"
     else:
         return None
 
@@ -572,6 +612,16 @@ def _supporting_charge_decision(
     )
     if money is None:
         return None
+    currency_conflict = bool(
+        transaction_currency
+        and money.currency
+        and money.currency != transaction_currency
+    )
+    if currency_conflict:
+        reason = (
+            f"{reason} Source currency {money.currency} differs from transaction "
+            f"currency {transaction_currency}; confirm the conversion basis."
+        )
 
     return DeclarationValuationChargeDecision(
         charge_id=_supporting_charge_id(item, money),
@@ -581,10 +631,12 @@ def _supporting_charge_decision(
         currency=money.currency or fallback_currency,
         source_document=item.source_document or "source_not_recorded",
         source_field=item.field_key,
-        decision="exclude",
+        decision=charge_decision,
         reason=reason,
         legal_category=legal_category,
-        review_required=review_required or not bool(item.source_document),
+        review_required=(
+            review_required or currency_conflict or not bool(item.source_document)
+        ),
     )
 
 

@@ -441,6 +441,80 @@ def test_supporting_charge_ids_are_stable_and_ignore_non_charge_facts() -> None:
     assert len(set(repeated_ids)) == 2
 
 
+def test_supporting_charges_use_source_currency_and_review_inland_route() -> None:
+    """Sibling currency facts and ambiguous inland routes remain reviewable."""
+
+    store = SupportingDocumentEvidenceStore()
+    for item in (
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+            kind="declaration_fact",
+            field_key="currency.service_currency",
+            source_document="port_service_invoice.pdf",
+            source_document_type=DocumentType.SERVICE_INVOICE,
+            source_role=DocumentRole.IGNORE,
+            legal_function="service_charge",
+            value="USD",
+            excerpt="Invoice currency: USD",
+            usable_for=[DocumentEvidenceUse.VALUATION],
+            reliability=SupportingFactReliability.CORROBORATING,
+        ),
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+            kind="declaration_fact",
+            field_key="valuation.port_service_charge",
+            source_document="port_service_invoice.pdf",
+            source_document_type=DocumentType.SERVICE_INVOICE,
+            source_role=DocumentRole.IGNORE,
+            legal_function="service_charge",
+            value="250.00",
+            excerpt="Port handling charge 250.00",
+            usable_for=[DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY],
+            reliability=SupportingFactReliability.REVIEW_ONLY,
+        ),
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.TRANSPORT,
+            kind="declaration_fact",
+            field_key="valuation.inland_transport",
+            source_document="origin_inland_transport.pdf",
+            source_document_type=DocumentType.FREIGHT_INVOICE,
+            source_role=DocumentRole.SUPPORTING_TRANSPORT,
+            legal_function="transport_charge_evidence",
+            value="100.00 USD inland transport",
+            excerpt="Factory to export port inland transport 100.00 USD",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            reliability=SupportingFactReliability.REVIEW_ONLY,
+        ),
+    ):
+        store.add_item(item)
+    bundle = _bundle(currency="EUR", incoterm="CIF", named_place="Varna")
+    bundle.supporting_evidence_store = store
+
+    shipment = declaration_valuation_shipment_input_from_bundle(
+        bundle,
+        fallback_shipment_id="val-001-source-currency",
+    )
+
+    port_charge = next(
+        decision
+        for decision in shipment.charge_decisions
+        if decision.section_key == "port_service_charges"
+    )
+    assert port_charge.amount == Decimal("250.00")
+    assert port_charge.currency == "USD"
+    assert port_charge.review_required is True
+    inland_charge = next(
+        decision
+        for decision in shipment.charge_decisions
+        if decision.source_field == "valuation.inland_transport"
+    )
+    assert inland_charge.section_key == "freight"
+    assert inland_charge.decision == "review_required"
+    assert "71" in inland_charge.legal_category
+    assert "72" in inland_charge.legal_category
+    assert inland_charge.review_required is True
+
+
 @pytest.mark.asyncio
 async def test_bgn_declaration_currency_output_uses_fixed_eur_bgn_basis() -> None:
     """BG declaration output exposes converted customs value and exchange basis."""
