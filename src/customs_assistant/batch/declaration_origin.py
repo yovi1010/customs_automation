@@ -1109,6 +1109,14 @@ def _preferential_origin_statement(context: DeclarationOriginLineContext) -> str
     return None
 
 
+def _published_origin_proof_type(context: DeclarationOriginLineContext) -> str | None:
+    """Return a product-origin proof type without publishing A.TR movement labels."""
+
+    if not context.proof_type or _is_atr_proof_value(context.proof_type):
+        return None
+    return context.proof_type
+
+
 def _is_generic_certificate_of_origin_value(value: str) -> bool:
     """Return whether a proof value is generic non-preferential COO evidence."""
 
@@ -1292,7 +1300,7 @@ def _build_result(
         selected_rule=selected_rule,
         deterministic_status=evaluation.status if evaluation is not None else None,
         psr_evaluation=evaluation,
-        proof_type=context.proof_type,
+        proof_type=_published_origin_proof_type(context),
         accepted_proofs=accepted_proofs,
         direct_transport=context.direct_transport,
         missing_evidence=missing,

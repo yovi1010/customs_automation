@@ -1481,6 +1481,7 @@ async def test_atr_in_proof_channel_is_normalized_to_movement_workbench(
     assert result.origin_workbench.non_preferential_origin.country_code == "BE"
     assert result.origin_workbench.non_preferential_origin.confidence == ConfidenceLevel.LOW
     assert result.origin_workbench.duty_treatment.route == "customs_union"
+    assert result.proof_type is None
     assert result.preferential_origin_statement is None
 
 
