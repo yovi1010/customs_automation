@@ -622,11 +622,13 @@ def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str
     evidence = line.classification_evidence
     if source_digits and evidence is None:
         return source_code
+    matching_document_code = False
     if source_digits and evidence is not None:
         for document_code in evidence.document_hs_codes:
             document_digits = _digits(document_code.normalized_code or document_code.code)
             if document_digits != source_digits:
                 continue
+            matching_document_code = True
             if document_code.normalization_status != "normalized":
                 continue
             if document_code.shipment_match_status != "linked":
@@ -635,6 +637,8 @@ def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str
                 continue
             if "classification" in document_code.usable_for:
                 return source_code
+    if source_digits and not matching_document_code:
+        return source_code
 
     product_master_code = (
         line.product_master_match.taric_code if line.product_master_match is not None else None

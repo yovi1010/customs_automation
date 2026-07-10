@@ -566,15 +566,15 @@ def _selected_taric_code(
     line: NormalizedDeclarationLine,
     workbench: DeclarationClassificationWorkbench | None,
 ) -> str:
-    source_code = classification_eligible_line_hs_code(line)
-    if source_code:
-        return source_code
     if workbench is not None and workbench.decision.selected_taric_code:
         return workbench.decision.selected_taric_code
     if workbench is not None:
         for candidate in workbench.candidates:
-            if candidate.selected:
+            if candidate.selected and candidate.taric_code:
                 return candidate.taric_code
+    source_code = classification_eligible_line_hs_code(line)
+    if source_code:
+        return source_code
     return ""
 
 

@@ -14,6 +14,7 @@ from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceProfile,
     DocumentSuppliedClassificationCode,
     NormalizedDeclarationLine,
+    classification_eligible_line_hs_code,
 )
 from customs_assistant.batch.document_intelligence import DocumentType
 from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, Item
@@ -113,6 +114,7 @@ async def test_classifier_input_receives_dossier_after_document_code_expansion()
 
     context = classifier.items[0].additional_context or ""
 
+    assert classification_eligible_line_hs_code(_soap_line()) == "34012090"
     assert expansion_provider.codes == ["34012090"]
     assert "## Supporting Document Evidence Dossier" in context
     assert "Candidate codes to compare" in context

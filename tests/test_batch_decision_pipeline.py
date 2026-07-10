@@ -13,6 +13,7 @@ from customs_assistant.batch.decision_pipeline import (
     _lines_with_selected_classification,
     _processed_item_from_declaration,
 )
+from customs_assistant.batch.decision_trace import _selected_taric_code
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidate,
     DeclarationClassificationCandidateSource,
@@ -28,6 +29,7 @@ from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceProfile,
     DocumentSuppliedClassificationCode,
     NormalizedDeclarationLine,
+    ProductMasterMatch,
     classification_eligible_line_hs_code,
 )
 from customs_assistant.batch.document_intelligence import DocumentBundle
@@ -302,6 +304,55 @@ def test_pipeline_preserves_validated_bill_of_lading_hs_code_fallback() -> None:
     assert classification_eligible_line_hs_code(line) == "39012090"
     updated_line = _lines_with_selected_classification([line], [workbench])[0]
     assert updated_line.hs_code == "39012090"
+
+
+def test_trace_prefers_selected_workbench_code_over_source_fallback() -> None:
+    """Decision traces report a reclassified workbench code, not stale product-master data."""
+
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-product-master-reclassified",
+        source_line_id="goods-product-master-reclassified",
+        description="Portable computer",
+        hs_code="8471300000",
+        product_master_match=ProductMasterMatch(
+            sku="LAPTOP-001",
+            description="Portable computer",
+            score=0.98,
+            matched_by="sku",
+            taric_code="8471300000",
+        ),
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-product-master-reclassified",
+            document_hs_codes=[
+                DocumentSuppliedClassificationCode(
+                    code="8471300000",
+                    source_document="commercial_invoice.pdf",
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    usable_for=["classification"],
+                    source_reliability_for_field="high",
+                    evidence_strength="decisive",
+                )
+            ],
+        ),
+    )
+    workbench = DeclarationClassificationWorkbench(
+        line_id=line.line_id,
+        source_line_id=line.source_line_id,
+        description=line.description,
+        candidates=[
+            DeclarationClassificationCandidate(
+                rank=1,
+                taric_code="8471410000",
+                description="Portable computers",
+                source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+                reasoning="Reclassified after reviewing product attributes.",
+                selected=True,
+            )
+        ],
+        confidence=ConfidenceLevel.HIGH,
+    )
+
+    assert _selected_taric_code(line, workbench) == "8471410000"
 
 
 def test_pipeline_does_not_promote_selected_8_digit_document_code() -> None:
