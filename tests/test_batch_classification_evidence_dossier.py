@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidateStatus,
     DocumentCodeCandidateExpansion,
     build_classification_evidence_dossier,
     classify_declaration_line,
@@ -93,6 +94,8 @@ def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_no
     assert "3401209000" in context
     assert "review-only/audit-only" in context
     assert "Candidate comparison instruction" in context
+    assert "34012030" in context
+    assert "status=document_supplied_unverified" in context
     assert facts_by_type["physical_form"].value == "soap noodles"
     assert facts_by_type["material_family"].value == "soap"
     assert facts_by_type["grade_or_application"].value == "80/20; TFM 78%; moisture 14%"
@@ -159,6 +162,8 @@ async def test_review_only_code_is_visible_but_does_not_auto_promote_selection()
         for candidate in workbench.candidates
     )
     assert not workbench.can_advance_to_taric_enrichment
+    document_candidate = dossier_codes["34012030"]
+    assert document_candidate.status is DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
 
 
 def _soap_line() -> NormalizedDeclarationLine:
