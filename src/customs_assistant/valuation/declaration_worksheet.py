@@ -1106,12 +1106,21 @@ def _refresh_border_charge_treatment(
     if decision.charge_id.startswith("freight-to-border"):
         included = _override_incoterm_includes_freight(shipment)
         unallocated = not included and shipment.freight_to_eu_border is None
+        allocated_under_included_terms = (
+            included and shipment.freight_to_eu_border is not None
+        )
         return decision.model_copy(
             update={
-                "section_key": "cif_included_charges" if included else "freight",
+                "section_key": (
+                    "cif_included_charges"
+                    if included and not allocated_under_included_terms
+                    else "freight"
+                ),
                 "decision": (
                     decision.decision
                     if decision.decision == "review_required"
+                    else "review_required"
+                    if allocated_under_included_terms
                     else "already_included"
                     if included
                     else "review_required"
@@ -1119,24 +1128,38 @@ def _refresh_border_charge_treatment(
                     else "include"
                 ),
                 "reason": f"{decision.reason} " + (
+                    "Current reviewed terms include freight, but the operational amount remains allocated into the valuation; confirm whether to remove it to prevent double counting."
+                    if allocated_under_included_terms
+                    else
                     "Current reviewed terms include freight to the EU border; do not add it again."
                     if included
                     else "Current reviewed terms exclude freight from the price, but this source amount is not allocated into the valuation; reviewer action is required."
                     if unallocated
                     else "Current reviewed terms do not include freight to the EU border; treat it as an Article 71 addition."
                 ),
-                "review_required": decision.review_required or unallocated,
+                "review_required": (
+                    decision.review_required
+                    or unallocated
+                    or allocated_under_included_terms
+                ),
             }
         )
     if decision.charge_id.startswith("insurance-to-border"):
         included = _override_incoterm_includes_insurance(shipment)
         unallocated = not included and shipment.insurance_cost is None
+        allocated_under_included_terms = included and shipment.insurance_cost is not None
         return decision.model_copy(
             update={
-                "section_key": "cif_included_charges" if included else "insurance",
+                "section_key": (
+                    "cif_included_charges"
+                    if included and not allocated_under_included_terms
+                    else "insurance"
+                ),
                 "decision": (
                     decision.decision
                     if decision.decision == "review_required"
+                    else "review_required"
+                    if allocated_under_included_terms
                     else "already_included"
                     if included
                     else "review_required"
@@ -1144,13 +1167,20 @@ def _refresh_border_charge_treatment(
                     else "include"
                 ),
                 "reason": f"{decision.reason} " + (
+                    "Current reviewed terms include insurance, but the operational amount remains allocated into the valuation; confirm whether to remove it to prevent double counting."
+                    if allocated_under_included_terms
+                    else
                     "Current reviewed terms include border insurance; do not add it again."
                     if included
                     else "Current reviewed terms exclude insurance from the price, but this source amount is not allocated into the valuation; reviewer action is required."
                     if unallocated
                     else "Current reviewed terms do not include border insurance; treat it as an Article 71 addition."
                 ),
-                "review_required": decision.review_required or unallocated,
+                "review_required": (
+                    decision.review_required
+                    or unallocated
+                    or allocated_under_included_terms
+                ),
             }
         )
     return decision

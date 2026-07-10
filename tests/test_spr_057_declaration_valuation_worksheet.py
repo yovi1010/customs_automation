@@ -508,6 +508,83 @@ async def test_incoterm_only_override_keeps_unallocated_charges_for_review() -> 
 
 
 @pytest.mark.asyncio
+async def test_incoterm_override_flags_allocated_charges_under_included_terms() -> None:
+    """Included terms cannot hide border charges still added to valuation."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-included-with-allocations",
+                invoice_date=date(2026, 5, 20),
+                currency="EUR",
+                incoterm="EXW",
+                incoterm_named_place="Varna",
+                freight_to_eu_border=Decimal("100.00"),
+                insurance_cost=Decimal("10.00"),
+                charge_decisions=[
+                    DeclarationValuationChargeDecision(
+                        charge_id="freight-to-border",
+                        section_key="freight",
+                        label="Freight to the EU border",
+                        amount=Decimal("100.00"),
+                        currency="EUR",
+                        source_document="freight.pdf",
+                        source_field="valuation.freight_amount",
+                        decision="include",
+                        reason="EXW price excludes border freight.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                    DeclarationValuationChargeDecision(
+                        charge_id="insurance-to-border",
+                        section_key="insurance",
+                        label="Insurance to the EU border",
+                        amount=Decimal("10.00"),
+                        currency="EUR",
+                        source_document="insurance.pdf",
+                        source_field="valuation.insurance_amount",
+                        decision="include",
+                        reason="EXW price excludes insurance.",
+                        legal_category="UCC Article 71(1)(e)(i)",
+                    ),
+                ],
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Allocated charge after Incoterm override",
+                    invoice_value=Decimal("1000.00"),
+                    taric_code="8471300000",
+                    origin_country="US",
+                )
+            ],
+            reviewer_overrides=[
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-included-incoterm",
+                    scope="shipment",
+                    field_path="incoterm",
+                    value="CIF",
+                    reason="Reviewer confirmed CIF terms.",
+                )
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=0.0)),
+    )
+
+    charges = [
+        charge
+        for section in worksheet.charge_sections
+        for charge in section.charges
+        if charge.charge_id in {"freight-to-border", "insurance-to-border"}
+    ]
+    assert worksheet.lines[0].valuation_input.freight_to_eu_border == Decimal("100.00")
+    assert worksheet.lines[0].valuation_input.insurance_cost == Decimal("10.00")
+    assert {charge.section_key for charge in charges} == {"freight", "insurance"}
+    assert {charge.decision for charge in charges} == {"review_required"}
+    assert all(charge.review_required for charge in charges)
+    assert all("remains allocated" in charge.reason.casefold() for charge in charges)
+
+
+@pytest.mark.asyncio
 async def test_worksheet_blocks_missing_currency_without_defaulting_to_eur() -> None:
     """Declaration valuation cannot silently default missing invoice currency to EUR."""
 
