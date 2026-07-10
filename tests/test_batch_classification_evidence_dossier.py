@@ -5,6 +5,9 @@ from __future__ import annotations
 import pytest
 
 from customs_assistant.batch.declaration_classification import (
+    DeclarationClassificationCandidate,
+    DeclarationClassificationCandidateSource,
+    DeclarationClassificationCandidateStatus,
     DocumentCodeCandidateExpansion,
     build_classification_evidence_dossier,
     classify_declaration_line,
@@ -66,6 +69,38 @@ class SoapExpansionProvider:
         return []
 
 
+def test_candidate_status_backfills_existing_constructor_payloads() -> None:
+    """Legacy constructors receive a derived status without migration failures."""
+
+    candidate = DeclarationClassificationCandidate(
+        rank=1,
+        taric_code="3401209000",
+        source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+    )
+    placeholder = DeclarationClassificationCandidate(
+        rank=2,
+        taric_code="0000000000",
+        source=DeclarationClassificationCandidateSource.MODEL_PRIMARY,
+    )
+
+    assert candidate.status is DeclarationClassificationCandidateStatus.DECLARABLE_TARIC
+    assert placeholder.status is DeclarationClassificationCandidateStatus.HISTORICAL_OR_UNKNOWN
+
+
+def test_dossier_candidate_status_backfills_persisted_payload() -> None:
+    """A pre-status dossier payload remains readable from stored decision traces."""
+
+    dossier = build_classification_evidence_dossier(_soap_line())
+    payload = dossier.model_dump(mode="json")
+    for candidate in payload["candidate_codes"]:
+        candidate.pop("status", None)
+
+    restored = type(dossier).model_validate(payload)
+    statuses = {candidate.code: candidate.status for candidate in restored.candidate_codes}
+
+    assert statuses["34012030"] is DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
+
+
 def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_noise() -> None:
     """SET_6-style dossier keeps classification facts and suppresses non-classification facts."""
 
@@ -93,6 +128,8 @@ def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_no
     assert "3401209000" in context
     assert "review-only/audit-only" in context
     assert "Candidate comparison instruction" in context
+    assert "34012030" in context
+    assert "status=document_supplied_unverified" in context
     assert facts_by_type["physical_form"].value == "soap noodles"
     assert facts_by_type["material_family"].value == "soap"
     assert facts_by_type["grade_or_application"].value == "80/20; TFM 78%; moisture 14%"
@@ -159,6 +196,8 @@ async def test_review_only_code_is_visible_but_does_not_auto_promote_selection()
         for candidate in workbench.candidates
     )
     assert not workbench.can_advance_to_taric_enrichment
+    document_candidate = dossier_codes["34012030"]
+    assert document_candidate.status is DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
 
 
 def _soap_line() -> NormalizedDeclarationLine:

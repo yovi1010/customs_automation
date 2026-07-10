@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.batch.declaration_lines import (
     classification_eligible_line_hs_code,
@@ -50,6 +50,17 @@ class DeclarationClassificationCandidateSource(StrEnum):
     DOCUMENT_SUPPLIED = "document_supplied"
     DOCUMENT_SUPPLIED_EXPANDED = "document_supplied_expanded"
     DETERMINISTIC_RULE = "deterministic_rule"
+
+
+class DeclarationClassificationCandidateStatus(StrEnum):
+    """Declarability status for one classification candidate."""
+
+    DECLARABLE_TARIC = "declarable_taric"
+    CN_ONLY = "cn_only"
+    HS_ONLY = "hs_only"
+    NATIONAL_OR_FOREIGN_SUBDIVISION = "national_or_foreign_subdivision"
+    HISTORICAL_OR_UNKNOWN = "historical_or_unknown"
+    DOCUMENT_SUPPLIED_UNVERIFIED = "document_supplied_unverified"
 
 
 class DocumentCodeCandidateExpansion(BaseModel):
@@ -113,11 +124,20 @@ class ClassificationEvidenceDossierCandidate(BaseModel):
     code: str
     description: str = ""
     source: str
+    status: DeclarationClassificationCandidateStatus | None = None
     source_document: str = ""
     reliability: str = "medium"
     evidence_strength: str = "corroborating"
     usable_for: list[str] = Field(default_factory=lambda: ["classification"])
     note: str = ""
+
+    @model_validator(mode="after")
+    def derive_status(self) -> ClassificationEvidenceDossierCandidate:
+        """Backfill status when reopening pre-status decision traces."""
+
+        if self.status is None:
+            self.status = _dossier_candidate_status(_digits(self.code), self.source)
+        return self
 
 
 class ClassificationEvidenceDossier(BaseModel):
@@ -238,6 +258,7 @@ class DeclarationClassificationCandidate(BaseModel):
         source: Source that produced the candidate.
         reasoning: Why the candidate was selected or rejected.
         hierarchy: Derived code hierarchy.
+        status: Whether the candidate is directly declarable or requires expansion/review.
         selected: Whether this is the current selected candidate.
     """
 
@@ -247,7 +268,16 @@ class DeclarationClassificationCandidate(BaseModel):
     source: DeclarationClassificationCandidateSource
     reasoning: str = ""
     hierarchy: DeclarationClassificationHierarchy = Field(default_factory=DeclarationClassificationHierarchy)
+    status: DeclarationClassificationCandidateStatus | None = None
     selected: bool = False
+
+    @model_validator(mode="after")
+    def derive_status(self) -> DeclarationClassificationCandidate:
+        """Backfill status for existing constructors and persisted payloads."""
+
+        if self.status is None:
+            self.status = _candidate_status(_digits(self.taric_code), self.source)
+        return self
 
 
 class DeclarationClassificationReviewAction(BaseModel):
@@ -874,6 +904,7 @@ def _append_dossier_candidate(
             code=digits,
             description=description,
             source=source,
+            status=_dossier_candidate_status(digits, source),
             source_document=source_document,
             reliability=reliability,
             evidence_strength=evidence_strength,
@@ -898,6 +929,7 @@ def _render_dossier_candidate(candidate: ClassificationEvidenceDossierCandidate)
         parts.append(candidate.description)
     qualifiers = [
         candidate.source,
+        f"status={candidate.status.value}",
         candidate.source_document,
         f"reliability={candidate.reliability}" if candidate.reliability else "",
         f"strength={candidate.evidence_strength}" if candidate.evidence_strength else "",
@@ -1192,9 +1224,45 @@ def _append_candidate(
             source=source,
             reasoning=reasoning,
             hierarchy=_hierarchy(digits),
+            status=_candidate_status(digits, source),
             selected=selected,
         )
     )
+
+
+def _dossier_candidate_status(
+    digits: str,
+    source: str,
+) -> DeclarationClassificationCandidateStatus:
+    """Return declarability for a source-weighted dossier candidate."""
+
+    if source in {"document_supplied", "document_supplied_prefix", "line_source_code"}:
+        return DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
+    return _candidate_status(
+        digits,
+        DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
+    )
+
+
+def _candidate_status(
+    digits: str,
+    source: DeclarationClassificationCandidateSource,
+) -> DeclarationClassificationCandidateStatus:
+    """Return a deterministic declarability label for a candidate code."""
+
+    if source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED:
+        return DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
+    if not digits or set(digits) == {"0"}:
+        return DeclarationClassificationCandidateStatus.HISTORICAL_OR_UNKNOWN
+    if len(digits) == 10:
+        return DeclarationClassificationCandidateStatus.DECLARABLE_TARIC
+    if len(digits) == 8:
+        return DeclarationClassificationCandidateStatus.CN_ONLY
+    if len(digits) in {4, 6}:
+        return DeclarationClassificationCandidateStatus.HS_ONLY
+    if len(digits) > 10:
+        return DeclarationClassificationCandidateStatus.NATIONAL_OR_FOREIGN_SUBDIVISION
+    return DeclarationClassificationCandidateStatus.HISTORICAL_OR_UNKNOWN
 
 
 def _append_document_expansion_candidate(
@@ -1226,6 +1294,7 @@ def _append_document_expansion_candidate(
                 "description": expansion.description or candidate.description,
                 "source": DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED,
                 "reasoning": reasoning,
+                "status": DeclarationClassificationCandidateStatus.DECLARABLE_TARIC,
             },
             deep=True,
         )
