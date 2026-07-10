@@ -432,6 +432,12 @@ async def determine_declaration_origin_preference(
         ContentRepositoryDeclarationOriginRuleProvider,
     ):
         content_repository = rule_provider.repository
+    effective_proof_type = _published_origin_proof_type(context)
+    if effective_proof_type != context.proof_type:
+        context = context.model_copy(
+            update={"proof_type": effective_proof_type},
+            deep=True,
+        )
     agreement_slug = _resolve_agreement_slug(context)
     agreement_name = _agreement_name(agreement_slug, context.agreement_name)
     accepted_proofs = _accepted_proofs(agreement_slug)

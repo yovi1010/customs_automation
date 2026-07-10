@@ -13,6 +13,7 @@ from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPsrRule,
     determine_declaration_origin_preference,
 )
+from customs_assistant.core.models import OriginEvidence
 from customs_assistant.origin.deterministic_evaluator import (
     DeterministicOriginStatus,
     MaterialOriginStatus,
@@ -149,6 +150,43 @@ async def test_preference_qualifies_with_psr_proof_transport_and_cumulation() ->
     assert result.required_evidence == []
     assert result.to_origin_flow_result().status == "preferential"
     assert result.review_actions == []
+
+
+async def test_atr_proof_type_uses_valid_statement_before_preference_gates() -> None:
+    """A misrouted A.TR cannot hide a filing-valid statement on origin."""
+
+    context = _base_context(proof_type="A.TR")
+    context.proof_evidence = [
+        OriginEvidence(
+            evidence_type="atr",
+            status="present",
+            value="A.TR movement certificate",
+            document_reference="a_tr.pdf",
+        ),
+        OriginEvidence(
+            evidence_type="statement_on_origin",
+            status="present",
+            value="Statement on Origin",
+            country="GB",
+            document_reference="commercial_invoice.pdf",
+        ),
+    ]
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.preference_eligible is True
+    assert result.proof_type == "Statement on Origin"
+    assert result.preference_origin_result is not None
+    assert result.preference_origin_result.missing_evidence == []
+    assert result.origin_workbench is not None
+    assert [
+        evidence.value for evidence in result.origin_workbench.origin_evidence
+    ] == ["Statement on Origin"]
+    assert [
+        evidence.value
+        for evidence in result.origin_workbench.movement_free_circulation_evidence
+    ] == ["A.TR movement certificate"]
 
 
 async def test_preference_fails_when_deterministic_psr_fails() -> None:
