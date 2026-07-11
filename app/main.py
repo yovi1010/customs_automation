@@ -43,6 +43,7 @@ import io
 import json
 import uuid
 from decimal import Decimal, InvalidOperation
+from html import escape
 
 
 def _configure_windows_event_loop_policy() -> None:
@@ -1569,6 +1570,100 @@ def _review_confirmation_truthy(value: object) -> bool:
     return str(value or "").strip().casefold() in {"1", "true", "yes", "on", "confirmed"}
 
 
+_REVIEWED_GOODS_DESCRIPTION_RE = re.compile(r"^field_goods_candidate_(\d+)$")
+
+
+def _review_fields_for_file(
+    file_id: int,
+    form,
+    review_state: dict[int, dict[str, object]],
+) -> dict[str, object]:
+    """Return all document-scoped review fields for one uploaded file."""
+
+    fields = dict(review_state.get(file_id, {}))
+    if _active_document_id_from_form(form) != file_id:
+        return fields
+    for key in form.keys():
+        name = str(key)
+        if name.startswith("field_"):
+            fields[name] = form[key]
+    return fields
+
+
+def _reviewed_goods_table(fields: Mapping[str, object]) -> str:
+    """Return a safe HTML table for reviewer-confirmed goods rows."""
+
+    if not _review_confirmation_truthy(fields.get("field_goods_candidates_reviewed")):
+        return ""
+
+    currency = str(fields.get("field_currency") or "").strip().upper()
+    rows: list[tuple[int, str]] = []
+    for key, raw_description in fields.items():
+        match = _REVIEWED_GOODS_DESCRIPTION_RE.fullmatch(str(key))
+        if match is None:
+            continue
+        index = int(match.group(1))
+        description = str(raw_description or "").strip()
+        decision = str(fields.get(f"{key}_decision") or "use").strip().casefold()
+        if not description or decision in {"exclude", "ignore", "reject", "remove"}:
+            continue
+        quantity = str(fields.get(f"{key}_quantity") or "").strip()
+        unit = str(fields.get(f"{key}_unit") or "").strip()
+        value = str(fields.get(f"{key}_value") or "").strip()
+        if value and currency and currency.casefold() not in value.casefold():
+            value = f"{value} {currency}"
+        row = (
+            "<tr>"
+            f"<td>{escape(description)}</td>"
+            f"<td>{escape(quantity)}</td>"
+            f"<td>{escape(unit)}</td>"
+            f"<td>{escape(value)}</td>"
+            "</tr>"
+        )
+        rows.append((index, row))
+    if not rows:
+        return ""
+
+    rendered_rows = "".join(row for _index, row in sorted(rows))
+    return (
+        "REVIEWER CONFIRMED GOODS LINES\n"
+        '<table data-source="reviewer-confirmed">'
+        "<tr><th>Description</th><th>Quantity</th><th>Unit</th><th>Amount</th></tr>"
+        f"{rendered_rows}</table>"
+    )
+
+
+def _inputs_with_reviewed_goods(
+    inputs: list[DocumentInput],
+    fields: Mapping[str, object],
+) -> list[DocumentInput]:
+    """Attach reviewed goods to the matching invoice input before reconciliation."""
+
+    table = _reviewed_goods_table(fields)
+    if not table or not inputs:
+        return inputs
+    eligible_indexes = [
+        index
+        for index, document_input in enumerate(inputs)
+        if document_input.confirmed_document_type == DocumentType.COMMERCIAL_INVOICE
+    ]
+    if not eligible_indexes:
+        return inputs
+    target_index = next(
+        (index for index in eligible_indexes if inputs[index].is_primary),
+        eligible_indexes[0],
+    )
+    target = inputs[target_index]
+    updated = list(inputs)
+    updated[target_index] = target.model_copy(
+        update={
+            "text": f"{target.text.rstrip()}\n\n{table}",
+            "reviewer_confirmed": True,
+        }
+    )
+    return updated
+
+
 def _pending_ocr_review_file_ids(
     files: list[dict],
     form,
@@ -1733,6 +1828,7 @@ def _segment_inputs_from_verified_context(
     }
     for file_record in files:
         file_id = int(file_record["id"])
+        file_review_fields = _review_fields_for_file(file_id, form, review_state)
         text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
         if not text:
             continue
@@ -1778,17 +1874,21 @@ def _segment_inputs_from_verified_context(
             )
             for segment in segments:
                 segment_text_by_filename[segment.filename] = segment.text
-            inputs.extend(document_inputs_from_page_segments(segments))
-            continue
-        inputs.append(
-            DocumentInput(
-                filename=str(file_record["filename"]),
-                text=normalized_text,
-                file_id=file_id,
-                is_primary=False,
-                tentative_primary=bool(file_record.get("is_primary")),
-                source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+            segment_inputs = document_inputs_from_page_segments(segments)
+            inputs.extend(
+                _inputs_with_reviewed_goods(segment_inputs, file_review_fields)
             )
+            continue
+        document_input = DocumentInput(
+            filename=str(file_record["filename"]),
+            text=normalized_text,
+            file_id=file_id,
+            is_primary=False,
+            tentative_primary=bool(file_record.get("is_primary")),
+            source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+        )
+        inputs.extend(
+            _inputs_with_reviewed_goods([document_input], file_review_fields)
         )
         segment_text_by_filename[str(file_record["filename"])] = normalized_text
     return inputs, segment_text_by_filename
@@ -1958,32 +2058,30 @@ def _document_inputs_from_verified_context(
         normalized_text = normalize_ocr_review_text(text)
         if not normalized_text:
             continue
-        fields = dict((review_state or {}).get(file_id, {}))
-        if form is not None and file_id == active_file_id:
-            document_type_value = _form_text(form, "field_document_type")
-            document_role_value = _form_text(form, "field_document_role")
-            if document_type_value:
-                fields["field_document_type"] = document_type_value
-            if document_role_value:
-                fields["field_document_role"] = document_role_value
+        fields = (
+            _review_fields_for_file(file_id, form, review_state or {})
+            if form is not None
+            else dict((review_state or {}).get(file_id, {}))
+        )
         confirmed_document_type = _document_type_from_review_value(
             str(fields.get("field_document_type") or "")
         )
         confirmed_role = _document_role_from_review_value(
             str(fields.get("field_document_role") or "")
         )
-        inputs.append(
-            DocumentInput(
-                filename=str(file_record["filename"]),
-                text=normalized_text,
-                file_id=file_id,
-                is_primary=confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE,
-                tentative_primary=bool(file_record.get("is_primary")),
-                source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
-                confirmed_document_type=confirmed_document_type,
-                confirmed_role=confirmed_role,
-                reviewer_confirmed=bool(confirmed_document_type or confirmed_role),
-            )
+        document_input = DocumentInput(
+            filename=str(file_record["filename"]),
+            text=normalized_text,
+            file_id=file_id,
+            is_primary=confirmed_role == DocumentRole.PRIMARY_GOODS_INVOICE,
+            tentative_primary=bool(file_record.get("is_primary")),
+            source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+            confirmed_document_type=confirmed_document_type,
+            confirmed_role=confirmed_role,
+            reviewer_confirmed=bool(confirmed_document_type or confirmed_role),
+        )
+        inputs.extend(
+            _inputs_with_reviewed_goods([document_input], fields)
         )
     return inputs
 
