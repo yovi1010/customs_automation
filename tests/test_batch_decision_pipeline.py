@@ -13,6 +13,7 @@ from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipelineResult,
     _lines_with_selected_classification,
     _processed_item_from_declaration,
+    _stage_identity,
 )
 from customs_assistant.batch.decision_trace import _selected_taric_code
 from customs_assistant.batch.declaration_classification import (
@@ -77,6 +78,19 @@ class FakeExpansionProvider:
                 confidence=0.9,
             )
         ]
+
+
+def test_stage_identity_uses_wrapper_configured_provider_and_model() -> None:
+    """Classifier/orchestrator wrappers report their actual configured LLM identity."""
+
+    class ConfiguredWrapper:
+        _model_provider = "nvidia"
+        _model_id = "google/gemma-4-31b-it"
+
+    identity = _stage_identity("classification", ConfiguredWrapper(), "TARICClassifier")
+
+    assert identity.provider == "nvidia"
+    assert identity.model == "google/gemma-4-31b-it"
 
 
 class RecordingExpansionProvider:

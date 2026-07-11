@@ -213,8 +213,16 @@ def _stage_identity(
 ) -> ProviderStageIdentity:
     """Return class and configured model identity without logging credentials or payloads."""
 
-    provider_name = provider.__class__.__name__ if provider is not None else default_provider
-    model = str(getattr(provider, "model", "") or getattr(provider, "model_name", "") or "default")
+    provider_name = str(
+        getattr(provider, "_model_provider", "")
+        or (provider.__class__.__name__ if provider is not None else default_provider)
+    )
+    model = str(
+        getattr(provider, "_model_id", "")
+        or getattr(provider, "model", "")
+        or getattr(provider, "model_name", "")
+        or "default"
+    )
     return ProviderStageIdentity(stage=stage, provider=provider_name, model=model)
 
 
