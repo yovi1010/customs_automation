@@ -715,10 +715,7 @@ def document_field_evidence_uses(
             return [DocumentEvidenceUse.REVIEW_ONLY]
         if document_type == DocumentType.FREIGHT_INVOICE:
             return [DocumentEvidenceUse.REVIEW_ONLY]
-        if (
-            document_type in _TECHNICAL_GOODS_DETAIL_TYPES
-            and _is_technical_review_only_field(normalized_field)
-        ):
+        if document_type in _TECHNICAL_GOODS_DETAIL_TYPES and _is_technical_review_only_field(normalized_field):
             return [DocumentEvidenceUse.REVIEW_ONLY]
         if normalized_field.startswith("origin.") and DocumentEvidenceUse.ORIGIN not in policy.usable_for:
             return [DocumentEvidenceUse.REVIEW_ONLY]
@@ -849,18 +846,23 @@ def document_fact_reliability(
     """
 
     normalized_field = _normalized_field_path(field_path)
-    uses = list(allowed_uses) if allowed_uses is not None else document_field_evidence_uses(
-        document_type,
-        normalized_field,
-        value=value,
-        role=role,
+    uses = (
+        list(allowed_uses)
+        if allowed_uses is not None
+        else document_field_evidence_uses(
+            document_type,
+            normalized_field,
+            value=value,
+            role=role,
+        )
     )
 
     if document_type in _IGNORED_DOCUMENT_TYPES:
         return SupportingFactReliability.IGNORE
     if document_type in _AUDIT_ONLY_DOCUMENT_TYPES:
         if (
-            document_type in {
+            document_type
+            in {
                 DocumentType.TRANSIT_DECLARATION,
                 DocumentType.TRANSIT_ITEM_LIST,
             }
@@ -870,20 +872,13 @@ def document_fact_reliability(
             return SupportingFactReliability.CORROBORATING
         return SupportingFactReliability.AUDIT_ONLY
     authoritative_fields = _AUTHORITATIVE_SUPPORT_FIELDS.get(document_type, ())
-    if (
-        uses != [DocumentEvidenceUse.REVIEW_ONLY]
-        and any(
-            normalized_field == configured or (
-                configured.endswith(".") and normalized_field.startswith(configured)
-            )
-            for configured in authoritative_fields
-        )
+    if uses != [DocumentEvidenceUse.REVIEW_ONLY] and any(
+        normalized_field == configured or (configured.endswith(".") and normalized_field.startswith(configured))
+        for configured in authoritative_fields
     ):
         return SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
     policy = _DOCUMENT_EVIDENCE_POLICIES.get(document_type)
-    if policy is not None and policy.source_reliability_for_field.get(
-        normalized_field
-    ) == "review_only":
+    if policy is not None and policy.source_reliability_for_field.get(normalized_field) == "review_only":
         return SupportingFactReliability.REVIEW_ONLY
     if uses == [DocumentEvidenceUse.REVIEW_ONLY] or not uses:
         return SupportingFactReliability.REVIEW_ONLY
@@ -993,10 +988,7 @@ def supporting_evidence_bucket_for_field(
     if (
         document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE
         or "movement" in function
-        or (
-            _is_atr_movement_reference_field(normalized)
-            and _is_atr_reference_value(value)
-        )
+        or (_is_atr_movement_reference_field(normalized) and _is_atr_reference_value(value))
     ):
         return SupportingEvidenceBucket.MOVEMENT_FREE_CIRCULATION
     if normalized.startswith("document."):
@@ -1205,9 +1197,22 @@ class DocumentTriageDecision(BaseModel):
     applied_language_packs: list[str] = Field(default_factory=list)
     triage_disagreement_scope: list[str] = Field(default_factory=list)
     triage_audit: "TriageDecisionAudit | None" = None
-    signal_explanation: "TriageSignalExplanation" = Field(
-        default_factory=lambda: TriageSignalExplanation()
-    )
+    signal_explanation: "TriageSignalExplanation" = Field(default_factory=lambda: TriageSignalExplanation())
+    candidates: list["DocumentTriageCandidate"] = Field(default_factory=list)
+    applied_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    candidate_margin: float | None = Field(default=None, ge=0.0)
+    abstained: bool = False
+
+
+class DocumentTriageCandidate(BaseModel):
+    """Ranked reviewable page-family candidate."""
+
+    document_type: DocumentType
+    role: DocumentRole
+    score: float = Field(ge=0.0)
+    confidence: float = Field(ge=0.0, le=1.0)
+    source: str = "deterministic"
+    evidence_snippets: list[str] = Field(default_factory=list)
 
 
 class TriageSignalExplanation(BaseModel):
@@ -2663,15 +2668,11 @@ class DocumentBundle(BaseModel):
     supporting_documents: list[str] = Field(default_factory=list)
     goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
     merged_goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
-    invoice_line_extraction: InvoiceLineExtractionResult = Field(
-        default_factory=InvoiceLineExtractionResult
-    )
+    invoice_line_extraction: InvoiceLineExtractionResult = Field(default_factory=InvoiceLineExtractionResult)
     valuation_evidence: ValuationEvidence = Field(default_factory=ValuationEvidence)
     origin_evidence: DocumentOriginEvidence = Field(default_factory=DocumentOriginEvidence)
     transport_evidence: TransportEvidence = Field(default_factory=TransportEvidence)
-    supporting_evidence_store: SupportingDocumentEvidenceStore = Field(
-        default_factory=SupportingDocumentEvidenceStore
-    )
+    supporting_evidence_store: SupportingDocumentEvidenceStore = Field(default_factory=SupportingDocumentEvidenceStore)
     declaration_facts: DeclarationFactBundle = Field(default_factory=DeclarationFactBundle)
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
@@ -2688,9 +2689,7 @@ class DocumentBundle(BaseModel):
         applied_facts = self.declaration_facts.all_facts()
         suppressed_count = len(self.declaration_facts.alternatives)
         suppressed_count += sum(
-            1
-            for link in self.document_links
-            if link.applicability is not DocumentLinkApplicability.LINKED
+            1 for link in self.document_links if link.applicability is not DocumentLinkApplicability.LINKED
         )
         blocker_count = (
             len(self.declaration_facts.missing_source_warnings)
@@ -2698,9 +2697,7 @@ class DocumentBundle(BaseModel):
             + len(self.missing_information)
             + len(self.conflicts)
         )
-        linked_supporting_document_count = len(
-            self.linked_supporting_documents(DocumentEvidenceUse.ORIGIN)
-        )
+        linked_supporting_document_count = len(self.linked_supporting_documents(DocumentEvidenceUse.ORIGIN))
         return FactRoutingSummary(
             extracted_count=len(applied_facts) + len(self.declaration_facts.alternatives),
             applied_count=len(applied_facts),
@@ -2723,18 +2720,13 @@ class DocumentBundle(BaseModel):
         source_candidates = self.merged_goods_candidates or self.goods_candidates
         if not self.primary_goods_document:
             return list(source_candidates)
-        primary_documents = set(
-            self.primary_invoice_scope_documents(include_adjustments=False)
-        )
+        primary_documents = set(self.primary_invoice_scope_documents(include_adjustments=False))
         primary_documents.add(self.primary_goods_document)
 
         primary_candidates = [
             candidate
             for candidate in source_candidates
-            if any(
-                provenance.source_document in primary_documents
-                for provenance in candidate.provenance
-            )
+            if any(provenance.source_document in primary_documents for provenance in candidate.provenance)
         ]
         if primary_candidates:
             return primary_candidates
@@ -2742,10 +2734,7 @@ class DocumentBundle(BaseModel):
         return [
             candidate
             for candidate in self.goods_candidates
-            if any(
-                provenance.source_document in primary_documents
-                for provenance in candidate.provenance
-            )
+            if any(provenance.source_document in primary_documents for provenance in candidate.provenance)
         ]
 
     def primary_invoice_scope_documents(
@@ -2767,10 +2756,7 @@ class DocumentBundle(BaseModel):
             return [self.primary_goods_document] if self.primary_goods_document else []
         names: list[str] = []
         for segment in self.primary_invoice_scope.included_segments:
-            if (
-                not include_adjustments
-                and segment.included_for == "valuation_adjustment"
-            ):
+            if not include_adjustments and segment.included_for == "valuation_adjustment":
                 continue
             if segment.filename and segment.filename not in names:
                 names.append(segment.filename)
@@ -2813,28 +2799,17 @@ class DocumentBundle(BaseModel):
         }
 
         source_documents = {
-            provenance.source_document
-            for provenance in candidate.provenance
-            if provenance.source_document
+            provenance.source_document for provenance in candidate.provenance if provenance.source_document
         }
-        source_records = [
-            document
-            for document in self.documents
-            if document.filename in source_documents
-        ]
+        source_records = [document for document in self.documents if document.filename in source_documents]
         if not source_records:
             return candidate.source_document_type not in ineligible_types
 
-        primary_scope_documents = set(
-            self.primary_invoice_scope_documents(include_adjustments=False)
-        )
+        primary_scope_documents = set(self.primary_invoice_scope_documents(include_adjustments=False))
         if any(
             record.document_type == DocumentType.COMMERCIAL_INVOICE
             and record.role != DocumentRole.IGNORE
-            and (
-                record.role == DocumentRole.PRIMARY_GOODS_INVOICE
-                or record.filename in primary_scope_documents
-            )
+            and (record.role == DocumentRole.PRIMARY_GOODS_INVOICE or record.filename in primary_scope_documents)
             for record in source_records
         ):
             return True
@@ -2875,8 +2850,7 @@ class DocumentBundle(BaseModel):
                     "extraction_confidence": candidate.confidence,
                     "source_provenance": list(candidate.provenance),
                     "missing_information": list(candidate.missing_information),
-                    "manual_signoff_required": candidate.requires_confirmation
-                    or bool(candidate.missing_information),
+                    "manual_signoff_required": candidate.requires_confirmation or bool(candidate.missing_information),
                 }
             )
         return items
@@ -3005,8 +2979,7 @@ class DocumentBundle(BaseModel):
             if link.applicability == DocumentLinkApplicability.LINKED:
                 continue
             reason = (
-                "; ".join(link.exclusion_reasons)
-                or "no shared shipment reference with the primary commercial invoice"
+                "; ".join(link.exclusion_reasons) or "no shared shipment reference with the primary commercial invoice"
             )
             notes.append(f"{link.source_filename} was not applied: {reason}.")
         return notes
@@ -3063,9 +3036,7 @@ class DocumentBundle(BaseModel):
             if normalized_proof in {"atr", "a_tr"}:
                 certificate["document_type"] = DocumentType.ATR_MOVEMENT_CERTIFICATE.value
                 certificate["proof_subtype"] = "A.TR"
-                certificate["legal_function"] = (
-                    "movement/free-circulation/customs-union evidence"
-                )
+                certificate["legal_function"] = "movement/free-circulation/customs-union evidence"
             elif "certificate_of_origin" in normalized_proof:
                 certificate["document_type"] = DocumentType.CERTIFICATE_OF_ORIGIN.value
                 certificate["proof_subtype"] = "Certificate of Origin"
@@ -3080,9 +3051,7 @@ class DocumentBundle(BaseModel):
                 certificate["citation"] = citation
             context["origin_certificates"] = [certificate]
             evidence_label = (
-                "Movement/free-circulation evidence"
-                if normalized_proof in {"atr", "a_tr"}
-                else "Proof of origin"
+                "Movement/free-circulation evidence" if normalized_proof in {"atr", "a_tr"} else "Proof of origin"
             )
             add_fact_evidence(evidence_label, origin_facts.proof_type)
 
@@ -3179,9 +3148,7 @@ class DocumentBundle(BaseModel):
         if origin_citations:
             context["origin_citations"] = origin_citations
         if origin_evidence or direct_transport_evidence:
-            context["raw_summary"] = "; ".join(
-                [*origin_evidence, *direct_transport_evidence]
-            )[:3000]
+            context["raw_summary"] = "; ".join([*origin_evidence, *direct_transport_evidence])[:3000]
         return context
 
     @staticmethod
@@ -3197,10 +3164,7 @@ class DocumentBundle(BaseModel):
             return False
         if not fact.provenance:
             return False
-        return any(
-            provenance.source_document in source_documents
-            for provenance in fact.provenance
-        )
+        return any(provenance.source_document in source_documents for provenance in fact.provenance)
 
     @staticmethod
     def _fact_value_text(fact: EvidenceFact | None) -> str | None:
@@ -3209,11 +3173,7 @@ class DocumentBundle(BaseModel):
         if fact is None or fact.value is None:
             return None
         if isinstance(fact.value, dict):
-            value = (
-                fact.value.get("component")
-                or fact.value.get("name")
-                or fact.value.get("description")
-            )
+            value = fact.value.get("component") or fact.value.get("name") or fact.value.get("description")
             return str(value).strip() if value else None
         text = str(fact.value).strip()
         return text or None

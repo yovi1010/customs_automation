@@ -364,6 +364,51 @@ async def test_triage_deterministic_only_audit_shape() -> None:
 
 
 @pytest.mark.asyncio
+async def test_page_triage_exposes_stable_top_k_and_family_threshold() -> None:
+    classifier = DocumentTriageClassifier(
+        llm_fallback_enabled=False,
+        family_thresholds={DocumentType.COMMERCIAL_INVOICE: 0.99},
+        ambiguity_margin=0.05,
+    )
+
+    decision = await classifier.classify_document(
+        COMMERCIAL_INVOICE_TEXT,
+        filename="invoice.pdf",
+        page_number=1,
+    )
+
+    assert decision.candidates
+    assert decision.candidates[0].document_type == decision.document_type
+    assert decision.applied_threshold == 0.99
+    assert decision.abstained is True
+    assert decision.needs_human_review is True
+    assert "family_threshold_not_met" in decision.missing_signals
+    assert decision.candidates == sorted(
+        decision.candidates,
+        key=lambda item: (-item.score, item.document_type.value),
+    )
+
+
+@pytest.mark.asyncio
+async def test_conflicting_family_scores_abstain_on_margin() -> None:
+    classifier = DocumentTriageClassifier(
+        llm_fallback_enabled=False,
+        ambiguity_margin=1.5,
+    )
+    text = (
+        "COMMERCIAL INVOICE\nPACKING LIST\nSeller Buyer\n"
+        "Description Quantity Unit Price Amount\nGross weight Net weight Packages"
+    )
+
+    decision = await classifier.classify_document(text, filename="mixed.pdf", page_number=1)
+
+    assert len(decision.candidates) >= 2
+    assert decision.abstained is True
+    assert decision.candidate_margin is not None
+    assert decision.needs_human_review is True
+
+
+@pytest.mark.asyncio
 async def test_triage_low_confidence_known_type_calls_llm_fallback() -> None:
     """Low-confidence known deterministic triage should call injected LLM fallback."""
 
@@ -1058,10 +1103,7 @@ async def test_deterministic_proof_vs_llm_customs_becomes_review_not_proof() -> 
     classifier = DocumentTriageClassifier(provider=provider)
 
     decision = await classifier.classify_document(
-        "Proof of origin\n"
-        "Packing list\n"
-        "Goods Synthetic customs fixture goods\n"
-        "Gross weight 1,000 kg\n",
+        "Proof of origin\nPacking list\nGoods Synthetic customs fixture goods\nGross weight 1,000 kg\n",
         filename="some_helper_custom_doc.pdf",
         page_number=3,
     )
@@ -1156,10 +1198,7 @@ def test_atr_template_identity_preserves_family_but_marks_disagreement_review() 
 
     classifier = DocumentTriageClassifier()
     decision = classifier._resolve_material_disagreement(
-        "A.TR\n"
-        "A.TR Movement Certificate\n"
-        "A.TR Dolaşım Belgesi\n"
-        "REQUEST FOR VERIFICATION\n",
+        "A.TR\nA.TR Movement Certificate\nA.TR Dolaşım Belgesi\nREQUEST FOR VERIFICATION\n",
         deterministic=DocumentTriageDecision(
             filename="a_tr.pdf",
             document_type=DocumentType.ATR_MOVEMENT_CERTIFICATE,
