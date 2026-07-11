@@ -69,10 +69,12 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as c:
             c.executescript("""
-        CREATE TABLE IF NOT EXISTS batch_jobs(job_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS batch_jobs(job_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL,owner_id TEXT NOT NULL DEFAULT 'legacy',tenant_id TEXT NOT NULL DEFAULT 'default');
         CREATE TABLE IF NOT EXISTS artifacts(digest TEXT PRIMARY KEY,payload BLOB NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS artifact_scopes(digest TEXT NOT NULL,job_id TEXT NOT NULL,PRIMARY KEY(digest,job_id),FOREIGN KEY(digest) REFERENCES artifacts(digest),FOREIGN KEY(job_id) REFERENCES batch_jobs(job_id));
         CREATE TABLE IF NOT EXISTS stages(job_id TEXT NOT NULL,stage TEXT NOT NULL,input_key TEXT NOT NULL,state TEXT NOT NULL,attempt_count INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,worker_id TEXT,lease_token TEXT,lease_expires_at TEXT,artifact_digest TEXT,next_attempt_at TEXT,diagnostic TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(job_id,stage,input_key),FOREIGN KEY(job_id) REFERENCES batch_jobs(job_id));
         CREATE TABLE IF NOT EXISTS export_audit(audit_id TEXT PRIMARY KEY,job_id TEXT NOT NULL,payload TEXT NOT NULL,approved INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS deletion_audit(job_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,tenant_id TEXT NOT NULL,deleted_at TEXT NOT NULL,reason TEXT NOT NULL);
         """)
             columns = {row["name"] for row in c.execute("PRAGMA table_info(stages)")}
             if "input_digest" not in columns:
@@ -80,6 +82,16 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 c.execute("UPDATE stages SET input_digest=input_key WHERE input_digest IS NULL")
             if "stage_version" not in columns:
                 c.execute("ALTER TABLE stages ADD COLUMN stage_version TEXT NOT NULL DEFAULT 'v1'")
+            job_columns = {row["name"] for row in c.execute("PRAGMA table_info(batch_jobs)")}
+            if "owner_id" not in job_columns:
+                c.execute("ALTER TABLE batch_jobs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'legacy'")
+            if "tenant_id" not in job_columns:
+                c.execute("ALTER TABLE batch_jobs ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'")
+            c.execute(
+                "INSERT OR IGNORE INTO artifact_scopes(digest,job_id) "
+                "SELECT input_digest,job_id FROM stages WHERE input_digest IS NOT NULL "
+                "UNION SELECT artifact_digest,job_id FROM stages WHERE artifact_digest IS NOT NULL"
+            )
 
     def __getitem__(self, key: str) -> BatchJob:
         with self._connect() as c:
@@ -93,22 +105,58 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             raise ValueError("key must match job_id")
         with self._connect() as c:
             c.execute(
-                "INSERT INTO batch_jobs VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
-                (key, value.model_dump_json(exclude_none=False), _iso(_now())),
+                "INSERT INTO batch_jobs(job_id,payload,updated_at,owner_id,tenant_id) VALUES(?,?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,owner_id=excluded.owner_id,tenant_id=excluded.tenant_id",
+                (key, value.model_dump_json(exclude_none=False), _iso(_now()), value.owner_id, value.tenant_id),
             )
+
+    def get_scoped(self, job_id: str, *, owner_id: str, tenant_id: str) -> BatchJob | None:
+        """Return a job only when its persisted ownership scope matches."""
+        with self._connect() as c:
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job_id, owner_id, tenant_id),
+            ).fetchone()
+        return BatchJob.model_validate_json(row[0]) if row is not None else None
+
+    def clear_owner(self, *, owner_id: str, tenant_id: str) -> int:
+        """Delete one owner's unprotected jobs and leave other scopes untouched."""
+        with self._connect() as c:
+            rows = c.execute(
+                "SELECT job_id FROM batch_jobs WHERE owner_id=? AND tenant_id=?",
+                (owner_id, tenant_id),
+            ).fetchall()
+        removed = 0
+        for row in rows:
+            try:
+                del self[row[0]]
+            except ValueError:
+                continue
+            removed += 1
+        return removed
 
     def __delitem__(self, key: str) -> None:
         with self._connect() as c:
             row = c.execute("SELECT payload FROM batch_jobs WHERE job_id=?", (key,)).fetchone()
             if row is None:
                 raise KeyError(key)
-            ledger = BatchJob.model_validate_json(row["payload"]).packet_snapshot_ledger
-            if c.execute("SELECT 1 FROM export_audit WHERE job_id=? AND approved=1", (key,)).fetchone() or (
-                ledger is not None and ledger.active_approval is not None
+            job = BatchJob.model_validate_json(row["payload"])
+            ledger = job.packet_snapshot_ledger
+            if (
+                c.execute("SELECT 1 FROM export_audit WHERE job_id=? AND approved=1", (key,)).fetchone()
+                or (ledger is not None and ledger.active_approval is not None)
+                or job.legal_hold
             ):
                 raise ValueError("approved audit is retention-protected")
             c.execute("DELETE FROM stages WHERE job_id=?", (key,))
+            c.execute("DELETE FROM artifact_scopes WHERE job_id=?", (key,))
+            c.execute(
+                "DELETE FROM artifacts WHERE NOT EXISTS (SELECT 1 FROM artifact_scopes WHERE artifact_scopes.digest=artifacts.digest)"
+            )
             c.execute("DELETE FROM batch_jobs WHERE job_id=?", (key,))
+            c.execute(
+                "INSERT OR IGNORE INTO deletion_audit VALUES(?,?,?,?,?)",
+                (key, job.owner_id, job.tenant_id, _iso(_now()), "retention_or_owner_request"),
+            )
 
     def __iter__(self) -> Iterator[str]:
         with self._connect() as c:
@@ -182,6 +230,10 @@ class DurableStageOrchestrator:
                 (input_digest, _canon(input_payload), _iso(_now())),
             )
             c.execute(
+                "INSERT OR IGNORE INTO artifact_scopes(digest,job_id) VALUES(?,?)",
+                (input_digest, job_id),
+            )
+            c.execute(
                 "INSERT OR IGNORE INTO stages(job_id,stage,input_key,state,max_attempts,updated_at,input_digest,stage_version) VALUES(?,?,?,?,?,?,?,?)",
                 (job_id, stage, key, StageState.QUEUED, max_attempts, _iso(_now()), input_digest, stage_version),
             )
@@ -247,10 +299,14 @@ class DurableStageOrchestrator:
             c.execute("BEGIN IMMEDIATE")
             self._owner(c, a)
             c.execute("INSERT OR IGNORE INTO artifacts VALUES(?,?,?)", (digest, payload, now))
+            c.execute(
+                "INSERT OR IGNORE INTO artifact_scopes(digest,job_id) VALUES(?,?)",
+                (digest, a.job_id),
+            )
             if job:
                 c.execute(
-                    "INSERT INTO batch_jobs VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
-                    (job.job_id, job.model_dump_json(exclude_none=False), now),
+                    "INSERT INTO batch_jobs(job_id,payload,updated_at,owner_id,tenant_id) VALUES(?,?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,owner_id=excluded.owner_id,tenant_id=excluded.tenant_id",
+                    (job.job_id, job.model_dump_json(exclude_none=False), now, job.owner_id, job.tenant_id),
                 )
             c.execute(
                 "UPDATE stages SET state=?,artifact_digest=?,lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE job_id=? AND stage=? AND input_key=?",
@@ -324,11 +380,37 @@ class DurableStageOrchestrator:
 
     def input_payload(self, attempt: StageAttempt) -> bytes:
         """Return persisted input bytes for restart reconstruction."""
-        return self.artifact(attempt.input_digest)
-
-    def artifact(self, digest: str) -> bytes:
+        job = self.repository[attempt.job_id]
         with self.repository._connect() as c:
-            r = c.execute("SELECT payload FROM artifacts WHERE digest=?", (digest,)).fetchone()
+            stage_exists = c.execute(
+                "SELECT 1 FROM stages WHERE job_id=? AND stage=? AND input_key=? AND input_digest=?",
+                (attempt.job_id, attempt.stage, attempt.input_key, attempt.input_digest),
+            ).fetchone()
+        if stage_exists is None:
+            raise KeyError((attempt.job_id, attempt.stage, attempt.input_key))
+        return self.artifact(
+            attempt.input_digest,
+            job_id=attempt.job_id,
+            owner_id=job.owner_id,
+            tenant_id=job.tenant_id,
+        )
+
+    def artifact(
+        self,
+        digest: str,
+        *,
+        job_id: str,
+        owner_id: str,
+        tenant_id: str,
+    ) -> bytes:
+        """Return an artifact only through an owner-scoped job reference."""
+        with self.repository._connect() as c:
+            r = c.execute(
+                "SELECT a.payload FROM artifacts a JOIN artifact_scopes s ON s.digest=a.digest "
+                "JOIN batch_jobs j ON j.job_id=s.job_id "
+                "WHERE a.digest=? AND j.job_id=? AND j.owner_id=? AND j.tenant_id=?",
+                (digest, job_id, owner_id, tenant_id),
+            ).fetchone()
         if r is None:
             raise KeyError(digest)
         return bytes(r[0])

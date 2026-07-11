@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from starlette.testclient import TestClient
 
+from tests.batch_session_scope import bind_job_to_client
+
 os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
@@ -127,7 +129,7 @@ def test_bg415a_export_route_uses_application_xml(
         status=JobStatus.COMPLETE,
         normalized_declaration_lines=_synthetic_lines(),
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get(f"/batch/export/{job.job_id}/xml?acknowledge_review=true")
 
@@ -321,8 +323,8 @@ def _synthetic_lines() -> list[NormalizedDeclarationLine]:
     return lines
 
 
-def _store_job(batch_processor: object, job: BatchJob) -> None:
-    batch_processor.jobs[job.job_id] = job
+def _store_job(client: TestClient, batch_processor: object, job: BatchJob) -> None:
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
 
 def _load_fixture(name: str) -> dict[str, Any]:

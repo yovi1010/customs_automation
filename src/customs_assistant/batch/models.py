@@ -966,6 +966,9 @@ class BatchJob(BaseModel):
     explicitly is recommended to avoid this fallback.
     """
     job_id: str
+    owner_id: str = "legacy"
+    tenant_id: str = "default"
+    legal_hold: bool = False
     status: JobStatus = JobStatus.PROCESSING
     language: str = "en"
     upload_timestamp: datetime = Field(default_factory=datetime.now)

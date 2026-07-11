@@ -13,7 +13,12 @@ def test_duplicate_delivery_and_provider_response_create_one_effect(tmp_path):
     lease = o.claim("j", "provider", a.input_key, "w")
     assert lease
     done = o.commit(lease, {"answer": 42})
-    assert o.artifact(done.artifact_digest) == b'{"answer":42}'
+    assert o.artifact(
+        done.artifact_digest,
+        job_id="j",
+        owner_id="legacy",
+        tenant_id="default",
+    ) == b'{"answer":42}'
     with pytest.raises(LeaseLostError):
         o.commit(lease, {"answer": 42})
     with repo._connect() as c:

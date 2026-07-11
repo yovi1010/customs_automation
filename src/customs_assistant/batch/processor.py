@@ -4,6 +4,7 @@ Batch processing orchestration.
 
 import asyncio
 import logging
+import os
 import threading
 import uuid
 from dataclasses import dataclass
@@ -514,11 +515,26 @@ class BatchProcessor:
                 self.jobs.clear()
             logger.info("Cleared all batch jobs manually.")
 
+    def clear_owner_jobs(self, *, owner_id: str, tenant_id: str = "default") -> int:
+        """Clear unprotected jobs belonging to exactly one owner scope."""
+        with self._lock:
+            if self.job_repository is not None:
+                return self.job_repository.clear_owner(owner_id=owner_id, tenant_id=tenant_id)
+            keys = [
+                key for key, job in self.jobs.items()
+                if job.owner_id == owner_id and job.tenant_id == tenant_id
+            ]
+            for key in keys:
+                del self.jobs[key]
+            return len(keys)
+
     def submit_job(
         self,
         invoice: UploadedInvoice,
         origin_config: dict | None = None,
         language: str = "en",
+        owner_id: str = "legacy",
+        tenant_id: str = "default",
     ) -> str:
         """
         Submit an invoice for batch processing.
@@ -529,6 +545,8 @@ class BatchProcessor:
         invoice.language = language
         job = BatchJob(
             job_id=job_id,
+            owner_id=owner_id,
+            tenant_id=tenant_id,
             status=JobStatus.PROCESSING,
             language=language,
             declaration_evidence_lineage=invoice.declaration_evidence_lineage,
@@ -643,10 +661,27 @@ class BatchProcessor:
             finally:
                 loop.close()
 
-    def get_job(self, job_id: str) -> BatchJob | None:
+    def get_job(
+        self,
+        job_id: str,
+        *,
+        owner_id: str | None = None,
+        tenant_id: str = "default",
+    ) -> BatchJob | None:
         """Get job status and results."""
+        if owner_id is None and os.getenv("CUSTOMS_USE_MOCK_LLM", "").lower() != "true":
+            return None
         with self._lock:
-            job = self.jobs.get(job_id)
+            if owner_id is not None and self.job_repository is not None:
+                job = self.job_repository.get_scoped(
+                    job_id, owner_id=owner_id, tenant_id=tenant_id
+                )
+            else:
+                job = self.jobs.get(job_id)
+            if job and owner_id is not None and (
+                job.owner_id != owner_id or job.tenant_id != tenant_id
+            ):
+                job = None
             if job:
                 job.last_accessed = datetime.now()
                 if self.job_repository is not None:
@@ -906,7 +941,7 @@ class BatchProcessor:
             )
 
             # 1. Extract Items (OCR/LLM)
-            logger.info(f"Extracting items from invoice {invoice.filename}")
+            logger.info("Extracting items from uploaded invoice")
             raw_items, invoice_date = await self.extractor.extract_items(
                 invoice,
                 rate_limiter=self.rate_limiter,

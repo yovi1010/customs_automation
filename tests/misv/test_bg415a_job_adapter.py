@@ -20,6 +20,7 @@ from customs_assistant.misv.bg415a.job_adapter import (
     build_bg415a_metadata_profile_payload_for_job,
 )
 from customs_assistant.misv.bg415a.readiness_view import build_bg415a_readiness_view
+from tests.batch_session_scope import bind_job_to_client
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -94,7 +95,7 @@ def test_bg415a_xml_setup_page_renders_human_readable_guidance(
 
     client, batch_processor = bg415a_app_client
     job = _complete_job()
-    batch_processor.jobs[job.job_id] = job
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
     response = client.get(f"/batch/export/{job.job_id}/xml/setup")
 
@@ -111,7 +112,7 @@ def test_bg415a_xml_route_uses_job_state_without_monkeypatch(
 
     client, batch_processor = bg415a_app_client
     job = _complete_job()
-    batch_processor.jobs[job.job_id] = job
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
     response = client.get(f"/batch/export/{job.job_id}/xml?acknowledge_review=true")
 

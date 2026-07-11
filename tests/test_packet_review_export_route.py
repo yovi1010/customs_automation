@@ -11,6 +11,8 @@ import pytest
 from openpyxl import load_workbook
 from starlette.testclient import TestClient
 
+from tests.batch_session_scope import bind_job_to_client
+
 os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
@@ -55,7 +57,7 @@ def test_packet_review_excel_route_downloads_workbook_with_packet_sheets(
 
     client, batch_processor = packet_review_export_client
     job = _packet_review_job("packet-route-success")
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get(f"/batch/export/{job.job_id}/excel")
 
@@ -115,7 +117,7 @@ def test_packet_review_excel_route_falls_back_without_packet_review_data(
         status=JobStatus.COMPLETE,
         items=[_processed_item()],
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get(f"/batch/export/{job.job_id}/excel")
 
@@ -147,7 +149,7 @@ def test_packet_review_excel_route_preserves_existing_export_values(
         status=JobStatus.COMPLETE,
         items=[_processed_item()],
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get(f"/batch/export/{job.job_id}/excel")
 
@@ -322,10 +324,10 @@ def _processed_item() -> ProcessedLineItem:
     )
 
 
-def _store_job(batch_processor: object, job: BatchJob) -> None:
+def _store_job(client: TestClient, batch_processor: object, job: BatchJob) -> None:
     """Store a synthetic job in the app batch processor."""
 
-    batch_processor.jobs[job.job_id] = job
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
 
 def _load_workbook(excel_bytes: bytes) -> Workbook:

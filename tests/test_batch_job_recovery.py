@@ -37,7 +37,12 @@ def test_crash_before_and_after_atomic_output_commit(tmp_path):
     live = orch.claim("j", "normalize", stage.input_key, "live")
     assert live
     complete = orch.commit(live, {"lines": [1]})
-    assert complete.state == StageState.COMPLETED and orch.artifact(complete.artifact_digest) == b'{"lines":[1]}'
+    assert complete.state == StageState.COMPLETED and orch.artifact(
+        complete.artifact_digest,
+        job_id="j",
+        owner_id="legacy",
+        tenant_id="default",
+    ) == b'{"lines":[1]}'
     assert (
         DurableStageOrchestrator(BatchJobRepository(tmp_path / "db")).claim("j", "normalize", stage.input_key, "again")
         is None
