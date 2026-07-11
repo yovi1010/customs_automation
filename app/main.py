@@ -165,6 +165,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentInput,
     DocumentObjectExtractionAgent,
+    DocumentPageSegment,
     DocumentReconciler,
     DocumentRole,
     DocumentTriageClassifier,
@@ -200,7 +201,8 @@ from customs_assistant.batch.models import (
     UploadedInvoice,
 )
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
-from customs_assistant.batch.ocr_quality import OcrPageResult
+from customs_assistant.batch.ocr_artifacts import OcrArtifactStore, canonicalize_layout_artifact
+from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
 from customs_assistant.audit_pack import build_batch_audit_pack_export
 from customs_assistant.declaration.compliance import (
     DeclarationComplianceProfile,
@@ -214,6 +216,7 @@ from customs_assistant.core.declaration_intake import (
 )
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.logging_config import setup_logging
+from customs_assistant.core.log_safety import safe_artifact_dir
 from customs_assistant.core.models import (
     OriginEvidence,
     OriginEvidenceBundle,
@@ -1428,6 +1431,8 @@ window.handleBatchOcrReviewSubmit = function(event) {
 _ocr_cache: dict[int, str] = {}
 _ocr_page_text_cache: dict[int, list[str]] = {}
 _ocr_page_result_cache: dict[int, list[OcrPageResult]] = {}
+_ocr_layout_artifact_cache: dict[int, OcrLayoutArtifact] = {}
+_ocr_layout_artifact_store = OcrArtifactStore(safe_artifact_dir("ocr_layout"))
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _document_bundle_cache: dict[int, DocumentBundle] = {}
 _session_file_map: dict[int, str] = {}
@@ -1447,6 +1452,7 @@ def _clear_session_ocr_cache(session_id: str):
         _ocr_cache.pop(fid, None)
         _ocr_page_text_cache.pop(fid, None)
         _ocr_page_result_cache.pop(fid, None)
+        _ocr_layout_artifact_cache.pop(fid, None)
         _triage_cache.pop(fid, None)
         _document_bundle_cache.pop(fid, None)
         _session_file_map.pop(fid, None)
@@ -1789,6 +1795,22 @@ def _persist_review_override_page_cache(file_id: int, text: str) -> None:
 
     _ocr_page_text_cache.pop(file_id, None)
     _ocr_page_result_cache[file_id] = [_review_override_page_result(text)]
+    prior = _ocr_layout_artifact_cache.get(file_id)
+    provider = prior.provider if prior is not None else "reviewer"
+    source = prior.source if prior is not None else "review_override"
+    _ocr_layout_artifact_cache[file_id] = canonicalize_layout_artifact(
+        OcrLayoutArtifact(
+            document_id=prior.document_id if prior is not None else str(file_id),
+            provider=provider,
+            source=source,
+            normalized_text=text,
+            layout_capability="missing_geometry",
+            extraction_warnings=["layout_geometry_unavailable", "reviewer_text_override"],
+        ),
+        source_content=text.encode("utf-8"),
+        run_id=f"review-override-{file_id}",
+        provider_config_version="review-override-v1",
+    )
 
 
 def _segment_inputs_from_verified_context(
@@ -1871,6 +1893,9 @@ def _segment_inputs_from_verified_context(
                 review_fields=_segment_review_fields_for_file(file_id, form, review_state),
                 file_is_primary=bool(file_record.get("is_primary")),
                 primary_file_selected_elsewhere=bool(primary_file_ids - {file_id}),
+                layout_artifacts=[_ocr_layout_artifact_cache[file_id]]
+                if file_id in _ocr_layout_artifact_cache
+                else [],
             )
             for segment in segments:
                 segment_text_by_filename[segment.filename] = segment.text
@@ -2254,7 +2279,12 @@ def _build_verified_documents_context(
             review_state=review_state,
             form=form,
         )
-    shipment_bundle = DocumentReconciler().reconcile_documents(document_inputs)
+    reconciler = DocumentReconciler()
+    shipment_bundle = (
+        reconciler.reconcile_layout_documents(document_inputs)
+        if document_inputs and all(document.layout_artifacts for document in document_inputs)
+        else reconciler.reconcile_documents(document_inputs)
+    )
     shipment_origin_context = shipment_bundle.origin_supporting_context()
     sections: list[str] = ["=== Verified Shipment Documents ==="]
     shipment_summary = [
@@ -4279,11 +4309,26 @@ async def _build_review_document_bundle(
 ) -> DocumentBundle:
     """Build and cache the structured verification bundle for OCR review."""
 
-    base_bundle = DocumentReconciler().reconcile_text(
-        normalize_ocr_review_text(text_data),
-        filename=filename,
-        source_type=source_type,
-    )
+    artifact = _ocr_layout_artifact_cache.get(file_id)
+    reconciler = DocumentReconciler()
+    if artifact is not None:
+        base_bundle = reconciler.reconcile_layout_documents(
+            [
+                DocumentInput(
+                    filename=filename,
+                    text=normalize_ocr_review_text(text_data),
+                    file_id=file_id,
+                    source_type=source_type,
+                    layout_artifacts=[artifact],
+                )
+            ]
+        )
+    else:
+        base_bundle = reconciler.reconcile_text(
+            normalize_ocr_review_text(text_data),
+            filename=filename,
+            source_type=source_type,
+        )
     try:
         bundle = await DocumentObjectExtractionAgent().enrich_bundle(
             ocr_text=text_data,
@@ -4323,6 +4368,11 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         return t("batch.file_type_preview_unavailable")
     if file_id in _ocr_cache:
         text_data = _ocr_cache[file_id]
+        if file_id not in _ocr_layout_artifact_cache:
+            source_hash = hashlib.sha256(_batch_file_content(row)).hexdigest()
+            persisted_artifact = _ocr_layout_artifact_store.find_by_source_sha256(source_hash)
+            if persisted_artifact is not None:
+                _ocr_layout_artifact_cache[file_id] = persisted_artifact
         if file_id not in _triage_cache:
             await _triage_ocr_text_for_file(
                 row,
@@ -4367,6 +4417,18 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         page_texts = [page_result.text for page_result in page_results]
     _ocr_page_text_cache[file_id] = page_texts
     _ocr_page_result_cache[file_id] = page_results
+    if ocr_result.layout_artifact is not None:
+        provider_version = str(
+            ocr_result.layout_artifact.provider_metadata.get("model", "")
+        )
+        canonical_artifact = canonicalize_layout_artifact(
+            ocr_result.layout_artifact,
+            source_content=_batch_file_content(row),
+            run_id=f"batch-file-{file_id}-ocr",
+            provider_config_version=provider_version,
+        )
+        _ocr_layout_artifact_store.save(canonical_artifact)
+        _ocr_layout_artifact_cache[file_id] = canonical_artifact
     _session_file_map[file_id] = session_id
     await _triage_ocr_text_for_file(
         row,
@@ -4499,6 +4561,7 @@ def delete(id: int, session):
     _ocr_cache.pop(id, None)
     _ocr_page_text_cache.pop(id, None)
     _ocr_page_result_cache.pop(id, None)
+    _ocr_layout_artifact_cache.pop(id, None)
     _triage_cache.pop(id, None)
     _document_bundle_cache.pop(id, None)
     _session_file_map.pop(id, None)

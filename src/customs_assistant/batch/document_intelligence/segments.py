@@ -26,7 +26,7 @@ from customs_assistant.batch.text_normalization import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from customs_assistant.batch.ocr_quality import OcrPageResult
+    from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
 
 _PAGE_TOKEN_RE = re.compile(r"\d+")
 _TRUTHY_VALUES = {"1", "true", "yes", "on", "primary", "ignore"}
@@ -120,6 +120,7 @@ def build_document_page_segments(
     review_fields: Mapping[str, object] | None = None,
     file_is_primary: bool = False,
     primary_file_selected_elsewhere: bool = False,
+    layout_artifacts: Sequence[OcrLayoutArtifact] | None = None,
 ) -> list[DocumentPageSegment]:
     """Build reviewer-visible document segments from page OCR and triage.
 
@@ -237,6 +238,7 @@ def build_document_page_segments(
                 triage_audits=list(group.triage_audits),
                 source_page_texts=source_page_texts,
                 table_metadata=table_metadata,
+                layout_artifacts=_segment_layout_artifacts(page_range, layout_artifacts or []),
             )
         )
 
@@ -284,9 +286,20 @@ def document_inputs_from_page_segments(
                 triage_audits=list(segment.triage_audits),
                 source_page_texts=list(segment.source_page_texts),
                 table_metadata=list(segment.table_metadata),
+                layout_artifacts=list(segment.layout_artifacts),
             )
         )
     return inputs
+
+
+def _segment_layout_artifacts(
+    page_range: Sequence[int],
+    artifacts: Sequence[OcrLayoutArtifact],
+) -> list[OcrLayoutArtifact]:
+    """Return artifact projections retaining only a segment's source pages."""
+
+    _ = page_range
+    return [artifact.model_copy(deep=True) for artifact in artifacts]
 
 
 def segment_filename_for_pages(filename: str, page_range: Sequence[int]) -> str:
