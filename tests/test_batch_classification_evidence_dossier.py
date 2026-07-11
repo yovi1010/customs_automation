@@ -8,8 +8,12 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidate,
     DeclarationClassificationCandidateSource,
     DeclarationClassificationCandidateStatus,
+    DeclarationClassificationDecision,
+    DeclarationClassificationDecisionStatus,
     DocumentCodeCandidateExpansion,
+    approve_declaration_classification,
     build_classification_evidence_dossier,
+    build_declaration_classification_workbench,
     classify_declaration_line,
 )
 from customs_assistant.batch.declaration_lines import (
@@ -99,6 +103,115 @@ def test_dossier_candidate_status_backfills_persisted_payload() -> None:
     statuses = {candidate.code: candidate.status for candidate in restored.candidate_codes}
 
     assert statuses["34012030"] is DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
+
+
+def test_missing_candidate_explanation_blocks_approval_and_persists() -> None:
+    """Incomplete alternative reasoning is review-blocked and survives serialization."""
+
+    result = _soap_result().model_copy(
+        update={
+            "alternatives": [
+                Alternative(
+                    code="3401201000",
+                    description="Soap flakes, chips or similar",
+                    reason_rejected="\n\t",
+                )
+            ]
+        },
+        deep=True,
+    )
+    dossier = build_classification_evidence_dossier(_soap_line())
+
+    workbench = build_declaration_classification_workbench(
+        _soap_line(),
+        result,
+        classification_evidence_dossier=dossier,
+    )
+    restored = type(workbench).model_validate(workbench.model_dump(mode="json"))
+
+    assert any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
+    assert workbench.can_advance_to_taric_enrichment is False
+    assert any(
+        alternative.startswith("3401201000:")
+        for alternative in restored.candidate_comparison.alternatives_considered
+    )
+    assert not any(
+        rejected.startswith("3401201000:")
+        for rejected in restored.candidate_comparison.rejected_facts
+    )
+
+
+def test_missing_selected_reasoning_blocks_comparison_despite_dossier_facts() -> None:
+    """Product facts cannot substitute for the selected-code rationale."""
+
+    result = _soap_result().model_copy(update={"reasoning": ""}, deep=True)
+    workbench = build_declaration_classification_workbench(
+        _soap_line(),
+        result,
+        classification_evidence_dossier=build_classification_evidence_dossier(_soap_line()),
+    )
+
+    assert workbench.candidate_comparison.accepted_facts
+    assert workbench.candidate_comparison.selected_reasoning == ""
+    assert any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
+
+
+def test_existing_decision_drives_comparison_alternative_selection() -> None:
+    """A restored reviewer decision, not stale candidate flags, controls the audit comparison."""
+
+    workbench = build_declaration_classification_workbench(
+        _soap_line(),
+        _soap_result(),
+        decision=DeclarationClassificationDecision(
+            status=DeclarationClassificationDecisionStatus.APPROVED,
+            selected_taric_code="3401201000",
+            reviewer="customs_reviewer",
+        ),
+        classification_evidence_dossier=build_classification_evidence_dossier(_soap_line()),
+    )
+
+    assert workbench.candidate_comparison.selected_code == "3401201000"
+    assert not any(
+        alternative.startswith("3401201000:")
+        for alternative in workbench.candidate_comparison.alternatives_considered
+    )
+    assert any(
+        alternative.startswith("3401209000:")
+        for alternative in workbench.candidate_comparison.alternatives_considered
+    )
+
+
+def test_approval_rechecks_restored_incomplete_comparison() -> None:
+    """Approval cannot bypass comparison validation on an older restored workbench."""
+
+    workbench = build_declaration_classification_workbench(_soap_line(), _soap_result())
+    candidates = [
+        candidate.model_copy(update={"reasoning": ""}, deep=True)
+        if candidate.taric_code == "3401209000"
+        else candidate
+        for candidate in workbench.candidates
+    ]
+    restored = workbench.model_copy(
+        update={
+            "candidates": candidates,
+            "candidate_comparison": type(workbench.candidate_comparison)(),
+            "review_actions": [
+                action
+                for action in workbench.review_actions
+                if action.action_id != "candidate_comparison_required"
+            ],
+        },
+        deep=True,
+    )
+
+    approved = approve_declaration_classification(
+        restored,
+        selected_taric_code="3401209000",
+        reviewer="customs_reviewer",
+    )
+
+    assert any(action.action_id == "candidate_comparison_required" for action in approved.review_actions)
+    assert approved.can_advance_to_taric_enrichment is False
 
 
 def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_noise() -> None:
@@ -198,6 +311,34 @@ async def test_review_only_code_is_visible_but_does_not_auto_promote_selection()
     assert not workbench.can_advance_to_taric_enrichment
     document_candidate = dossier_codes["34012030"]
     assert document_candidate.status is DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
+    comparison = workbench.candidate_comparison
+    assert comparison.selected_code == "3401209000"
+    assert {"34012030", "3401201000", "34012090", "3401209000"} <= set(
+        comparison.source_codes_considered
+    )
+    assert any("3401201000" in alternative for alternative in comparison.alternatives_considered)
+    assert any("3401201000" in rejected for rejected in comparison.rejected_facts)
+    assert any("3401209000" in fact for fact in comparison.accepted_facts)
+    assert not any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
+    approved = approve_declaration_classification(
+        workbench,
+        selected_taric_code="3401201000",
+        reviewer="customs_reviewer",
+    )
+    assert approved.candidate_comparison.selected_code == "3401201000"
+    assert approved.candidate_comparison.selected_reasoning
+    assert any(
+        alternative.startswith("3401209000:")
+        for alternative in approved.candidate_comparison.alternatives_considered
+    )
+    assert not any(
+        rejected.startswith("3401201000:")
+        for rejected in approved.candidate_comparison.rejected_facts
+    )
+    assert not any(
+        "human reviewer must approve" in requirement.casefold()
+        for requirement in approved.candidate_comparison.review_requirements
+    )
 
 
 def _soap_line() -> NormalizedDeclarationLine:
