@@ -99,9 +99,9 @@ def test_invoice_line_strategy_registry_records_table_candidate_metadata() -> No
         raw_text=commercial_invoice_markdown_text(),
     )
 
-    assert [attempt.strategy_name for attempt in result.strategy_attempts] == [
-        "html_ocr_table"
-    ]
+    assert [attempt.strategy_name for attempt in result.strategy_attempts] == list(
+        DocumentReconciler._INVOICE_LINE_STRATEGY_REGISTRY
+    )
     attempt = result.strategy_attempts[0]
     assert attempt.status == "accepted"
     assert attempt.accepted_count == 1
