@@ -172,7 +172,10 @@ def _provider_report(
     valuation_provider: object | None,
     origin_provider: object | None,
     taric_provider: object | None,
-    decision_stages_checked: bool,
+    classification_checked: bool,
+    valuation_checked: bool,
+    origin_checked: bool,
+    taric_checked: bool,
 ) -> list[ProviderStageIdentity]:
     """Return reproducible, PII-safe stage provider identities for a packet run."""
 
@@ -194,10 +197,10 @@ def _provider_report(
             provider="deterministic_document_intelligence",
             model="declaration_fact_bundle",
         ),
-        _stage_identity("classification", classifier, "TARICClassifier", checked=decision_stages_checked),
-        _stage_identity("valuation", valuation_provider, "DeclarationValuationService", checked=decision_stages_checked),
-        _stage_identity("origin", origin_provider, "DeterministicOriginRuleProvider", checked=decision_stages_checked),
-        _stage_identity("taric", taric_provider, "TaricDutyService", checked=decision_stages_checked),
+        _stage_identity("classification", classifier, "TARICClassifier", checked=classification_checked),
+        _stage_identity("valuation", valuation_provider, "DeclarationValuationService", checked=valuation_checked),
+        _stage_identity("origin", origin_provider, "DeterministicOriginRuleProvider", checked=origin_checked),
+        _stage_identity("taric", taric_provider, "TaricDutyService", checked=taric_checked),
     ]
 
 
@@ -415,7 +418,10 @@ class BatchDecisionPipeline:
                 valuation_provider=valuation_provider or self.default_valuation_provider,
                 origin_provider=origin_rule_provider or self.origin_rule_provider,
                 taric_provider=taric_risk_provider or self.default_taric_risk_provider,
-                decision_stages_checked=bool(lines),
+                classification_checked=bool(workbenches),
+                valuation_checked=valuation_worksheet is not None,
+                origin_checked=bool(origin_preferences),
+                taric_checked=bool(taric_enrichments),
             ),
         )
 

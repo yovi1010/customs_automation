@@ -12,6 +12,7 @@ from customs_assistant.batch import decision_pipeline as pipeline_module
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
+    _provider_report,
     _lines_with_selected_classification,
     _processed_item_from_declaration,
     _stage_identity,
@@ -92,6 +93,30 @@ def test_stage_identity_uses_wrapper_configured_provider_and_model() -> None:
 
     assert identity.provider == "nvidia"
     assert identity.model == "google/gemma-4-31b-it"
+
+
+def test_provider_report_marks_each_skipped_decision_stage_independently() -> None:
+    """A classified packet does not imply valuation, origin, or TARIC ran."""
+
+    report = {
+        identity.stage: identity
+        for identity in _provider_report(
+            DocumentBundle(bundle_id="partial-stage-report"),
+            classifier=FakeClassifier(hostalen_classification_result()),
+            valuation_provider=None,
+            origin_provider=None,
+            taric_provider=None,
+            classification_checked=True,
+            valuation_checked=False,
+            origin_checked=False,
+            taric_checked=False,
+        )
+    }
+
+    assert report["classification"].provider == "FakeClassifier"
+    for stage in ("valuation", "origin", "taric"):
+        assert report[stage].provider == "not_checked"
+        assert report[stage].model == "not_checked"
 
 
 class RecordingExpansionProvider:
