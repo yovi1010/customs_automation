@@ -520,6 +520,10 @@ class EvidenceProvenance(BaseModel):
     row_number: int | None = None
     line_number: int | None = None
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    observation_ids: list[str] = Field(
+        default_factory=list,
+        description="Stable immutable observations supporting this legacy provenance view.",
+    )
 
 
 class EvidenceFact(BaseModel):
@@ -541,6 +545,10 @@ class EvidenceFact(BaseModel):
     label: str = ""
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    observation_ids: list[str] = Field(
+        default_factory=list,
+        description="Stable observation citations for this public fact.",
+    )
     material: bool = False
     requires_confirmation: bool = False
     notes: str = ""
