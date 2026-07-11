@@ -6,6 +6,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from customs_assistant.batch.document_intelligence.entity_graph import (
+    ChargeAllocationResult,
+    EntityGraphLink,
+    PacketEntityGraph,
+)
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.core.models import (
     ConfirmationRequest,
@@ -2675,6 +2680,7 @@ class DocumentBundle(BaseModel):
     bundle_id: str = ""
     documents: list[DocumentRecord] = Field(default_factory=list)
     document_links: list[DocumentLink] = Field(default_factory=list)
+    entity_graph: PacketEntityGraph = Field(default_factory=PacketEntityGraph)
     primary_goods_document: str | None = None
     primary_invoice_scope: PrimaryInvoiceScope | None = None
     supporting_documents: list[str] = Field(default_factory=list)
@@ -2690,6 +2696,20 @@ class DocumentBundle(BaseModel):
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     confirmation_requests: list[ConfirmationRequest] = Field(default_factory=list)
     field_verifications: list[FieldVerificationBatch] = Field(default_factory=list)
+
+    def approved_entity_links(self) -> list[EntityGraphLink]:
+        """Return only evidence/reviewer-approved entity links for adapters."""
+
+        return self.entity_graph.approved_links()
+
+    def approved_charge_allocations(self) -> list[ChargeAllocationResult]:
+        """Return only deterministic approved allocations for valuation."""
+
+        return [
+            item
+            for item in self.entity_graph.charge_allocations
+            if item.decision.value == "approved"
+        ]
 
     def fact_routing_summary(self) -> FactRoutingSummary:
         """Return safe aggregate metadata for fact routing observability.
