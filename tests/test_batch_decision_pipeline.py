@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from customs_assistant.batch import decision_pipeline as pipeline_module
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
@@ -173,13 +174,19 @@ async def test_decision_pipeline_result_exposes_line_groups() -> None:
 
 
 @pytest.mark.asyncio
-async def test_decision_pipeline_empty_lines_exposes_empty_line_groups() -> None:
+async def test_decision_pipeline_empty_lines_exposes_empty_line_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An empty normalized declaration line list produces an empty group list."""
+
+    def fail_if_constructed() -> None:
+        raise AssertionError("empty packets must not initialize an LLM classifier")
+
+    monkeypatch.setattr(pipeline_module, "TARICClassifier", fail_if_constructed)
 
     result = await BatchDecisionPipeline().run(
         job=BatchJob(job_id="empty-pipeline"),
         document_bundle=DocumentBundle(bundle_id="empty-bundle"),
-        classifier=FakeClassifier(hostalen_classification_result()),
         document_code_expansion_provider=FakeExpansionProvider(),
         valuation_provider=FakeValuationProvider(),
     )

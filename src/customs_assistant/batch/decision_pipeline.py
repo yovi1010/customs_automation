@@ -308,7 +308,7 @@ class BatchDecisionPipeline:
             for _line in lines:
                 await self.rate_limiter.acquire()
 
-        effective_classifier = classifier or TARICClassifier()
+        effective_classifier = classifier or (TARICClassifier() if lines else None)
         workbenches = await classify_declaration_lines(
             lines,
             classifier=effective_classifier,
