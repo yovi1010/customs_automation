@@ -230,6 +230,7 @@ class OcrLayoutToken(BaseModel):
     """
 
     text: str = ""
+    token_id: str = ""
     bbox: OcrBoundingBox | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
@@ -272,6 +273,9 @@ class OcrTableCell(BaseModel):
     bbox: OcrBoundingBox | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     page_number: int | None = Field(default=None, ge=1)
+    cell_id: str = ""
+    row_span: int = Field(default=1, ge=1)
+    column_span: int = Field(default=1, ge=1)
 
 
 class OcrLayoutTable(BaseModel):
@@ -334,6 +338,7 @@ class OcrPageLayout(BaseModel):
     """
 
     page_number: int = Field(ge=1)
+    page_id: str = ""
     width: float = Field(default=0.0, ge=0.0)
     height: float = Field(default=0.0, ge=0.0)
     unit: str = "pixel"
@@ -344,6 +349,34 @@ class OcrPageLayout(BaseModel):
     tables: list[OcrLayoutTable] = Field(default_factory=list)
     form_fields: list[OcrFormField] = Field(default_factory=list)
     provider_metadata: dict[str, object] = Field(default_factory=dict)
+    rotation_degrees: int = 0
+    reading_order: list[str] = Field(default_factory=list)
+    extraction_warnings: list[str] = Field(default_factory=list)
+    raw_provider_reference: str = ""
+
+    @model_validator(mode="after")
+    def _populate_local_ids(self) -> OcrPageLayout:
+        """Populate deterministic local provenance IDs for legacy payloads."""
+
+        if not self.page_id:
+            self.page_id = f"page-{self.page_number}"
+        for index, block in enumerate(self.blocks, 1):
+            if not block.block_id:
+                block.block_id = f"{self.page_id}-block-{index}"
+        for index, token in enumerate(self.tokens, 1):
+            if not token.token_id:
+                token.token_id = f"{self.page_id}-token-{index}"
+        for table_index, table in enumerate(self.tables, 1):
+            if not table.table_id:
+                table.table_id = f"{self.page_id}-table-{table_index}"
+            for cell_index, cell in enumerate(table.cells, 1):
+                if not cell.cell_id:
+                    cell.cell_id = f"{table.table_id}-cell-{cell_index}"
+                if cell.page_number is None:
+                    cell.page_number = self.page_number
+        if not self.reading_order:
+            self.reading_order = [block.block_id for block in self.blocks]
+        return self
 
 
 class OcrLayoutArtifact(BaseModel):
@@ -363,6 +396,12 @@ class OcrLayoutArtifact(BaseModel):
     """
 
     document_id: str = ""
+    schema_version: str = "2.0"
+    artifact_id: str = ""
+    run_id: str = ""
+    source_sha256: str = ""
+    provider_config_version: str = ""
+    created_at: str = ""
     provider: str = ""
     source: str = ""
     normalized_text: str = ""
@@ -370,6 +409,34 @@ class OcrLayoutArtifact(BaseModel):
     provider_metadata: dict[str, object] = Field(default_factory=dict)
     raw_provider_payload: dict[str, object] = Field(default_factory=dict)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    layout_capability: Literal["available", "partial", "missing_geometry"] = "available"
+    extraction_warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_page_identity_and_capability(self) -> OcrLayoutArtifact:
+        """Reject duplicate pages and expose absent geometry explicitly."""
+
+        page_numbers = [page.page_number for page in self.pages]
+        page_ids = [page.page_id for page in self.pages]
+        if len(page_numbers) != len(set(page_numbers)) or len(page_ids) != len(set(page_ids)):
+            raise ValueError("duplicate page identity in OCR layout artifact")
+        page_geometry = [
+            page.width > 0
+            or page.height > 0
+            or any(block.bbox is not None for block in page.blocks)
+            or any(token.bbox is not None for token in page.tokens)
+            or any(table.bbox is not None for table in page.tables)
+            for page in self.pages
+        ]
+        if self.pages and not any(page_geometry):
+            self.layout_capability = "missing_geometry"
+            if "layout_geometry_unavailable" not in self.extraction_warnings:
+                self.extraction_warnings.append("layout_geometry_unavailable")
+        elif page_geometry and not all(page_geometry):
+            self.layout_capability = "partial"
+            if "layout_geometry_partially_unavailable" not in self.extraction_warnings:
+                self.extraction_warnings.append("layout_geometry_partially_unavailable")
+        return self
 
 
 class OcrTextLexicalMetrics(BaseModel):

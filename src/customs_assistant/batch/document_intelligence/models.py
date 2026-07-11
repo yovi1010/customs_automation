@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.core.models import (
     ConfirmationRequest,
     CustomsMetadataValue,
@@ -1146,6 +1147,7 @@ class DocumentInput(BaseModel):
     triage_audits: "list[TriageDecisionAudit]" = Field(default_factory=list)
     source_page_texts: list[DocumentSegmentPageText] = Field(default_factory=list)
     table_metadata: list[DocumentSegmentTableMetadata] = Field(default_factory=list)
+    layout_artifacts: list[OcrLayoutArtifact] = Field(default_factory=list)
 
 
 class DocumentTriageDecision(BaseModel):
@@ -1413,6 +1415,9 @@ class DocumentRecord(BaseModel):
     primary_invoice_selection_score: float | None = Field(default=None, ge=0.0)
     primary_invoice_selection_reasons: list[str] = Field(default_factory=list)
     primary_invoice_selection_decision: str = ""
+    source_artifact_ids: list[str] = Field(default_factory=list)
+    source_page_ids: list[str] = Field(default_factory=list)
+    source_table_ids: list[str] = Field(default_factory=list)
 
 
 class DocumentPageSegment(BaseModel):
@@ -1472,6 +1477,7 @@ class DocumentPageSegment(BaseModel):
     triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
     source_page_texts: list[DocumentSegmentPageText] = Field(default_factory=list)
     table_metadata: list[DocumentSegmentTableMetadata] = Field(default_factory=list)
+    layout_artifacts: list[OcrLayoutArtifact] = Field(default_factory=list)
 
 
 class GoodsLineCandidate(BaseModel):

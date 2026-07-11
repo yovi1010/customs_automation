@@ -251,3 +251,64 @@ def test_mistral_table_placeholder_replacement_is_not_only_table_representation(
     assert "23.375 MT" in cells_by_column["quantity"]
     assert "EUR 1,100.00/MT" in cells_by_column["unit_price"]
     assert "EUR 25,712.50" in cells_by_column["amount"]
+
+
+def test_multi_page_layout_combination_retains_page_and_table_ids() -> None:
+    """Combining page artifacts must retain every source identity."""
+
+    from customs_assistant.batch.ocr_artifacts import combine_layout_artifacts
+
+    first = invoice_layout_payload()
+    second = invoice_layout_payload()
+    second["document_id"] = "fixture-commercial-invoice-page-2"
+    second_page = second["pages"][0]  # type: ignore[index]
+    second_page["page_number"] = 2  # type: ignore[index]
+    second_page["page_id"] = "page-2"  # type: ignore[index]
+    second_page["tables"][0]["table_id"] = "table-2"  # type: ignore[index]
+
+    combined = combine_layout_artifacts(
+        [_validate_model(_require_layout_model(), first), _validate_model(_require_layout_model(), second)],
+        source_content=b"synthetic-two-page-pdf",
+        run_id="run-combine",
+    )
+
+    assert [page.page_number for page in combined.pages] == [1, 2]
+    assert [page.page_id for page in combined.pages] == ["page-1", "page-2"]
+    assert [page.tables[0].table_id for page in combined.pages] == ["table-1", "table-2"]
+    assert len({page.page_id for page in combined.pages}) == 2
+
+
+def test_multi_page_combination_retains_failed_page_warning() -> None:
+    """A failed page remains explicit instead of disappearing from a packet."""
+
+    from customs_assistant.batch.ocr_artifacts import combine_layout_artifacts
+
+    model = _require_layout_model()
+    first = _validate_model(model, invoice_layout_payload())
+    failed_payload = {
+        "document_id": "failed-page",
+        "provider": "mistral",
+        "source": "mistral_ocr",
+        "normalized_text": "",
+        "pages": [
+            {
+                "page_number": 2,
+                "page_id": "page-2",
+                "source_provider": "mistral",
+                "extraction_warnings": ["provider_failure"],
+            }
+        ],
+        "extraction_warnings": ["page_2_provider_failure"],
+    }
+    failed = _validate_model(model, failed_payload)
+
+    combined = combine_layout_artifacts(
+        [first, failed],
+        source_content=b"synthetic-partial-pdf",
+        run_id="run-partial",
+    )
+
+    assert [page.page_id for page in combined.pages] == ["page-1", "page-2"]
+    assert combined.pages[1].extraction_warnings == ["provider_failure"]
+    assert "page_2_provider_failure" in combined.extraction_warnings
+    assert combined.layout_capability == "partial"

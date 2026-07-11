@@ -1289,6 +1289,54 @@ class DocumentReconciler(
         )
         return fact.key, str(fact.value), anchors
 
+    def reconcile_layout_documents(self, documents: list[DocumentInput]) -> DocumentBundle:
+        """Reconcile documents while requiring canonical layout provenance."""
+
+        missing = [document.filename for document in documents if not document.layout_artifacts]
+        if missing:
+            raise ValueError(
+                "layout artifact required for layout-aware reconciliation: "
+                + ", ".join(missing)
+            )
+        return self.reconcile_documents(documents)
+
+    @staticmethod
+    def _attach_layout_lineage(
+        records: list[DocumentRecord],
+        documents: list[DocumentInput],
+    ) -> None:
+        """Carry artifact/page/table identities onto reconciled records."""
+
+        by_filename = {document.filename: document for document in documents}
+        for record in records:
+            document = by_filename.get(record.filename)
+            if document is None:
+                continue
+            record.source_artifact_ids = list(
+                dict.fromkeys(
+                    artifact.artifact_id
+                    for artifact in document.layout_artifacts
+                    if artifact.artifact_id
+                )
+            )
+            record.source_page_ids = list(
+                dict.fromkeys(
+                    page.page_id
+                    for artifact in document.layout_artifacts
+                    for page in artifact.pages
+                    if not document.page_range or page.page_number in document.page_range
+                )
+            )
+            record.source_table_ids = list(
+                dict.fromkeys(
+                    table.table_id
+                    for artifact in document.layout_artifacts
+                    for page in artifact.pages
+                    if not document.page_range or page.page_number in document.page_range
+                    for table in page.tables
+                )
+            )
+
     def reconcile_documents(self, documents: list[DocumentInput]) -> DocumentBundle:
         """Reconcile multiple uploaded OCR documents into one shipment bundle.
 
@@ -1308,6 +1356,7 @@ class DocumentReconciler(
             return DocumentBundle(bundle_id=self._bundle_id([]))
 
         document_records = [record for bundle in child_bundles for record in bundle.documents]
+        self._attach_layout_lineage(document_records, documents)
         primary_record = self._select_primary_document(
             document_records,
             documents,
