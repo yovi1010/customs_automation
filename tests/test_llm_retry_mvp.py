@@ -8,7 +8,12 @@ import asyncio
 
 import pytest
 
-from customs_assistant.core.llm_providers import AnthropicProvider, GoogleProvider, OpenAIProvider
+from customs_assistant.core.llm_providers import (
+    AnthropicProvider,
+    GoogleProvider,
+    OpenAIProvider,
+    _google_vertex_credentials_configured,
+)
 from customs_assistant.core.utils import _is_retryable, retry_async, with_timeout
 
 
@@ -17,7 +22,17 @@ from customs_assistant.core.utils import _is_retryable, retry_async, with_timeou
     [
         (OpenAIProvider, ("OPENAI_API_KEY",), "OPENAI_API_KEY"),
         (AnthropicProvider, ("ANTHROPIC_API_KEY",), "ANTHROPIC_API_KEY"),
-        (GoogleProvider, ("GOOGLE_API_KEY", "GEMINI_API_KEY"), "GOOGLE_API_KEY"),
+        (
+            GoogleProvider,
+            (
+                "GOOGLE_API_KEY",
+                "GEMINI_API_KEY",
+                "GOOGLE_GENAI_USE_VERTEXAI",
+                "GOOGLE_CLOUD_PROJECT",
+                "GOOGLE_CLOUD_LOCATION",
+            ),
+            "GOOGLE_API_KEY",
+        ),
     ],
 )
 def test_requested_provider_without_key_fails_during_configuration(
@@ -33,6 +48,20 @@ def test_requested_provider_without_key_fails_during_configuration(
 
     with pytest.raises(ValueError, match=expected_key):
         provider_factory()
+
+
+def test_google_vertex_adc_configuration_is_valid_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit Vertex project/location configuration permits the ADC credential path."""
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "synthetic-test-project")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "europe-west1")
+
+    assert _google_vertex_credentials_configured() is True
 
 
 class FakeRateLimitError(Exception):
