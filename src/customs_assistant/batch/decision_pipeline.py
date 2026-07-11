@@ -75,6 +75,7 @@ from customs_assistant.batch.taric_enrichment import (
     enrich_approved_declaration_taric_lines,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
+from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
@@ -307,9 +308,10 @@ class BatchDecisionPipeline:
             for _line in lines:
                 await self.rate_limiter.acquire()
 
+        effective_classifier = classifier or TARICClassifier()
         workbenches = await classify_declaration_lines(
             lines,
-            classifier=classifier,
+            classifier=effective_classifier,
             document_code_expansion_provider=document_code_expansion_provider,
             language=language,
         ) if lines else []
@@ -404,7 +406,7 @@ class BatchDecisionPipeline:
             synthesis=synthesis,
             provider_report=_provider_report(
                 document_bundle,
-                classifier=classifier,
+                classifier=effective_classifier,
                 valuation_provider=valuation_provider or self.default_valuation_provider,
                 origin_provider=origin_rule_provider or self.origin_rule_provider,
                 taric_provider=taric_risk_provider or self.default_taric_risk_provider,
