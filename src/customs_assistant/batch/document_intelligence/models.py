@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.core.models import (
@@ -15,6 +15,7 @@ from customs_assistant.core.models import (
     EvidenceProvenance,
     ReviewSeverity,
 )
+from customs_assistant.core.observations import ExactCustomsNumber
 
 
 class DocumentType(StrEnum):
@@ -1505,19 +1506,46 @@ class GoodsLineCandidate(BaseModel):
 
     description: str
     value: float | None = None
+    exact_value: ExactCustomsNumber | None = None
     currency: str = ""
     quantity: float | None = None
+    exact_quantity: ExactCustomsNumber | None = None
     unit: str | None = None
     unit_price: float | None = None
+    exact_unit_price: ExactCustomsNumber | None = None
     origin_country: str | None = None
     source_document_type: DocumentType = DocumentType.UNKNOWN
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    observation_ids: list[str] = Field(default_factory=list)
     supporting_facts: list["DeclarationFact"] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
     strategy_name: str = "deterministic_goods_extractor"
     strategy_reason: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_numbers(cls, value: object) -> object:
+        """Populate exact contracts when loading legacy binary-float payloads."""
+
+        if not isinstance(value, dict):
+            return value
+        migrated = dict(value)
+        currency = str(migrated.get("currency") or "").upper() or None
+        for legacy_key, exact_key in (
+            ("value", "exact_value"),
+            ("quantity", "exact_quantity"),
+            ("unit_price", "exact_unit_price"),
+        ):
+            legacy = migrated.get(legacy_key)
+            if isinstance(legacy, float) and migrated.get(exact_key) is None:
+                migrated[exact_key] = ExactCustomsNumber.from_legacy_float(
+                    legacy,
+                    currency=currency if legacy_key != "quantity" else None,
+                    emit_warning=False,
+                )
+        return migrated
 
 
 class StructuredDocumentLineItem(BaseModel):
