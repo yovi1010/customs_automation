@@ -590,7 +590,10 @@ def _candidate_comparison_incomplete(comparison: DeclarationClassificationCompar
 
     if not comparison.selected_code or not comparison.selected_reasoning:
         return True
-    return any(":" not in alternative for alternative in comparison.alternatives_considered)
+    return any(
+        ":" not in alternative or not alternative.split(":", 1)[1].strip()
+        for alternative in comparison.alternatives_considered
+    )
 
 
 def _reselect_candidate_comparison(

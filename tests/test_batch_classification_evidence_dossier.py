@@ -114,7 +114,7 @@ def test_missing_candidate_explanation_blocks_approval_and_persists() -> None:
                 Alternative(
                     code="3401201000",
                     description="Soap flakes, chips or similar",
-                    reason_rejected="",
+                    reason_rejected="\n\t",
                 )
             ]
         },
@@ -131,7 +131,10 @@ def test_missing_candidate_explanation_blocks_approval_and_persists() -> None:
 
     assert any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
     assert workbench.can_advance_to_taric_enrichment is False
-    assert "3401201000" in restored.candidate_comparison.alternatives_considered
+    assert any(
+        alternative.startswith("3401201000:")
+        for alternative in restored.candidate_comparison.alternatives_considered
+    )
     assert not any(
         rejected.startswith("3401201000:")
         for rejected in restored.candidate_comparison.rejected_facts
