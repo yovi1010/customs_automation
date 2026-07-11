@@ -23,6 +23,7 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     InvoiceLineMergeDiagnostic,
     InvoiceLineExtractionResult,
+    InvoiceLineExtractionState,
     InvoiceLineStrategyAttempt,
     SchemaExtractionResult,
     ValuationEvidence,
@@ -974,6 +975,9 @@ class DocumentReconciler(
                 for warning in extraction.warnings
                 if warning != "no_invoice_lines_extracted"
             ]
+            extraction.state = InvoiceLineExtractionState.COMPLETE
+            extraction.coverage_invariants_passed = True
+            extraction.unresolved_gaps = []
         strategy_name = "layout_schema_line_items"
         extraction.strategy_attempts = [
             attempt
@@ -1500,6 +1504,28 @@ class DocumentReconciler(
     ) -> InvoiceLineExtractionResult:
         """Return packet-level invoice line extraction diagnostics."""
 
+        child_states = [bundle.invoice_line_extraction.state for bundle in child_bundles]
+        unresolved_gaps = [
+            gap
+            for bundle in child_bundles
+            for gap in bundle.invoice_line_extraction.unresolved_gaps
+        ]
+        state = (
+            InvoiceLineExtractionState.BLOCKED
+            if not candidates
+            else InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+            if any(
+                item
+                in {
+                    InvoiceLineExtractionState.BLOCKED,
+                    InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+                }
+                for item in child_states
+            )
+            else InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW
+            if InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW in child_states
+            else InvoiceLineExtractionState.COMPLETE
+        )
         return InvoiceLineExtractionResult(
             candidates=[candidate.model_copy(deep=True) for candidate in candidates],
             tables=[
@@ -1522,6 +1548,9 @@ class DocumentReconciler(
                 for bundle in child_bundles
                 for diagnostic in bundle.invoice_line_extraction.merge_diagnostics
             ],
+            state=state,
+            coverage_invariants_passed=state == InvoiceLineExtractionState.COMPLETE,
+            unresolved_gaps=unresolved_gaps,
         )
 
     def _demote_auto_primary_documents_after_explicit_selection(

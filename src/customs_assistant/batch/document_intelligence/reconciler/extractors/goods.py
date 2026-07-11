@@ -8,6 +8,7 @@ import logging
 import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from html.parser import HTMLParser
 
 from customs_assistant.batch.document_intelligence.reconciler.calibration import reconciler_confidence
@@ -30,6 +31,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
     GoodsLineCandidate,
     InvoiceLineExtractionResult,
+    InvoiceLineExtractionState,
     InvoiceLineMergeDiagnostic,
     InvoiceLineStrategyAttempt,
     OcrTable,
@@ -289,11 +291,6 @@ class GoodsExtractorMixin:
         "fallback_single_line_invoice",
         "reviewer_rescue_candidates",
     )
-    _INVOICE_LINE_STOP_STRATEGIES = {
-        "html_ocr_table",
-        "grid_table_rows",
-    }
-
     def _extract_goods_candidates(
         self,
         normalized_text: str,
@@ -365,25 +362,45 @@ class GoodsExtractorMixin:
         warnings: list[str] = []
 
         for strategy_name in self._INVOICE_LINE_STRATEGY_REGISTRY:
-            if strategy_name == "plain_row" and candidates:
+            skip_reason = self._invoice_line_strategy_skip_reason(
+                strategy_name,
+                candidates=candidates,
+                tables=tables,
+                normalized_text=normalized_text,
+            )
+            if skip_reason:
                 attempts.append(
                     InvoiceLineStrategyAttempt(
                         strategy_name=strategy_name,
                         status="skipped",
-                        reason="Prior strategy already extracted invoice line candidates.",
+                        reason=skip_reason,
                     )
                 )
                 continue
-            strategy_candidates, strategy_warnings, reason = self._invoice_line_strategy_candidates(
-                strategy_name,
-                normalized_text=normalized_text,
-                document_type=document_type,
-                filename=filename,
-                source_type=source_type,
-                currency=currency,
-                language_codes=applied_language_codes,
-                tables=tables,
-            )
+            try:
+                strategy_candidates, strategy_warnings, reason = self._invoice_line_strategy_candidates(
+                    strategy_name,
+                    normalized_text=normalized_text,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    currency=currency,
+                    language_codes=applied_language_codes,
+                    tables=tables,
+                )
+            except Exception as exc:
+                logger.warning("Invoice line strategy failed: %s", strategy_name)
+                warning = f"invoice_line_strategy_failed:{strategy_name}"
+                warnings.append(warning)
+                attempts.append(
+                    InvoiceLineStrategyAttempt(
+                        strategy_name=strategy_name,
+                        status="error",
+                        reason="Strategy failed; other extraction evidence was retained.",
+                        warnings=[warning],
+                    )
+                )
+                continue
             accepted_count = self._accept_invoice_line_strategy_candidates(
                 candidates,
                 strategy_candidates,
@@ -413,18 +430,76 @@ class GoodsExtractorMixin:
                 )
             )
             warnings.extend(strategy_warnings)
-            if accepted_count and strategy_name in self._INVOICE_LINE_STOP_STRATEGIES:
-                break
 
         if not candidates:
             warnings.append("no_invoice_lines_extracted")
+        failed_strategies = [attempt.strategy_name for attempt in attempts if attempt.status == "error"]
+        unresolved_gaps = [f"strategy_failed:{name}" for name in failed_strategies]
+        if self._invoice_total_is_unreconciled(normalized_text, candidates):
+            unresolved_gaps.append("invoice_total_unreconciled")
+        state = (
+            InvoiceLineExtractionState.BLOCKED
+            if not candidates
+            else InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+            if unresolved_gaps
+            else InvoiceLineExtractionState.COMPLETE
+        )
         return InvoiceLineExtractionResult(
             candidates=candidates,
             tables=tables,
             warnings=warnings,
             strategy_attempts=attempts,
             merge_diagnostics=merge_diagnostics,
+            state=state,
+            coverage_invariants_passed=state == InvoiceLineExtractionState.COMPLETE,
+            unresolved_gaps=unresolved_gaps,
         )
+
+    def _invoice_total_is_unreconciled(
+        self,
+        normalized_text: str,
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> bool:
+        """Return whether explicit invoice total differs from extracted rows."""
+
+        total_lines = [
+            line
+            for line in normalized_text.splitlines()
+            if re.search(r"\b(?:invoice|grand|goods)\s+total\b", line, re.IGNORECASE)
+        ]
+        if not total_lines or not candidates:
+            return False
+        expected_float = self._numeric_amount_from_text(total_lines[-1])
+        values = [candidate.value for candidate in candidates]
+        if expected_float is None or any(value is None for value in values):
+            return False
+        expected = Decimal(str(expected_float))
+        actual = sum((Decimal(str(value)) for value in values if value is not None), Decimal("0"))
+        return abs(expected - actual) > Decimal("0.01")
+
+    def _invoice_line_strategy_skip_reason(
+        self,
+        strategy_name: str,
+        *,
+        candidates: Sequence[GoodsLineCandidate],
+        tables: Sequence[OcrTable],
+        normalized_text: str,
+    ) -> str:
+        """Return a recorded deterministic non-applicability reason."""
+
+        if not candidates:
+            return ""
+        has_plain_table = any(table.source_format == "plain" for table in tables)
+        if strategy_name == "plain_row":
+            return "Structured candidates exist; overlapping plain-row fallback is not applicable."
+        if strategy_name == "fallback_single_line_invoice" and (
+            not has_plain_table
+            or not self._invoice_total_is_unreconciled(normalized_text, candidates)
+        ):
+            return "Completeness evidence does not require flattened-row recovery."
+        if strategy_name == "reviewer_rescue_candidates":
+            return "Higher-structure candidates exist; low-structure fallback is not applicable."
+        return ""
 
     def _invoice_line_strategy_candidates(
         self,
@@ -1272,8 +1347,25 @@ class GoodsExtractorMixin:
         markdown_tables = self._markdown_ocr_tables(raw_text)
         tables.extend(html_tables)
         tables.extend(markdown_tables)
-        if not html_tables and not markdown_tables:
-            tables.extend(self._plain_ocr_tables(normalized_text, language_codes, offset=len(tables)))
+        plain_source = normalized_text
+        if html_tables or markdown_tables:
+            plain_source = re.sub(
+                r"<table\b[^>]*>.*?</table>",
+                "",
+                raw_text,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+            plain_source = "\n".join(
+                line for line in plain_source.splitlines() if "|" not in line
+            )
+            plain_source = normalize_ocr_text(plain_source).normalized_text
+        tables.extend(
+            self._plain_ocr_tables(
+                plain_source,
+                language_codes,
+                offset=len(tables),
+            )
+        )
         return tables
 
     def _html_ocr_tables(self, raw_text: str) -> list[OcrTable]:
@@ -1796,6 +1888,10 @@ class GoodsExtractorMixin:
         candidates: list[GoodsLineCandidate] = []
         pending_rows: list[OcrTableRow] = []
         for row in table.rows[1:]:
+            if candidates and self._plain_row_is_continuation(row.excerpt):
+                self._append_candidate_continuation(candidates[-1], row)
+                pending_rows = []
+                continue
             effective_row = self._combined_plain_row(pending_rows, row)
             candidate = self._candidate_from_plain_row(
                 effective_row,
@@ -1811,10 +1907,6 @@ class GoodsExtractorMixin:
             )
             if candidate is not None:
                 candidates.append(candidate)
-                pending_rows = []
-                continue
-            if candidates and self._plain_row_is_continuation(row.excerpt):
-                self._append_candidate_continuation(candidates[-1], row)
                 pending_rows = []
                 continue
             if self._plain_row_is_continuation(row.excerpt):

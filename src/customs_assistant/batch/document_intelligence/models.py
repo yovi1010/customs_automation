@@ -2014,6 +2014,15 @@ class InvoiceLineMergeDiagnostic(BaseModel):
     reason: str = ""
 
 
+class InvoiceLineExtractionState(StrEnum):
+    """Conservative completeness state for invoice-row extraction."""
+
+    COMPLETE = "complete"
+    PARTIAL_NEEDS_RECOVERY = "partial_needs_recovery"
+    AMBIGUOUS_NEEDS_REVIEW = "ambiguous_needs_review"
+    BLOCKED = "blocked"
+
+
 class InvoiceLineExtractionResult(BaseModel):
     """Deterministic invoice-line extraction result.
 
@@ -2030,6 +2039,9 @@ class InvoiceLineExtractionResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     strategy_attempts: list[InvoiceLineStrategyAttempt] = Field(default_factory=list)
     merge_diagnostics: list[InvoiceLineMergeDiagnostic] = Field(default_factory=list)
+    state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
+    coverage_invariants_passed: bool = False
+    unresolved_gaps: list[str] = Field(default_factory=list)
 
 
 class DeclarationFactCategory(StrEnum):
