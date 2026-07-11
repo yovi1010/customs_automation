@@ -136,6 +136,26 @@ async def test_turkish_freight_and_cmr_pages_do_not_merge_into_invoice() -> None
 
 
 @pytest.mark.asyncio
+async def test_every_page_is_assigned_once_including_blank_separator() -> None:
+    pages = [
+        "COMMERCIAL INVOICE\nInvoice INV-A\nDescription Quantity Unit Price Amount",
+        "",
+        "CERTIFICATE OF ORIGIN\nCountry of origin Turkey",
+    ]
+
+    result = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages(
+        pages,
+        filename="mixed.pdf",
+    )
+
+    assigned = [page for group in result.groups for page in group.page_range]
+    assert sorted(assigned) == [1, 2, 3]
+    assert len(assigned) == len(set(assigned))
+    assert result.page_decisions[1].document_type == DocumentType.UNKNOWN
+    assert result.page_decisions[1].needs_human_review is True
+
+
+@pytest.mark.asyncio
 async def test_segment_builder_preserves_page_ranges_and_parent_provenance() -> None:
     """Triage groups should become segment-level reconciler inputs."""
 
@@ -154,9 +174,7 @@ async def test_segment_builder_preserves_page_ranges_and_parent_provenance() -> 
     )
     inputs = document_inputs_from_page_segments(segments)
 
-    invoice = next(
-        segment for segment in segments if segment.document_type == DocumentType.COMMERCIAL_INVOICE
-    )
+    invoice = next(segment for segment in segments if segment.document_type == DocumentType.COMMERCIAL_INVOICE)
     assert invoice.filename == "bundle.pdf#pages=3"
     assert invoice.page_range == [3]
     assert "Polypropylene granules" in invoice.text
@@ -213,10 +231,7 @@ def test_bundled_file_primary_hint_waits_for_packet_level_primary_selection() ->
             "Soap noodles 22000 KG 0.85 USD 18700.00 USD\n"
             "Goods value 18700.00 USD\nInvoice total 18581.20 USD"
         ),
-        (
-            "CREDIT NOTE\nCredit Note No CN-424\nRelated invoice INV-424\n"
-            "Soap noodles rebate 118.80 USD"
-        ),
+        ("CREDIT NOTE\nCredit Note No CN-424\nRelated invoice INV-424\nSoap noodles rebate 118.80 USD"),
         (
             "INSURANCE CERTIFICATE\nPolicy INS-424\nInsured goods soap noodles\n"
             "Related invoice INV-424\nPremium 12.50 USD"
@@ -338,7 +353,7 @@ async def test_detected_document_segments_render_page_jump_controls() -> None:
     assert 'data-file-id="77"' in html
     assert 'data-page="3"' in html
     assert 'data-page-range="3"' in html
-    assert 'data-segment-id=' in html
+    assert "data-segment-id=" in html
     assert 'data-segment-page-summary="true"' not in html
     assert 'aria-label="Open page(s) 3"' in html
     assert "Pages 3" in html
@@ -400,11 +415,7 @@ async def test_single_bundled_pdf_extracts_only_confirmed_primary_segment() -> N
 def test_reviewer_ocr_override_replaces_stale_page_cache_in_bundle() -> None:
     """Edited OCR text should feed final bundle facts instead of stale page cache."""
 
-    stale_text = (
-        "COMMERCIAL INVOICE\n"
-        "Description Quantity Amount\n"
-        "Unreadable old line 1 KG 0.00 USD"
-    )
+    stale_text = "COMMERCIAL INVOICE\nDescription Quantity Amount\nUnreadable old line 1 KG 0.00 USD"
     corrected_text = (
         "COMMERCIAL INVOICE\n"
         "Invoice No INV-SET6\n"
@@ -452,14 +463,8 @@ def test_reviewer_ocr_override_replaces_stale_page_cache_in_bundle() -> None:
         },
     )
 
-    assert any(
-        candidate.description == "Soap Noodles 80/20"
-        for candidate in bundle.goods_candidates
-    )
-    assert all(
-        "Unreadable old line" not in candidate.description
-        for candidate in bundle.goods_candidates
-    )
+    assert any(candidate.description == "Soap Noodles 80/20" for candidate in bundle.goods_candidates)
+    assert all("Unreadable old line" not in candidate.description for candidate in bundle.goods_candidates)
 
 
 @pytest.mark.asyncio

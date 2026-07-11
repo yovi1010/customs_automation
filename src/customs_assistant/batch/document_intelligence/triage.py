@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from customs_assistant.batch.document_intelligence.models import (
     DocumentEvidenceUse,
     DocumentRole,
+    DocumentTriageCandidate,
     DocumentTriageDecision,
     DocumentTriageGroup,
     DocumentTriageResult,
@@ -38,6 +39,8 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 )
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.lineage import compute_decision_id
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.log_safety import (
     safe_document_log_id,
     safe_evidence_log,
@@ -45,8 +48,6 @@ from customs_assistant.core.log_safety import (
     safe_prompt_log,
     text_digest,
 )
-from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
-from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.observability import (
     DecisionTelemetry,
@@ -614,6 +615,8 @@ class DocumentTriageClassifier:
         *,
         confidence_threshold: float | None = None,
         llm_fallback_enabled: bool = True,
+        family_thresholds: dict[DocumentType, float] | None = None,
+        ambiguity_margin: float | None = None,
     ) -> None:
         """Initialize the document triage classifier.
 
@@ -629,6 +632,8 @@ class DocumentTriageClassifier:
             confidence_threshold if confidence_threshold is not None else get_config().triage_confidence_threshold
         )
         self.llm_fallback_enabled = llm_fallback_enabled
+        self.family_thresholds = dict(family_thresholds or {})
+        self.ambiguity_margin = ambiguity_margin
         self.reconciler = DocumentReconciler()
 
     async def classify_document(
@@ -671,9 +676,7 @@ class DocumentTriageClassifier:
                     source_type=source_type,
                 )
             final_decision_reason = (
-                "llm_fallback_disabled"
-                if not self.llm_fallback_enabled
-                else "deterministic_no_llm_needed"
+                "llm_fallback_disabled" if not self.llm_fallback_enabled else "deterministic_no_llm_needed"
             )
             return self._with_triage_audit(
                 deterministic,
@@ -725,14 +728,9 @@ class DocumentTriageClassifier:
             )
 
         disagreement = (
-            deterministic.document_type != llm_decision.document_type
-            or deterministic.role != llm_decision.role
+            deterministic.document_type != llm_decision.document_type or deterministic.role != llm_decision.role
         )
-        disagreement_scope = (
-            self._triage_disagreement_scope(deterministic, llm_decision)
-            if disagreement
-            else []
-        )
+        disagreement_scope = self._triage_disagreement_scope(deterministic, llm_decision) if disagreement else []
         material_review_decision = (
             self._resolve_material_disagreement(
                 text,
@@ -766,9 +764,7 @@ class DocumentTriageClassifier:
             final_decision = llm_decision
             final_decision_reason = "deterministic_unknown_llm_available"
         if disagreement and disagreement_scope and not final_decision.triage_disagreement_scope:
-            final_decision = final_decision.model_copy(
-                update={"triage_disagreement_scope": disagreement_scope}
-            )
+            final_decision = final_decision.model_copy(update={"triage_disagreement_scope": disagreement_scope})
         if disagreement:
             self._emit_triage_disagreement_event(
                 deterministic=deterministic,
@@ -806,11 +802,7 @@ class DocumentTriageClassifier:
 
         audit = TriageDecisionAudit(
             deterministic=self._audit_decision_snapshot(deterministic),
-            llm=(
-                self._audit_decision_snapshot(llm_decision)
-                if llm_decision is not None
-                else None
-            ),
+            llm=(self._audit_decision_snapshot(llm_decision) if llm_decision is not None else None),
             final=self._audit_decision_snapshot(final_decision),
             disagreement_scope=list(disagreement_scope),
             final_decision_reason=final_decision_reason,
@@ -863,10 +855,10 @@ class DocumentTriageClassifier:
                 legal_function="movement_free_circulation",
             )
 
-        same_family = (
-            deterministic.document_type == llm_decision.document_type
-            and deterministic.document_type not in {DocumentType.UNKNOWN, DocumentType.OTHER}
-        )
+        same_family = deterministic.document_type == llm_decision.document_type and deterministic.document_type not in {
+            DocumentType.UNKNOWN,
+            DocumentType.OTHER,
+        }
         if same_family:
             selected = llm_decision if llm_decision.confidence >= deterministic.confidence else deterministic
             return self._material_review_decision(
@@ -876,14 +868,11 @@ class DocumentTriageClassifier:
                 disagreement_scope=scope,
             )
 
-        deterministic_strong = (
-            self._has_strong_document_family_signal(
-                text,
-                deterministic,
-                fallback_language_codes=language_codes,
-            )
-            and not self._helper_customs_context_conflicts_with_origin(text, deterministic)
-        )
+        deterministic_strong = self._has_strong_document_family_signal(
+            text,
+            deterministic,
+            fallback_language_codes=language_codes,
+        ) and not self._helper_customs_context_conflicts_with_origin(text, deterministic)
         llm_strong = self._has_strong_document_family_signal(
             text,
             llm_decision,
@@ -1011,8 +1000,7 @@ class DocumentTriageClassifier:
                 "text_truncated": selected.text_truncated or llm_decision.text_truncated,
                 "input_chars_sent_to_llm": llm_decision.input_chars_sent_to_llm,
                 "source": self._append_source(selected.source, "material_review"),
-                "legal_function": legal_function
-                or self._legal_function_for_document_type(selected.document_type),
+                "legal_function": legal_function or self._legal_function_for_document_type(selected.document_type),
                 "usable_for": self._triage_uses_for_document(selected.document_type, selected.role),
                 "triage_disagreement_scope": disagreement_scope,
             }
@@ -1101,9 +1089,8 @@ class DocumentTriageClassifier:
             scope.append("family")
         if deterministic.role != llm_decision.role:
             scope.append("role")
-        deterministic_legal_function = (
-            deterministic.legal_function
-            or self._legal_function_for_document_type(deterministic.document_type)
+        deterministic_legal_function = deterministic.legal_function or self._legal_function_for_document_type(
+            deterministic.document_type
         )
         llm_legal_function = llm_decision.legal_function or self._legal_function_for_document_type(
             llm_decision.document_type
@@ -1116,10 +1103,7 @@ class DocumentTriageClassifier:
             llm_decision.document_type,
             llm_decision.role,
         )
-        if (
-            deterministic_legal_function != llm_legal_function
-            or set(deterministic_uses) != set(llm_uses)
-        ):
+        if deterministic_legal_function != llm_legal_function or set(deterministic_uses) != set(llm_uses):
             scope.append("legal_use")
         if deterministic.recommended_extraction_profile != llm_decision.recommended_extraction_profile:
             scope.append("extraction_profile")
@@ -1227,8 +1211,7 @@ class DocumentTriageClassifier:
         """Return whether customs-helper context blocks origin-proof selection."""
 
         return (
-            decision.document_type
-            in {DocumentType.PROOF_OF_ORIGIN, DocumentType.CERTIFICATE_OF_ORIGIN}
+            decision.document_type in {DocumentType.PROOF_OF_ORIGIN, DocumentType.CERTIFICATE_OF_ORIGIN}
             and self._has_customs_helper_context(text)
             and not self._has_origin_certificate_structure(text)
         )
@@ -1251,11 +1234,7 @@ class DocumentTriageClassifier:
         cmr_language_codes = normalize_language_codes([*language_codes, *REQUIRED_LANGUAGE_CODES])
         if match_trade_token(text, group_aliases(cmr_language_codes, "cmr_signals")) is not None:
             return True
-        box_labels = {
-            match.group(0).casefold()
-            for match in _CMR_BOX_LABEL_RE.finditer(text)
-            if match.group(0).strip()
-        }
+        box_labels = {match.group(0).casefold() for match in _CMR_BOX_LABEL_RE.finditer(text) if match.group(0).strip()}
         return len(box_labels) >= 3
 
     def _has_origin_certificate_structure(self, text: str) -> bool:
@@ -1417,8 +1396,7 @@ class DocumentTriageClassifier:
                 decision,
                 page_text,
                 adjacent_to_bill_of_lading=(
-                    previous_type == DocumentType.BILL_OF_LADING
-                    or next_type == DocumentType.BILL_OF_LADING
+                    previous_type == DocumentType.BILL_OF_LADING or next_type == DocumentType.BILL_OF_LADING
                 ),
             )
             decision = self._supporting_invoice_context_decision(
@@ -1520,9 +1498,7 @@ class DocumentTriageClassifier:
         context_excerpt = self._first_matching_line(page_text, _BILL_OF_LADING_CONTINUATION_RE)
         if not context_excerpt:
             return decision
-        has_bill_of_lading_anchor = bool(
-            re.search(r"\b(bill of lading|b/l|b\.l\.)\b", page_text, re.IGNORECASE)
-        )
+        has_bill_of_lading_anchor = bool(re.search(r"\b(bill of lading|b/l|b\.l\.)\b", page_text, re.IGNORECASE))
         if _STANDALONE_FREIGHT_INVOICE_RE.search(page_text) and not has_bill_of_lading_anchor:
             return decision
 
@@ -1547,10 +1523,9 @@ class DocumentTriageClassifier:
                 "needs_human_review": True,
                 "evidence_snippets": evidence_snippets,
                 "missing_signals": missing_signals,
-                "rationale": (
-                    f"{decision.rationale} Page retained with adjacent bill of "
-                    "lading copy/terms pages."
-                )[:500],
+                "rationale": (f"{decision.rationale} Page retained with adjacent bill of lading copy/terms pages.")[
+                    :500
+                ],
                 "source": self._append_source(decision.source, "page_context"),
             }
         )
@@ -1617,7 +1592,11 @@ class DocumentTriageClassifier:
                 DocumentRole.UNKNOWN,
             )
         )
-        legal_function = record.legal_function if record and record.legal_function else self._legal_function_for_document_type(document_type)
+        legal_function = (
+            record.legal_function
+            if record and record.legal_function
+            else self._legal_function_for_document_type(document_type)
+        )
         usable_for = (
             list(record.usable_for)
             if record and record.usable_for
@@ -1643,7 +1622,7 @@ class DocumentTriageClassifier:
                 },
             )
 
-        return DocumentTriageDecision(
+        decision = DocumentTriageDecision(
             filename=filename,
             document_type=document_type,
             role=role,
@@ -1672,6 +1651,74 @@ class DocumentTriageClassifier:
             applied_language_packs=applied_language_packs,
             signal_explanation=signal_explanation,
         )
+        return self._apply_candidate_calibration(decision)
+
+    def _apply_candidate_calibration(
+        self,
+        decision: DocumentTriageDecision,
+    ) -> DocumentTriageDecision:
+        """Attach stable top-k candidates and conservatively abstain."""
+
+        scores = dict(decision.signal_explanation.family_scores)
+        selected_key = decision.document_type.value
+        if selected_key not in scores:
+            scores[selected_key] = max(scores.values(), default=0.0)
+        ordered = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+        if selected_key in scores:
+            selected = (selected_key, scores[selected_key])
+            ordered = [selected, *[item for item in ordered if item[0] != selected_key]]
+        maximum = max((score for _, score in ordered), default=0.0)
+        candidates: list[DocumentTriageCandidate] = []
+        for family, score in ordered[:5]:
+            try:
+                document_type = DocumentType(family)
+            except ValueError:
+                continue
+            candidates.append(
+                DocumentTriageCandidate(
+                    document_type=document_type,
+                    role=_ROLE_BY_TYPE.get(document_type, DocumentRole.UNKNOWN),
+                    score=max(score, 0.0),
+                    confidence=(
+                        decision.confidence
+                        if document_type == decision.document_type
+                        else min((score / maximum) * decision.confidence, 1.0)
+                        if maximum > 0
+                        else 0.0
+                    ),
+                    evidence_snippets=list(decision.evidence_snippets),
+                )
+            )
+        candidates.sort(
+            key=lambda item: (
+                item.document_type != decision.document_type,
+                -item.score,
+                item.document_type.value,
+            )
+        )
+        threshold = self.family_thresholds.get(
+            decision.document_type,
+            self.confidence_threshold,
+        )
+        margin = abs(candidates[0].score - candidates[1].score) if len(candidates) > 1 else None
+        threshold_failed = decision.confidence < threshold
+        margin_failed = margin is not None and self.ambiguity_margin is not None and margin <= self.ambiguity_margin
+        abstained = decision.document_type == DocumentType.UNKNOWN or threshold_failed or margin_failed
+        missing = list(decision.missing_signals)
+        if threshold_failed and "family_threshold_not_met" not in missing:
+            missing.append("family_threshold_not_met")
+        if margin_failed and "family_candidate_margin_too_small" not in missing:
+            missing.append("family_candidate_margin_too_small")
+        return decision.model_copy(
+            update={
+                "candidates": candidates,
+                "applied_threshold": threshold,
+                "candidate_margin": margin,
+                "abstained": abstained,
+                "needs_human_review": decision.needs_human_review or abstained,
+                "missing_signals": missing,
+            }
+        )
 
     def _notification_letter_decision(
         self,
@@ -1686,19 +1733,12 @@ class DocumentTriageClassifier:
         combined = f"{filename}\n{normalized}"
         if not _NOTIFICATION_LETTER_RE.search(combined):
             return None
-        heading_text = "\n".join(
-            [filename, *[line for line in normalized.splitlines() if line.strip()][:8]]
-        )
-        if (
-            _NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined)
-            and not _NOTIFICATION_LETTER_RE.search(heading_text)
-        ):
+        heading_text = "\n".join([filename, *[line for line in normalized.splitlines() if line.strip()][:8]])
+        if _NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined) and not _NOTIFICATION_LETTER_RE.search(heading_text):
             return None
 
         evidence = [
-            line.strip()
-            for line in combined.splitlines()
-            if line.strip() and _NOTIFICATION_LETTER_RE.search(line)
+            line.strip() for line in combined.splitlines() if line.strip() and _NOTIFICATION_LETTER_RE.search(line)
         ]
         if not evidence:
             first_line = self._first_content_line(normalized)
@@ -1758,9 +1798,7 @@ class DocumentTriageClassifier:
             return None
 
         evidence = [
-            line.strip()
-            for line in normalized.splitlines()
-            if line.strip() and _OCR_IMAGE_PLACEHOLDER_RE.search(line)
+            line.strip() for line in normalized.splitlines() if line.strip() and _OCR_IMAGE_PLACEHOLDER_RE.search(line)
         ]
         if not evidence:
             first_line = self._first_content_line(normalized)
@@ -2219,11 +2257,9 @@ class DocumentTriageClassifier:
         scores: dict[str, float] = {}
         primary_signals: list[str] = []
         secondary_signals: list[str] = []
-        embedded_credit_note_adjustment = (
-            self.reconciler._credit_note_marker_is_embedded_invoice_adjustment(
-                text,
-                applied_language_codes,
-            )
+        embedded_credit_note_adjustment = self.reconciler._credit_note_marker_is_embedded_invoice_adjustment(
+            text,
+            applied_language_codes,
         )
 
         def add(
@@ -2505,13 +2541,9 @@ class DocumentTriageClassifier:
             current.source_provenance.extend(decision.source_provenance)
             if decision.legal_function and decision.legal_function not in current.legal_function.split("+"):
                 current.legal_function = "+".join(
-                    part
-                    for part in (current.legal_function, decision.legal_function)
-                    if part
+                    part for part in (current.legal_function, decision.legal_function) if part
                 )
-            current.usable_for = self._dedupe_evidence_uses(
-                [*current.usable_for, *decision.usable_for]
-            )
+            current.usable_for = self._dedupe_evidence_uses([*current.usable_for, *decision.usable_for])
             self._merge_group_lineage(current, decision)
             current.text_truncated = current.text_truncated or decision.text_truncated
             current.input_chars_original += decision.input_chars_original
@@ -2675,10 +2707,7 @@ class DocumentTriageClassifier:
             current_key = self._decision_group_key(decision)
             has_neighbor_majority = previous_key == next_key == top_key and current_key != top_key
             has_window_majority = top_count >= 3 and current_key != top_key
-            if not (
-                (has_neighbor_majority or has_window_majority)
-                and self._is_weak_grouping_anomaly(decision)
-            ):
+            if not ((has_neighbor_majority or has_window_majority) and self._is_weak_grouping_anomaly(decision)):
                 smoothed.append(decision)
                 continue
 
