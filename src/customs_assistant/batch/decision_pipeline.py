@@ -172,6 +172,7 @@ def _provider_report(
     valuation_provider: object | None,
     origin_provider: object | None,
     taric_provider: object | None,
+    decision_stages_checked: bool,
 ) -> list[ProviderStageIdentity]:
     """Return reproducible, PII-safe stage provider identities for a packet run."""
 
@@ -193,10 +194,10 @@ def _provider_report(
             provider="deterministic_document_intelligence",
             model="declaration_fact_bundle",
         ),
-        _stage_identity("classification", classifier, "TARICClassifier"),
-        _stage_identity("valuation", valuation_provider, "DeclarationValuationService"),
-        _stage_identity("origin", origin_provider, "DeterministicOriginRuleProvider"),
-        _stage_identity("taric", taric_provider, "TaricDutyService"),
+        _stage_identity("classification", classifier, "TARICClassifier", checked=decision_stages_checked),
+        _stage_identity("valuation", valuation_provider, "DeclarationValuationService", checked=decision_stages_checked),
+        _stage_identity("origin", origin_provider, "DeterministicOriginRuleProvider", checked=decision_stages_checked),
+        _stage_identity("taric", taric_provider, "TaricDutyService", checked=decision_stages_checked),
     ]
 
 
@@ -204,9 +205,13 @@ def _stage_identity(
     stage: str,
     provider: object | None,
     default_provider: str,
+    *,
+    checked: bool = True,
 ) -> ProviderStageIdentity:
     """Return class and configured model identity without logging credentials or payloads."""
 
+    if not checked:
+        return ProviderStageIdentity(stage=stage, provider="not_checked", model="not_checked")
     provider_name = str(
         getattr(provider, "_model_provider", "")
         or (provider.__class__.__name__ if provider is not None else default_provider)
@@ -410,6 +415,7 @@ class BatchDecisionPipeline:
                 valuation_provider=valuation_provider or self.default_valuation_provider,
                 origin_provider=origin_rule_provider or self.origin_rule_provider,
                 taric_provider=taric_risk_provider or self.default_taric_risk_provider,
+                decision_stages_checked=bool(lines),
             ),
         )
 

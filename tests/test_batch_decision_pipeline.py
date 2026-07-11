@@ -195,6 +195,10 @@ async def test_decision_pipeline_empty_lines_exposes_empty_line_groups(
     assert result.classification_workbenches == []
     assert result.line_groups == []
     assert result.processed_items == []
+    report = {identity.stage: identity for identity in result.provider_report}
+    for stage in ("classification", "valuation", "origin", "taric"):
+        assert report[stage].provider == "not_checked"
+        assert report[stage].model == "not_checked"
 
 
 def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -> None:
