@@ -871,6 +871,16 @@ class CustomsConfig(BaseModel):
     max_session_size_mb: int = Field(
         default=int(os.getenv("CUSTOMS_MAX_SESSION_SIZE_MB", "100"))
     )
+    max_pdf_pages: int = Field(default=int(os.getenv("CUSTOMS_MAX_PDF_PAGES", "200")))
+    max_archive_expanded_mb: int = Field(
+        default=int(os.getenv("CUSTOMS_MAX_ARCHIVE_EXPANDED_MB", "200"))
+    )
+    max_archive_members: int = Field(
+        default=int(os.getenv("CUSTOMS_MAX_ARCHIVE_MEMBERS", "2000"))
+    )
+    max_archive_compression_ratio: int = Field(
+        default=int(os.getenv("CUSTOMS_MAX_ARCHIVE_COMPRESSION_RATIO", "100"))
+    )
 
     # Feature flags
     feature_xml_export: bool = Field(

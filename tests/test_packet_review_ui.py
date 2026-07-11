@@ -8,6 +8,8 @@ from collections.abc import Iterator
 import pytest
 from starlette.testclient import TestClient
 
+from tests.batch_session_scope import bind_job_to_client
+
 os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
@@ -108,10 +110,10 @@ def _summary(
     )
 
 
-def _store_job(batch_processor: object, job: BatchJob) -> None:
+def _store_job(client: TestClient, batch_processor: object, job: BatchJob) -> None:
     """Store a synthetic job in the app batch processor."""
 
-    batch_processor.jobs[job.job_id] = job
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
 
 def test_packet_review_partial_renders_ready_summary_present(
@@ -125,7 +127,7 @@ def test_packet_review_partial_renders_ready_summary_present(
         status=JobStatus.COMPLETE,
         packet_review_summary=_summary(PacketReviewStatus.READY, []),
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-ready")
 
@@ -147,6 +149,7 @@ def test_packet_review_partial_handles_summary_absent(
 
     client, batch_processor = packet_review_client
     _store_job(
+        client,
         batch_processor,
         BatchJob(job_id="packet-absent", status=JobStatus.COMPLETE),
     )
@@ -181,7 +184,7 @@ def test_packet_review_partial_renders_blocked_packet_issues(
         status=JobStatus.COMPLETE,
         packet_review_summary=_summary(PacketReviewStatus.BLOCKED, [blocking_issue]),
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-blocked")
 
@@ -232,7 +235,7 @@ def test_packet_review_partial_renders_review_required_grouped_issues(
         status=JobStatus.COMPLETE,
         packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, issues),
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-review-required")
 
@@ -288,7 +291,7 @@ def test_packet_review_partial_prunes_approved_ocr_noise_from_step3(
         status=JobStatus.COMPLETE,
         packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, issues),
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-ocr-pruned")
 
@@ -383,7 +386,7 @@ def test_packet_review_queue_renders_conflicts_as_guided_triage_cards(
         packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, [issue]),
         packet_review_queue=queue,
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-triage-cards")
 
@@ -471,7 +474,7 @@ def test_packet_review_queue_manual_override_prefills_primary_invoice_value(
         ],
         packet_review_queue=queue,
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-manual-primary")
 
@@ -530,7 +533,7 @@ def test_packet_review_queue_no_choice_item_reads_as_detail_review(
         ],
         packet_review_queue=queue,
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-no-choice-detail")
 
@@ -588,7 +591,7 @@ def test_packet_review_queue_card_targets_single_batch_row(
         ],
         packet_review_queue=queue,
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.get("/batch/packet-review/packet-card-target")
 
@@ -645,7 +648,7 @@ def test_item_override_persists_resolved_packet_conflict_field(
         items=[item],
         packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, [issue]),
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/item/packet-inline-save/0/override",

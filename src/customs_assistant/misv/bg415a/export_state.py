@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -254,8 +255,16 @@ class Bg415AProfileStorePayload(Bg415AExportStateBaseModel):
 class Bg415AProfileStore:
     """Small JSON-backed local store for reusable BG415A profiles."""
 
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = path or default_bg415a_profile_store_path()
+    def __init__(self, path: Path | None = None, *, owner_id: str | None = None) -> None:
+        if path is not None:
+            self.path = path
+        elif owner_id:
+            digest = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()
+            self.path = default_bg415a_profile_store_path().with_name(
+                f"bg415a_profiles_{digest}.json"
+            )
+        else:
+            self.path = default_bg415a_profile_store_path()
 
     def load(self) -> list[Bg415AWorkspaceProfile]:
         """Load stored profiles, returning an empty list when none exist."""

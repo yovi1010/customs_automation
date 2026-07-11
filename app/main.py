@@ -2760,7 +2760,7 @@ async def post(session):
 
     _clear_session_ocr_cache(session_id)
 
-    batch_processor.clear_jobs()
+    batch_processor.clear_owner_jobs(owner_id=session_id, tenant_id="default")
 
     assistant.clear_session(session_id)
     session.pop("trade_direction", None)
@@ -4228,6 +4228,14 @@ def _session_id_from_mapping(session: object | None) -> str | None:
     return None
 
 
+def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | None:
+    """Return a job only inside the current signed session scope."""
+    owner_id = _session_id_from_mapping(session)
+    if not owner_id:
+        return None
+    return batch_processor.get_job(job_id, owner_id=owner_id, tenant_id="default")
+
+
 def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
     """Return whether a failed batch is the known no-declarable-lines state.
 
@@ -4628,6 +4636,8 @@ async def post(request, session):
             invoice,
             origin_config=origin_config,
             language=get_lang(),
+            owner_id=session_id,
+            tenant_id="default",
         )
         _emit_upload_analytics(
             session_id=session_id,
@@ -4846,7 +4856,11 @@ async def post(request, session):
     )
 
     job_id = batch_processor.submit_job(
-        invoice, origin_config=origin_config, language=get_lang()
+        invoice,
+        origin_config=origin_config,
+        language=get_lang(),
+        owner_id=session_id,
+        tenant_id="default",
     )
     _emit_upload_analytics(
         session_id=session_id,
@@ -4997,7 +5011,7 @@ def get(id: int, session):
 
 @rt("/batch/status/{job_id}")
 def get(job_id: str, session=None):
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return UploadProgressContainer(
             job_id,
@@ -5033,7 +5047,7 @@ def get(job_id: str, session=None):
 def get(job_id: str, session=None):
     """Return the ReviewTable fragment for the job - now with progressive loading."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return ""
     if job.status == JobStatus.COMPLETE:
@@ -5043,10 +5057,10 @@ def get(job_id: str, session=None):
 
 
 @rt("/batch/packet-review/{job_id}")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """Return the packet review summary partial for a batch job."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Batch job not found", status_code=404)
     return PacketReviewSummaryPanel(job)
@@ -5056,7 +5070,7 @@ def get(job_id: str):
 async def post(request, job_id: str, session=None):
     """Apply one reviewer action to a packet review queue item."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Batch job not found", status_code=404)
     if job.packet_review_queue is None:
@@ -5130,6 +5144,9 @@ def post(
 ):
     """Capture optional broker workflow feedback after batch review."""
 
+    if _authorized_batch_job(job_id, session) is None:
+        return PlainTextResponse("Not found", status_code=404)
+
     event = build_batch_review_feedback_event(
         job_id=job_id,
         correction_note=correction_note,
@@ -5144,16 +5161,16 @@ def post(
 
 
 @rt("/batch/progress/{job_id}")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """Poll endpoint — returns OOB fragments to update only header and tbody in-place."""
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return ""
     return ReviewProgressOob(job_id, job)
 
 
 @rt("/batch/stream/{job_id}")
-async def get(job_id: str):
+async def get(job_id: str, session=None):
     """
     SSE endpoint for real-time progressive loading of processed items.
     
@@ -5163,7 +5180,7 @@ async def get(job_id: str):
     - complete: Processing complete signal
     - error: Error message
     """
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return ""
 
@@ -5184,7 +5201,7 @@ async def get(job_id: str):
             yield f"event: progress\ndata: {json.dumps(initial_progress)}\n\n"
 
             while True:
-                current_job = batch_processor.get_job(job_id)
+                current_job = _authorized_batch_job(job_id, session)
                 if not current_job:
                     user_msg, _ = friendly_error(
                         RuntimeError("Job not found"), extra_context="/batch/stream/{job_id}"
@@ -5259,10 +5276,10 @@ async def get(job_id: str):
 
 
 @rt("/batch/export/{job_id}/csv")
-def get(job_id: str):
+def get(job_id: str, session=None):
     from customs_assistant.batch.export import generate_csv as gen_csv
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return "Job not found"
     csv_data = gen_csv(job.items)
@@ -5276,7 +5293,7 @@ def get(job_id: str):
 
 
 @rt("/batch/export/{job_id}/xml")
-def get(request, job_id: str):
+def get(request, job_id: str, session=None):
     from customs_assistant.core.config import get_config
 
     if not getattr(get_config(), "feature_xml_export", False):
@@ -5286,7 +5303,7 @@ def get(request, job_id: str):
             status_code=404,
         )
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 
@@ -5315,7 +5332,7 @@ def get(request, job_id: str):
 
 
 @rt("/batch/export/{job_id}/xml/setup")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """Render the guided BG415A XML setup and readiness review screen."""
 
     from customs_assistant.core.config import get_config
@@ -5327,7 +5344,7 @@ def get(job_id: str):
             status_code=404,
         )
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 
@@ -5336,7 +5353,7 @@ def get(job_id: str):
 
 
 @rt("/batch/export/{job_id}/xml/setup")
-async def post(request, job_id: str):
+async def post(request, job_id: str, session=None):
     """Save reviewer-entered BG415A setup values for a batch job."""
 
     from pydantic import ValidationError
@@ -5347,13 +5364,13 @@ async def post(request, job_id: str):
     )
     from customs_assistant.misv.bg415a.job_adapter import bg415a_export_state_for_job
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 
     form = dict(await request.form())
     state = bg415a_export_state_for_job(job)
-    profile_store = Bg415AProfileStore()
+    profile_store = Bg415AProfileStore(owner_id=_session_id_from_mapping(session))
     selected_profile_id = _clean_optional_text(str(form.get("selected_profile_id", "")))
     try:
         stored_profile_list = profile_store.load()
@@ -5391,7 +5408,7 @@ async def post(request, job_id: str):
 
 
 @rt("/batch/export/{job_id}/xml/readiness")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """Return BG415A draft XML readiness JSON without generating XML bytes."""
 
     from customs_assistant.core.config import get_config
@@ -5403,7 +5420,7 @@ def get(job_id: str):
             status_code=404,
         )
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 
@@ -5535,7 +5552,9 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
                     Div(
                         _bg415a_readiness_panel(readiness_view),
                         Div(
-                            _bg415a_profile_panel(state, _bg415a_stored_profiles()),
+                            _bg415a_profile_panel(
+                                state, _bg415a_stored_profiles(job.owner_id)
+                            ),
                             _bg415a_declaration_panel(job, state),
                             _bg415a_procedure_panel(state),
                             _bg415a_line_items_panel(job),
@@ -5580,7 +5599,7 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
     )
 
 
-def _bg415a_stored_profiles() -> list[object]:
+def _bg415a_stored_profiles(owner_id: str) -> list[object]:
     """Load local BG415A profiles without blocking the setup UI on store errors."""
 
     from pydantic import ValidationError
@@ -5588,7 +5607,7 @@ def _bg415a_stored_profiles() -> list[object]:
     from customs_assistant.misv.bg415a.export_state import Bg415AProfileStore
 
     try:
-        return list(Bg415AProfileStore().load())
+        return list(Bg415AProfileStore(owner_id=owner_id).load())
     except (OSError, ValueError, ValidationError):
         return []
 
@@ -6921,10 +6940,10 @@ def _apply_valuation_adjustment_overrides(
 
 
 @rt("/batch/item/{job_id}/approve-selected")
-async def post(request, job_id: str):
+async def post(request, job_id: str, session=None):
     """Bulk-approve checked rows and patch the visible AG Grid rows."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return ""
 
@@ -6969,7 +6988,7 @@ def post(
     """Approve a single item from its detail panel."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx < 0 or idx >= len(job.items):
         return ""
 
@@ -7052,7 +7071,7 @@ async def post(request, job_id: str, idx: int, session=None):
     """Save reviewer-entered side-sheet overrides for one batch line item."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx < 0 or idx >= len(job.items):
         return ""
 
@@ -7257,7 +7276,7 @@ async def post(job_id: str, idx: int, session=None):
     """Apply one manually selected origin country to rows still missing origin."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx < 0 or idx >= len(job.items):
         return ""
 
@@ -7340,7 +7359,7 @@ async def post(request, job_id: str, idx: int, session=None):
     """Attach supplemental origin evidence to one row or all rows missing proof."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx < 0 or idx >= len(job.items):
         return ""
 
@@ -7422,7 +7441,7 @@ async def post(request, job_id: str, idx: int, session=None):
     """Save TARIC regulatory reviewer fields for a batch item."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx < 0 or idx >= len(job.items):
         return ""
 
@@ -7507,7 +7526,7 @@ async def post(request, job_id: str, idx: int, session=None):
     """Save provisional customs valuation review fields for a batch item."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx < 0 or idx >= len(job.items):
         return ""
 
@@ -7559,11 +7578,11 @@ async def post(request, job_id: str, idx: int, session=None):
 
 
 @rt("/batch/item/{job_id}/{idx}/detail")
-def get(job_id: str, idx: int, active_tab: str = ""):
+def get(job_id: str, idx: int, active_tab: str = "", session=None):
     """Return inline side panel for item details, with OOB table row highlighting."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx >= len(job.items):
         return ""
 
@@ -7587,10 +7606,10 @@ def get(job_id: str, idx: int, active_tab: str = ""):
 
 
 @rt("/batch/item/{job_id}/{idx}/review")
-def post(job_id: str, idx: int):
+def post(job_id: str, idx: int, session=None):
     """Mark item as reviewed."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx >= len(job.items):
         return ""
 
@@ -7612,11 +7631,11 @@ def post(job_id: str, idx: int):
 
 
 @rt("/batch/item/{job_id}/{idx}/accept")
-def post(job_id: str, idx: int):
+def post(job_id: str, idx: int, session=None):
     """Accept item as-is (mark as resolved)."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx >= len(job.items):
         return ""
 
@@ -7647,10 +7666,10 @@ def post(job_id: str, idx: int):
 
 
 @rt("/batch/item/{job_id}/{idx}/add-details")
-def post(job_id: str, idx: int):
+def post(job_id: str, idx: int, session=None):
     """Show the add details chat interface."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx >= len(job.items):
         return ""
 
@@ -7676,7 +7695,7 @@ def post(
     """Submit additional details and mark as resolved."""
     from fasthtml.common import Div, Tbody
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job or idx >= len(job.items):
         return ""
 
@@ -7826,11 +7845,11 @@ def _packet_review_workbook_bytes(job: BatchJob) -> bytes | None:
 
 
 @rt("/batch/export/{job_id}/excel")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """Excel export with packet-review workbook sheets when review data exists."""
     from customs_assistant.batch.export import generate_excel as gen_xlsx
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return "Job not found"
 
@@ -7871,10 +7890,10 @@ def _compliance_profiles_for_job(job: BatchJob) -> list[DeclarationCompliancePro
 
 
 @rt("/batch/export/{job_id}/audit-pack")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """PDF audit-pack export for one batch."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 
@@ -7892,10 +7911,10 @@ def get(job_id: str):
 
 
 @rt("/batch/export/{job_id}/audit-pack.json")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """Structured JSON audit-pack export for one batch."""
 
-    job = batch_processor.get_job(job_id)
+    job = _authorized_batch_job(job_id, session)
     if not job:
         return PlainTextResponse("Job not found", status_code=404)
 

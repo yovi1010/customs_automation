@@ -93,7 +93,7 @@ class _FakeBatchProcessor:
         self.classifier.calls.clear()
         self.valuator.calls.clear()
 
-    def get_job(self, job_id: str) -> BatchJob | None:
+    def get_job(self, job_id: str, **_: object) -> BatchJob | None:
         return self.jobs.get(job_id)
 
 

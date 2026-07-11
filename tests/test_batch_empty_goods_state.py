@@ -7,6 +7,7 @@ from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ProgressiveReviewTable
 from customs_assistant.batch.document_intelligence import DocumentBundle
 from customs_assistant.batch.models import BatchJob, JobStatus
+from tests.batch_session_scope import bind_job_to_client
 
 NO_NORMALIZED_LINES_MESSAGE = (
     "Document bundle was present but no normalized declaration lines could be produced; "
@@ -46,9 +47,10 @@ def test_batch_status_complete_zero_items_renders_empty_state() -> None:
         processed_items=0,
         items=[],
     )
-    batch_processor.jobs[job.job_id] = job
+    client = TestClient(app)
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
-    response = TestClient(app).get(f"/batch/status/{job.job_id}")
+    response = client.get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
     assert "vibe-empty-state-card" in response.text
@@ -72,9 +74,10 @@ def test_batch_status_error_renders_terminal_failure_state() -> None:
             "'Your project has exceeded its monthly spending cap. Please go to AI Studio.'}}"
         ),
     )
-    batch_processor.jobs[job.job_id] = job
+    client = TestClient(app)
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
-    response = TestClient(app).get(f"/batch/status/{job.job_id}")
+    response = client.get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
     assert "Възникна неочаквана грешка" in response.text
@@ -109,9 +112,10 @@ def test_batch_status_no_normalized_lines_renders_recovery_state() -> None:
         error=NO_NORMALIZED_LINES_MESSAGE,
         document_bundle=DocumentBundle(bundle_id="empty-bundle"),
     )
-    batch_processor.jobs[job.job_id] = job
+    client = TestClient(app)
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
-    response = TestClient(app).get(f"/batch/status/{job.job_id}")
+    response = client.get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
     assert "vibe-empty-state-card" in response.text
@@ -138,9 +142,10 @@ def test_batch_status_blocked_before_decision_renders_recovery_state() -> None:
         error="Packet blocked before decision: Primary commercial invoice did not yield declaration goods lines.",
         document_bundle=DocumentBundle(bundle_id="blocked-before-decision-bundle"),
     )
-    batch_processor.jobs[job.job_id] = job
+    client = TestClient(app)
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
-    response = TestClient(app).get(f"/batch/status/{job.job_id}")
+    response = client.get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
     assert "vibe-empty-state-card" in response.text

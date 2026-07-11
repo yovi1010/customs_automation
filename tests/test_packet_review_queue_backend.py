@@ -8,6 +8,8 @@ from collections.abc import Iterator
 import pytest
 from starlette.testclient import TestClient
 
+from tests.batch_session_scope import bind_job_to_client
+
 os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
@@ -331,10 +333,10 @@ def _action_job(job_id: str = "queue-action") -> BatchJob:
     )
 
 
-def _store_job(batch_processor: object, job: BatchJob) -> None:
+def _store_job(client: TestClient, batch_processor: object, job: BatchJob) -> None:
     """Store a synthetic job in the app batch processor."""
 
-    batch_processor.jobs[job.job_id] = job
+    batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
 
 def test_review_queue_action_route_accept_updates_status_and_event(
@@ -344,7 +346,7 @@ def test_review_queue_action_route_accept_updates_status_and_event(
 
     client, batch_processor = packet_review_action_client
     job = _action_job("queue-accept")
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/packet-review/queue-accept/queue-action",
@@ -376,7 +378,7 @@ def test_review_queue_action_route_edit_updates_status_and_event(
 
     client, batch_processor = packet_review_action_client
     job = _action_job("queue-edit")
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/packet-review/queue-edit/queue-action",
@@ -436,7 +438,7 @@ def test_review_queue_action_route_edit_updates_target_row_payload(
             )
         ],
     )
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/packet-review/queue-edit-row/queue-action",
@@ -468,7 +470,7 @@ def test_review_queue_action_route_reject_updates_status_and_event(
 
     client, batch_processor = packet_review_action_client
     job = _action_job("queue-reject")
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/packet-review/queue-reject/queue-action",
@@ -500,7 +502,7 @@ def test_review_queue_action_route_resolve_updates_status_and_event(
 
     client, batch_processor = packet_review_action_client
     job = _action_job("queue-resolve")
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/packet-review/queue-resolve/queue-action",
@@ -532,7 +534,7 @@ def test_review_queue_action_route_ignore_with_reason_updates_status_and_event(
 
     client, batch_processor = packet_review_action_client
     job = _action_job("queue-ignore")
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/packet-review/queue-ignore/queue-action",
@@ -565,7 +567,7 @@ def test_review_queue_action_route_ignore_without_reason_fails_validation(
 
     client, batch_processor = packet_review_action_client
     job = _action_job("queue-ignore-invalid")
-    _store_job(batch_processor, job)
+    _store_job(client, batch_processor, job)
 
     response = client.post(
         "/batch/packet-review/queue-ignore-invalid/queue-action",
