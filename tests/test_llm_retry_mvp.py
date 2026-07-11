@@ -8,7 +8,31 @@ import asyncio
 
 import pytest
 
+from customs_assistant.core.llm_providers import AnthropicProvider, GoogleProvider, OpenAIProvider
 from customs_assistant.core.utils import _is_retryable, retry_async, with_timeout
+
+
+@pytest.mark.parametrize(
+    ("provider_factory", "environment_keys", "expected_key"),
+    [
+        (OpenAIProvider, ("OPENAI_API_KEY",), "OPENAI_API_KEY"),
+        (AnthropicProvider, ("ANTHROPIC_API_KEY",), "ANTHROPIC_API_KEY"),
+        (GoogleProvider, ("GOOGLE_API_KEY", "GEMINI_API_KEY"), "GOOGLE_API_KEY"),
+    ],
+)
+def test_requested_provider_without_key_fails_during_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_factory: type,
+    environment_keys: tuple[str, ...],
+    expected_key: str,
+) -> None:
+    """Explicit live providers fail before any packet or API operation starts."""
+
+    for key in environment_keys:
+        monkeypatch.delenv(key, raising=False)
+
+    with pytest.raises(ValueError, match=expected_key):
+        provider_factory()
 
 
 class FakeRateLimitError(Exception):

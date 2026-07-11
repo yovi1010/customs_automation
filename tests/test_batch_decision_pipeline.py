@@ -151,6 +151,11 @@ async def test_decision_pipeline_result_exposes_line_groups() -> None:
     assert group.group_id.startswith("dlrg-")
     assert group.total_value == Decimal("25712.50")
     assert group.currency == "EUR"
+    report = {identity.stage: identity for identity in result.provider_report}
+    assert set(report) == {"ocr", "extraction", "classification", "valuation", "origin", "taric"}
+    assert report["classification"].provider == "FakeClassifier"
+    assert report["valuation"].provider == "FakeValuationProvider"
+    assert all(identity.model for identity in result.provider_report)
 
 
 @pytest.mark.asyncio

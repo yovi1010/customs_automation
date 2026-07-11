@@ -160,6 +160,62 @@ class BatchDecisionPipelineResult(BaseModel):
     )
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
+    provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
+
+
+class ProviderStageIdentity(BaseModel):
+    """Provider and model/runtime identity used for one packet stage."""
+
+    stage: str
+    provider: str
+    model: str
+
+
+def _provider_report(
+    bundle: DocumentBundle,
+    *,
+    classifier: object | None,
+    valuation_provider: object | None,
+    origin_provider: object | None,
+    taric_provider: object | None,
+) -> list[ProviderStageIdentity]:
+    """Return reproducible, PII-safe stage provider identities for a packet run."""
+
+    ocr_sources = sorted(
+        {
+            document.page_source_summary.strip()
+            for document in bundle.documents
+            if document.page_source_summary.strip()
+        }
+    )
+    return [
+        ProviderStageIdentity(
+            stage="ocr",
+            provider="document_bundle",
+            model=" | ".join(ocr_sources) or "not_recorded",
+        ),
+        ProviderStageIdentity(
+            stage="extraction",
+            provider="deterministic_document_intelligence",
+            model="declaration_fact_bundle",
+        ),
+        _stage_identity("classification", classifier, "TARICClassifier"),
+        _stage_identity("valuation", valuation_provider, "DeclarationValuationService"),
+        _stage_identity("origin", origin_provider, "DeterministicOriginRuleProvider"),
+        _stage_identity("taric", taric_provider, "TaricDutyService"),
+    ]
+
+
+def _stage_identity(
+    stage: str,
+    provider: object | None,
+    default_provider: str,
+) -> ProviderStageIdentity:
+    """Return class and configured model identity without logging credentials or payloads."""
+
+    provider_name = provider.__class__.__name__ if provider is not None else default_provider
+    model = str(getattr(provider, "model", "") or getattr(provider, "model_name", "") or "default")
+    return ProviderStageIdentity(stage=stage, provider=provider_name, model=model)
 
 
 class BatchDecisionPipeline:
@@ -345,6 +401,13 @@ class BatchDecisionPipeline:
             group_taric_statuses=group_taric_statuses,
             processed_items=processed_items,
             synthesis=synthesis,
+            provider_report=_provider_report(
+                document_bundle,
+                classifier=classifier,
+                valuation_provider=valuation_provider or self.default_valuation_provider,
+                origin_provider=origin_rule_provider or self.origin_rule_provider,
+                taric_provider=taric_risk_provider or self.default_taric_risk_provider,
+            ),
         )
 
     async def _determine_origin_preferences(
