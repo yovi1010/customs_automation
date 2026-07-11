@@ -26,6 +26,10 @@ from customs_assistant.batch.document_intelligence.review_corrections import (
 )
 from customs_assistant.batch.document_intelligence.review_queue import ReviewQueue
 from customs_assistant.batch.document_intelligence.review_summary import PacketReviewSummary
+from customs_assistant.batch.document_intelligence.snapshots import (
+    DerivedArtifact,
+    PacketSnapshotLedger,
+)
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.batch.origin_results import (
     CountryOfOriginResult,
@@ -996,6 +1000,8 @@ class BatchJob(BaseModel):
     packet_decision_trace: PacketDecisionTrace | None = None
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
+    packet_snapshot_ledger: PacketSnapshotLedger | None = None
+    derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: TransportInvoiceExtraction | None = None
