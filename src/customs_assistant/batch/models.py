@@ -31,6 +31,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
+from customs_assistant.batch.domain_readiness import BatchReadinessAggregate
 from customs_assistant.batch.origin_results import (
     CountryOfOriginResult,
     DutyTreatmentResult,
@@ -985,6 +986,7 @@ class BatchJob(BaseModel):
     human_correction_events: list[HumanCorrectionEvent] = Field(default_factory=list)
     packet_review_queue: ReviewQueue | None = None
     packet_readiness: PacketReadinessState | None = None
+    domain_readiness: BatchReadinessAggregate | None = None
     normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
     declaration_line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
     classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
