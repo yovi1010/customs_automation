@@ -67,6 +67,7 @@ from customs_assistant.batch.models import (
     ItemStatus,
     OriginEvidenceAttachment,
     ProcessedLineItem,
+    ProviderStageIdentity,
 )
 from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricEnrichment,
@@ -161,14 +162,6 @@ class BatchDecisionPipelineResult(BaseModel):
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
-
-
-class ProviderStageIdentity(BaseModel):
-    """Provider and model/runtime identity used for one packet stage."""
-
-    stage: str
-    provider: str
-    model: str
 
 
 def _provider_report(

@@ -771,6 +771,7 @@ class BatchProcessor:
                     job.declaration_valuation_worksheet = result.valuation_worksheet
                     job.declaration_completeness_resolution = result.completeness_resolution
                     job.decision_synthesis = result.synthesis
+                    job.provider_report = result.provider_report
                     job.items = result.processed_items
                     job.total_items = len(result.normalized_lines)
                     job.processed_items = len(result.processed_items)
