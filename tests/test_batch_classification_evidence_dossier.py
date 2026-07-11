@@ -9,10 +9,10 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationCandidateSource,
     DeclarationClassificationCandidateStatus,
     DocumentCodeCandidateExpansion,
+    approve_declaration_classification,
     build_classification_evidence_dossier,
     build_declaration_classification_workbench,
     classify_declaration_line,
-    approve_declaration_classification,
 )
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceIndicator,
