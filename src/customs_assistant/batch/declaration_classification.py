@@ -555,17 +555,17 @@ def _candidate_comparison(
 
     accepted_facts = [fact.value for fact in dossier.facts] if dossier is not None else []
     source_codes = [candidate.code for candidate in dossier.candidate_codes] if dossier is not None else []
+    selected_digits = _digits(selected_code or "")
     alternatives = [
         f"{candidate.taric_code}: {candidate.reasoning}".rstrip(": ")
         for candidate in candidates
-        if not candidate.selected
+        if _digits(candidate.taric_code) != selected_digits
     ]
     rejected_facts = [
         alternative
         for alternative in alternatives
         if ":" in alternative and alternative.split(":", 1)[1].strip()
     ]
-    selected_digits = _digits(selected_code or "")
     selected_candidate = next(
         (candidate for candidate in candidates if _digits(candidate.taric_code) == selected_digits),
         None,
@@ -674,7 +674,21 @@ def approve_declaration_classification(
         workbench.candidate_comparison,
         workbench.candidates,
         selected_digits,
-    ).model_copy(
+    )
+    if _candidate_comparison_incomplete(comparison) and not any(
+        action.action_id == "candidate_comparison_required" for action in actions
+    ):
+        actions.append(
+            DeclarationClassificationReviewAction(
+                action_id="candidate_comparison_required",
+                label="Complete candidate comparison",
+                reason=(
+                    "Classification approval requires selected-code reasoning and "
+                    "rejection reasons for every alternative candidate."
+                ),
+            )
+        )
+    comparison = comparison.model_copy(
         update={"review_requirements": [action.reason for action in actions]},
         deep=True,
     )
