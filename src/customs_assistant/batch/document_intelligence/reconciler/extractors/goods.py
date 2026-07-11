@@ -1507,7 +1507,10 @@ class GoodsExtractorMixin:
     ) -> tuple[int | None, dict[str, list[int]]]:
         """Return the header row index and semantic column roles."""
 
-        for index, row in enumerate(table.rows[:5]):
+        # Some OCR providers wrap the complete invoice form in one HTML table,
+        # placing the actual goods header below several seller/buyer/terms rows.
+        # Scan the normalized table instead of assuming the header is near row 1.
+        for index, row in enumerate(table.rows):
             roles: dict[str, list[int]] = {}
             for cell_index, cell in enumerate(row.cells):
                 role = self._column_role(cell, language_codes)
@@ -1650,11 +1653,18 @@ class GoodsExtractorMixin:
                 break
         for index in roles.get("quantity", []):
             if index < len(row.cells):
+                header = header_cells[index] if header_cells and index < len(header_cells) else ""
+                header_unit = self._unit_from_weight_header(header)
                 quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
                 if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
-                    quantity = self._parse_quantity_amount(row.cells[index], unit or "")
+                    quantity = self._parse_quantity_amount(
+                        row.cells[index],
+                        unit or header_unit or "",
+                    )
                 if parsed_unit and (not unit or self._is_packaging_unit_marker(unit)):
                     unit = parsed_unit
+                elif header_unit and not unit:
+                    unit = header_unit
                 if quantity is not None:
                     break
         return quantity, unit

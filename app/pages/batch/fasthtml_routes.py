@@ -7779,6 +7779,7 @@ def NoExtractedGoodsState(job_id: str) -> object:
                         t("batch.empty_goods_start_over"),
                         href="/batch",
                         cls="vibe-batch-export-btn",
+                        style="min-width: 192px; min-height: 40px; justify-content: center;",
                     ),
                     Button(
                         I(cls="bi bi-arrow-counterclockwise me-1"),
@@ -7788,6 +7789,7 @@ def NoExtractedGoodsState(job_id: str) -> object:
                         hx_target="#batch-view",
                         hx_swap="innerHTML",
                         type="button",
+                        style="min-width: 192px; min-height: 40px; justify-content: center;",
                     ),
                     cls="d-flex justify-content-center gap-2 flex-wrap",
                 ),
@@ -8366,6 +8368,41 @@ def OcrTextPanel(
         }}
     }}
 
+    function demoteConflictingAutoPrimary(row) {{
+        if (!row || row.getAttribute('data-auto-primary-candidate') !== 'true') return;
+        var primary = row.querySelector('[name$="_primary"]');
+        if (primary && primary.value === 'true') return;
+        var role = row.querySelector('[name$="_role"]');
+        if (role && role.value === 'primary_goods_invoice') {{
+            role.value = 'supporting_goods_detail';
+        }}
+        if (primary) primary.value = '';
+        row.removeAttribute('data-auto-primary-candidate');
+    }}
+
+    function demoteOtherPrimarySelections(selectedRow) {{
+        if (!selectedRow) return;
+        var panel = selectedRow.closest('#document-evidence-panel');
+        Array.prototype.slice.call((panel || document).querySelectorAll('[data-document-segment-row]')).forEach(function(row) {{
+            if (row === selectedRow) return;
+            var role = row.querySelector('[name$="_role"]');
+            var primary = row.querySelector('[name$="_primary"]');
+            if (role && role.value === 'primary_goods_invoice') role.value = 'supporting_goods_detail';
+            if (primary) primary.value = '';
+        }});
+        var selectedFileId = currentFileId();
+        Object.keys(window.__batchReviewFieldCache || {{}}).forEach(function(fileId) {{
+            if (String(fileId) === String(selectedFileId)) return;
+            var fields = window.__batchReviewFieldCache[fileId] || {{}};
+            Object.keys(fields).forEach(function(name) {{
+                if (!/^field_segment_\\d+_role$/.test(name)) return;
+                if (fields[name] !== 'primary_goods_invoice') return;
+                fields[name] = 'supporting_goods_detail';
+                fields[name.replace(/_role$/, '_primary')] = '';
+            }});
+        }});
+    }}
+
     function updateSegmentCardPageLabel(row) {{
         if (!row) return;
         var pageInput = row.querySelector('[name$="_page_range"]');
@@ -8417,6 +8454,7 @@ def OcrTextPanel(
         var root = panelRoot || document.getElementById('document-evidence-panel');
         if (!root) return;
         Array.prototype.slice.call(root.querySelectorAll('[data-document-segment-row]')).forEach(function(row) {{
+            demoteConflictingAutoPrimary(row);
             syncSegmentPrimaryFromRole(row);
             var ignored = segmentIsIgnored(row);
             row.classList.toggle('ignored', ignored);
@@ -8739,6 +8777,7 @@ def OcrTextPanel(
 
     renderMd(hidden ? hidden.value : '');
     window.restoreBatchReviewFields(currentFileId());
+    window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(document.getElementById('document-evidence-panel'));
     window.applyBatchTotalsAcknowledgement(document.getElementById('document-evidence-panel'));
     window.recalculateBatchTotals(document.getElementById('document-evidence-panel'));
     window.applyBatchVerifyMode(window.__batchVerifyMode);
@@ -8764,6 +8803,9 @@ def OcrTextPanel(
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
                 var segmentRow = e.target.closest('[data-document-segment-row]');
                 if (segmentRow && /_role$|_document_type$|_primary$/.test(e.target.name || '')) {{
+                    if (/_role$/.test(e.target.name || '') && e.target.value === 'primary_goods_invoice') {{
+                        demoteOtherPrimarySelections(segmentRow);
+                    }}
                     syncSegmentPrimaryFromRole(segmentRow);
                 }}
                 if (e.target.hasAttribute('data-segment-ignore-select')) {{
@@ -9204,6 +9246,13 @@ def DetectedDocumentsPanel(
                 data_page_range=page_label,
                 data_segment_type=document_type_label,
                 data_segment_role=document_role_label,
+                data_auto_primary_candidate=(
+                    "true"
+                    if primary_file_selected_elsewhere
+                    and segment.role == DocumentRole.PRIMARY_GOODS_INVOICE
+                    and not segment.is_primary
+                    else None
+                ),
             )
         )
 
