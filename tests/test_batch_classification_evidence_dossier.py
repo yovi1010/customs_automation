@@ -259,8 +259,18 @@ async def test_review_only_code_is_visible_but_does_not_auto_promote_selection()
     assert not any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
     approved = approve_declaration_classification(
         workbench,
-        selected_taric_code="3401209000",
+        selected_taric_code="3401201000",
         reviewer="customs_reviewer",
+    )
+    assert approved.candidate_comparison.selected_code == "3401201000"
+    assert approved.candidate_comparison.selected_reasoning
+    assert any(
+        alternative.startswith("3401209000:")
+        for alternative in approved.candidate_comparison.alternatives_considered
+    )
+    assert not any(
+        rejected.startswith("3401201000:")
+        for rejected in approved.candidate_comparison.rejected_facts
     )
     assert not any(
         "human reviewer must approve" in requirement.casefold()

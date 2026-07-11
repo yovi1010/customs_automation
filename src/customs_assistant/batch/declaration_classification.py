@@ -565,11 +565,18 @@ def _candidate_comparison(
         for alternative in alternatives
         if ":" in alternative and alternative.split(":", 1)[1].strip()
     ]
-    selected_reasoning = result.reasoning.strip()
+    selected_digits = _digits(selected_code or "")
+    selected_candidate = next(
+        (candidate for candidate in candidates if _digits(candidate.taric_code) == selected_digits),
+        None,
+    )
+    selected_reasoning = (
+        selected_candidate.reasoning.strip() if selected_candidate is not None else result.reasoning.strip()
+    )
     if selected_code and selected_reasoning:
         accepted_facts.append(f"{_digits(selected_code)}: {selected_reasoning}")
     return DeclarationClassificationComparison(
-        selected_code=_digits(selected_code or "") or None,
+        selected_code=selected_digits or None,
         selected_reasoning=selected_reasoning,
         accepted_facts=list(dict.fromkeys(accepted_facts)),
         rejected_facts=list(dict.fromkeys(rejected_facts)),
@@ -584,6 +591,44 @@ def _candidate_comparison_incomplete(comparison: DeclarationClassificationCompar
     if not comparison.selected_code or not comparison.selected_reasoning:
         return True
     return any(":" not in alternative for alternative in comparison.alternatives_considered)
+
+
+def _reselect_candidate_comparison(
+    comparison: DeclarationClassificationComparison,
+    candidates: list[DeclarationClassificationCandidate],
+    selected_code: str,
+) -> DeclarationClassificationComparison:
+    """Rebuild comparison selection fields for a reviewer-selected candidate."""
+
+    selected_digits = _digits(selected_code)
+    selected = next(
+        candidate for candidate in candidates if _digits(candidate.taric_code) == selected_digits
+    )
+    candidate_prefixes = tuple(f"{_digits(candidate.taric_code)}:" for candidate in candidates)
+    accepted_facts = [
+        fact for fact in comparison.accepted_facts if not fact.startswith(candidate_prefixes)
+    ]
+    if selected.reasoning.strip():
+        accepted_facts.append(f"{selected_digits}: {selected.reasoning.strip()}")
+    alternatives = [
+        f"{candidate.taric_code}: {candidate.reasoning}".rstrip(": ")
+        for candidate in candidates
+        if _digits(candidate.taric_code) != selected_digits
+    ]
+    return comparison.model_copy(
+        update={
+            "selected_code": selected_digits,
+            "selected_reasoning": selected.reasoning.strip(),
+            "accepted_facts": list(dict.fromkeys(accepted_facts)),
+            "alternatives_considered": list(dict.fromkeys(alternatives)),
+            "rejected_facts": [
+                alternative
+                for alternative in alternatives
+                if ":" in alternative and alternative.split(":", 1)[1].strip()
+            ],
+        },
+        deep=True,
+    )
 
 
 def approve_declaration_classification(
@@ -625,7 +670,11 @@ def approve_declaration_classification(
         for action in workbench.review_actions
         if action.action_id != "reviewer_decision_required"
     ]
-    comparison = workbench.candidate_comparison.model_copy(
+    comparison = _reselect_candidate_comparison(
+        workbench.candidate_comparison,
+        workbench.candidates,
+        selected_digits,
+    ).model_copy(
         update={"review_requirements": [action.reason for action in actions]},
         deep=True,
     )

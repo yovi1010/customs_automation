@@ -829,6 +829,9 @@ async def test_workbench_expands_document_code_before_approval_and_blocks_confli
     assert any(candidate.taric_code == "3917211010" for candidate in workbench.candidates)
     pipe_candidate = next(candidate for candidate in workbench.candidates if candidate.taric_code == "3917211010")
     assert pipe_candidate.selected is False
+    assert workbench.candidate_comparison.selected_code == "3901209000"
+    assert workbench.candidate_comparison.selected_reasoning == expanded.reasoning
+    assert "Model treated HDPE PIPE as finished pipe." not in workbench.candidate_comparison.selected_reasoning
     assert not any(action.action_id == "source_code_mismatch" for action in workbench.review_actions)
     assert not workbench.can_advance_to_taric_enrichment
 
