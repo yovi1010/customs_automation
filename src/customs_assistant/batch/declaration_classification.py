@@ -296,6 +296,17 @@ class DeclarationClassificationReviewAction(BaseModel):
     blocking: bool = True
 
 
+class DeclarationClassificationComparison(BaseModel):
+    """Persisted explanation of selected and rejected classification candidates."""
+
+    selected_code: str | None = None
+    accepted_facts: list[str] = Field(default_factory=list)
+    rejected_facts: list[str] = Field(default_factory=list)
+    alternatives_considered: list[str] = Field(default_factory=list)
+    source_codes_considered: list[str] = Field(default_factory=list)
+    review_requirements: list[str] = Field(default_factory=list)
+
+
 class DeclarationClassificationDecision(BaseModel):
     """Reviewer decision record for a declaration line classification.
 
@@ -355,6 +366,9 @@ class DeclarationClassificationWorkbench(BaseModel):
     bti_references: list[str] = Field(default_factory=list)
     ecj_references: list[str] = Field(default_factory=list)
     classification_evidence_dossier: ClassificationEvidenceDossier | None = None
+    candidate_comparison: DeclarationClassificationComparison = Field(
+        default_factory=DeclarationClassificationComparison
+    )
     chapter_attribute_prompts: list[str] = Field(default_factory=list)
     clarification_required: bool = False
     clarification_question: str | None = None
@@ -482,7 +496,28 @@ def build_declaration_classification_workbench(
     )
     decision_record = decision or DeclarationClassificationDecision()
     selected_code = decision_record.selected_taric_code or _selected_candidate(candidates)
+    comparison = _candidate_comparison(
+        result,
+        candidates,
+        classification_evidence_dossier,
+        selected_code=selected_code,
+    )
     review_actions = _review_actions(line, result, candidates, decision_record)
+    if _candidate_comparison_incomplete(comparison):
+        review_actions.append(
+            DeclarationClassificationReviewAction(
+                action_id="candidate_comparison_required",
+                label="Complete candidate comparison",
+                reason=(
+                    "Classification approval requires selected-code reasoning and "
+                    "rejection reasons for every alternative candidate."
+                ),
+            )
+        )
+    comparison = comparison.model_copy(
+        update={"review_requirements": [action.reason for action in review_actions]},
+        deep=True,
+    )
     return DeclarationClassificationWorkbench(
         line_id=line.line_id,
         source_line_id=line.source_line_id,
@@ -498,6 +533,7 @@ def build_declaration_classification_workbench(
         bti_references=_bti_references(result),
         ecj_references=_ecj_references(result),
         classification_evidence_dossier=classification_evidence_dossier,
+        candidate_comparison=comparison,
         chapter_attribute_prompts=_chapter_attribute_prompts(selected_code),
         clarification_required=result.needs_clarification,
         clarification_question=result.clarification_question,
@@ -505,6 +541,47 @@ def build_declaration_classification_workbench(
         decision=decision_record,
         can_advance_to_taric_enrichment=_can_advance(selected_code, review_actions, decision_record),
     )
+
+
+def _candidate_comparison(
+    result: ClassificationResult,
+    candidates: list[DeclarationClassificationCandidate],
+    dossier: ClassificationEvidenceDossier | None,
+    *,
+    selected_code: str | None,
+) -> DeclarationClassificationComparison:
+    """Build a deterministic comparison suitable for audit persistence."""
+
+    accepted_facts = [fact.value for fact in dossier.facts] if dossier is not None else []
+    source_codes = [candidate.code for candidate in dossier.candidate_codes] if dossier is not None else []
+    alternatives = [
+        f"{candidate.taric_code}: {candidate.reasoning}".rstrip(": ")
+        for candidate in candidates
+        if not candidate.selected
+    ]
+    rejected_facts = [
+        alternative
+        for alternative in alternatives
+        if ":" in alternative and alternative.split(":", 1)[1].strip()
+    ]
+    selected_reasoning = result.reasoning.strip()
+    if selected_code and selected_reasoning:
+        accepted_facts.append(f"{_digits(selected_code)}: {selected_reasoning}")
+    return DeclarationClassificationComparison(
+        selected_code=_digits(selected_code or "") or None,
+        accepted_facts=list(dict.fromkeys(accepted_facts)),
+        rejected_facts=list(dict.fromkeys(rejected_facts)),
+        alternatives_considered=list(dict.fromkeys(alternatives)),
+        source_codes_considered=list(dict.fromkeys(source_codes)),
+    )
+
+
+def _candidate_comparison_incomplete(comparison: DeclarationClassificationComparison) -> bool:
+    """Return whether comparison omissions must block approval."""
+
+    if not comparison.selected_code or not comparison.accepted_facts:
+        return True
+    return any(":" not in alternative for alternative in comparison.alternatives_considered)
 
 
 def approve_declaration_classification(
