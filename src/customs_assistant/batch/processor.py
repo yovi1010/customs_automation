@@ -55,6 +55,7 @@ from customs_assistant.batch.models import (
     UploadedInvoice,
 )
 from customs_assistant.batch.ocr import DocumentExtractor
+from customs_assistant.batch.orchestration import BatchJobRepository, DurableStageOrchestrator
 from customs_assistant.batch.rate_limiter import RateLimiter
 from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvider
 from customs_assistant.batch.valuation import BatchValuator
@@ -399,6 +400,7 @@ class BatchProcessor:
         declaration_origin_rule_provider: DeclarationOriginRuleProvider | None = None,
         declaration_valuation_provider: DeclarationValuationProvider | None = None,
         declaration_taric_risk_provider: DeclarationTaricRiskProvider | None = None,
+        job_repository: BatchJobRepository | None = None,
     ):
         """
         Initialize batch processor.
@@ -420,7 +422,15 @@ class BatchProcessor:
             declaration_taric_risk_provider: Optional TARIC duty/risk provider
                 for tests or custom TARIC enrichment wiring.
         """
-        self.jobs: dict[str, BatchJob] = {}
+        self.jobs: dict[str, BatchJob] | BatchJobRepository = (
+            job_repository if job_repository is not None else {}
+        )
+        self.job_repository = job_repository
+        self.stage_orchestrator = (
+            DurableStageOrchestrator(job_repository)
+            if job_repository is not None
+            else None
+        )
         self._lock = threading.Lock()
         self._assistant = assistant
 
@@ -484,6 +494,9 @@ class BatchProcessor:
         """Remove jobs older than max_age_minutes."""
         cutoff_time = datetime.now() - timedelta(minutes=max_age_minutes)
         with self._lock:
+            if self.job_repository is not None:
+                self.job_repository.cleanup_expired(cutoff_time)
+                return
             stale_keys = [
                 jid for jid, job in self.jobs.items() if job.last_accessed < cutoff_time
             ]
@@ -495,7 +508,10 @@ class BatchProcessor:
     def clear_jobs(self):
         """Clear all active and completed jobs from the processor's memory."""
         with self._lock:
-            self.jobs.clear()
+            if self.job_repository is not None:
+                self.job_repository.clear_unprotected()
+            else:
+                self.jobs.clear()
             logger.info("Cleared all batch jobs manually.")
 
     def submit_job(
@@ -545,6 +561,8 @@ class BatchProcessor:
 
         with self._lock:
             self.jobs[job_id] = job
+            if getattr(self, "stage_orchestrator", None) is not None:
+                self.stage_orchestrator.enqueue(job_id, "packet_pipeline", invoice)
 
         # Start processing in background thread
         thread = threading.Thread(
@@ -554,12 +572,60 @@ class BatchProcessor:
 
         return job_id
 
+    def recover_pending_jobs(self) -> int:
+        """Relaunch persisted packet stages left recoverable by a prior process.
+
+        Returns:
+            Number of background workers relaunched.
+        """
+        if self.stage_orchestrator is None:
+            return 0
+        launched = 0
+        for stage in self.stage_orchestrator.recoverable():
+            if stage.stage != "packet_pipeline":
+                continue
+            invoice = UploadedInvoice.model_validate_json(
+                self.stage_orchestrator.input_payload(stage)
+            )
+            thread = threading.Thread(
+                target=self._run_async_job,
+                args=(stage.job_id, invoice),
+                daemon=True,
+            )
+            thread.start()
+            launched += 1
+        return launched
+
     def _run_async_job(self, job_id: str, invoice: UploadedInvoice):
         """Run async processing in a new event loop (for thread safety)."""
+        attempt = None
+        if self.stage_orchestrator is not None:
+            queued = self.stage_orchestrator.enqueue(
+                job_id, "packet_pipeline", invoice
+            )
+            attempt = self.stage_orchestrator.claim(
+                job_id,
+                "packet_pipeline",
+                queued.input_key,
+                f"thread-{threading.get_ident()}",
+                lease_seconds=3600,
+            )
+            if attempt is None:
+                return
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
             loop.run_until_complete(self._process_job(job_id, invoice))
+            if attempt is not None and self.stage_orchestrator is not None:
+                job = self.jobs[job_id]
+                if job.status == JobStatus.ERROR:
+                    self.stage_orchestrator.fail(attempt, "internal failure")
+                else:
+                    self.stage_orchestrator.commit(
+                        attempt,
+                        {"job_id": job_id, "status": job.status.value},
+                        job=job,
+                    )
         finally:
             # Properly clean up async resources before closing loop
             try:
@@ -583,6 +649,8 @@ class BatchProcessor:
             job = self.jobs.get(job_id)
             if job:
                 job.last_accessed = datetime.now()
+                if self.job_repository is not None:
+                    self.job_repository.save(job)
             return job
 
     def snapshot_jobs(self) -> list[BatchJob]:
@@ -622,6 +690,8 @@ class BatchProcessor:
                                     )
                                     continue
                             setattr(item, k, v)
+                    if self.job_repository is not None:
+                        self.job_repository.save(job)
                     return True
             return False
 
@@ -983,6 +1053,9 @@ class BatchProcessor:
             with self._lock:
                 job.status = JobStatus.ERROR
                 job.error = str(e)
+        finally:
+            if self.job_repository is not None:
+                self.job_repository.save(job)
 
     async def _process_single_item(
         self,

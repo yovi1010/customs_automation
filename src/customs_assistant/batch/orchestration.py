@@ -1,0 +1,405 @@
+"""Durable, resumable batch orchestration backed by SQLite."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Iterator, MutableMapping
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from customs_assistant.batch.models import BatchJob
+
+
+class StageState(StrEnum):
+    """Lifecycle of a resumable stage."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    RETRYABLE_FAILURE = "retryable_failure"
+    REVIEW_WAIT = "review_wait"
+    BLOCKED = "blocked"
+    COMPLETED = "completed"
+    STALE = "stale"
+    CANCELLED = "cancelled"
+
+
+class StageAttempt(BaseModel):
+    """Persisted stage-attempt contract."""
+
+    job_id: str
+    stage: str
+    input_key: str
+    input_digest: str
+    stage_version: str
+    state: StageState = StageState.QUEUED
+    attempt_count: int = 0
+    max_attempts: int = 3
+    worker_id: str | None = None
+    lease_token: str | None = None
+    lease_expires_at: datetime | None = None
+    artifact_digest: str | None = None
+    next_attempt_at: datetime | None = None
+    diagnostic: str | None = None
+
+
+class LeaseLostError(RuntimeError):
+    """A worker no longer owns a stage lease."""
+
+
+class BatchJobRepository(MutableMapping[str, BatchJob]):
+    """Authoritative job store; legacy memory jobs require explicit import at cutover."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = str(path)
+        self._init()
+
+    def _connect(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.path, timeout=30)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA foreign_keys=ON")
+        c.execute("PRAGMA journal_mode=WAL")
+        return c
+
+    def _init(self) -> None:
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as c:
+            c.executescript("""
+        CREATE TABLE IF NOT EXISTS batch_jobs(job_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS artifacts(digest TEXT PRIMARY KEY,payload BLOB NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS stages(job_id TEXT NOT NULL,stage TEXT NOT NULL,input_key TEXT NOT NULL,state TEXT NOT NULL,attempt_count INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,worker_id TEXT,lease_token TEXT,lease_expires_at TEXT,artifact_digest TEXT,next_attempt_at TEXT,diagnostic TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(job_id,stage,input_key),FOREIGN KEY(job_id) REFERENCES batch_jobs(job_id));
+        CREATE TABLE IF NOT EXISTS export_audit(audit_id TEXT PRIMARY KEY,job_id TEXT NOT NULL,payload TEXT NOT NULL,approved INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
+        """)
+            columns = {row["name"] for row in c.execute("PRAGMA table_info(stages)")}
+            if "input_digest" not in columns:
+                c.execute("ALTER TABLE stages ADD COLUMN input_digest TEXT")
+                c.execute("UPDATE stages SET input_digest=input_key WHERE input_digest IS NULL")
+            if "stage_version" not in columns:
+                c.execute("ALTER TABLE stages ADD COLUMN stage_version TEXT NOT NULL DEFAULT 'v1'")
+
+    def __getitem__(self, key: str) -> BatchJob:
+        with self._connect() as c:
+            r = c.execute("SELECT payload FROM batch_jobs WHERE job_id=?", (key,)).fetchone()
+        if r is None:
+            raise KeyError(key)
+        return BatchJob.model_validate_json(r[0])
+
+    def __setitem__(self, key: str, value: BatchJob) -> None:
+        if key != value.job_id:
+            raise ValueError("key must match job_id")
+        with self._connect() as c:
+            c.execute(
+                "INSERT INTO batch_jobs VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
+                (key, value.model_dump_json(exclude_none=False), _iso(_now())),
+            )
+
+    def __delitem__(self, key: str) -> None:
+        with self._connect() as c:
+            row = c.execute("SELECT payload FROM batch_jobs WHERE job_id=?", (key,)).fetchone()
+            if row is None:
+                raise KeyError(key)
+            ledger = BatchJob.model_validate_json(row["payload"]).packet_snapshot_ledger
+            if c.execute("SELECT 1 FROM export_audit WHERE job_id=? AND approved=1", (key,)).fetchone() or (
+                ledger is not None and ledger.active_approval is not None
+            ):
+                raise ValueError("approved audit is retention-protected")
+            c.execute("DELETE FROM stages WHERE job_id=?", (key,))
+            c.execute("DELETE FROM batch_jobs WHERE job_id=?", (key,))
+
+    def __iter__(self) -> Iterator[str]:
+        with self._connect() as c:
+            rows = c.execute("SELECT job_id FROM batch_jobs ORDER BY job_id").fetchall()
+        return iter(r[0] for r in rows)
+
+    def __len__(self) -> int:
+        with self._connect() as c:
+            return int(c.execute("SELECT count(*) FROM batch_jobs").fetchone()[0])
+
+    def save(self, job: BatchJob) -> None:
+        self[job.job_id] = job
+
+    def clear_unprotected(self) -> int:
+        removed = 0
+        for job_id in list(self):
+            try:
+                del self[job_id]
+            except ValueError:
+                continue
+            removed += 1
+        return removed
+
+    def cleanup_expired(self, cutoff: datetime) -> int:
+        """Delete expired jobs while deterministically skipping retained approvals."""
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        removed = 0
+        for job_id in list(self):
+            job = self[job_id]
+            last_accessed = job.last_accessed
+            if last_accessed.tzinfo is None:
+                last_accessed = last_accessed.replace(tzinfo=UTC)
+            if last_accessed >= cutoff:
+                continue
+            try:
+                del self[job_id]
+            except ValueError:
+                continue
+            removed += 1
+        return removed
+
+    def record_audit(self, audit_id: str, job_id: str, payload: dict[str, object], *, approved: bool) -> None:
+        with self._connect() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO export_audit VALUES(?,?,?,?,?)",
+                (audit_id, job_id, _canon(payload).decode(), int(approved), _iso(_now())),
+            )
+
+
+class DurableStageOrchestrator:
+    """Lease, recover, retry, and atomically commit immutable stage outputs."""
+
+    def __init__(self, repository: BatchJobRepository) -> None:
+        self.repository = repository
+
+    def enqueue(
+        self,
+        job_id: str,
+        stage: str,
+        input_payload: object,
+        *,
+        stage_version: str = "v1",
+        max_attempts: int = 3,
+    ) -> StageAttempt:
+        input_digest = hashlib.sha256(_canon(input_payload)).hexdigest()
+        key = hashlib.sha256(_canon({"input_digest": input_digest, "stage_version": stage_version})).hexdigest()
+        with self.repository._connect() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO artifacts VALUES(?,?,?)",
+                (input_digest, _canon(input_payload), _iso(_now())),
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO stages(job_id,stage,input_key,state,max_attempts,updated_at,input_digest,stage_version) VALUES(?,?,?,?,?,?,?,?)",
+                (job_id, stage, key, StageState.QUEUED, max_attempts, _iso(_now()), input_digest, stage_version),
+            )
+        return self.get(job_id, stage, key)
+
+    def claim(
+        self, job_id: str, stage: str, input_key: str, worker_id: str, *, lease_seconds: int = 60
+    ) -> StageAttempt | None:
+        now = _now()
+        token = hashlib.sha256(f"{worker_id}:{now.isoformat()}".encode()).hexdigest()
+        with self.repository._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            r = c.execute(
+                "SELECT * FROM stages WHERE job_id=? AND stage=? AND input_key=?", (job_id, stage, input_key)
+            ).fetchone()
+            if r is None or r["state"] in (
+                StageState.COMPLETED,
+                StageState.BLOCKED,
+                StageState.CANCELLED,
+                StageState.REVIEW_WAIT,
+            ):
+                return None
+            if (
+                r["state"] == StageState.RUNNING
+                and _parse(r["lease_expires_at"])
+                and _parse(r["lease_expires_at"]) > now
+            ):
+                return None
+            if _parse(r["next_attempt_at"]) and _parse(r["next_attempt_at"]) > now:
+                return None
+            n = r["attempt_count"] + 1
+            if n > r["max_attempts"]:
+                c.execute(
+                    "UPDATE stages SET state=?,diagnostic=? WHERE job_id=? AND stage=? AND input_key=?",
+                    (StageState.BLOCKED, "retry limit exhausted; operator review required", job_id, stage, input_key),
+                )
+                return None
+            c.execute(
+                "UPDATE stages SET state=?,attempt_count=?,worker_id=?,lease_token=?,lease_expires_at=?,updated_at=? WHERE job_id=? AND stage=? AND input_key=?",
+                (
+                    StageState.RUNNING,
+                    n,
+                    worker_id,
+                    token,
+                    _iso(now + timedelta(seconds=lease_seconds)),
+                    _iso(now),
+                    job_id,
+                    stage,
+                    input_key,
+                ),
+            )
+        return self.get(job_id, stage, input_key)
+
+    def heartbeat(self, a: StageAttempt, *, lease_seconds: int = 60) -> StageAttempt:
+        self._update(a, "lease_expires_at=?", (_iso(_now() + timedelta(seconds=lease_seconds)),))
+        return self.get(a.job_id, a.stage, a.input_key)
+
+    def commit(self, a: StageAttempt, output: object, *, job: BatchJob | None = None) -> StageAttempt:
+        payload = _canon(output)
+        digest = hashlib.sha256(payload).hexdigest()
+        now = _iso(_now())
+        with self.repository._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            self._owner(c, a)
+            c.execute("INSERT OR IGNORE INTO artifacts VALUES(?,?,?)", (digest, payload, now))
+            if job:
+                c.execute(
+                    "INSERT INTO batch_jobs VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
+                    (job.job_id, job.model_dump_json(exclude_none=False), now),
+                )
+            c.execute(
+                "UPDATE stages SET state=?,artifact_digest=?,lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE job_id=? AND stage=? AND input_key=?",
+                (StageState.COMPLETED, digest, now, a.job_id, a.stage, a.input_key),
+            )
+        return self.get(a.job_id, a.stage, a.input_key)
+
+    def fail(self, a: StageAttempt, diagnostic: str, *, backoff_seconds: int = 0) -> StageAttempt:
+        state = StageState.BLOCKED if a.attempt_count >= a.max_attempts else StageState.RETRYABLE_FAILURE
+        self._update(
+            a,
+            "state=?,diagnostic=?,next_attempt_at=?,lease_token=NULL,lease_expires_at=NULL",
+            (
+                state,
+                "stage execution failed; operator review required",
+                _iso(_now() + timedelta(seconds=backoff_seconds)),
+            ),
+        )
+        return self.get(a.job_id, a.stage, a.input_key)
+
+    def wait_for_review(self, a: StageAttempt) -> StageAttempt:
+        self._update(a, "state=?,lease_token=NULL,lease_expires_at=NULL", (StageState.REVIEW_WAIT,))
+        return self.get(a.job_id, a.stage, a.input_key)
+
+    def resume(self, job_id: str, stage: str, input_key: str) -> StageAttempt:
+        with self.repository._connect() as c:
+            c.execute(
+                "UPDATE stages SET state=?,updated_at=? WHERE job_id=? AND stage=? AND input_key=? AND state=?",
+                (StageState.QUEUED, _iso(_now()), job_id, stage, input_key, StageState.REVIEW_WAIT),
+            )
+        return self.get(job_id, stage, input_key)
+
+    def cancel(self, job_id: str, stage: str, input_key: str) -> StageAttempt:
+        """Cancel an unfinished stage and revoke any outstanding lease."""
+        with self.repository._connect() as c:
+            c.execute(
+                "UPDATE stages SET state=?,lease_token=NULL,lease_expires_at=NULL,updated_at=? "
+                "WHERE job_id=? AND stage=? AND input_key=? AND state<>?",
+                (
+                    StageState.CANCELLED,
+                    _iso(_now()),
+                    job_id,
+                    stage,
+                    input_key,
+                    StageState.COMPLETED,
+                ),
+            )
+        return self.get(job_id, stage, input_key)
+
+    def mark_expired_stale(self) -> int:
+        """Revoke timed-out running attempts so operators can inspect them."""
+        with self.repository._connect() as c:
+            result = c.execute(
+                "UPDATE stages SET state=?,lease_token=NULL,lease_expires_at=NULL,updated_at=? "
+                "WHERE state=? AND lease_expires_at<=?",
+                (StageState.STALE, _iso(_now()), StageState.RUNNING, _iso(_now())),
+            )
+            return result.rowcount
+
+    def recoverable(self) -> list[StageAttempt]:
+        """Return queued, due-retry, and expired-running stages."""
+        now = _iso(_now())
+        with self.repository._connect() as c:
+            rows = c.execute(
+                "SELECT * FROM stages WHERE state=? OR "
+                "(state=? AND (next_attempt_at IS NULL OR next_attempt_at<=?)) OR "
+                "(state=? AND lease_expires_at<=?) ORDER BY job_id,stage,input_key",
+                (StageState.QUEUED, StageState.RETRYABLE_FAILURE, now, StageState.RUNNING, now),
+            ).fetchall()
+        return [_attempt(row) for row in rows]
+
+    def input_payload(self, attempt: StageAttempt) -> bytes:
+        """Return persisted input bytes for restart reconstruction."""
+        return self.artifact(attempt.input_digest)
+
+    def artifact(self, digest: str) -> bytes:
+        with self.repository._connect() as c:
+            r = c.execute("SELECT payload FROM artifacts WHERE digest=?", (digest,)).fetchone()
+        if r is None:
+            raise KeyError(digest)
+        return bytes(r[0])
+
+    def get(self, job_id: str, stage: str, input_key: str) -> StageAttempt:
+        with self.repository._connect() as c:
+            r = c.execute(
+                "SELECT * FROM stages WHERE job_id=? AND stage=? AND input_key=?", (job_id, stage, input_key)
+            ).fetchone()
+        if r is None:
+            raise KeyError((job_id, stage, input_key))
+        return _attempt(r)
+
+    def _update(self, a: StageAttempt, sql: str, values: tuple[object, ...]) -> None:
+        with self.repository._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            self._owner(c, a)
+            if not c.execute(
+                f"UPDATE stages SET {sql},updated_at=? WHERE job_id=? AND stage=? AND input_key=? AND lease_token=?",
+                (*values, _iso(_now()), a.job_id, a.stage, a.input_key, a.lease_token),
+            ).rowcount:
+                raise LeaseLostError("lease lost")
+
+    @staticmethod
+    def _owner(c: sqlite3.Connection, a: StageAttempt) -> None:
+        r = c.execute(
+            "SELECT state,lease_token,lease_expires_at FROM stages WHERE job_id=? AND stage=? AND input_key=?",
+            (a.job_id, a.stage, a.input_key),
+        ).fetchone()
+        if (
+            r is None
+            or r[0] != StageState.RUNNING
+            or r[1] != a.lease_token
+            or not _parse(r[2])
+            or _parse(r[2]) <= _now()
+        ):
+            raise LeaseLostError("lease lost or expired")
+
+
+def _attempt(r: sqlite3.Row) -> StageAttempt:
+    return StageAttempt(
+        job_id=r["job_id"],
+        stage=r["stage"],
+        input_key=r["input_key"],
+        input_digest=r["input_digest"] or r["input_key"],
+        stage_version=r["stage_version"],
+        state=r["state"],
+        attempt_count=r["attempt_count"],
+        max_attempts=r["max_attempts"],
+        worker_id=r["worker_id"],
+        lease_token=r["lease_token"],
+        lease_expires_at=_parse(r["lease_expires_at"]),
+        artifact_digest=r["artifact_digest"],
+        next_attempt_at=_parse(r["next_attempt_at"]),
+        diagnostic=r["diagnostic"],
+    )
+
+
+def _canon(value: object) -> bytes:
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json", exclude_none=False)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _iso(v: datetime) -> str:
+    return v.astimezone(UTC).isoformat()
+
+
+def _parse(v: str | None) -> datetime | None:
+    return datetime.fromisoformat(v) if v else None
