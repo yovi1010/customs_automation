@@ -12,6 +12,7 @@ from customs_assistant.batch.declaration_classification import (
     build_classification_evidence_dossier,
     build_declaration_classification_workbench,
     classify_declaration_line,
+    approve_declaration_classification,
 )
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceIndicator,
@@ -135,6 +136,21 @@ def test_missing_candidate_explanation_blocks_approval_and_persists() -> None:
     )
 
 
+def test_missing_selected_reasoning_blocks_comparison_despite_dossier_facts() -> None:
+    """Product facts cannot substitute for the selected-code rationale."""
+
+    result = _soap_result().model_copy(update={"reasoning": ""}, deep=True)
+    workbench = build_declaration_classification_workbench(
+        _soap_line(),
+        result,
+        classification_evidence_dossier=build_classification_evidence_dossier(_soap_line()),
+    )
+
+    assert workbench.candidate_comparison.accepted_facts
+    assert workbench.candidate_comparison.selected_reasoning == ""
+    assert any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
+
+
 def test_set6_dossier_contains_supporting_codes_and_excludes_valuation_origin_noise() -> None:
     """SET_6-style dossier keeps classification facts and suppresses non-classification facts."""
 
@@ -241,6 +257,15 @@ async def test_review_only_code_is_visible_but_does_not_auto_promote_selection()
     assert any("3401201000" in rejected for rejected in comparison.rejected_facts)
     assert any("3401209000" in fact for fact in comparison.accepted_facts)
     assert not any(action.action_id == "candidate_comparison_required" for action in workbench.review_actions)
+    approved = approve_declaration_classification(
+        workbench,
+        selected_taric_code="3401209000",
+        reviewer="customs_reviewer",
+    )
+    assert not any(
+        "human reviewer must approve" in requirement.casefold()
+        for requirement in approved.candidate_comparison.review_requirements
+    )
 
 
 def _soap_line() -> NormalizedDeclarationLine:

@@ -300,6 +300,7 @@ class DeclarationClassificationComparison(BaseModel):
     """Persisted explanation of selected and rejected classification candidates."""
 
     selected_code: str | None = None
+    selected_reasoning: str = ""
     accepted_facts: list[str] = Field(default_factory=list)
     rejected_facts: list[str] = Field(default_factory=list)
     alternatives_considered: list[str] = Field(default_factory=list)
@@ -569,6 +570,7 @@ def _candidate_comparison(
         accepted_facts.append(f"{_digits(selected_code)}: {selected_reasoning}")
     return DeclarationClassificationComparison(
         selected_code=_digits(selected_code or "") or None,
+        selected_reasoning=selected_reasoning,
         accepted_facts=list(dict.fromkeys(accepted_facts)),
         rejected_facts=list(dict.fromkeys(rejected_facts)),
         alternatives_considered=list(dict.fromkeys(alternatives)),
@@ -579,7 +581,7 @@ def _candidate_comparison(
 def _candidate_comparison_incomplete(comparison: DeclarationClassificationComparison) -> bool:
     """Return whether comparison omissions must block approval."""
 
-    if not comparison.selected_code or not comparison.accepted_facts:
+    if not comparison.selected_code or not comparison.selected_reasoning:
         return True
     return any(":" not in alternative for alternative in comparison.alternatives_considered)
 
@@ -623,10 +625,15 @@ def approve_declaration_classification(
         for action in workbench.review_actions
         if action.action_id != "reviewer_decision_required"
     ]
+    comparison = workbench.candidate_comparison.model_copy(
+        update={"review_requirements": [action.reason for action in actions]},
+        deep=True,
+    )
     return workbench.model_copy(
         update={
             "decision": decision,
             "review_actions": actions,
+            "candidate_comparison": comparison,
             "can_advance_to_taric_enrichment": _can_advance(selected_digits, actions, decision),
         },
         deep=True,
