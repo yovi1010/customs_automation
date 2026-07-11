@@ -1,0 +1,489 @@
+"""Immutable reviewed packet snapshots and deterministic artifact invalidation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime  # noqa: TC003 - resolved by Pydantic at runtime
+from enum import StrEnum
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink  # noqa: TC001
+from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow  # noqa: TC001
+
+
+class _SnapshotModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SnapshotIssue(_SnapshotModel):
+    """Review issue captured exactly as it existed at one packet revision."""
+
+    issue_id: str
+    severity: Literal["warning", "blocking"]
+    resolved: bool = False
+
+
+class ReviewedPacketSnapshot(_SnapshotModel):
+    """Immutable, content-addressed projection of reviewed packet evidence."""
+
+    schema_version: str = "reviewed_packet_snapshot.v1"
+    snapshot_id: str
+    packet_id: str
+    owner_id: str
+    revision: int = Field(ge=0)
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    base_artifact_hashes: dict[str, str]
+    command_log_position: int = Field(ge=0)
+    reviewed_values: dict[str, str] = Field(default_factory=dict)
+    reviewed_rows: tuple[ReviewedGoodsRow, ...] = ()
+    reviewed_links: tuple[EntityGraphLink, ...] = ()
+    issues: tuple[SnapshotIssue, ...] = ()
+    schema_versions: dict[str, str] = Field(default_factory=dict)
+    actor_id: str
+    created_at: datetime
+
+    @model_validator(mode="after")
+    def validate_content_hash(self) -> Self:
+        if self.content_sha256 != _snapshot_content_hash(self):
+            raise ValueError("snapshot content hash does not match reviewed content")
+        return self
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        snapshot_id: str,
+        packet_id: str,
+        owner_id: str,
+        revision: int,
+        base_artifact_hashes: dict[str, str],
+        command_log_position: int,
+        reviewed_values: dict[str, str],
+        actor_id: str,
+        created_at: datetime,
+        reviewed_rows: tuple[ReviewedGoodsRow, ...] = (),
+        reviewed_links: tuple[EntityGraphLink, ...] = (),
+        issues: tuple[SnapshotIssue, ...] = (),
+        schema_versions: dict[str, str] | None = None,
+    ) -> Self:
+        """Build a snapshot with a deterministic hash over substantive content."""
+
+        versions = schema_versions or {}
+        provisional = cls.model_construct(
+            schema_version="reviewed_packet_snapshot.v1",
+            snapshot_id=snapshot_id,
+            packet_id=packet_id,
+            owner_id=owner_id,
+            revision=revision,
+            content_sha256="0" * 64,
+            base_artifact_hashes=dict(sorted(base_artifact_hashes.items())),
+            command_log_position=command_log_position,
+            reviewed_values=dict(sorted(reviewed_values.items())),
+            reviewed_rows=tuple(sorted(reviewed_rows, key=lambda row: row.line_id)),
+            reviewed_links=tuple(sorted(reviewed_links, key=lambda link: link.link_id)),
+            issues=tuple(sorted(issues, key=lambda issue: issue.issue_id)),
+            schema_versions=dict(sorted(versions.items())),
+            actor_id=actor_id,
+            created_at=created_at,
+        )
+        return cls.model_validate(
+            provisional.model_copy(update={"content_sha256": _snapshot_content_hash(provisional)})
+        )
+
+    @property
+    def unresolved_blocking_issue_ids(self) -> tuple[str, ...]:
+        """Return stable IDs for unresolved blockers in deterministic order."""
+
+        return tuple(item.issue_id for item in self.issues if item.severity == "blocking" and not item.resolved)
+
+
+class ApprovedPacketSnapshot(_SnapshotModel):
+    """Approval bound to an exact reviewed snapshot and content hash."""
+
+    schema_version: str = "approved_packet_snapshot.v1"
+    approval_id: str
+    snapshot_id: str
+    snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    packet_id: str
+    owner_id: str
+    actor_id: str
+    scope: str = "packet"
+    reason: str = Field(min_length=1)
+    approved_at: datetime
+    superseded: bool = False
+    superseded_reason: str | None = None
+
+
+class SnapshotAuditEvent(_SnapshotModel):
+    """Attributable approval, reopen, or supersession event."""
+
+    event_id: str
+    action: Literal["approve", "reopen", "supersede"]
+    snapshot_id: str
+    actor_id: str
+    reason: str
+    occurred_at: datetime
+
+
+class PacketSnapshotLedger(_SnapshotModel):
+    """Append-only packet snapshot and approval history."""
+
+    schema_version: str = "packet_snapshot_ledger.v1"
+    packet_id: str
+    owner_id: str
+    snapshots: tuple[ReviewedPacketSnapshot, ...] = ()
+    approvals: tuple[ApprovedPacketSnapshot, ...] = ()
+    audit_events: tuple[SnapshotAuditEvent, ...] = ()
+
+    @classmethod
+    def empty(cls, *, packet_id: str, owner_id: str) -> Self:
+        """Create an empty ledger for one owner-scoped packet."""
+
+        return cls(packet_id=packet_id, owner_id=owner_id)
+
+    @property
+    def current_snapshot(self) -> ReviewedPacketSnapshot:
+        """Return the latest immutable revision."""
+
+        if not self.snapshots:
+            raise ValueError("snapshot ledger is empty")
+        return self.snapshots[-1]
+
+    @property
+    def active_approval(self) -> ApprovedPacketSnapshot | None:
+        """Return the active approval for the current revision, if one exists."""
+
+        if not self.snapshots:
+            return None
+        current = self.current_snapshot
+        return next(
+            (
+                item
+                for item in reversed(self.approvals)
+                if not item.superseded
+                and item.snapshot_id == current.snapshot_id
+                and item.snapshot_sha256 == current.content_sha256
+            ),
+            None,
+        )
+
+    def add_snapshot(self, snapshot: ReviewedPacketSnapshot) -> Self:
+        """Append the next revision and supersede prior active approvals."""
+
+        self._authorize(snapshot.packet_id, snapshot.owner_id)
+        expected_revision = len(self.snapshots)
+        if snapshot.revision != expected_revision:
+            raise ValueError(f"snapshot revision must be {expected_revision}")
+        approvals = tuple(
+            item.model_copy(update={"superseded": True, "superseded_reason": "new_packet_revision"})
+            if not item.superseded
+            else item
+            for item in self.approvals
+        )
+        return self.model_copy(update={"snapshots": (*self.snapshots, snapshot), "approvals": approvals})
+
+    def approve(
+        self,
+        *,
+        snapshot_id: str,
+        expected_sha256: str,
+        actor_id: str,
+        owner_id: str,
+        reason: str,
+        approved_at: datetime,
+        scope: str = "packet",
+    ) -> Self:
+        """Approve only the current, unchanged, blocker-free revision."""
+
+        self._authorize(self.packet_id, owner_id)
+        snapshot = self.current_snapshot
+        if snapshot.snapshot_id != snapshot_id or snapshot.content_sha256 != expected_sha256:
+            raise ValueError("snapshot ID or hash changed")
+        if snapshot.unresolved_blocking_issue_ids:
+            raise ValueError("snapshot has unresolved blocking issues")
+        if any(item.snapshot_id == snapshot_id and not item.superseded for item in self.approvals):
+            raise ValueError("snapshot is already approved")
+        approval = ApprovedPacketSnapshot(
+            approval_id=f"approval:{snapshot_id}:{len(self.approvals)}",
+            snapshot_id=snapshot_id,
+            snapshot_sha256=expected_sha256,
+            packet_id=self.packet_id,
+            owner_id=self.owner_id,
+            actor_id=actor_id,
+            scope=scope,
+            reason=reason,
+            approved_at=approved_at,
+        )
+        event = SnapshotAuditEvent(
+            event_id=f"audit:approve:{snapshot_id}:{len(self.audit_events)}",
+            action="approve",
+            snapshot_id=snapshot_id,
+            actor_id=actor_id,
+            reason=reason,
+            occurred_at=approved_at,
+        )
+        return self.model_copy(
+            update={"approvals": (*self.approvals, approval), "audit_events": (*self.audit_events, event)}
+        )
+
+    def reopen(
+        self,
+        *,
+        snapshot_id: str,
+        actor_id: str,
+        owner_id: str,
+        reason: str,
+        reopened_at: datetime,
+    ) -> Self:
+        """Supersede an active approval and retain a reopen audit event."""
+
+        self._authorize(self.packet_id, owner_id)
+        found = False
+        approvals: list[ApprovedPacketSnapshot] = []
+        for item in self.approvals:
+            if item.snapshot_id == snapshot_id and not item.superseded:
+                found = True
+                approvals.append(item.model_copy(update={"superseded": True, "superseded_reason": reason}))
+            else:
+                approvals.append(item)
+        if not found:
+            raise ValueError("snapshot has no active approval")
+        event = SnapshotAuditEvent(
+            event_id=f"audit:reopen:{snapshot_id}:{len(self.audit_events)}",
+            action="reopen",
+            snapshot_id=snapshot_id,
+            actor_id=actor_id,
+            reason=reason,
+            occurred_at=reopened_at,
+        )
+        return self.model_copy(update={"approvals": tuple(approvals), "audit_events": (*self.audit_events, event)})
+
+    def _authorize(self, packet_id: str, owner_id: str) -> None:
+        if packet_id != self.packet_id or owner_id != self.owner_id:
+            raise PermissionError("packet snapshot is not accessible")
+
+
+class DerivedArtifactKind(StrEnum):
+    DECLARATION_LINES = "declaration_lines"
+    CLASSIFICATION = "classification"
+    ORIGIN = "origin"
+    VALUATION = "valuation"
+    TARIC_NTM = "taric_ntm"
+    DUTY = "duty"
+    READINESS = "readiness"
+    XML = "xml"
+
+
+class DerivedArtifact(_SnapshotModel):
+    """Versioned downstream result bound to exact reviewed input."""
+
+    artifact_id: str
+    kind: DerivedArtifactKind
+    input_snapshot_id: str
+    input_snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    dependency_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    algorithm_version: str
+    config_version: str = "default"
+    stale: bool = False
+    stale_reason: str | None = None
+
+    def is_current(self, *, snapshot_id: str, snapshot_sha256: str, dependency_sha256: str | None = None) -> bool:
+        """Return whether this artifact is safe for current workflow use."""
+
+        return (
+            not self.stale
+            and self.input_snapshot_id == snapshot_id
+            and self.input_snapshot_sha256 == snapshot_sha256
+            and (dependency_sha256 is None or self.dependency_sha256 == dependency_sha256)
+        )
+
+
+class InvalidationResult(_SnapshotModel):
+    """Deterministic stale/current partition after reviewed input changes."""
+
+    changed_field_keys: tuple[str, ...]
+    stale_artifacts: tuple[DerivedArtifact, ...]
+    reusable_artifacts: tuple[DerivedArtifact, ...]
+
+
+_DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
+    "document.": frozenset(set(DerivedArtifactKind)),
+    "goods.description": frozenset(
+        {
+            DerivedArtifactKind.DECLARATION_LINES,
+            DerivedArtifactKind.CLASSIFICATION,
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "goods.identity": frozenset(set(DerivedArtifactKind)),
+    "goods.amount": frozenset(
+        {
+            DerivedArtifactKind.DECLARATION_LINES,
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "origin.": frozenset(
+        {DerivedArtifactKind.ORIGIN, DerivedArtifactKind.DUTY, DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}
+    ),
+    "valuation.": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "invoice.price": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "invoice.incoterm": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "link.": frozenset(set(DerivedArtifactKind)),
+    "allocation.": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "issue.": frozenset({DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}),
+}
+
+
+def compute_invalidation(changed_field_keys: set[str], artifacts: tuple[DerivedArtifact, ...]) -> InvalidationResult:
+    """Mark only artifacts whose deterministic dependency inputs changed."""
+
+    affected: set[DerivedArtifactKind] = set()
+    for field_key in changed_field_keys:
+        for prefix, kinds in _DEPENDENCIES.items():
+            if field_key.startswith(prefix):
+                affected.update(kinds)
+    stale: list[DerivedArtifact] = []
+    reusable: list[DerivedArtifact] = []
+    reason = "reviewed_inputs_changed:" + ",".join(sorted(changed_field_keys))
+    for artifact in sorted(artifacts, key=lambda item: (item.kind.value, item.artifact_id)):
+        if artifact.kind in affected:
+            stale.append(artifact.model_copy(update={"stale": True, "stale_reason": reason}))
+        else:
+            reusable.append(artifact)
+    return InvalidationResult(
+        changed_field_keys=tuple(sorted(changed_field_keys)),
+        stale_artifacts=tuple(stale),
+        reusable_artifacts=tuple(reusable),
+    )
+
+
+def current_artifact(
+    kind: DerivedArtifactKind,
+    *,
+    ledger: PacketSnapshotLedger,
+    artifacts: tuple[DerivedArtifact, ...],
+    dependency_sha256: str | None = None,
+) -> DerivedArtifact | None:
+    """Return only an artifact bound to the active approved packet revision."""
+
+    approval = ledger.active_approval
+    if approval is None:
+        return None
+    matches = [
+        item
+        for item in artifacts
+        if item.kind == kind
+        and item.is_current(
+            snapshot_id=approval.snapshot_id,
+            snapshot_sha256=approval.snapshot_sha256,
+            dependency_sha256=dependency_sha256,
+        )
+    ]
+    if not matches:
+        return None
+    return sorted(matches, key=lambda item: item.artifact_id)[-1]
+
+
+def invalidate_for_snapshot_change(
+    previous: ReviewedPacketSnapshot,
+    current: ReviewedPacketSnapshot,
+    artifacts: tuple[DerivedArtifact, ...],
+) -> InvalidationResult:
+    """Compare immutable revisions and stale only affected derived artifacts."""
+
+    if previous.packet_id != current.packet_id or previous.owner_id != current.owner_id:
+        raise PermissionError("snapshots do not belong to the same owner-scoped packet")
+    changed = {
+        key
+        for key in set(previous.reviewed_values) | set(current.reviewed_values)
+        if previous.reviewed_values.get(key) != current.reviewed_values.get(key)
+    }
+    if previous.base_artifact_hashes != current.base_artifact_hashes:
+        changed.add("document.base_artifacts")
+    previous_rows = {item.line_id: item for item in previous.reviewed_rows}
+    current_rows = {item.line_id: item for item in current.reviewed_rows}
+    if set(previous_rows) != set(current_rows):
+        changed.add("goods.identity")
+    for line_id in set(previous_rows) & set(current_rows):
+        before = previous_rows[line_id]
+        after = current_rows[line_id]
+        if before.description != after.description or before.observation_ids != after.observation_ids:
+            changed.add("goods.description")
+        if (
+            before.quantity != after.quantity
+            or before.unit != after.unit
+            or before.unit_price != after.unit_price
+            or before.line_value != after.line_value
+            or before.currency != after.currency
+        ):
+            changed.add("goods.amount")
+        if before.origin_country != after.origin_country:
+            changed.add("origin.evidence")
+    if previous.reviewed_links != current.reviewed_links:
+        changed.add("link.graph")
+    if previous.issues != current.issues:
+        changed.add("issue.gate")
+    return compute_invalidation(changed, artifacts)
+
+
+def _snapshot_content_hash(snapshot: ReviewedPacketSnapshot) -> str:
+    payload: dict[str, object] = {
+        "schema_version": snapshot.schema_version,
+        "packet_id": snapshot.packet_id,
+        "owner_id": snapshot.owner_id,
+        "revision": snapshot.revision,
+        "base_artifact_hashes": dict(sorted(snapshot.base_artifact_hashes.items())),
+        "command_log_position": snapshot.command_log_position,
+        "reviewed_values": dict(sorted(snapshot.reviewed_values.items())),
+        "reviewed_rows": [
+            item.model_dump(mode="json") for item in sorted(snapshot.reviewed_rows, key=lambda row: row.line_id)
+        ],
+        "reviewed_links": [
+            item.model_dump(mode="json") for item in sorted(snapshot.reviewed_links, key=lambda link: link.link_id)
+        ],
+        "issues": [item.model_dump(mode="json") for item in sorted(snapshot.issues, key=lambda issue: issue.issue_id)],
+        "schema_versions": dict(sorted(snapshot.schema_versions.items())),
+    }
+    return _sha256(payload)
+
+
+def _sha256(payload: dict[str, object]) -> str:
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()

@@ -1,5 +1,8 @@
 """Document intelligence helpers for batch ingestion."""
 
+from customs_assistant.batch.document_intelligence.material_field_verifier import (
+    MaterialFieldVerifier,
+)
 from customs_assistant.batch.document_intelligence.models import (
     CountryDeclarationFacts,
     CurrencyDeclarationFacts,
@@ -60,41 +63,16 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaLineItem,
     SchemaValidationIssue,
     ShipmentDeclarationFacts,
+    StructuredDocumentExtraction,
+    StructuredDocumentLineItem,
     SupportingDocumentEvidenceItem,
     SupportingDocumentEvidenceStore,
     SupportingEvidenceBucket,
-    StructuredDocumentExtraction,
-    StructuredDocumentLineItem,
     TransportDeclarationFacts,
     TransportEvidence,
     TriageDecisionAudit,
     TriageSignalExplanation,
     ValuationEvidence,
-)
-from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
-from customs_assistant.batch.document_intelligence.review_corrections import (
-    HumanCorrectionEvent,
-    HumanCorrectionSummary,
-    HumanCorrectionType,
-    MAX_CORRECTION_SOURCE_EXCERPT_CHARS,
-    ReviewCorrectionAuditRecord,
-    ReviewCorrectionRejection,
-    ReviewCorrectionResult,
-    ReviewFieldCorrection,
-    append_human_correction_event,
-    apply_review_corrections,
-    summarize_human_correction_events,
-)
-from customs_assistant.batch.document_intelligence.review_schemas import (
-    get_review_schema,
-    supported_review_document_types,
-)
-from customs_assistant.batch.document_intelligence.packet_readiness import (
-    PacketReadinessState,
-    PacketReadinessStatus,
-    build_packet_readiness_state,
-    mark_packet_approved,
-    mark_packet_exported,
 )
 from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyIssue,
@@ -103,6 +81,39 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencySeverity,
     PacketConsistencySourceReference,
     PacketConsistencyStatus,
+)
+from customs_assistant.batch.document_intelligence.packet_readiness import (
+    PacketReadinessState,
+    PacketReadinessStatus,
+    build_packet_readiness_state,
+    mark_packet_approved,
+    mark_packet_exported,
+)
+from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
+from customs_assistant.batch.document_intelligence.review_corrections import (
+    MAX_CORRECTION_SOURCE_EXCERPT_CHARS,
+    HumanCorrectionEvent,
+    HumanCorrectionSummary,
+    HumanCorrectionType,
+    ReviewCorrectionAuditRecord,
+    ReviewCorrectionRejection,
+    ReviewCorrectionResult,
+    ReviewFieldCorrection,
+    append_human_correction_event,
+    apply_review_corrections,
+    summarize_human_correction_events,
+)
+from customs_assistant.batch.document_intelligence.review_queue import (
+    ReviewQueue,
+    ReviewQueueItem,
+    ReviewQueueSection,
+    ReviewQueueSourceReference,
+    apply_review_queue_action,
+    build_review_queue,
+)
+from customs_assistant.batch.document_intelligence.review_schemas import (
+    get_review_schema,
+    supported_review_document_types,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     PacketReviewIssueCard,
@@ -115,19 +126,21 @@ from customs_assistant.batch.document_intelligence.review_summary import (
     packet_review_status_from_validation,
     route_packet_review_issue,
 )
-from customs_assistant.batch.document_intelligence.review_queue import (
-    ReviewQueue,
-    ReviewQueueItem,
-    ReviewQueueSection,
-    ReviewQueueSourceReference,
-    apply_review_queue_action,
-    build_review_queue,
+from customs_assistant.batch.document_intelligence.snapshots import (
+    ApprovedPacketSnapshot,
+    DerivedArtifact,
+    DerivedArtifactKind,
+    InvalidationResult,
+    PacketSnapshotLedger,
+    ReviewedPacketSnapshot,
+    SnapshotAuditEvent,
+    SnapshotIssue,
+    compute_invalidation,
+    current_artifact,
+    invalidate_for_snapshot_change,
 )
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
-)
-from customs_assistant.batch.document_intelligence.material_field_verifier import (
-    MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
 from customs_assistant.batch.document_intelligence.validation import (
@@ -141,7 +154,9 @@ from customs_assistant.batch.document_intelligence.validation import (
 )
 
 __all__ = [
+    "MAX_CORRECTION_SOURCE_EXCERPT_CHARS",
     "PACKET_DOCUMENT_CHECKLIST_KEYS",
+    "ApprovedPacketSnapshot",
     "CountryDeclarationFacts",
     "CurrencyDeclarationFacts",
     "DeclarationFact",
@@ -150,6 +165,8 @@ __all__ = [
     "DeclarationGoodsLine",
     "DeclarationMissingSourceWarning",
     "DeclarationSourceAnchor",
+    "DerivedArtifact",
+    "DerivedArtifactKind",
     "DocumentBundle",
     "DocumentEvidenceUse",
     "DocumentInput",
@@ -187,6 +204,7 @@ __all__ = [
     "HumanCorrectionSummary",
     "HumanCorrectionType",
     "IncotermDeclarationFacts",
+    "InvalidationResult",
     "InvoiceDeclarationFacts",
     "InvoiceLineExtractionResult",
     "InvoiceLineMergeDiagnostic",
@@ -195,15 +213,15 @@ __all__ = [
     "OcrTable",
     "OcrTableRow",
     "PackageDeclarationFacts",
-    "PacketDocumentChecklist",
-    "PacketDocumentChecklistItem",
-    "PacketDocumentChecklistStatus",
     "PacketConsistencyIssue",
     "PacketConsistencyIssueType",
     "PacketConsistencyReport",
     "PacketConsistencySeverity",
     "PacketConsistencySourceReference",
     "PacketConsistencyStatus",
+    "PacketDocumentChecklist",
+    "PacketDocumentChecklistItem",
+    "PacketDocumentChecklistStatus",
     "PacketReadinessState",
     "PacketReadinessStatus",
     "PacketReviewIssueCard",
@@ -211,14 +229,11 @@ __all__ = [
     "PacketReviewIssueSectionSummary",
     "PacketReviewStatus",
     "PacketReviewSummary",
+    "PacketSnapshotLedger",
     "PartyDeclarationFacts",
     "PrimaryInvoiceScope",
     "PrimaryInvoiceScopeSegment",
     "ReferenceNumberDeclarationFacts",
-    "ReviewQueue",
-    "ReviewQueueItem",
-    "ReviewQueueSection",
-    "ReviewQueueSourceReference",
     "ReviewCorrectionAuditRecord",
     "ReviewCorrectionRejection",
     "ReviewCorrectionResult",
@@ -226,25 +241,31 @@ __all__ = [
     "ReviewFieldSpec",
     "ReviewFieldType",
     "ReviewLineItemColumnSpec",
+    "ReviewQueue",
+    "ReviewQueueItem",
+    "ReviewQueueSection",
+    "ReviewQueueSourceReference",
     "ReviewTotalsMode",
     "ReviewTotalsPolicy",
     "ReviewUiSection",
+    "ReviewedPacketSnapshot",
     "SchemaExtractionResult",
     "SchemaFieldValue",
     "SchemaLineItem",
     "SchemaValidationIssue",
     "ShipmentDeclarationFacts",
+    "SnapshotAuditEvent",
+    "SnapshotIssue",
+    "StructuredDocumentExtraction",
+    "StructuredDocumentLineItem",
     "SupportingDocumentEvidenceItem",
     "SupportingDocumentEvidenceStore",
     "SupportingEvidenceBucket",
-    "StructuredDocumentExtraction",
-    "StructuredDocumentLineItem",
     "TransportDeclarationFacts",
     "TransportEvidence",
     "TriageDecisionAudit",
     "TriageSignalExplanation",
     "ValuationEvidence",
-    "MAX_CORRECTION_SOURCE_EXCERPT_CHARS",
     "append_human_correction_event",
     "apply_review_corrections",
     "apply_review_queue_action",
@@ -253,7 +274,10 @@ __all__ = [
     "build_packet_review_issue_sections",
     "build_packet_review_summary",
     "build_review_queue",
+    "compute_invalidation",
+    "current_artifact",
     "get_review_schema",
+    "invalidate_for_snapshot_change",
     "mark_packet_approved",
     "mark_packet_exported",
     "packet_review_status_from_validation",
