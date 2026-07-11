@@ -8,11 +8,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from customs_assistant.batch import decision_pipeline as pipeline_module
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
+    _provider_report,
     _lines_with_selected_classification,
     _processed_item_from_declaration,
+    _stage_identity,
 )
 from customs_assistant.batch.decision_trace import _selected_taric_code
 from customs_assistant.batch.declaration_classification import (
@@ -77,6 +80,43 @@ class FakeExpansionProvider:
                 confidence=0.9,
             )
         ]
+
+
+def test_stage_identity_uses_wrapper_configured_provider_and_model() -> None:
+    """Classifier/orchestrator wrappers report their actual configured LLM identity."""
+
+    class ConfiguredWrapper:
+        _model_provider = "nvidia"
+        _model_id = "google/gemma-4-31b-it"
+
+    identity = _stage_identity("classification", ConfiguredWrapper(), "TARICClassifier")
+
+    assert identity.provider == "nvidia"
+    assert identity.model == "google/gemma-4-31b-it"
+
+
+def test_provider_report_marks_each_skipped_decision_stage_independently() -> None:
+    """A classified packet does not imply valuation, origin, or TARIC ran."""
+
+    report = {
+        identity.stage: identity
+        for identity in _provider_report(
+            DocumentBundle(bundle_id="partial-stage-report"),
+            classifier=FakeClassifier(hostalen_classification_result()),
+            valuation_provider=None,
+            origin_provider=None,
+            taric_provider=None,
+            classification_checked=True,
+            valuation_checked=False,
+            origin_checked=False,
+            taric_checked=False,
+        )
+    }
+
+    assert report["classification"].provider == "FakeClassifier"
+    for stage in ("valuation", "origin", "taric"):
+        assert report[stage].provider == "not_checked"
+        assert report[stage].model == "not_checked"
 
 
 class RecordingExpansionProvider:
@@ -151,16 +191,27 @@ async def test_decision_pipeline_result_exposes_line_groups() -> None:
     assert group.group_id.startswith("dlrg-")
     assert group.total_value == Decimal("25712.50")
     assert group.currency == "EUR"
+    report = {identity.stage: identity for identity in result.provider_report}
+    assert set(report) == {"ocr", "extraction", "classification", "valuation", "origin", "taric"}
+    assert report["classification"].provider == "FakeClassifier"
+    assert report["valuation"].provider == "FakeValuationProvider"
+    assert all(identity.model for identity in result.provider_report)
 
 
 @pytest.mark.asyncio
-async def test_decision_pipeline_empty_lines_exposes_empty_line_groups() -> None:
+async def test_decision_pipeline_empty_lines_exposes_empty_line_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An empty normalized declaration line list produces an empty group list."""
+
+    def fail_if_constructed() -> None:
+        raise AssertionError("empty packets must not initialize an LLM classifier")
+
+    monkeypatch.setattr(pipeline_module, "TARICClassifier", fail_if_constructed)
 
     result = await BatchDecisionPipeline().run(
         job=BatchJob(job_id="empty-pipeline"),
         document_bundle=DocumentBundle(bundle_id="empty-bundle"),
-        classifier=FakeClassifier(hostalen_classification_result()),
         document_code_expansion_provider=FakeExpansionProvider(),
         valuation_provider=FakeValuationProvider(),
     )
@@ -169,6 +220,10 @@ async def test_decision_pipeline_empty_lines_exposes_empty_line_groups() -> None
     assert result.classification_workbenches == []
     assert result.line_groups == []
     assert result.processed_items == []
+    report = {identity.stage: identity for identity in result.provider_report}
+    for stage in ("classification", "valuation", "origin", "taric"):
+        assert report[stage].provider == "not_checked"
+        assert report[stage].model == "not_checked"
 
 
 def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -> None:

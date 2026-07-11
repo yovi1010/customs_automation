@@ -53,6 +53,14 @@ from customs_assistant.valuation.declaration_worksheet import (
 from customs_assistant.valuation.models import ProvisionalValuation, TransportInvoiceExtraction
 
 
+class ProviderStageIdentity(BaseModel):
+    """Provider and model/runtime identity used for one packet stage."""
+
+    stage: str
+    provider: str
+    model: str
+
+
 class JobStatus(StrEnum):
     PROCESSING = "processing"
     COMPLETE = "complete"
@@ -986,6 +994,7 @@ class BatchJob(BaseModel):
     declaration_completeness_resolution: DeclarationCompletenessResolution | None = None
     decision_synthesis: BatchDecisionSynthesis | None = None
     packet_decision_trace: PacketDecisionTrace | None = None
+    provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)

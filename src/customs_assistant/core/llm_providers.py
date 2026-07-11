@@ -167,7 +167,10 @@ class OpenAIProvider(BaseLLMProvider):
 
     def __init__(self, model: str = "gpt-5-mini"):
         from openai import AsyncOpenAI
-        self.client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY is required when provider=openai.")
+        self.client = AsyncOpenAI(api_key=api_key)
         self.model = model
 
     async def generate(
@@ -785,7 +788,10 @@ class AnthropicProvider(BaseLLMProvider):
 
     def __init__(self, model: str = "claude-sonnet-4-20250514"):
         from anthropic import AsyncAnthropic
-        self.client = AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        api_key = os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise ValueError("ANTHROPIC_API_KEY is required when provider=anthropic.")
+        self.client = AsyncAnthropic(api_key=api_key)
         self.model = model
 
     async def generate(
@@ -851,12 +857,25 @@ class AnthropicProvider(BaseLLMProvider):
         await self.client.close()
 
 
+def _google_vertex_credentials_configured() -> bool:
+    """Return whether Google Gen AI is explicitly configured for Vertex/ADC."""
+
+    use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").casefold() in {"1", "true", "yes"}
+    return bool(
+        use_vertex
+        and os.getenv("GOOGLE_CLOUD_PROJECT")
+        and os.getenv("GOOGLE_CLOUD_LOCATION")
+    )
+
+
 class GoogleProvider(BaseLLMProvider):
     """Google Gemini API provider."""
 
     def __init__(self, model: str = "gemini-3.1-flash-lite"):
         from google import genai
         api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+        if not api_key and not _google_vertex_credentials_configured():
+            raise ValueError("GOOGLE_API_KEY or GEMINI_API_KEY is required when provider=google.")
         self.client = genai.Client(api_key=api_key)
         self.model = model
 

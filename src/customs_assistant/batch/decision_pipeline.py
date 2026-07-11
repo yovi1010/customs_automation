@@ -67,6 +67,7 @@ from customs_assistant.batch.models import (
     ItemStatus,
     OriginEvidenceAttachment,
     ProcessedLineItem,
+    ProviderStageIdentity,
 )
 from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricEnrichment,
@@ -74,6 +75,7 @@ from customs_assistant.batch.taric_enrichment import (
     enrich_approved_declaration_taric_lines,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
+from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
@@ -160,6 +162,70 @@ class BatchDecisionPipelineResult(BaseModel):
     )
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
+    provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
+
+
+def _provider_report(
+    bundle: DocumentBundle,
+    *,
+    classifier: object | None,
+    valuation_provider: object | None,
+    origin_provider: object | None,
+    taric_provider: object | None,
+    classification_checked: bool,
+    valuation_checked: bool,
+    origin_checked: bool,
+    taric_checked: bool,
+) -> list[ProviderStageIdentity]:
+    """Return reproducible, PII-safe stage provider identities for a packet run."""
+
+    ocr_sources = sorted(
+        {
+            document.page_source_summary.strip()
+            for document in bundle.documents
+            if document.page_source_summary.strip()
+        }
+    )
+    return [
+        ProviderStageIdentity(
+            stage="ocr",
+            provider="document_bundle",
+            model=" | ".join(ocr_sources) or "not_recorded",
+        ),
+        ProviderStageIdentity(
+            stage="extraction",
+            provider="deterministic_document_intelligence",
+            model="declaration_fact_bundle",
+        ),
+        _stage_identity("classification", classifier, "TARICClassifier", checked=classification_checked),
+        _stage_identity("valuation", valuation_provider, "DeclarationValuationService", checked=valuation_checked),
+        _stage_identity("origin", origin_provider, "DeterministicOriginRuleProvider", checked=origin_checked),
+        _stage_identity("taric", taric_provider, "TaricDutyService", checked=taric_checked),
+    ]
+
+
+def _stage_identity(
+    stage: str,
+    provider: object | None,
+    default_provider: str,
+    *,
+    checked: bool = True,
+) -> ProviderStageIdentity:
+    """Return class and configured model identity without logging credentials or payloads."""
+
+    if not checked:
+        return ProviderStageIdentity(stage=stage, provider="not_checked", model="not_checked")
+    provider_name = str(
+        getattr(provider, "_model_provider", "")
+        or (provider.__class__.__name__ if provider is not None else default_provider)
+    )
+    model = str(
+        getattr(provider, "_model_id", "")
+        or getattr(provider, "model", "")
+        or getattr(provider, "model_name", "")
+        or "default"
+    )
+    return ProviderStageIdentity(stage=stage, provider=provider_name, model=model)
 
 
 class BatchDecisionPipeline:
@@ -250,9 +316,10 @@ class BatchDecisionPipeline:
             for _line in lines:
                 await self.rate_limiter.acquire()
 
+        effective_classifier = classifier or (TARICClassifier() if lines else None)
         workbenches = await classify_declaration_lines(
             lines,
-            classifier=classifier,
+            classifier=effective_classifier,
             document_code_expansion_provider=document_code_expansion_provider,
             language=language,
         ) if lines else []
@@ -345,6 +412,17 @@ class BatchDecisionPipeline:
             group_taric_statuses=group_taric_statuses,
             processed_items=processed_items,
             synthesis=synthesis,
+            provider_report=_provider_report(
+                document_bundle,
+                classifier=effective_classifier,
+                valuation_provider=valuation_provider or self.default_valuation_provider,
+                origin_provider=origin_rule_provider or self.origin_rule_provider,
+                taric_provider=taric_risk_provider or self.default_taric_risk_provider,
+                classification_checked=bool(workbenches),
+                valuation_checked=valuation_worksheet is not None,
+                origin_checked=bool(origin_preferences),
+                taric_checked=bool(taric_enrichments),
+            ),
         )
 
     async def _determine_origin_preferences(

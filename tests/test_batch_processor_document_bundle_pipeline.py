@@ -883,6 +883,14 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
     )
 
     assert len(job.items) == 1
+    assert {identity.stage for identity in job.provider_report} == {
+        "ocr",
+        "extraction",
+        "classification",
+        "valuation",
+        "origin",
+        "taric",
+    }
     item = job.items[0]
     assert item.description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
     assert item.taric_code == "3901200000"
