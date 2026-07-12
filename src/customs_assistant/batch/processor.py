@@ -692,8 +692,11 @@ class BatchProcessor:
             return None
         with self._lock:
             if owner_id is not None and self.job_repository is not None:
-                job = self.job_repository.get_scoped(
-                    job_id, owner_id=owner_id, tenant_id=tenant_id
+                job = self.job_repository.touch_scoped(
+                    job_id,
+                    owner_id=owner_id,
+                    tenant_id=tenant_id,
+                    accessed_at=datetime.now(),
                 )
             else:
                 job = self.jobs.get(job_id)
@@ -701,10 +704,8 @@ class BatchProcessor:
                 job.owner_id != owner_id or job.tenant_id != tenant_id
             ):
                 job = None
-            if job:
+            if job and self.job_repository is None:
                 job.last_accessed = datetime.now()
-                if self.job_repository is not None:
-                    self.job_repository.save(job)
             return job
 
     def snapshot_jobs(self) -> list[BatchJob]:
@@ -784,6 +785,12 @@ class BatchProcessor:
             estimated_remaining = avg_time_per_item * remaining_items
             job.estimated_completion_time = datetime.now() + estimated_remaining
 
+    def _checkpoint_progress(self, job: BatchJob) -> None:
+        """Persist one atomic, monotonic in-flight checkpoint when durable."""
+
+        if self.job_repository is not None:
+            self.job_repository.save_progress(job)
+
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
         """Main processing pipeline with progressive updates."""
         with self._lock:
@@ -831,6 +838,7 @@ class BatchProcessor:
                     job.packet_review_queue = packet_review_queue
                     job.packet_readiness = packet_readiness
                     _ensure_packet_review_state(job)
+                    self._checkpoint_progress(job)
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                 if (
@@ -891,6 +899,7 @@ class BatchProcessor:
                         job.supporting_context = invoice.supporting_context
                     job.processing_start_time = datetime.now()
                     _ensure_packet_review_state(job)
+                    self._checkpoint_progress(job)
 
                 result = await self.decision_pipeline.run(
                     job=job,
@@ -995,6 +1004,7 @@ class BatchProcessor:
             # Store invoice date on job only when reliably extracted.
             with self._lock:
                 job.invoice_date = invoice_date
+                self._checkpoint_progress(job)
             if not invoice_date:
                 logger.warning(
                     "Invoice date not extracted from %s; valuation will require "
@@ -1024,13 +1034,16 @@ class BatchProcessor:
                 )
                 with self._lock:
                     job.supporting_context = job_supporting_context
+                    self._checkpoint_progress(job)
             elif invoice.supporting_context is not None:
                 with self._lock:
                     job.supporting_context = invoice.supporting_context
+                    self._checkpoint_progress(job)
 
             with self._lock:
                 job.total_items = len(raw_items)
                 job.processing_start_time = datetime.now()
+                self._checkpoint_progress(job)
             logger.info(f"Extracted {job.total_items} items")
 
             # Create initial ProcessedLineItems
@@ -1067,6 +1080,7 @@ class BatchProcessor:
                 )
                 with self._lock:
                     job.items.append(item)
+                    self._checkpoint_progress(job)
 
             # 2. Process each item with rate limiting and bounded concurrency
             # Use a semaphore to limit concurrent in-flight items
@@ -1103,6 +1117,7 @@ class BatchProcessor:
                                     pass
                                 else:
                                     result.status = ItemStatus.SUCCESS
+                            self._checkpoint_progress(job)
                         logger.info(
                             f"Completed item {idx + 1}/{len(job.items)} ({completed_count} total)"
                         )
@@ -1114,6 +1129,7 @@ class BatchProcessor:
                             job.processed_items = completed_count
                             item.status = ItemStatus.ERROR
                             item.error_message = str(e)
+                            self._checkpoint_progress(job)
                         return e
 
             # Process all items concurrently and aggregate results
@@ -1126,6 +1142,7 @@ class BatchProcessor:
             # Final aggregation and status update
             with self._lock:
                 self.aggregator.aggregate(job, results)
+                self._checkpoint_progress(job)
 
         except Exception as e:
             logger.error(f"Job {job_id} failed completely: {e}", exc_info=True)

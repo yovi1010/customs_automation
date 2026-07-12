@@ -120,6 +120,39 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             ).fetchone()
         return BatchJob.model_validate_json(row[0]) if row is not None else None
 
+    def touch_scoped(
+        self,
+        job_id: str,
+        *,
+        owner_id: str,
+        tenant_id: str,
+        accessed_at: datetime,
+    ) -> BatchJob | None:
+        """Atomically update access time without overwriting newer progress."""
+
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job_id, owner_id, tenant_id),
+            ).fetchone()
+            if row is None:
+                return None
+            job = BatchJob.model_validate_json(row["payload"])
+            job.last_accessed = accessed_at
+            c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (
+                    job.model_dump_json(exclude_none=False),
+                    _iso(_now()),
+                    job_id,
+                    owner_id,
+                    tenant_id,
+                ),
+            )
+            return job
+
     def clear_owner(self, *, owner_id: str, tenant_id: str) -> int:
         """Delete one owner's unprotected jobs and leave other scopes untouched."""
         with self._connect() as c:
@@ -171,6 +204,36 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
 
     def save(self, job: BatchJob) -> None:
         self[job.job_id] = job
+
+    def save_progress(self, job: BatchJob) -> bool:
+        """Atomically persist a monotonic in-flight job checkpoint."""
+
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job.job_id, job.owner_id, job.tenant_id),
+            ).fetchone()
+            if row is None:
+                raise PermissionError("batch job is not accessible")
+            persisted = BatchJob.model_validate_json(row["payload"])
+            if (
+                job.processed_items < persisted.processed_items
+                or job.total_items < persisted.total_items
+            ):
+                return False
+            c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (
+                    job.model_dump_json(exclude_none=False),
+                    _iso(_now()),
+                    job.job_id,
+                    job.owner_id,
+                    job.tenant_id,
+                ),
+            )
+            return True
 
     def save_reviewed(self, job: BatchJob, *, expected_revision: int) -> None:
         """Atomically save a scoped review update based on an exact revision."""
