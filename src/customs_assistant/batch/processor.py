@@ -800,6 +800,12 @@ class BatchProcessor:
         if self.job_repository is not None:
             self.job_repository.save_progress(job)
 
+    def _reset_extraction_progress(self, job: BatchJob) -> None:
+        """Persist a retry reset even when counters move backward."""
+
+        if self.job_repository is not None:
+            self.job_repository.reset_extraction_progress(job)
+
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
         """Main processing pipeline with progressive updates."""
         with self._lock:
@@ -1057,7 +1063,7 @@ class BatchProcessor:
                 job.processed_items = 0
                 job.total_items = len(raw_items)
                 job.processing_start_time = datetime.now()
-                self._checkpoint_progress(job)
+                self._reset_extraction_progress(job)
             logger.info(f"Extracted {job.total_items} items")
 
             # Create initial ProcessedLineItems
