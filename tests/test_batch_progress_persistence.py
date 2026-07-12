@@ -95,3 +95,38 @@ def test_scoped_progress_read_does_not_overwrite_newer_checkpoint(tmp_path) -> N
     assert visible is not None
     assert visible.processed_items == 2
     assert repository["progress-job"].processed_items == 2
+
+
+@pytest.mark.asyncio
+async def test_recovered_legacy_extraction_rebuilds_partial_items_without_duplicates(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="recovered-job",
+            owner_id="alice",
+            tenant_id="tenant-a",
+            status=JobStatus.PROCESSING,
+            total_items=2,
+            items=[ProcessedLineItem(line_number=1, description="first")],
+        )
+    )
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    recovered = repository["recovered-job"]
+
+    async def extract_items(*_args: object, **_kwargs: object):
+        return ([{"description": "first"}, {"description": "second"}], date(2026, 7, 12))
+
+    async def process_item(item: ProcessedLineItem, **_kwargs: object) -> ProcessedLineItem:
+        return item
+
+    processor.extractor.extract_items = extract_items  # type: ignore[method-assign]
+    processor._process_single_item = process_item  # type: ignore[method-assign]
+
+    await processor._process_job(
+        "recovered-job",
+        UploadedInvoice(filename="invoice.pdf", file_type="pdf", raw_content=b"synthetic"),
+    )
+
+    persisted = repository["recovered-job"]
+    assert [item.description for item in persisted.items] == ["first", "second"]
+    assert persisted.processed_items == persisted.total_items == 2
