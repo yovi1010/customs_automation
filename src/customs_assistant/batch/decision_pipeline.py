@@ -57,6 +57,10 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRecord,
     DocumentType,
 )
+from customs_assistant.batch.domain_dossiers import (
+    SnapshotBoundDomainDossiers,
+    build_snapshot_bound_domain_dossiers,
+)
 from customs_assistant.batch.duty_treatment import (
     DutyTreatmentResolverInput,
     resolve_duty_treatment,
@@ -75,8 +79,8 @@ from customs_assistant.batch.taric_enrichment import (
     enrich_approved_declaration_taric_lines,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
-from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
+from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
     Alternative,
@@ -163,6 +167,7 @@ class BatchDecisionPipelineResult(BaseModel):
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
+    domain_dossiers: SnapshotBoundDomainDossiers | None = None
 
 
 def _provider_report(
@@ -401,6 +406,12 @@ class BatchDecisionPipeline:
             completeness_resolution=completeness_resolution,
         )
         _apply_synthesis_reasoning(processed_items, synthesis)
+        domain_dossiers = _approved_domain_dossiers(
+            job=job,
+            bundle=document_bundle,
+            lines=classified_lines,
+            groups=line_groups,
+        )
         return BatchDecisionPipelineResult(
             normalized_lines=classified_lines,
             classification_workbenches=workbenches,
@@ -412,6 +423,7 @@ class BatchDecisionPipeline:
             group_taric_statuses=group_taric_statuses,
             processed_items=processed_items,
             synthesis=synthesis,
+            domain_dossiers=domain_dossiers,
             provider_report=_provider_report(
                 document_bundle,
                 classifier=effective_classifier,
@@ -424,6 +436,7 @@ class BatchDecisionPipeline:
                 taric_checked=bool(taric_enrichments),
             ),
         )
+
 
     async def _determine_origin_preferences(
         self,
@@ -669,6 +682,27 @@ class BatchDecisionPipeline:
                 completeness_line=completeness_by_line.get(line_id),
             )
             item.status = ItemStatus.REQUIRES_INPUT if has_blockers else ItemStatus.SUCCESS
+
+
+def _approved_domain_dossiers(
+    *,
+    job: BatchJob,
+    bundle: DocumentBundle,
+    lines: list[NormalizedDeclarationLine],
+    groups: list[DeclarationLineReviewGroup],
+) -> SnapshotBoundDomainDossiers | None:
+    """Build dossiers only when the current immutable packet revision is approved."""
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or ledger.active_approval is None:
+        return None
+    snapshot = ledger.current_snapshot
+    return build_snapshot_bound_domain_dossiers(
+        snapshot=snapshot,
+        bundle=bundle,
+        line_ids=[line.line_id for line in lines],
+        group_ids=[group.group_id for group in groups],
+    )
 
 
 def _apply_mfn_fallback_to_duty_treatment(
