@@ -673,12 +673,14 @@ class DeclarationLineNormalizationResult(BaseModel):
         duplicate_groups: Map of duplicate group IDs to line IDs.
         split_merge_controls: Reviewer controls requiring line split or merge review.
         missing_source_warnings: Shipment-level warnings inherited from extraction.
+        source_line_ids_in_scope: Source row IDs selected for declaration normalization.
     """
 
     lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
     duplicate_groups: dict[str, list[str]] = Field(default_factory=dict)
     split_merge_controls: list[DeclarationLineControl] = Field(default_factory=list)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
+    source_line_ids_in_scope: tuple[str, ...] = ()
 
 
 def normalize_declaration_lines(
@@ -786,6 +788,9 @@ def normalize_declaration_lines(
         duplicate_groups=duplicate_groups,
         split_merge_controls=split_merge_controls,
         missing_source_warnings=missing_source_warnings,
+        source_line_ids_in_scope=tuple(
+            sorted({line.line_id for line in selected_goods_lines})
+        ),
     )
 
 

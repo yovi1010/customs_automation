@@ -433,6 +433,7 @@ class BatchDecisionPipeline:
             bundle=document_bundle,
             lines=classified_lines,
             groups=line_groups,
+            source_line_ids_in_scope=normalization.source_line_ids_in_scope,
         )
         return BatchDecisionPipelineResult(
             normalized_lines=classified_lines,
@@ -701,6 +702,7 @@ def _approved_domain_dossiers(
     bundle: DocumentBundle,
     lines: list[NormalizedDeclarationLine],
     groups: list[DeclarationLineReviewGroup],
+    source_line_ids_in_scope: tuple[str, ...] | None = None,
 ) -> SnapshotBoundDomainDossiers | None:
     """Build dossiers only when the current immutable packet revision is approved."""
 
@@ -720,6 +722,11 @@ def _approved_domain_dossiers(
             source_line_id: tuple(sorted(set(target_ids)))
             for source_line_id, target_ids in sorted(line_mapping.items())
         },
+        source_line_ids_in_scope=(
+            source_line_ids_in_scope
+            if source_line_ids_in_scope is not None
+            else tuple(sorted(line_mapping))
+        ),
     )
 
 
