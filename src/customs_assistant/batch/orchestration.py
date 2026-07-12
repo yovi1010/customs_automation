@@ -322,10 +322,18 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 or item_index >= len(persisted.items)
             ):
                 raise IndexError("batch item is not available")
-            if persisted.items[item_index].line_number != job.items[item_index].line_number:
+            persisted_item = persisted.items[item_index]
+            incoming_item = job.items[item_index]
+            has_stable_identity = bool(persisted_item.line_id or incoming_item.line_id)
+            if has_stable_identity and persisted_item.line_id != incoming_item.line_id:
+                raise ValueError("batch item identity changed")
+            if (
+                not has_stable_identity
+                and persisted_item.line_number != incoming_item.line_number
+            ):
                 raise ValueError("batch item identity changed")
             items = [item.model_copy(deep=True) for item in persisted.items]
-            items[item_index] = job.items[item_index].model_copy(deep=True)
+            items[item_index] = incoming_item.model_copy(deep=True)
             persisted.items = items
             c.execute(
                 "UPDATE batch_jobs SET payload=?,updated_at=? "
