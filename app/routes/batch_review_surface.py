@@ -219,17 +219,56 @@ def append_packet_review_command(
     if updated_log is log:
         return
     if command_type == ReviewCommandType.APPROVE_DOMAIN:
-        if target_id != "packet":
-            raise ValueError("packet approval command must target packet")
+        if target_id not in {"packet", "classification", "origin", "valuation", "duty"}:
+            raise ValueError("unknown packet review domain")
         job.packet_review_command_log = updated_log
-        job.packet_snapshot_ledger = ledger.approve(
-            snapshot_id=previous.snapshot_id,
-            expected_sha256=previous.content_sha256,
-            actor_id=actor_id,
-            owner_id=job.owner_id,
-            reason=reason,
-            approved_at=datetime.now(UTC),
-        )
+        if target_id == "packet":
+            approved_snapshot = ReviewedPacketSnapshot.build(
+                **previous.model_dump(
+                    exclude={
+                        "schema_version",
+                        "snapshot_id",
+                        "content_sha256",
+                        "revision",
+                        "command_log_position",
+                        "actor_id",
+                        "created_at",
+                    }
+                ),
+                snapshot_id=f"{job.job_id}:revision:{updated_log.revision}",
+                revision=previous.revision + 1,
+                command_log_position=updated_log.revision,
+                actor_id=actor_id,
+                created_at=datetime.now(UTC),
+            )
+            job.packet_snapshot_ledger = ledger.add_snapshot(approved_snapshot).approve(
+                snapshot_id=approved_snapshot.snapshot_id,
+                expected_sha256=approved_snapshot.content_sha256,
+                actor_id=actor_id,
+                owner_id=job.owner_id,
+                reason=reason,
+                approved_at=datetime.now(UTC),
+            )
+        else:
+            next_snapshot = ReviewedPacketSnapshot.build(
+                **previous.model_dump(
+                    exclude={
+                        "schema_version",
+                        "snapshot_id",
+                        "content_sha256",
+                        "revision",
+                        "command_log_position",
+                        "actor_id",
+                        "created_at",
+                    }
+                ),
+                snapshot_id=f"{job.job_id}:revision:{updated_log.revision}",
+                revision=previous.revision + 1,
+                command_log_position=updated_log.revision,
+                actor_id=actor_id,
+                created_at=datetime.now(UTC),
+            )
+            job.packet_snapshot_ledger = ledger.add_snapshot(next_snapshot)
         return
     values = dict(previous.reviewed_values)
     rows = {item.line_id: item for item in previous.reviewed_rows}

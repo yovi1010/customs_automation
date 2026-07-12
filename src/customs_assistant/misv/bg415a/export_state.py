@@ -115,9 +115,7 @@ class Bg415AProcedureTemplate(Bg415AExportStateBaseModel):
     requested_procedure: str = "40"
     previous_procedure: str = "00"
     additional_procedures: tuple[str, ...] = ("000",)
-    source_references: tuple[str, ...] = (
-        f"bg415a_procedure_template:{BG415A_STANDARD_IMPORT_TEMPLATE_ID}",
-    )
+    source_references: tuple[str, ...] = (f"bg415a_procedure_template:{BG415A_STANDARD_IMPORT_TEMPLATE_ID}",)
 
     @field_validator(
         "template_id",
@@ -185,6 +183,16 @@ class Bg415AFieldSourceRecord(Bg415AExportStateBaseModel):
         return _clean_optional_string(value)
 
 
+class Bg415ASetupAuditCommand(Bg415AExportStateBaseModel):
+    """Attributable immutable record of one reviewer-saved setup field."""
+
+    command_id: str
+    actor_id: str
+    field_key: str
+    value_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    occurred_at: datetime
+
+
 class Bg415AExportJobState(Bg415AExportStateBaseModel):
     """Per-job BG415A setup state used by app routes and export builders."""
 
@@ -206,6 +214,7 @@ class Bg415AExportJobState(Bg415AExportStateBaseModel):
     transport_reference: str | None = None
     acknowledgement_recorded: bool = False
     field_sources: dict[str, Bg415AFieldSourceRecord] = Field(default_factory=dict)
+    setup_audit_commands: tuple[Bg415ASetupAuditCommand, ...] = ()
     source_references: tuple[str, ...] = Field(default_factory=tuple)
 
     @field_validator(
@@ -260,9 +269,7 @@ class Bg415AProfileStore:
             self.path = path
         elif owner_id:
             digest = hashlib.sha256(owner_id.encode("utf-8")).hexdigest()
-            self.path = default_bg415a_profile_store_path().with_name(
-                f"bg415a_profiles_{digest}.json"
-            )
+            self.path = default_bg415a_profile_store_path().with_name(f"bg415a_profiles_{digest}.json")
         else:
             self.path = default_bg415a_profile_store_path()
 
@@ -336,9 +343,7 @@ def merge_bg415a_profile_values(
             "recipient_code": _clean_optional_string(overrides.get("recipient_code")),
             "test_indicator": _clean_optional_string(overrides.get("test_indicator")),
             "lodging_office_code": _clean_optional_string(overrides.get("lodging_office_code")),
-            "lodging_office_country": _clean_optional_string(
-                overrides.get("lodging_office_country")
-            ),
+            "lodging_office_country": _clean_optional_string(overrides.get("lodging_office_country")),
             "declarant": _party_from_overrides("declarant", overrides),
             "importer": _party_from_overrides("importer", overrides),
             "exporter": _party_from_overrides("exporter", overrides),
@@ -359,9 +364,7 @@ def merge_bg415a_state_values(
         label=state.procedure_template.label,
         declaration_code=_clean_optional_string(values.get("declaration_code")) or "IM",
         declaration_type=_clean_optional_string(values.get("declaration_type")) or "H1",
-        additional_declaration_type=(
-            _clean_optional_string(values.get("additional_declaration_type")) or "A"
-        ),
+        additional_declaration_type=(_clean_optional_string(values.get("additional_declaration_type")) or "A"),
         requested_procedure=_clean_optional_string(values.get("requested_procedure")) or "40",
         previous_procedure=_clean_optional_string(values.get("previous_procedure")) or "00",
         additional_procedures=_split_codes(values.get("additional_procedures")) or ("000",),
@@ -375,9 +378,7 @@ def merge_bg415a_state_values(
             "lrn": _clean_optional_string(values.get("lrn")) or state.generated_lrn,
             "invoice_currency": _clean_optional_string(values.get("invoice_currency")),
             "lodging_office_code": _clean_optional_string(values.get("lodging_office_code")),
-            "lodging_office_country": _clean_optional_string(
-                values.get("lodging_office_country")
-            ),
+            "lodging_office_country": _clean_optional_string(values.get("lodging_office_country")),
             "delivery_incoterm": _clean_optional_string(values.get("delivery_incoterm")),
             "delivery_place": _clean_optional_string(values.get("delivery_place")),
             "delivery_country": _clean_optional_string(values.get("delivery_country")),

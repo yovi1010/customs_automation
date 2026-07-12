@@ -219,7 +219,7 @@ def check_bg415a_draft_export_readiness(
     )
 
 
-def build_bg415a_draft_export(
+def _build_bg415a_draft_export(
     *,
     batch_id: str,
     lines: Sequence[NormalizedDeclarationLine] | None = None,
@@ -458,6 +458,4 @@ __all__ = [
     "Bg415AExportReadinessCheck",
     "Bg415AExportResult",
     "Bg415AExportStatus",
-    "build_bg415a_draft_export",
-    "check_bg415a_draft_export_readiness",
 ]

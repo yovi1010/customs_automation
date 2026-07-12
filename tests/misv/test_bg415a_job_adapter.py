@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.models import BatchJob, JobStatus
 from customs_assistant.core.config import get_config, set_config
-from customs_assistant.misv.bg415a.export_service import build_bg415a_draft_export
+from customs_assistant.misv.bg415a.export_service import _build_bg415a_draft_export
 from customs_assistant.misv.bg415a.export_state import (
     Bg415AExportJobState,
     Bg415AProfileParty,
@@ -48,7 +48,7 @@ def test_bg415a_job_adapter_enables_acknowledged_xml_export() -> None:
 
     job = _complete_job()
 
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=job.job_id,
         lines=job.normalized_declaration_lines,
         metadata_profile_data=build_bg415a_metadata_profile_payload_for_job(job),
@@ -105,10 +105,10 @@ def test_bg415a_xml_setup_page_renders_human_readable_guidance(
     assert "Download XML draft" in response.text
 
 
-def test_bg415a_xml_route_uses_job_state_without_monkeypatch(
+def test_bg415a_xml_route_does_not_export_from_job_state(
     bg415a_app_client: tuple[TestClient, object],
 ) -> None:
-    """The app XML route should build BG415A metadata/context from job state."""
+    """Mutable job metadata/context cannot substitute for an approved snapshot."""
 
     client, batch_processor = bg415a_app_client
     job = _complete_job()
@@ -116,17 +116,190 @@ def test_bg415a_xml_route_uses_job_state_without_monkeypatch(
 
     response = client.get(f"/batch/export/{job.job_id}/xml?acknowledge_review=true")
 
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/xml"
-    assert b"<BG415A>" in response.content
+    assert response.status_code == 409
+    assert "approved declaration snapshot_id is required" in response.text
+
+
+def test_bg415a_setup_post_persists_attributable_field_audit(
+    bg415a_app_client: tuple[TestClient, object],
+) -> None:
+    """Reviewer-entered setup values must remain attributable after persistence."""
+
+    client, batch_processor = bg415a_app_client
+    job = bind_job_to_client(client, _complete_job())
+    batch_processor.jobs[job.job_id] = job
+
+    response = client.post(
+        f"/batch/export/{job.job_id}/xml/setup",
+        data={"sender": "REVIEWED-SENDER", "lrn": "BG-REVIEWED-LRN"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    saved = batch_processor.jobs[job.job_id].bg415a_export_state
+    assert saved is not None
+    assert saved.reviewer_profile.sender == "REVIEWED-SENDER"
+    assert {item.field_key for item in saved.setup_audit_commands} == {"lrn", "sender"}
+    assert all(item.actor_id == job.owner_id for item in saved.setup_audit_commands)
+
+
+def test_bg415a_route_happy_path_create_approve_acknowledge_download(
+    bg415a_app_client: tuple[TestClient, object],
+) -> None:
+    """The production routes should export only after every durable review gate."""
+    from datetime import UTC, datetime
+
+    from customs_assistant.batch.document_intelligence.models import DocumentBundle
+    from customs_assistant.batch.document_intelligence.review_commands import (
+        PacketReviewCommandLog,
+    )
+    from customs_assistant.batch.document_intelligence.snapshots import (
+        PacketSnapshotLedger,
+        ReviewedPacketSnapshot,
+    )
+    from customs_assistant.batch.domain_readiness import (
+        DomainReadinessState,
+        ReadinessDimension,
+        ReadinessStatus,
+        build_readiness_aggregate,
+    )
+    from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
+    from tests.test_snapshot_bound_domain_dossiers import _snapshot
+
+    client, batch_processor = bg415a_app_client
+    job = bind_job_to_client(client, _complete_job())
+    batch_processor.jobs[job.job_id] = job
+    setup = client.post(
+        f"/batch/export/{job.job_id}/xml/setup",
+        data={
+            "sender": "SYN-BG415A-SENDER",
+            "sender_code": "SYN",
+            "recipient": "SYN-BG415A-RECIPIENT",
+            "recipient_code": "SYN",
+            "test_indicator": "1",
+            "lrn": "BG260703-JOB001",
+            "invoice_currency": "EUR",
+            "lodging_office_code": "BG005800",
+            "lodging_office_country": "BG",
+            "declarant_tin": "BGDECLTIN001",
+            "importer_tin": "BGIMPTIN001",
+            "exporter_tin": "TREXPTIN001",
+            "declaration_code": "IM",
+            "declaration_type": "H1",
+            "additional_declaration_type": "A",
+            "requested_procedure": "40",
+            "previous_procedure": "00",
+            "additional_procedures": "000",
+        },
+        follow_redirects=False,
+    )
+    assert setup.status_code == 303
+    job = batch_processor.get_job(job.job_id, owner_id=job.owner_id, tenant_id=job.tenant_id)
+    assert job is not None
+
+    rendered = _build_bg415a_draft_export(
+        batch_id=job.job_id,
+        lines=job.normalized_declaration_lines,
+        metadata_profile_data=build_bg415a_metadata_profile_payload_for_job(job),
+        mapping_context=build_bg415a_mapping_context_for_job(job),
+        acknowledge_review=True,
+    )
+    assert rendered.xml_bytes
+    now = datetime.now(UTC)
+    log = PacketReviewCommandLog(base_artifact_sha256="a" * 64)
+    source = _snapshot()
+    packet = ReviewedPacketSnapshot.build(
+        snapshot_id="route-packet-snapshot",
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        revision=0,
+        base_artifact_hashes=dict(source.base_artifact_hashes),
+        command_log_position=0,
+        reviewed_values=dict(source.reviewed_values),
+        reviewed_links=(),
+        actor_id=job.owner_id,
+        created_at=now,
+    )
+    job.packet_review_command_log = log
+    job.packet_snapshot_ledger = PacketSnapshotLedger.empty(
+        packet_id=job.job_id, owner_id=job.owner_id
+    ).add_snapshot(packet)
+    job.document_bundle = DocumentBundle(bundle_id=job.job_id)
+    ready_states = tuple(
+        DomainReadinessState(
+            dimension=dimension,
+            status=ReadinessStatus.READY,
+            check_version="route.v1",
+            input_snapshot_id=packet.snapshot_id,
+            input_snapshot_sha256=packet.content_sha256,
+        )
+        for dimension in ReadinessDimension
+    )
+    job.domain_readiness = build_readiness_aggregate(
+        packet_id=job.job_id,
+        snapshot_id=packet.snapshot_id,
+        snapshot_sha256=packet.content_sha256,
+        states=ready_states,
+    )
+    line = job.normalized_declaration_lines[0]
+    job.declaration_taric_enrichments = [
+        DeclarationTaricEnrichment(line_id=line.line_id, taric_code=line.hs_code or "8413910090")
+    ]
+    batch_processor.save_authorized_job(job)
+
+    # Every authoritative review action below goes through the same public
+    # command route used by the human review surface.
+    for domain in ("classification", "origin", "valuation", "duty", "packet"):
+        current = batch_processor.get_job(job.job_id, owner_id=job.owner_id, tenant_id=job.tenant_id)
+        assert current is not None and current.packet_review_command_log is not None
+        response = client.post(
+            f"/batch/packet-review/{job.job_id}/commands",
+            data={"expected_revision": current.packet_review_command_log.revision,
+                  "command_type": "approve_domain", "target_id": domain,
+                  "reason": f"Reviewed {domain} evidence"},
+        )
+        assert response.status_code == 200, response.text
+
+    created = client.post(f"/batch/export/{job.job_id}/xml/snapshots")
+    assert created.status_code == 201, created.text
+    draft = created.json()
+    assert all(
+        state["status"] == "ready"
+        and state["input_snapshot_id"] == draft["packet_snapshot_id"]
+        and state["input_snapshot_sha256"] == draft["packet_snapshot_sha256"]
+        for state in draft["domain_readiness"]
+    ), draft["domain_readiness"]
+    approved = client.post(
+        f"/batch/export/{job.job_id}/xml/snapshots/{draft['snapshot_id']}/approve",
+        data={"snapshot_sha256": draft["content_sha256"], "reason": "reviewed declaration"},
+    )
+    assert approved.status_code == 201, approved.text
+    acknowledged = client.post(
+        f"/batch/export/{job.job_id}/xml/acknowledgements",
+        data={"snapshot_id": draft["snapshot_id"], "snapshot_sha256": draft["content_sha256"]},
+    )
+    assert acknowledged.status_code == 201, acknowledged.text
+    ack_id = acknowledged.json()["acknowledgement_id"]
+    downloaded = client.get(
+        f"/batch/export/{job.job_id}/xml?snapshot_id={draft['snapshot_id']}&acknowledgement_id={ack_id}"
+    )
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.content.startswith(b"<?xml")
 
 
 @pytest.fixture()
-def bg415a_app_client() -> Iterator[tuple[TestClient, object]]:
+def bg415a_app_client(tmp_path) -> Iterator[tuple[TestClient, object]]:
     """Return the FastHTML app client with BG415A export enabled."""
 
     previous_config = get_config()
-    set_config(previous_config.model_copy(update={"feature_xml_export": True}))
+    set_config(
+        previous_config.model_copy(
+            update={
+                "feature_xml_export": True,
+                "batch_job_repository_path": str(tmp_path / "bg415a-route.sqlite"),
+            }
+        )
+    )
 
     import app.main as app_main
 
