@@ -1,5 +1,6 @@
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -173,6 +174,121 @@ def test_durable_activation_blocks_failed_corpus_and_records_rollback(tmp_path):
     assert rollback.prior_release_id == activated.release_id
     assert store.active_event() == rollback
     assert [event.action for event in store.events()] == ["activate", "activate", "rollback"]
+
+
+def test_repeated_activation_appends_unique_events(tmp_path) -> None:
+    store = MisvReleaseActivationStore(tmp_path / "releases.sqlite")
+    artifact = tmp_path / "BG415A.xsd"
+    artifact.write_bytes(b"schema")
+    manifest = MisvReleaseManifest.model_validate(
+        {
+            **_manifest(hashlib.sha256(b"schema").hexdigest()),
+            "authority_status": "authoritative_verified",
+            "specialist_approval_status": "approved",
+        }
+    )
+    occurred_at = datetime(2026, 7, 12, tzinfo=UTC)
+
+    first = store.activate(
+        manifest=manifest,
+        evidence=_promotion_evidence(manifest),
+        artifact_root=tmp_path,
+        actor_id="specialist",
+        occurred_at=occurred_at,
+    )
+    second = store.activate(
+        manifest=manifest,
+        evidence=_promotion_evidence(manifest),
+        artifact_root=tmp_path,
+        actor_id="specialist",
+        occurred_at=occurred_at,
+    )
+
+    assert first.event_id != second.event_id
+    assert store.events() == (first, second)
+    assert store.active_event() == second
+
+
+def test_activate_rollback_reactivate_cycle_preserves_every_occurrence(tmp_path) -> None:
+    store = MisvReleaseActivationStore(tmp_path / "releases.sqlite")
+    artifact = tmp_path / "BG415A.xsd"
+    artifact.write_bytes(b"schema")
+    checksum = hashlib.sha256(b"schema").hexdigest()
+    release_a = MisvReleaseManifest.model_validate(
+        {
+            **_manifest(checksum),
+            "release_id": "misv-a",
+            "authority_status": "authoritative_verified",
+            "specialist_approval_status": "approved",
+        }
+    )
+    release_b = release_a.model_copy(update={"release_id": "misv-b", "supersedes_release_id": "misv-a"})
+
+    event_a = store.activate(
+        manifest=release_a,
+        evidence=_promotion_evidence(release_a),
+        artifact_root=tmp_path,
+        actor_id="specialist",
+        occurred_at=datetime(2026, 7, 12, 10, tzinfo=UTC),
+    )
+    event_b = store.activate(
+        manifest=release_b,
+        evidence=_promotion_evidence(release_b),
+        artifact_root=tmp_path,
+        actor_id="specialist",
+        occurred_at=datetime(2026, 7, 12, 11, tzinfo=UTC),
+    )
+    rollback_a = store.activate(
+        manifest=release_a,
+        evidence=_promotion_evidence(release_a, rollback_release_id="misv-a"),
+        artifact_root=tmp_path,
+        actor_id="specialist",
+        occurred_at=datetime(2026, 7, 12, 12, tzinfo=UTC),
+        action="rollback",
+    )
+    reactivate_b = store.activate(
+        manifest=release_b,
+        evidence=_promotion_evidence(release_b),
+        artifact_root=tmp_path,
+        actor_id="specialist",
+        occurred_at=datetime(2026, 7, 12, 13, tzinfo=UTC),
+    )
+
+    assert store.events() == (event_a, event_b, rollback_a, reactivate_b)
+    assert len({event.event_id for event in store.events()}) == 4
+    assert reactivate_b.prior_release_id == "misv-a"
+    assert store.active_event() == reactivate_b
+
+
+def test_concurrent_repeated_activation_keeps_all_events_and_valid_pointer(tmp_path) -> None:
+    path = tmp_path / "releases.sqlite"
+    store = MisvReleaseActivationStore(path)
+    artifact = tmp_path / "BG415A.xsd"
+    artifact.write_bytes(b"schema")
+    manifest = MisvReleaseManifest.model_validate(
+        {
+            **_manifest(hashlib.sha256(b"schema").hexdigest()),
+            "authority_status": "authoritative_verified",
+            "specialist_approval_status": "approved",
+        }
+    )
+
+    def activate(index: int):
+        return MisvReleaseActivationStore(path).activate(
+            manifest=manifest,
+            evidence=_promotion_evidence(manifest),
+            artifact_root=tmp_path,
+            actor_id=f"specialist-{index}",
+            occurred_at=datetime(2026, 7, 12, tzinfo=UTC),
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        created = tuple(executor.map(activate, range(4)))
+
+    history = store.events()
+    assert len(history) == 4
+    assert {event.event_id for event in history} == {event.event_id for event in created}
+    assert store.active_event() in history
 
 
 def _promotion_evidence(
