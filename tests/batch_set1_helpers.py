@@ -50,6 +50,7 @@ from customs_assistant.core.models import (
     Alternative,
     ClassificationResult,
     ConfidenceLevel,
+    EvidenceProvenance,
     Item,
 )
 
@@ -470,7 +471,9 @@ def hostalen_document_bundle() -> DocumentBundle:
             ),
         ),
         currencies=CurrencyDeclarationFacts(
-            transaction_currency=_declaration_fact("currency.transaction_currency", DeclarationFactCategory.CURRENCY, facts.currency)
+            transaction_currency=_declaration_fact(
+                "currency.transaction_currency", DeclarationFactCategory.CURRENCY, facts.currency
+            )
         ),
         incoterms=IncotermDeclarationFacts(
             incoterm=_declaration_fact("incoterm.incoterm", DeclarationFactCategory.INCOTERM, facts.incoterm),
@@ -639,6 +642,7 @@ def hostalen_document_bundle() -> DocumentBundle:
         documents=document_records,
         document_links=_hostalen_document_links(),
         primary_goods_document="commercial_invoice.pdf",
+        primary_goods_document_id="set1-document:commercial_invoice.pdf",
         supporting_documents=supporting_documents,
         declaration_facts=declaration_facts,
     )
@@ -661,6 +665,7 @@ def _document_record(
     page_range: list[int] | None = None,
 ) -> DocumentRecord:
     return DocumentRecord(
+        document_id=f"set1-document:{filename}",
         filename=filename,
         document_type=document_type,
         role=role,
@@ -671,26 +676,14 @@ def _document_record(
 
 def _fixture_page_range(document: DocumentFixture) -> list[int]:
     if document.segments:
-        pages = sorted(
-            {
-                page
-                for segment in document.segments
-                for page in segment.page_range
-            }
-        )
+        pages = sorted({page for segment in document.segments for page in segment.page_range})
         return pages or [1]
-    pages = sorted(
-        {
-            fact.page_number
-            for fact in document.extracted_facts
-            if fact.page_number is not None
-        }
-    )
+    pages = sorted({fact.page_number for fact in document.extracted_facts if fact.page_number is not None})
     return pages or [1]
 
 
 def _hostalen_document_links() -> list[DocumentLink]:
-    return [
+    links = [
         DocumentLink(
             source_filename="packing_list.pdf",
             target_filename="commercial_invoice.pdf",
@@ -784,6 +777,20 @@ def _hostalen_document_links() -> list[DocumentLink]:
             exclusion_reasons=["Temporary storage record is not primary goods or valuation evidence."],
         ),
     ]
+    return [
+        link.model_copy(
+            update={
+                "evidence": [
+                    EvidenceProvenance(
+                        source_document=link.source_filename,
+                        field_path="fixture.reviewed_relationship",
+                        observation_ids=[f"set1-link-observation:{index}"],
+                    )
+                ]
+            }
+        )
+        for index, link in enumerate(links, start=1)
+    ]
 
 
 def _declaration_fact(
@@ -826,9 +833,7 @@ def hostalen_classification_result(selected_code: str = "3901209000") -> Classif
         confidence=ConfidenceLevel.HIGH,
         reasoning=" ".join(decision.classification.reasoning),
         description=decision.classification.selected_description,
-        selection_decision_source=(
-            "chapter39_primary_form_guardrail" if selected_code == "3901209000" else None
-        ),
+        selection_decision_source=("chapter39_primary_form_guardrail" if selected_code == "3901209000" else None),
         alternatives=[
             Alternative(
                 code=pipe_alternative.code,
@@ -1090,12 +1095,10 @@ def hostalen_line_synthesis() -> BatchLineDecisionSynthesis:
     return BatchLineDecisionSynthesis(
         line_id=facts.normalized_line.line_id,
         product_identity_summary=(
-            f"{facts.product_trade_name} {facts.polymer_type}/polyethylene material, "
-            "shipped in bags on pallets."
+            f"{facts.product_trade_name} {facts.polymer_type}/polyethylene material, shipped in bags on pallets."
         ),
         classification_decision=(
-            "Selected 3901209000. Heading 3901 applies because the goods are polymers "
-            "of ethylene in primary form."
+            "Selected 3901209000. Heading 3901 applies because the goods are polymers of ethylene in primary form."
         ),
         selected_taric_code=decision.classification.selected_taric,
         selected_taric_description=decision.classification.selected_description,

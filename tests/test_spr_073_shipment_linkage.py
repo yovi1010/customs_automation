@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+from customs_assistant.batch.document_intelligence.legacy_link_migration import (
+    project_bundle_links_for_legacy_normalizer,
+)
 from customs_assistant.batch.document_intelligence import (
     DocumentInput,
     DocumentLinkApplicability,
@@ -47,10 +50,7 @@ def test_upstream_origin_is_corroborating_not_decisive() -> None:
     context = bundle.origin_supporting_context_for_primary()
 
     assert result.lines[0].origin_country == "DE"
-    assert any(
-        "upstream_coo.pdf" in note and "Germany" in note
-        for note in context.get("origin_corroboration", [])
-    )
+    assert any("upstream_coo.pdf" in note and "Germany" in note for note in context.get("origin_corroboration", []))
 
 
 def test_upstream_same_product_without_current_link_is_not_decisive_classification() -> None:
@@ -68,9 +68,7 @@ def test_upstream_same_product_without_current_link_is_not_decisive_classificati
     evidence = result.lines[0].classification_evidence
     assert evidence is not None
     upstream_code = next(
-        code
-        for code in evidence.document_hs_codes
-        if code.source_document == "upstream_inspection.pdf"
+        code for code in evidence.document_hs_codes if code.source_document == "upstream_inspection.pdf"
     )
     assert upstream_code.evidence_strength == "corroborating"
     assert upstream_code.shipment_match_status == "needs_review"
@@ -113,6 +111,7 @@ def test_current_origin_certificate_without_invoice_reference_is_decisive() -> N
         [
             DocumentInput(
                 filename="invoice.pdf",
+                file_id=101,
                 text=(
                     "Commercial Invoice\n"
                     "Description | Quantity | Value\n"
@@ -124,6 +123,7 @@ def test_current_origin_certificate_without_invoice_reference_is_decisive() -> N
             ),
             DocumentInput(
                 filename="certificat_origin.pdf",
+                file_id=102,
                 text="Certificate of Origin\nCountry of Origin: Germany",
                 confirmed_document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
                 confirmed_role=DocumentRole.SUPPORTING_ORIGIN,
@@ -135,12 +135,10 @@ def test_current_origin_certificate_without_invoice_reference_is_decisive() -> N
         bundle.declaration_facts,
         source_document_types={document.filename: document.document_type for document in bundle.documents},
         primary_goods_document=bundle.primary_goods_document,
-        document_links=bundle.document_links,
+        document_links=project_bundle_links_for_legacy_normalizer(bundle),
     )
 
-    certificate_link = next(
-        link for link in bundle.document_links if link.source_filename == "certificat_origin.pdf"
-    )
-    assert certificate_link.applicability == DocumentLinkApplicability.LINKED
-    assert certificate_link.shipment_linkage == DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
+    certificate_link = next(link for link in bundle.entity_graph.links if link.source_entity_id == "upload:102")
+    assert certificate_link.decision.value == "approved"
+    assert certificate_link.shipment_linkage == DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT.value
     assert result.lines[0].origin_country == "DE"

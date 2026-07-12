@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from enum import StrEnum
@@ -36,6 +37,31 @@ class GraphEntity(_GraphModel):
     source_line_id: str | None = None
 
 
+class EntityLinkObservation(_GraphModel):
+    """Content-addressed deterministic or extracted evidence for one graph link."""
+
+    observation_id: str
+    source_entity_id: str
+    target_entity_id: str
+    rule_id: str
+    evidence_payload_json: str
+    evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def evidence_digest_matches_payload(self) -> Self:
+        digest = hashlib.sha256(self.evidence_payload_json.encode()).hexdigest()
+        if digest != self.evidence_sha256:
+            raise ValueError("link observation evidence digest does not match its stored payload")
+        return self
+
+
+class EntityGraphMigrationAudit(_GraphModel):
+    """Durable evidence retained when importing a legacy relationship."""
+
+    link_id: str
+    provenance_json: str
+
+
 class EntityGraphLink(_GraphModel):
     """Candidate or approved relationship between packet entities."""
 
@@ -46,12 +72,26 @@ class EntityGraphLink(_GraphModel):
     scope: str = "shipment"
     covered_entity_ids: tuple[str, ...] = ()
     observation_ids: tuple[str, ...] = ()
+    observations: tuple[EntityLinkObservation, ...] = ()
     confidence: Decimal = Field(ge=0, le=1)
     decision: LinkDecision = LinkDecision.CANDIDATE
     reviewer_command_id: str | None = None
+    usable_for: tuple[str, ...] = ()
+    shipment_linkage: str = "primary_current_shipment"
+    exclusion_reasons: tuple[str, ...] = ()
+    migration_source: str | None = None
+    classification_code_validated: bool = False
 
     @model_validator(mode="after")
     def approved_link_has_authority(self) -> Self:
+        if self.observations and tuple(item.observation_id for item in self.observations) != self.observation_ids:
+            raise ValueError("link observation IDs must match stored observation payloads")
+        if any(
+            item.source_entity_id != self.source_entity_id
+            or item.target_entity_id != self.target_entity_id
+            for item in self.observations
+        ):
+            raise ValueError("link observation is not bound to the relationship entities")
         if self.decision == LinkDecision.APPROVED and not self.observation_ids and not self.reviewer_command_id:
             raise ValueError("approved link requires evidence or reviewer command")
         return self
@@ -75,6 +115,16 @@ class EntityConflict(_GraphModel):
     values: tuple[str, ...]
     observation_ids: tuple[str, ...]
     suggested_reviewer_action: str
+
+
+class EntityGraphMigrationIssue(_GraphModel):
+    """Fail-closed issue produced while importing a historical filename link."""
+
+    issue_id: str
+    code: str
+    severity: str
+    filename: str
+    message: str
 
 
 class ChargeAllocation(_GraphModel):
@@ -106,10 +156,15 @@ class PacketEntityGraph(_GraphModel):
     """Packet-level entity graph with deterministic ordering and validation."""
 
     schema_version: str = "packet_entity_graph.v1"
+    packet_id: str = ""
+    tenant_id: str = ""
+    revision: int = Field(default=0, ge=0)
     entities: tuple[GraphEntity, ...] = ()
     links: tuple[EntityGraphLink, ...] = ()
     conflicts: tuple[EntityConflict, ...] = ()
     charge_allocations: tuple[ChargeAllocationResult, ...] = ()
+    migration_issues: tuple[EntityGraphMigrationIssue, ...] = ()
+    migration_audit: tuple[EntityGraphMigrationAudit, ...] = ()
 
     @model_validator(mode="before")
     @classmethod

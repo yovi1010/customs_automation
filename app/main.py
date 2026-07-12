@@ -2237,6 +2237,8 @@ def _build_verified_documents_context(
     triage_cache: dict[int, DocumentTriageResult] | None = None,
     ocr_page_text_cache: dict[int, list[str]] | None = None,
     ocr_page_result_cache: dict[int, list[OcrPageResult]] | None = None,
+    packet_id: str | None = None,
+    tenant_id: str = "unscoped",
 ) -> tuple[str, int | None, DocumentBundle]:
     """Build shipment-level verified context from all available OCR documents.
 
@@ -2290,9 +2292,9 @@ def _build_verified_documents_context(
         )
     reconciler = DocumentReconciler()
     shipment_bundle = (
-        reconciler.reconcile_layout_documents(document_inputs)
+        reconciler.reconcile_layout_documents(document_inputs, packet_id=packet_id, tenant_id=tenant_id)
         if document_inputs and all(document.layout_artifacts for document in document_inputs)
-        else reconciler.reconcile_documents(document_inputs)
+        else reconciler.reconcile_documents(document_inputs, packet_id=packet_id, tenant_id=tenant_id)
     )
     shipment_origin_context = shipment_bundle.origin_supporting_context()
     sections: list[str] = ["=== Verified Shipment Documents ==="]
@@ -4813,6 +4815,11 @@ async def post(request, session):
         _triage_cache,
         _ocr_page_text_cache,
         _ocr_page_result_cache,
+        packet_id=(
+            f"batch-review:{session_id}:"
+            + "-".join(str(item["id"]) for item in sorted(files, key=lambda row: int(row["id"])))
+        ),
+        tenant_id=session_id,
     )
     validation_report = DocumentValidationEngine().validate(shipment_bundle)
     if validation_report.status == DocumentValidationStatus.BLOCKED:

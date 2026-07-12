@@ -22,7 +22,6 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationSourceAnchor,
     DocumentBundle,
     DocumentInput,
-    DocumentLink,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,

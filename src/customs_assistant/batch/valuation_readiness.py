@@ -8,7 +8,6 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DocumentBundle,
     DocumentEvidenceUse,
-    DocumentLinkApplicability,
     DocumentRole,
     DocumentType,
 )
@@ -59,9 +58,7 @@ def build_method_a_evidence_profile(
         currency_present=facts.currencies.transaction_currency is not None or bool(item.currency),
         goods_line_value_present=_positive_value(item.invoice_value) or _bundle_has_goods_value(bundle),
         incoterm_present=bool(
-            facts.incoterms.incoterm
-            or item.incoterm
-            or (supporting_context and supporting_context.incoterm_mentioned)
+            facts.incoterms.incoterm or item.incoterm or (supporting_context and supporting_context.incoterm_mentioned)
         ),
         destination_or_import_market_present=_destination_or_import_market_present(
             bundle,
@@ -133,15 +130,15 @@ def _ignored_non_goods_invoice_refs(bundle: DocumentBundle) -> list[str]:
     refs: list[str] = []
     for document in bundle.documents:
         if (
-            document.document_type == DocumentType.SERVICE_INVOICE
-            or document.role == DocumentRole.IGNORE
+            document.document_type == DocumentType.SERVICE_INVOICE or document.role == DocumentRole.IGNORE
         ) and document.filename:
             refs.append(document.filename)
-    for link in bundle.document_links:
-        if link.applicability == DocumentLinkApplicability.LINKED:
+    for link in bundle.entity_graph.links:
+        if link.decision.value == "approved":
             continue
-        if link.source_filename:
-            refs.append(link.source_filename)
+        filename = bundle._display_name_for_document_id(link.source_entity_id)
+        if filename:
+            refs.append(filename)
     return list(dict.fromkeys(refs))
 
 

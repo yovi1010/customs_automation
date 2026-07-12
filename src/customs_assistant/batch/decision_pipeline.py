@@ -51,6 +51,7 @@ from customs_assistant.batch.declaration_valuation import (
     declaration_valuation_shipment_input_from_bundle,
     value_declaration_lines_from_bundle,
 )
+from customs_assistant.batch.document_intelligence.legacy_link_migration import resolve_authoritative_entity_graph
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DocumentBundle,
@@ -161,9 +162,7 @@ class BatchDecisionPipelineResult(BaseModel):
     taric_enrichments: list[DeclarationTaricEnrichment] = Field(default_factory=list)
     completeness_resolution: DeclarationCompletenessResolution | None = None
     line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
-    group_taric_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(
-        default_factory=list
-    )
+    group_taric_statuses: list[DeclarationGroupTaricEnrichmentStatus] = Field(default_factory=list)
     processed_items: list[ProcessedLineItem] = Field(default_factory=list)
     synthesis: BatchDecisionSynthesis
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
@@ -185,11 +184,7 @@ def _provider_report(
     """Return reproducible, PII-safe stage provider identities for a packet run."""
 
     ocr_sources = sorted(
-        {
-            document.page_source_summary.strip()
-            for document in bundle.documents
-            if document.page_source_summary.strip()
-        }
+        {document.page_source_summary.strip() for document in bundle.documents if document.page_source_summary.strip()}
     )
     return [
         ProviderStageIdentity(
@@ -231,6 +226,19 @@ def _stage_identity(
         or "default"
     )
     return ProviderStageIdentity(stage=stage, provider=provider_name, model=model)
+
+
+def _validate_entity_graph_scope(job: BatchJob, document_bundle: DocumentBundle) -> None:
+    """Reject a graph that is not bound to the current packet and tenant."""
+
+    graph = document_bundle.entity_graph
+    if graph.tenant_id not in {"", "unscoped"} and graph.tenant_id not in {
+        job.owner_id,
+        job.tenant_id,
+    }:
+        raise PermissionError("packet entity graph is outside the batch job tenant scope")
+    if graph.packet_id and graph.packet_id != document_bundle.bundle_id:
+        raise ValueError("packet entity graph does not match the document bundle")
 
 
 class BatchDecisionPipeline:
@@ -298,19 +306,29 @@ class BatchDecisionPipeline:
             ValueError: If valuation inputs contain invalid declaration values.
         """
 
+        resolve_authoritative_entity_graph(
+            document_bundle,
+            packet_id=document_bundle.bundle_id or job.job_id,
+            tenant_id=job.tenant_id or job.owner_id,
+        )
+        _validate_entity_graph_scope(job, document_bundle)
         shipment_id = document_bundle.bundle_id or job.job_id
-        source_document_types = {
-            document.filename: document.document_type
+        source_document_types = {document.filename: document.document_type for document in document_bundle.documents}
+        primary_scope_names = set(document_bundle.primary_invoice_scope_documents(include_adjustments=False))
+        primary_scope_ids = [
+            document.document_id or document.segment_id
             for document in document_bundle.documents
-        }
+            if document.filename in primary_scope_names and (document.document_id or document.segment_id)
+        ]
         normalization = normalize_declaration_lines(
             document_bundle.declaration_facts,
             source_document_types=source_document_types,
             primary_goods_document=document_bundle.primary_goods_document,
-            primary_invoice_scope_documents=document_bundle.primary_invoice_scope_documents(
-                include_adjustments=False
-            ),
-            document_links=document_bundle.document_links,
+            primary_invoice_scope_documents=document_bundle.primary_invoice_scope_documents(include_adjustments=False),
+            primary_goods_document_id=document_bundle.primary_goods_document_id,
+            primary_invoice_scope_document_ids=primary_scope_ids,
+            entity_graph=document_bundle.entity_graph,
+            document_records=document_bundle.documents,
         )
         lines = normalization.lines
         job.document_bundle = document_bundle
@@ -322,12 +340,16 @@ class BatchDecisionPipeline:
                 await self.rate_limiter.acquire()
 
         effective_classifier = classifier or (TARICClassifier() if lines else None)
-        workbenches = await classify_declaration_lines(
-            lines,
-            classifier=effective_classifier,
-            document_code_expansion_provider=document_code_expansion_provider,
-            language=language,
-        ) if lines else []
+        workbenches = (
+            await classify_declaration_lines(
+                lines,
+                classifier=effective_classifier,
+                document_code_expansion_provider=document_code_expansion_provider,
+                language=language,
+            )
+            if lines
+            else []
+        )
         classified_lines = _lines_with_selected_classification(lines, workbenches)
         line_groups = group_declaration_lines_for_review(classified_lines, workbenches)
         job.declaration_line_groups = line_groups
@@ -437,7 +459,6 @@ class BatchDecisionPipeline:
             ),
         )
 
-
     async def _determine_origin_preferences(
         self,
         lines: list[NormalizedDeclarationLine],
@@ -447,9 +468,7 @@ class BatchDecisionPipeline:
         rule_provider: DeclarationOriginRuleProvider | None,
     ) -> list[DeclarationOriginPreferenceResult]:
         contexts = [
-            _origin_context_from_line(line, job=job, bundle=bundle)
-            for line in lines
-            if _digits(line.hs_code or "")
+            _origin_context_from_line(line, job=job, bundle=bundle) for line in lines if _digits(line.hs_code or "")
         ]
         if not contexts:
             return []
@@ -546,14 +565,9 @@ class BatchDecisionPipeline:
             item.measure_risks = list(enrichment.measure_risks)
             item.additional_codes = list(enrichment.additional_codes)
             action_reasons = [
-                reason
-                for action in enrichment.review_actions
-                for reason in (action.label, action.reason)
-                if reason
+                reason for action in enrichment.review_actions for reason in (action.label, action.reason) if reason
             ]
-            item.regulatory_warnings = _dedupe_strings(
-                [*item.regulatory_warnings, *action_reasons]
-            )
+            item.regulatory_warnings = _dedupe_strings([*item.regulatory_warnings, *action_reasons])
             if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
                 _apply_mfn_fallback_to_duty_treatment(item, enrichment)
                 continue
@@ -619,9 +633,7 @@ class BatchDecisionPipeline:
         item.valuation_cascade_review = valuation_line.cascade_review
         item.invoice_value = float(valuation_line.valuation_input.base_price)
         item.currency = valuation_line.valuation_input.currency
-        item.valuation_review_required_assumptions = list(
-            valuation_line.valuation_input.review_required_assumptions
-        )
+        item.valuation_review_required_assumptions = list(valuation_line.valuation_input.review_required_assumptions)
         if self.regulatory_context_extractor is not None:
             item.regulatory_warnings, item.regulatory_citations = self.regulatory_context_extractor(
                 result,
@@ -667,8 +679,7 @@ class BatchDecisionPipeline:
         valuation_by_line = _valuation_line_map(valuation_worksheet)
         taric_by_line = {taric.line_id: taric for taric in taric_enrichments}
         completeness_by_line = {
-            line.line_id: line
-            for line in (completeness_resolution.lines if completeness_resolution else [])
+            line.line_id: line for line in (completeness_resolution.lines if completeness_resolution else [])
         }
         for item in items:
             update_filing_readiness(item)
@@ -717,14 +728,10 @@ def _apply_mfn_fallback_to_duty_treatment(
     duty_rate_mfn = Decimal(str(enrichment.mfn_duty_rate))
     updates: dict[str, object] = {"duty_rate_mfn": duty_rate_mfn}
     if treatment.route in {"customs_union", "preferential_agreement"}:
-        updates["duty_rate_preferential"] = (
-            treatment.duty_rate_preferential or Decimal("0")
-        )
+        updates["duty_rate_preferential"] = treatment.duty_rate_preferential or Decimal("0")
         customs_value = _decimal_from_text(item.customs_value)
         if customs_value is not None:
-            updates["duty_due_provisional"] = (
-                customs_value * duty_rate_mfn / Decimal("100")
-            ).quantize(Decimal("0.01"))
+            updates["duty_due_provisional"] = (customs_value * duty_rate_mfn / Decimal("100")).quantize(Decimal("0.01"))
     item.duty_treatment_result = treatment.model_copy(update=updates, deep=True)
 
 
@@ -755,29 +762,17 @@ def _apply_duty_treatment_resolution(
             selected_agreement=item.preference_agreement,
             preference_eligible=item.preference_eligible is True,
             preferential_origin_country=(
-                origin_treatment.preferential_origin_country
-                if origin_treatment is not None
-                else None
+                origin_treatment.preferential_origin_country if origin_treatment is not None else None
             ),
             preferential_origin_statement=(
-                origin_treatment.preferential_origin_statement
-                if origin_treatment is not None
-                else item.proof_of_origin
+                origin_treatment.preferential_origin_statement if origin_treatment is not None else item.proof_of_origin
             ),
-            preference_claimed=(
-                origin_treatment.preference_claimed
-                if origin_treatment is not None
-                else None
-            ),
+            preference_claimed=(origin_treatment.preference_claimed if origin_treatment is not None else None),
             preference_available=(
-                origin_treatment.preference_available
-                if origin_treatment is not None
-                else item.preference_eligible
+                origin_treatment.preference_available if origin_treatment is not None else item.preference_eligible
             ),
             preference_needs_review=(
-                origin_treatment.preference_needs_review
-                if origin_treatment is not None
-                else None
+                origin_treatment.preference_needs_review if origin_treatment is not None else None
             ),
             customs_value=result.customs_value,
             default_duty_rate=None if item.preference_eligible else result.duty_rate,
@@ -924,16 +919,16 @@ def _clear_resolved_duty_treatment_missing(
     if route == "customs_union":
         resolved_keys.add("agreement_selection")
     item.missing_information = [
-        value
-        for value in item.missing_information
-        if _review_missing_key(value) not in resolved_keys
+        value for value in item.missing_information if _review_missing_key(value) not in resolved_keys
     ]
 
 
 def _review_missing_key(value: object) -> str:
     """Normalize a missing-information value for stale-blocker filtering."""
 
-    return re.sub(r"\s+", " ", str(value or "").replace("_", " ").replace("-", " ")).strip().casefold().replace(" ", "_")
+    return (
+        re.sub(r"\s+", " ", str(value or "").replace("_", " ").replace("-", " ")).strip().casefold().replace(" ", "_")
+    )
 
 
 def _is_atr_evidence_text(value: str) -> bool:
@@ -954,14 +949,9 @@ def _duty_review_action_resolved_by_treatment(
     if field_path in _RESOLVED_DUTY_REVIEW_FIELDS:
         return True
     action_text = " ".join(
-        str(getattr(action, field, "") or "")
-        for field in ("action_id", "label", "reason")
+        str(getattr(action, field, "") or "") for field in ("action_id", "label", "reason")
     ).casefold()
-    return "duty" in action_text and (
-        "rate" in action_text
-        or "amount" in action_text
-        or "landed cost" in action_text
-    )
+    return "duty" in action_text and ("rate" in action_text or "amount" in action_text or "landed cost" in action_text)
 
 
 def _duty_measure_source(result: ValuationResult) -> str:
@@ -1003,10 +993,7 @@ def _declaration_source_types(lineage: list[DeclarationEvidenceLineage]) -> list
 
 
 def _declaration_lineage_json(lineage: list[DeclarationEvidenceLineage]) -> list[str]:
-    return [
-        record.model_dump_json(by_alias=False, exclude_none=True)
-        for record in lineage
-    ]
+    return [record.model_dump_json(by_alias=False, exclude_none=True) for record in lineage]
 
 
 def _publish_normalized_line_progress(
@@ -1210,9 +1197,8 @@ def _origin_movement_evidence_from_bundle(bundle: DocumentBundle) -> list[Origin
 
     seen_references = {item.document_reference for item in movement if item.document_reference}
     for record in bundle.documents:
-        if (
-            record.document_type is not DocumentType.ATR_MOVEMENT_CERTIFICATE
-            and not _document_record_has_atr_evidence(record)
+        if record.document_type is not DocumentType.ATR_MOVEMENT_CERTIFICATE and not _document_record_has_atr_evidence(
+            record
         ):
             continue
         reference = _document_reference_from_record(record, "origin.movement_certificate_type")
@@ -1230,8 +1216,7 @@ def _origin_movement_evidence_from_bundle(bundle: DocumentBundle) -> list[Origin
                     title="A.TR movement certificate",
                     field_path="origin.movement_certificate_type",
                 ),
-                notes=record.legal_function
-                or "A.TR movement/free-circulation evidence; not product-origin proof.",
+                notes=record.legal_function or "A.TR movement/free-circulation evidence; not product-origin proof.",
             )
         )
         seen_references.add(reference)
@@ -1250,10 +1235,7 @@ def _document_record_has_atr_evidence(record: DocumentRecord) -> bool:
     ]
     values.extend(str(warning) for warning in record.warnings)
     for fact in record.facts:
-        values.extend(
-            str(getattr(fact, field, "") or "")
-            for field in ("key", "value", "label", "notes")
-        )
+        values.extend(str(getattr(fact, field, "") or "") for field in ("key", "value", "label", "notes"))
         values.extend(
             str(getattr(provenance, field, "") or "")
             for provenance in getattr(fact, "provenance", [])
@@ -1261,8 +1243,7 @@ def _document_record_has_atr_evidence(record: DocumentRecord) -> bool:
         )
     for provenance in record.provenance:
         values.extend(
-            str(getattr(provenance, field, "") or "")
-            for field in ("field_path", "excerpt", "source_document")
+            str(getattr(provenance, field, "") or "") for field in ("field_path", "excerpt", "source_document")
         )
     return any(_is_atr_evidence_text(value) for value in values if value)
 
@@ -1403,11 +1384,7 @@ def _processed_item_from_declaration(
     reviewer_candidate_code = _digits(selected.taric_code) if selected is not None else ""
     selected_code = _line_classification_code(selected, line)
     display_candidate = next(
-        (
-            candidate
-            for candidate in workbench.candidates
-            if _digits(candidate.taric_code) == selected_code
-        ),
+        (candidate for candidate in workbench.candidates if _digits(candidate.taric_code) == selected_code),
         selected,
     )
     item = ProcessedLineItem(
@@ -1422,19 +1399,11 @@ def _processed_item_from_declaration(
         unit=line.unit,
         incoterm=_display_incoterm(job),
         origin_country=line.origin_country,
-        missing_information=[
-            warning.field_key for warning in line.missing_source_warnings
-        ],
+        missing_information=[warning.field_key for warning in line.missing_source_warnings],
         manual_signoff_required=any(control.blocking for control in line.controls),
-        declaration_evidence_ids=_declaration_evidence_ids(
-            job.declaration_evidence_lineage
-        ),
-        declaration_source_types=_declaration_source_types(
-            job.declaration_evidence_lineage
-        ),
-        declaration_lineage_json=_declaration_lineage_json(
-            job.declaration_evidence_lineage
-        ),
+        declaration_evidence_ids=_declaration_evidence_ids(job.declaration_evidence_lineage),
+        declaration_source_types=_declaration_source_types(job.declaration_evidence_lineage),
+        declaration_lineage_json=_declaration_lineage_json(job.declaration_evidence_lineage),
     )
     item.taric_code = selected_code or None
     item.taric_description = display_candidate.description if display_candidate is not None else ""
@@ -1488,23 +1457,13 @@ def _pending_processed_item_from_declaration(
         unit=line.unit,
         incoterm=_display_incoterm(job),
         origin_country=line.origin_country,
-        missing_information=[
-            warning.field_key for warning in line.missing_source_warnings
-        ],
+        missing_information=[warning.field_key for warning in line.missing_source_warnings],
         manual_signoff_required=any(control.blocking for control in line.controls),
-        declaration_evidence_ids=_declaration_evidence_ids(
-            job.declaration_evidence_lineage
-        ),
-        declaration_source_types=_declaration_source_types(
-            job.declaration_evidence_lineage
-        ),
-        declaration_lineage_json=_declaration_lineage_json(
-            job.declaration_evidence_lineage
-        ),
+        declaration_evidence_ids=_declaration_evidence_ids(job.declaration_evidence_lineage),
+        declaration_source_types=_declaration_source_types(job.declaration_evidence_lineage),
+        declaration_lineage_json=_declaration_lineage_json(job.declaration_evidence_lineage),
         status=ItemStatus.PENDING,
-        classification_reasoning=(
-            "Document-bundle decision pipeline is processing this normalized declaration line."
-        ),
+        classification_reasoning=("Document-bundle decision pipeline is processing this normalized declaration line."),
     )
 
 
@@ -1583,10 +1542,7 @@ def _apply_origin_proof_attachments(
                 filename = _filename_from_document_reference(citation)
                 if not filename:
                     continue
-                if any(
-                    attachment.filename == filename
-                    for attachment in item.origin_evidence_attachments
-                ):
+                if any(attachment.filename == filename for attachment in item.origin_evidence_attachments):
                     continue
                 digest = hashlib.sha256(
                     f"{origin.line_id}|{filename}|{citation}|{proof_type or ''}".encode()
@@ -1627,9 +1583,7 @@ def _apply_origin_proof_attachments(
             continue
         if any(attachment.filename == filename for attachment in item.origin_evidence_attachments):
             continue
-        digest = hashlib.sha256(
-            f"{origin.line_id}|{filename}|{citation}|A.TR".encode()
-        ).hexdigest()
+        digest = hashlib.sha256(f"{origin.line_id}|{filename}|{citation}|A.TR".encode()).hexdigest()
         item.origin_evidence_attachments.append(
             OriginEvidenceAttachment(
                 attachment_id=f"document-origin-movement-{origin.line_id}-{index}",
@@ -1650,11 +1604,7 @@ def _apply_origin_proof_attachments(
 def _document_like_values(values: list[str]) -> list[str]:
     """Return citation-like strings that contain a source filename."""
 
-    return [
-        value
-        for value in values
-        if _filename_from_document_reference(value) is not None
-    ]
+    return [value for value in values if _filename_from_document_reference(value) is not None]
 
 
 def _filename_from_document_reference(value: str) -> str | None:
@@ -1782,10 +1732,7 @@ def _has_blocking_reviewer_actions(
 ) -> bool:
     if workbench is not None and any(action.blocking for action in workbench.review_actions):
         return True
-    if origin is not None and (
-        origin.blocking_reasons
-        or any(action.blocking for action in origin.review_actions)
-    ):
+    if origin is not None and (origin.blocking_reasons or any(action.blocking for action in origin.review_actions)):
         return True
     if valuation_line is not None and any(action.blocking for action in valuation_line.review_actions):
         return True
@@ -1813,11 +1760,7 @@ def _invoice_date_candidate_count(bundle: DocumentBundle) -> int:
     """Return count of retained invoice-date facts without logging values."""
 
     count = 1 if bundle.declaration_facts.invoice.invoice_date is not None else 0
-    count += sum(
-        1
-        for fact in bundle.declaration_facts.alternatives
-        if fact.key == "invoice.invoice_date"
-    )
+    count += sum(1 for fact in bundle.declaration_facts.alternatives if fact.key == "invoice.invoice_date")
     return count
 
 

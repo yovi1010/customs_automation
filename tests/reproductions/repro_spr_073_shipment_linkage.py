@@ -57,10 +57,7 @@ def main() -> None:
     assert upstream_codes[0].evidence_strength == "corroborating"
 
     context = bundle.origin_supporting_context_for_primary()
-    assert any(
-        "upstream_coo.pdf" in note and "Germany" in note
-        for note in context.get("origin_corroboration", [])
-    )
+    assert any("upstream_coo.pdf" in note and "Germany" in note for note in context.get("origin_corroboration", []))
 
     helper_only = _helper_country_bundle()
     helper_result = normalize_declaration_lines(
@@ -75,8 +72,7 @@ def main() -> None:
     unlinked_origin_proof_result = normalize_declaration_lines(
         unlinked_origin_proof.declaration_facts,
         source_document_types={
-            document.filename: document.document_type
-            for document in unlinked_origin_proof.documents
+            document.filename: document.document_type for document in unlinked_origin_proof.documents
         },
         primary_goods_document=unlinked_origin_proof.primary_goods_document,
         document_links=unlinked_origin_proof.document_links,
@@ -142,9 +138,12 @@ def _shipment_linkage_bundle() -> DocumentBundle:
             _document("current_coo.pdf", DocumentType.CERTIFICATE_OF_ORIGIN, DocumentRole.SUPPORTING_ORIGIN),
             _document("upstream_coo.pdf", DocumentType.CERTIFICATE_OF_ORIGIN, DocumentRole.SUPPORTING_ORIGIN),
             _document("upstream_customs.pdf", DocumentType.CUSTOMS_DECLARATION, DocumentRole.SUPPORTING_VALUATION),
-            _document("upstream_inspection.pdf", DocumentType.INSPECTION_CERTIFICATE, DocumentRole.SUPPORTING_GOODS_DETAIL),
+            _document(
+                "upstream_inspection.pdf", DocumentType.INSPECTION_CERTIFICATE, DocumentRole.SUPPORTING_GOODS_DETAIL
+            ),
         ],
         primary_goods_document="current_invoice.pdf",
+        primary_goods_document_id="fixture-document:current_invoice.pdf",
         supporting_documents=[
             "current_coo.pdf",
             "upstream_coo.pdf",
@@ -230,6 +229,14 @@ def _shipment_linkage_bundle() -> DocumentBundle:
             ],
         )
     )
+    for index, link in enumerate(bundle.document_links, start=1):
+        link.evidence = [
+            EvidenceProvenance(
+                source_document=link.source_filename,
+                field_path="fixture.reviewed_relationship",
+                observation_ids=[f"spr-073-link-observation:{index}"],
+            )
+        ]
     return bundle
 
 
@@ -263,6 +270,7 @@ def _helper_country_bundle() -> DocumentBundle:
             _document("helper_customs.pdf", DocumentType.CUSTOMS_DECLARATION, DocumentRole.UNKNOWN),
         ],
         primary_goods_document="current_invoice.pdf",
+        primary_goods_document_id="fixture-document:current_invoice.pdf",
         supporting_documents=["helper_customs.pdf"],
         document_links=[
             DocumentLink(
@@ -320,6 +328,7 @@ def _unlinked_origin_proof_bundle() -> DocumentBundle:
             _document("unlinked_coo.pdf", DocumentType.CERTIFICATE_OF_ORIGIN, DocumentRole.SUPPORTING_ORIGIN),
         ],
         primary_goods_document="current_invoice.pdf",
+        primary_goods_document_id="fixture-document:current_invoice.pdf",
         supporting_documents=["unlinked_coo.pdf"],
         document_links=[
             DocumentLink(
@@ -349,7 +358,13 @@ def _unlinked_origin_proof_bundle() -> DocumentBundle:
 
 
 def _document(filename: str, document_type: DocumentType, role: DocumentRole) -> DocumentRecord:
-    return DocumentRecord(filename=filename, document_type=document_type, role=role, confidence=0.9)
+    return DocumentRecord(
+        document_id=f"fixture-document:{filename}",
+        filename=filename,
+        document_type=document_type,
+        role=role,
+        confidence=0.9,
+    )
 
 
 def _fact(

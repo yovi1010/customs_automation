@@ -22,9 +22,11 @@ from customs_assistant.batch.document_intelligence import (
     DocumentEvidenceUse,
     DocumentLink,
     DocumentLinkApplicability,
+    DocumentRecord,
     DocumentShipmentLinkage,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.entity_graph import LinkDecision, PacketEntityGraph
 from customs_assistant.batch.document_intelligence.models import (
     document_evidence_strength_for_field,
     document_field_evidence_uses,
@@ -686,7 +688,11 @@ def normalize_declaration_lines(
     source_document_types: dict[str, DocumentType] | None = None,
     primary_goods_document: str | None = None,
     primary_invoice_scope_documents: list[str] | None = None,
+    primary_goods_document_id: str | None = None,
+    primary_invoice_scope_document_ids: list[str] | None = None,
     document_links: list[DocumentLink] | None = None,
+    entity_graph: PacketEntityGraph | None = None,
+    document_records: list[DocumentRecord] | None = None,
 ) -> DeclarationLineNormalizationResult:
     """Normalize extracted declaration goods facts into declaration lines.
 
@@ -709,10 +715,38 @@ def normalize_declaration_lines(
 
     records = product_master or []
     primary_invoice_scope_documents = primary_invoice_scope_documents or []
+    effective_source_document_types = dict(source_document_types or {})
+    graph_native = entity_graph is not None and bool(
+        entity_graph.entities or entity_graph.links or entity_graph.migration_issues
+    )
+    if graph_native:
+        primary_goods_document = primary_goods_document_id
+        primary_invoice_scope_documents = primary_invoice_scope_document_ids or []
+        effective_source_document_types = {}
+        for record in document_records or []:
+            stable_id = record.document_id or record.segment_id
+            if stable_id:
+                effective_source_document_types[stable_id] = record.document_type
+            effective_source_document_types[record.filename] = record.document_type
+    elif any(anchor.source_document_id for fact in fact_bundle.all_facts() for anchor in fact.anchors):
+        payload = fact_bundle.model_dump(mode="python")
+
+        def clear_stable_ids(value: object) -> None:
+            if isinstance(value, dict):
+                if "source_document_id" in value:
+                    value["source_document_id"] = ""
+                for child in value.values():
+                    clear_stable_ids(child)
+            elif isinstance(value, list):
+                for child in value:
+                    clear_stable_ids(child)
+
+        clear_stable_ids(payload)
+        fact_bundle = type(fact_bundle).model_validate(payload)
     fact_bundle = _fact_bundle_with_suppressed_package_facts(fact_bundle)
     selected_goods_lines = _select_declaration_goods_lines(
         fact_bundle.goods.lines,
-        source_document_types=source_document_types or {},
+        source_document_types=effective_source_document_types,
         primary_goods_document=primary_goods_document,
         primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
@@ -722,14 +756,16 @@ def normalize_declaration_lines(
         primary_goods_document=primary_goods_document,
         primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
+    links_by_source = _entity_links_by_source(entity_graph, document_records or [])
     lines = [
         _normalize_goods_line(
             goods_line,
             fact_bundle,
             index=index,
             product_master=records,
-            source_document_types=source_document_types or {},
+            source_document_types=effective_source_document_types,
             document_links=document_links or [],
+            entity_links_by_source=links_by_source,
             line_value_override=single_line_total_value if index == 1 else None,
         )
         for index, goods_line in enumerate(selected_goods_lines, 1)
@@ -1204,8 +1240,9 @@ def _goods_line_source_documents(
     source_documents: set[str] = set()
     for fact in goods_line.facts():
         for anchor in fact.anchors:
-            if anchor.source_document:
-                source_documents.add(anchor.source_document)
+            identity = anchor.source_document_id or anchor.source_document
+            if identity:
+                source_documents.add(identity)
     return source_documents
 
 
@@ -1216,10 +1253,11 @@ def _origin_country_for_line(
     match: ProductMasterMatch | None,
     source_document_types: dict[str, DocumentType],
     document_links: list[DocumentLink],
+    entity_links_by_source: dict[str, DocumentLink] | None = None,
 ) -> str | None:
     """Return the highest-priority product-origin country for a line."""
 
-    links_by_source = _links_by_source(document_links)
+    links_by_source = entity_links_by_source or _links_by_source(document_links)
     candidates: list[_OriginCountryCandidate] = []
     raw_candidates: list[str] = []
     raw_candidate_sources: set[str] = set()
@@ -1447,9 +1485,9 @@ def _origin_fact_source_may_decide(
     """Return whether a source can decide product-origin country."""
 
     source_documents = {
-        anchor.source_document
+        anchor.source_document_id or anchor.source_document
         for anchor in fact.anchors
-        if anchor.source_document
+        if anchor.source_document_id or anchor.source_document
     } or ({source_document} if source_document else set())
     proof_document = _fact_is_origin_proof_document(
         fact,
@@ -1632,6 +1670,7 @@ def _normalize_goods_line(
     product_master: list[ProductMasterRecord],
     source_document_types: dict[str, DocumentType],
     document_links: list[DocumentLink],
+    entity_links_by_source: dict[str, DocumentLink] | None = None,
     line_value_override: str | None = None,
 ) -> NormalizedDeclarationLine:
     raw_description = _fact_text(goods_line.description) or ""
@@ -1659,6 +1698,7 @@ def _normalize_goods_line(
             match=match,
             source_document_types=source_document_types,
             document_links=document_links,
+            entity_links_by_source=entity_links_by_source,
         ),
         supplier=supplier or (match.supplier if match else None),
         hs_code=_fact_text(goods_line.hs_code) or (match.taric_code if match else None),
@@ -1671,6 +1711,7 @@ def _normalize_goods_line(
             fact_bundle=fact_bundle,
             source_document_types=source_document_types,
             document_links=document_links,
+            entity_links_by_source=entity_links_by_source,
         ),
         missing_source_warnings=_line_warnings(goods_line),
     )
@@ -1990,6 +2031,7 @@ def build_classification_evidence_profile(
     fact_bundle: DeclarationFactBundle,
     source_document_types: dict[str, DocumentType] | None = None,
     document_links: list[DocumentLink] | None = None,
+    entity_links_by_source: dict[str, DocumentLink] | None = None,
 ) -> ClassificationEvidenceProfile:
     """Build structured classification evidence for one declaration line.
 
@@ -2005,7 +2047,7 @@ def build_classification_evidence_profile(
         Auditable classification evidence profile for the line.
     """
 
-    links_by_source = _links_by_source(document_links or [])
+    links_by_source = entity_links_by_source or _links_by_source(document_links or [])
     facts = _classification_facts(goods_line, fact_bundle, links_by_source=links_by_source)
     trade_name = _first_fact_text(facts, ("goods.trade_name",))
     material_family = _first_fact_text(facts, ("goods.material_family",))
@@ -2435,6 +2477,9 @@ def _document_hs_codes(
         )
         for anchor in anchors:
             source_document = anchor.source_document if anchor is not None else ""
+            source_document_identity = (
+                anchor.source_document_id or source_document if anchor is not None else source_document
+            )
             key = (normalized_code, source_document)
             if key in seen:
                 continue
@@ -2445,7 +2490,7 @@ def _document_hs_codes(
                 source_document_types=source_document_types,
             )
             metadata = _classification_evidence_metadata(
-                source_document=source_document,
+                source_document=source_document_identity,
                 document_type=document_type,
                 field_key=fact.key,
                 links_by_source=links_by_source,
@@ -2473,6 +2518,8 @@ def _document_type_for_anchor(
     source_document_types: dict[str, DocumentType],
 ) -> DocumentType:
     if anchor is not None:
+        if anchor.source_document_type != DocumentType.UNKNOWN:
+            return anchor.source_document_type
         source_document = anchor.source_document
         if source_document in source_document_types:
             return source_document_types[source_document]
@@ -2588,6 +2635,44 @@ def _links_by_source(document_links: list[DocumentLink]) -> dict[str, DocumentLi
     return links
 
 
+def _entity_links_by_source(
+    graph: PacketEntityGraph | None,
+    records: list[DocumentRecord],
+) -> dict[str, DocumentLink]:
+    """Resolve stable graph authorization to current display names at the UI edge."""
+
+    if graph is None:
+        return {}
+    records_by_id = {
+        record.document_id or record.segment_id: record
+        for record in records
+        if record.document_id or record.segment_id
+    }
+    links: list[DocumentLink] = []
+    for item in graph.links:
+        source = records_by_id.get(item.source_entity_id)
+        target = records_by_id.get(item.target_entity_id)
+        if source is None or target is None:
+            continue
+        links.append(
+            DocumentLink(
+                source_filename=item.source_entity_id,
+                target_filename=item.target_entity_id,
+                relation=item.link_type,
+                confidence=float(item.confidence),
+                applicability={
+                    LinkDecision.APPROVED: DocumentLinkApplicability.LINKED,
+                    LinkDecision.REJECTED: DocumentLinkApplicability.UNLINKED,
+                }.get(item.decision, DocumentLinkApplicability.NEEDS_REVIEW),
+                usable_for=[DocumentEvidenceUse(use) for use in item.usable_for],
+                classification_code_validated=item.classification_code_validated,
+                shipment_linkage=DocumentShipmentLinkage(item.shipment_linkage),
+                exclusion_reasons=list(item.exclusion_reasons),
+            )
+        )
+    return _links_by_source(links)
+
+
 def _classification_evidence_metadata(
     *,
     source_document: str,
@@ -2625,6 +2710,12 @@ def _classification_evidence_metadata(
     )
     if validated_document_code_uses:
         policy_uses = [DocumentEvidenceUse.CLASSIFICATION.value]
+    elif (
+        document_type == DocumentType.BILL_OF_LADING
+        and _is_hs_code_field_key(field_key)
+        and (link is None or not link.classification_code_validated)
+    ):
+        policy_uses = [DocumentEvidenceUse.REVIEW_ONLY.value]
     if link is None:
         status = "linked"
         score = 1.0
@@ -2899,13 +2990,16 @@ def _append_indicator(
         return
     first_anchor = fact.anchors[0] if fact.anchors else None
     source_document = first_anchor.source_document if first_anchor is not None else ""
+    source_document_identity = (
+        first_anchor.source_document_id or source_document if first_anchor is not None else source_document
+    )
     document_type = _document_type_for_anchor(
         anchor=first_anchor,
         fallback=DocumentType.UNKNOWN,
         source_document_types={},
     )
     metadata = _classification_evidence_metadata(
-        source_document=source_document,
+        source_document=source_document_identity,
         document_type=document_type,
         field_key=fact.key,
         links_by_source=links_by_source,
