@@ -163,6 +163,7 @@ def build_snapshot_bound_domain_dossiers(
     line_ids: list[str] | tuple[str, ...] = (),
     group_ids: list[str] | tuple[str, ...] = (),
     line_id_mapping: dict[str, tuple[str, ...]] | None = None,
+    source_line_ids_in_scope: list[str] | tuple[str, ...] | None = None,
 ) -> SnapshotBoundDomainDossiers:
     """Build deterministic dossiers only from the reviewed snapshot projection."""
 
@@ -183,6 +184,7 @@ def build_snapshot_bound_domain_dossiers(
         lines,
         links,
         line_id_mapping=line_id_mapping,
+        source_line_ids_in_scope=source_line_ids_in_scope,
     )
     common = dict(
         snapshot_id=snapshot.snapshot_id,
@@ -265,6 +267,7 @@ def _routed_values(
     links: tuple[EntityGraphLink, ...],
     *,
     line_id_mapping: dict[str, tuple[str, ...]] | None,
+    source_line_ids_in_scope: list[str] | tuple[str, ...] | None,
 ) -> tuple[dict[str, list[DossierFact]], tuple[str, ...]]:
     observations = tuple(sorted({obs for link in links for obs in link.observation_ids}))
     result: dict[str, list[DossierFact]] = {"classification": [], "origin": [], "valuation": []}
@@ -280,7 +283,12 @@ def _routed_values(
             DossierFact(field_key=field_key, value=value, line_ids=scope_lines, observation_ids=observations)
         )
     lineage_issues: list[str] = []
+    scoped_source_ids = (
+        None if source_line_ids_in_scope is None else set(source_line_ids_in_scope)
+    )
     for row in sorted(snapshot.reviewed_rows, key=lambda item: item.line_id):
+        if scoped_source_ids is not None and row.line_id not in scoped_source_ids:
+            continue
         target_ids = _reviewed_row_target_ids(
             row.line_id,
             line_ids=line_ids,

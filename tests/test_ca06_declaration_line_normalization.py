@@ -168,6 +168,7 @@ def test_package_only_ibc_row_is_suppressed_and_attached_as_packaging() -> None:
     )
 
     assert [line.description for line in result.lines] == ["phosphoric acid 85%"]
+    assert result.source_line_ids_in_scope == ("invoice-line-001",)
     assert result.lines[0].package_count == "24"
     assert result.lines[0].package_type == "/24 IBC DRUMS"
 

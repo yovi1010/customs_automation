@@ -176,3 +176,61 @@ def test_unmapped_or_ambiguous_reviewed_row_fails_closed(mapping: dict[str, tupl
     assert dossiers.classification.facts == ()
     assert dossiers.classification.status == "needs_review"
     assert any("reviewed_row_lineage" in item for item in dossiers.classification.missing_facts)
+
+
+def test_reviewed_rows_outside_normalized_source_scope_do_not_create_lineage_gaps() -> None:
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snap-suppressed-row",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_rows=(
+            ReviewedGoodsRow(line_id="goods-1", description="Polyethylene granules"),
+            ReviewedGoodsRow(line_id="total-1", description="Total"),
+            ReviewedGoodsRow(line_id="package-1", description="20 pallets"),
+            ReviewedGoodsRow(line_id="support-1", description="Supporting packing-list row"),
+        ),
+        actor_id="reviewer",
+        created_at=datetime(2026, 7, 12),
+    )
+
+    dossiers = build_snapshot_bound_domain_dossiers(
+        snapshot=snapshot,
+        bundle=DocumentBundle(bundle_id="packet-1"),
+        line_ids=["decl-line-1"],
+        line_id_mapping={"goods-1": ("decl-line-1",)},
+        source_line_ids_in_scope=("goods-1",),
+    )
+
+    assert dossiers.classification.status == "ready"
+    assert dossiers.classification.missing_facts == ()
+    assert dossiers.classification.facts[0].value == "Polyethylene granules"
+
+
+def test_in_scope_reviewed_row_without_lineage_still_fails_closed() -> None:
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snap-lost-row",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_rows=(ReviewedGoodsRow(line_id="lost-1", description="Selected goods"),),
+        actor_id="reviewer",
+        created_at=datetime(2026, 7, 12),
+    )
+
+    dossiers = build_snapshot_bound_domain_dossiers(
+        snapshot=snapshot,
+        bundle=DocumentBundle(bundle_id="packet-1"),
+        line_ids=["decl-line-1"],
+        line_id_mapping={},
+        source_line_ids_in_scope=("lost-1",),
+    )
+
+    assert dossiers.classification.status == "needs_review"
+    assert "reviewed_row_lineage.unmapped.lost-1" in dossiers.classification.missing_facts
