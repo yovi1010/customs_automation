@@ -2604,6 +2604,9 @@ app, rt = create_app(
     before_hook=set_lang_hook,
     secret_key=_SESSION_SECRET,
 )
+_recover_pending_batch_jobs = getattr(batch_processor, "recover_pending_jobs", None)
+if callable(_recover_pending_batch_jobs):
+    app.add_event_handler("startup", _recover_pending_batch_jobs)
 
 
 def create_header(show_back: bool = False, show_new_session: bool = True):
@@ -4245,6 +4248,16 @@ def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | Non
     return batch_processor.get_job(job_id, owner_id=owner_id, tenant_id="default")
 
 
+def _save_authorized_batch_job(job: BatchJob) -> None:
+    """Persist a route mutation through the processor's authoritative store."""
+
+    save = getattr(batch_processor, "save_reviewed_job", None)
+    if callable(save):
+        save(job)
+    else:
+        batch_processor.jobs[job.job_id] = job
+
+
 def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
     """Return whether a failed batch is the known no-declarable-lines state.
 
@@ -5240,6 +5253,7 @@ async def post(request, job_id: str, session=None):
         job.human_correction_events,
         event,
     )
+    _save_authorized_batch_job(job)
     logger.info(
         "Applied packet review queue action for job=%s action=%s",
         job_id,
@@ -7352,6 +7366,8 @@ async def post(request, job_id: str, idx: int, session=None):
 
     if item.status not in {ItemStatus.ERROR, ItemStatus.REQUIRES_INPUT}:
         item.status = ItemStatus.SUCCESS
+
+    _save_authorized_batch_job(job)
 
     logger.info("Saved batch item override for job=%s idx=%s", job_id, idx)
     _emit_manual_correction_analytics(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import sqlite3
@@ -395,6 +396,11 @@ class DurableStageOrchestrator:
             tenant_id=job.tenant_id,
         )
 
+    def input_value(self, attempt: StageAttempt) -> object:
+        """Decode a persisted canonical input for restart reconstruction."""
+
+        return _decanon(self.input_payload(attempt))
+
     def artifact(
         self,
         digest: str,
@@ -471,8 +477,47 @@ def _attempt(r: sqlite3.Row) -> StageAttempt:
 
 def _canon(value: object) -> bytes:
     if isinstance(value, BaseModel):
-        value = value.model_dump(mode="json", exclude_none=False)
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode()
+        value = value.model_dump(mode="python", exclude_none=False)
+    return json.dumps(
+        _encode_binary(value),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    ).encode()
+
+
+_BYTES_TAG = "__customs_bytes_base64__"
+
+
+def _encode_binary(value: object) -> object:
+    """Recursively encode arbitrary bytes into deterministic tagged JSON values."""
+
+    if isinstance(value, bytes):
+        return {_BYTES_TAG: base64.b64encode(value).decode("ascii")}
+    if isinstance(value, BaseModel):
+        return _encode_binary(value.model_dump(mode="python", exclude_none=False))
+    if isinstance(value, dict):
+        return {str(key): _encode_binary(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_encode_binary(item) for item in value]
+    return value
+
+
+def _decanon(payload: bytes) -> object:
+    """Decode canonical JSON, restoring tagged binary values byte-for-byte."""
+
+    return _decode_binary(json.loads(payload))
+
+
+def _decode_binary(value: object) -> object:
+    if isinstance(value, dict):
+        if set(value) == {_BYTES_TAG} and isinstance(value[_BYTES_TAG], str):
+            return base64.b64decode(value[_BYTES_TAG], validate=True)
+        return {key: _decode_binary(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_decode_binary(item) for item in value]
+    return value
 
 
 def _now() -> datetime:

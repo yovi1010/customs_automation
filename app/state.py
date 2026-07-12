@@ -1,6 +1,8 @@
 import logging
 
+from customs_assistant.batch.orchestration import BatchJobRepository
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.config import CustomsConfig, get_config
 from customs_assistant.core.session import CustomsAssistant
 
 
@@ -42,5 +44,21 @@ class LazyCustomsAssistant:
 
 
 assistant = LazyCustomsAssistant()
-batch_processor = BatchProcessor()
+
+
+def build_batch_processor(config: CustomsConfig | None = None) -> BatchProcessor:
+    """Build the shared processor with authoritative durable storage."""
+
+    settings = config or get_config()
+    repository = BatchJobRepository(settings.batch_job_repository_path)
+    return BatchProcessor(job_repository=repository)
+
+
+def recover_batch_jobs(processor: BatchProcessor) -> int:
+    """Recover eligible durable work at the application startup boundary."""
+
+    return processor.recover_pending_jobs()
+
+
+batch_processor = build_batch_processor()
 logger = logging.getLogger(__name__)

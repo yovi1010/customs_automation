@@ -621,8 +621,8 @@ class BatchProcessor:
         for stage in self.stage_orchestrator.recoverable():
             if stage.stage != "packet_pipeline":
                 continue
-            invoice = UploadedInvoice.model_validate_json(
-                self.stage_orchestrator.input_payload(stage)
+            invoice = UploadedInvoice.model_validate(
+                self.stage_orchestrator.input_value(stage)
             )
             thread = threading.Thread(
                 target=self._run_async_job,

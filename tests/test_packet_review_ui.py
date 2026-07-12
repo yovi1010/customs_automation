@@ -664,5 +664,11 @@ def test_item_override_persists_resolved_packet_conflict_field(
     )
 
     assert response.status_code == 200
-    assert job.items[0].packet_conflict_resolved_fields == ["invoice.total_amount"]
+    persisted_job = batch_processor.get_job(
+        job.job_id,
+        owner_id=job.owner_id,
+        tenant_id=job.tenant_id,
+    )
+    assert persisted_job is not None
+    assert persisted_job.items[0].packet_conflict_resolved_fields == ["invoice.total_amount"]
     assert "Разминаване в документите" not in response.text
