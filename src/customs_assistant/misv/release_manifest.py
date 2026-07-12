@@ -9,6 +9,7 @@ from datetime import date, datetime  # noqa: TC003 - Pydantic resolves at runtim
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Self
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -244,7 +245,7 @@ class MisvReleaseActivationStore:
             if historical is None:
                 raise ValueError("rollback target is not an exact previously activated release")
         event = ReleaseActivationEvent(
-            event_id=f"misv-release:{manifest.release_id}:{digest[:12]}:{action}",
+            event_id=f"misv-release:{manifest.release_id}:{digest[:12]}:{action}:{uuid4().hex}",
             release_id=manifest.release_id,
             manifest_sha256=digest,
             manifest_json=manifest.model_dump_json(),
