@@ -5454,13 +5454,15 @@ def get(request, job_id: str, session=None):
     if job.packet_snapshot_ledger is None:
         return PlainTextResponse("An approved packet snapshot is required.", status_code=409)
     from customs_assistant.misv.bg415a.snapshot_export import export_approved_bg415a_snapshot
-
     try:
+        release_store = _misv_release_activation_store()
         result = export_approved_bg415a_snapshot(
             store=_bg415a_snapshot_export_store(), snapshot_id=snapshot_id,
             owner_id=job.owner_id, tenant_id=job.tenant_id,
             actor_id=_session_id_from_mapping(session), acknowledgement_id=acknowledgement_id,
             current_ledger=job.packet_snapshot_ledger,
+            release_store=release_store,
+            allow_local_unverified_fallback=True,
         )
     except (KeyError, PermissionError):
         return PlainTextResponse("Approved declaration snapshot not found", status_code=404)
@@ -5848,6 +5850,18 @@ def _bg415a_snapshot_export_store():
     if not path:
         raise RuntimeError("BG415A snapshots require the authoritative durable job repository")
     return Bg415ASnapshotExportStore(path)
+
+
+def _misv_release_activation_store():
+    """Return the durable active-MISV-release pointer store."""
+
+    from customs_assistant.misv.release_manifest import MisvReleaseActivationStore
+
+    repository = getattr(batch_processor, "job_repository", None)
+    path = getattr(repository, "path", None)
+    if not path:
+        raise RuntimeError("MISV release activation requires the authoritative durable repository")
+    return MisvReleaseActivationStore(path)
 
 
 def _bg415a_metadata_profile_payload_for_job(job: BatchJob) -> Mapping[str, object] | None:
