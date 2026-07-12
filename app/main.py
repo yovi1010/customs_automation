@@ -5170,7 +5170,7 @@ async def post(request, job_id: str, session=None):
             status_code=409,
         )
     try:
-        append_packet_review_command(
+        appended = append_packet_review_command(
             job,
             actor_id=_reviewer_identity(session),
             expected_revision=expected_revision,
@@ -5181,7 +5181,8 @@ async def post(request, job_id: str, session=None):
             description=_form_text(form, "description"),
             idempotency_key=_form_text(form, "idempotency_key"),
         )
-        batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
+        if appended:
+            batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
     except ReviewRevisionConflict as exc:
         latest = _authorized_batch_job(job_id, session) or job
         surface = build_packet_review_surface(
@@ -8128,6 +8129,7 @@ def post(
         job_id=job_id,
         fields=tuple(fields),
     )
+    _save_authorized_batch_job(job)
 
     # Return detail panel + OOB table body update to sync resolved state
     return Div(

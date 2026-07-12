@@ -162,8 +162,8 @@ def append_packet_review_command(
     after_value: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
-) -> None:
-    """Append a typed command and create the next immutable reviewed snapshot."""
+) -> bool:
+    """Append a command, returning false only for an accepted identical retry."""
 
     ledger = job.packet_snapshot_ledger
     if ledger is None or not ledger.snapshots:
@@ -189,7 +189,7 @@ def append_packet_review_command(
                 )
             )
             if same_payload:
-                return
+                return False
             raise ValueError("idempotency key was reused with a different payload")
     row = None
     if command_type in {
@@ -217,7 +217,7 @@ def append_packet_review_command(
     )
     updated_log = log.append(command)
     if updated_log is log:
-        return
+        return False
     if command_type == ReviewCommandType.APPROVE_DOMAIN:
         if target_id not in {"packet", "classification", "origin", "valuation", "duty"}:
             raise ValueError("unknown packet review domain")
@@ -269,7 +269,7 @@ def append_packet_review_command(
                 created_at=datetime.now(UTC),
             )
             job.packet_snapshot_ledger = ledger.add_snapshot(next_snapshot)
-        return
+        return True
     values = dict(previous.reviewed_values)
     rows = {item.line_id: item for item in previous.reviewed_rows}
     if command_type == ReviewCommandType.CORRECT_FACT and after_value is not None:
@@ -310,6 +310,7 @@ def append_packet_review_command(
     # A readiness result is snapshot-bound. Never display it as current after an edit.
     if job.domain_readiness is not None and (job.domain_readiness.input_snapshot_sha256 != current.content_sha256):
         job.domain_readiness = None
+    return True
 
 
 def _review_fact(
