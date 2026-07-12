@@ -65,7 +65,7 @@ def test_reviewer_note_does_not_invalidate_domain_results() -> None:
         ("invoice.total_amount", {"valuation", "duty", "readiness", "xml"}),
         ("currency.transaction_currency", {"valuation", "duty", "readiness", "xml"}),
         ("incoterm.code", {"valuation", "duty", "readiness", "xml"}),
-        ("country.origin_country", {"origin", "duty", "readiness", "xml"}),
+        ("country.origin_country", {"origin", "taric_ntm", "duty", "readiness", "xml"}),
     ],
 )
 def test_review_schema_keys_invalidate_all_dependent_artifacts(
@@ -103,3 +103,30 @@ def test_vertical_description_correction_never_exposes_old_results_as_current() 
     assert DerivedArtifactKind.XML in stale_kinds
     assert DerivedArtifactKind.ORIGIN not in stale_kinds
     assert DerivedArtifactKind.VALUATION not in stale_kinds
+
+
+def test_vertical_origin_correction_makes_prior_taric_ntm_artifact_stale() -> None:
+    def snapshot(revision: int, origin_country: str) -> ReviewedPacketSnapshot:
+        return ReviewedPacketSnapshot.build(
+            snapshot_id=f"snapshot-{revision}",
+            packet_id="packet-1",
+            owner_id="tenant-1",
+            revision=revision,
+            base_artifact_hashes={"ocr": HASH},
+            command_log_position=revision,
+            reviewed_values={"country.origin_country": origin_country},
+            actor_id="reviewer",
+            created_at=datetime(2026, 7, 12, tzinfo=UTC),
+        )
+
+    result = invalidate_for_snapshot_change(
+        snapshot(0, "TR"),
+        snapshot(1, "CN"),
+        tuple(_artifact(kind) for kind in DerivedArtifactKind),
+    )
+
+    stale = {item.kind: item for item in result.stale_artifacts}
+    assert DerivedArtifactKind.TARIC_NTM in stale
+    assert stale[DerivedArtifactKind.TARIC_NTM].is_current(
+        snapshot_id="snapshot-1", snapshot_sha256=HASH
+    ) is False
