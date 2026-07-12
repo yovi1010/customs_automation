@@ -14,9 +14,13 @@ from customs_assistant.batch.domain_readiness import (
 HASH = "a" * 64
 
 
-def state(dimension, status, *, snapshot="snap"):
+def state(dimension, status, *, snapshot="snap", check_version="v1"):
     return DomainReadinessState(
-        dimension=dimension, status=status, check_version="v1", input_snapshot_id=snapshot, input_snapshot_sha256=HASH
+        dimension=dimension,
+        status=status,
+        check_version=check_version,
+        input_snapshot_id=snapshot,
+        input_snapshot_sha256=HASH,
     )
 
 
@@ -47,12 +51,48 @@ def test_gate_requires_explicit_ready_and_stale_inputs_fail_closed():
         packet_id="p",
         snapshot_id="current",
         snapshot_sha256=HASH,
-        states=[state(ReadinessDimension.EXTRACTION, ReadinessStatus.READY, snapshot="old")],
+        states=[
+            state(
+                ReadinessDimension.EXTRACTION,
+                ReadinessStatus.READY,
+                snapshot="old",
+                check_version="extraction-v1",
+            ),
+            state(ReadinessDimension.REVIEW, ReadinessStatus.READY, check_version="review-v9"),
+        ],
     )
     extraction = aggregate.state_for(ReadinessDimension.EXTRACTION)
     assert extraction.status is ReadinessStatus.NOT_CHECKED
+    assert extraction.check_version == "extraction-v1"
     assert extraction.issues[0].issue_id == "readiness.stale.extraction"
     assert not aggregate.permits([ReadinessDimension.EXTRACTION])
+
+
+def test_later_stale_dimension_keeps_its_own_sorted_check_versions():
+    aggregate = build_readiness_aggregate(
+        packet_id="p",
+        snapshot_id="current",
+        snapshot_sha256=HASH,
+        states=[
+            state(ReadinessDimension.EXTRACTION, ReadinessStatus.READY, check_version="extraction-v9"),
+            state(
+                ReadinessDimension.REVIEW,
+                ReadinessStatus.READY,
+                snapshot="old-a",
+                check_version="review-v2",
+            ),
+            state(
+                ReadinessDimension.REVIEW,
+                ReadinessStatus.READY,
+                snapshot="old-b",
+                check_version="review-v1",
+            ),
+        ],
+    )
+
+    review = aggregate.state_for(ReadinessDimension.REVIEW)
+    assert review.status is ReadinessStatus.NOT_CHECKED
+    assert review.check_version == "review-v1+review-v2"
 
 
 def test_blocker_cannot_be_hidden_by_ready_status():
