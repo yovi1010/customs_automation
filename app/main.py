@@ -4260,6 +4260,16 @@ def _save_authorized_batch_job(job: BatchJob) -> None:
         batch_processor.jobs[job.job_id] = job
 
 
+def _save_authorized_batch_item(job: BatchJob, *, item_index: int) -> None:
+    """Persist one authorized item without replacing concurrent packet audit state."""
+
+    save = getattr(batch_processor, "save_authorized_item", None)
+    if callable(save):
+        save(job, item_index=item_index)
+    else:
+        _save_authorized_batch_job(job)
+
+
 def _is_no_normalized_lines_batch_error(job: BatchJob) -> bool:
     """Return whether a failed batch is the known no-declarable-lines state.
 
@@ -8129,7 +8139,7 @@ def post(
         job_id=job_id,
         fields=tuple(fields),
     )
-    _save_authorized_batch_job(job)
+    _save_authorized_batch_item(job, item_index=idx)
 
     # Return detail panel + OOB table body update to sync resolved state
     return Div(

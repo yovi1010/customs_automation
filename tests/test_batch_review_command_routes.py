@@ -302,7 +302,11 @@ def test_submit_details_accepts_session_and_enforces_scoped_lookup(monkeypatch) 
         return job if authorized else None
 
     monkeypatch.setattr(main, "_authorized_batch_job", scoped_lookup)
-    monkeypatch.setattr(main, "_save_authorized_batch_job", lambda value: saved.append(value.model_copy(deep=True)))
+    monkeypatch.setattr(
+        main,
+        "_save_authorized_batch_item",
+        lambda value, *, item_index: saved.append(value.model_copy(deep=True)),
+    )
     with TestClient(main.app) as client:
         denied = client.post(
             "/batch/item/packet-1/0/submit-details",
@@ -342,7 +346,7 @@ def test_submit_details_survives_repository_reload(monkeypatch, tmp_path) -> Non
             "packet-1", owner_id="owner-1", tenant_id="default"
         ),
     )
-    monkeypatch.setattr(main, "_save_authorized_batch_job", processor.save_authorized_job)
+    monkeypatch.setattr(main, "_save_authorized_batch_item", processor.save_authorized_item)
 
     with TestClient(main.app) as client:
         response = client.post(
@@ -365,3 +369,72 @@ def test_submit_details_survives_repository_reload(monkeypatch, tmp_path) -> Non
     assert item.reviewer_candidate_code == "3901209000"
     assert item.resolution_status == "resolved"
     assert item.reviewed_at is not None
+
+
+def test_item_only_save_preserves_concurrent_packet_review_audit(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    initial = _job().model_copy(
+        update={"items": [ProcessedLineItem(line_number=1, description="Synthetic item")]},
+        deep=True,
+    )
+    repository.save(initial)
+    stale_details = repository.get_scoped(
+        "packet-1", owner_id="owner-1", tenant_id="default"
+    )
+    concurrent_review = repository.get_scoped(
+        "packet-1", owner_id="owner-1", tenant_id="default"
+    )
+    assert stale_details is not None and concurrent_review is not None
+
+    append_packet_review_command(
+        concurrent_review,
+        actor_id="reviewer-2",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="invoice.number",
+        reason="Matched source page",
+        after_value="INV-42",
+    )
+    BatchProcessor(job_repository=repository).save_reviewed_job(
+        concurrent_review, expected_revision=0
+    )
+
+    stale_details.items[0].additional_details = "Reviewed composition"
+    BatchProcessor(job_repository=repository).save_authorized_item(
+        stale_details, item_index=0
+    )
+
+    persisted = repository.get_scoped(
+        "packet-1", owner_id="owner-1", tenant_id="default"
+    )
+    assert persisted is not None
+    assert persisted.items[0].additional_details == "Reviewed composition"
+    assert persisted.packet_review_command_log is not None
+    assert persisted.packet_review_command_log.revision == 1
+    assert (
+        persisted.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"]
+        == "INV-42"
+    )
+
+
+def test_item_only_save_enforces_persisted_owner_scope(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="packet-1",
+            owner_id="owner-1",
+            items=[ProcessedLineItem(line_number=1, description="Synthetic item")],
+        )
+    )
+    unauthorized = BatchJob(
+        job_id="packet-1",
+        owner_id="mallory",
+        items=[ProcessedLineItem(line_number=1, description="Changed")],
+    )
+
+    with pytest.raises(PermissionError, match="not accessible"):
+        BatchProcessor(job_repository=repository).save_authorized_item(
+            unauthorized, item_index=0
+        )
+
+    assert repository["packet-1"].items[0].description == "Synthetic item"
