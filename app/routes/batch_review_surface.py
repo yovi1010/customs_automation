@@ -1,0 +1,398 @@
+"""Projection and command adapter for the packet-review work surface."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+from app.components.batch_review_surface import (
+    PacketReviewSurface,
+    ReviewDocument,
+    ReviewFact,
+    ReviewRow,
+    SourceLink,
+)
+from customs_assistant.batch.document_intelligence.review_commands import (
+    PacketReviewCommand,
+    PacketReviewCommandLog,
+    ReviewCommandType,
+    ReviewedGoodsRow,
+)
+from customs_assistant.batch.document_intelligence.snapshots import (
+    ReviewedPacketSnapshot,
+    invalidate_for_snapshot_change,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from customs_assistant.batch.models import BatchJob
+    from customs_assistant.batch.ocr_quality import OcrBoundingBox, OcrLayoutArtifact
+
+
+def build_packet_review_surface(
+    job: BatchJob,
+    *,
+    artifact_loader: Callable[[str], OcrLayoutArtifact] | None = None,
+) -> PacketReviewSurface:
+    """Build a bounded UI projection without changing authoritative packet state."""
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots:
+        raise ValueError("Reviewed packet snapshot is not available.")
+    snapshot = ledger.current_snapshot
+    if snapshot.owner_id != job.owner_id or snapshot.packet_id != job.job_id:
+        raise PermissionError("packet snapshot is not accessible")
+    bundle = job.document_bundle
+    artifacts = _load_document_artifacts(bundle, artifact_loader)
+    documents = tuple(
+        ReviewDocument(
+            document_id=document.segment_id or document.filename,
+            title=document.title or document.filename,
+            role=_enum_value(document.role),
+            extraction_state=("confirmed" if document.reviewer_confirmed else "machine extracted"),
+            pages=tuple(sorted(set(document.page_range)))
+            or tuple(page for page, _ in _page_text(artifacts.get(document.segment_id or document.filename))),
+            page_text=_page_text(artifacts.get(document.segment_id or document.filename)),
+        )
+        for document in sorted(bundle.documents if bundle else [], key=lambda item: item.segment_id or item.filename)
+    )
+    facts = list(bundle.declaration_facts.all_facts()) if bundle else []
+    goods_fact_ids = {
+        id(fact) for line in (bundle.declaration_facts.goods.lines if bundle else []) for fact in line.facts()
+    }
+    headers = tuple(
+        _review_fact(fact, artifacts=artifacts)
+        for fact in sorted(facts, key=lambda item: item.key)
+        if id(fact) not in goods_fact_ids
+    )
+    extracted_rows = {
+        line.line_id: ReviewRow(
+            line_id=line.line_id,
+            values=tuple(_review_fact(fact, artifacts=artifacts) for fact in line.facts()),
+            warning="; ".join(item.reason for item in line.missing_source_warnings),
+        )
+        for line in (bundle.declaration_facts.goods.lines if bundle else [])
+    }
+    for row in snapshot.reviewed_rows:
+        extracted_rows[row.line_id] = _reviewed_row(row, extracted_rows.get(row.line_id))
+    rows = tuple(extracted_rows[key] for key in sorted(extracted_rows))
+    readiness = job.domain_readiness
+    blocker_ids = (
+        tuple(
+            sorted(
+                issue.issue_id
+                for issue in (readiness.issues if readiness else ())
+                if _enum_value(issue.severity) == "blocking"
+            )
+        )
+        or snapshot.unresolved_blocking_issue_ids
+    )
+    review_ids = tuple(
+        sorted(
+            issue.issue_id
+            for issue in (readiness.issues if readiness else ())
+            if _enum_value(issue.severity) == "review"
+        )
+    )
+    domain_statuses = tuple(
+        f"{_enum_value(state.dimension)}: {_enum_value(state.status)}"
+        for state in (readiness.dimensions if readiness else ())
+    )
+    conflicts = []
+    if bundle:
+        conflicts.extend(
+            f"{item.field_key}: {item.suggested_reviewer_action}" for item in bundle.entity_graph.conflicts
+        )
+        conflicts.extend(f"Link {item.link_id}: {_enum_value(item.decision)}" for item in bundle.entity_graph.links)
+    log = job.packet_review_command_log
+    audit = tuple(
+        f"Revision {index}: {_enum_value(command.command_type)} · {command.target_id} · {command.reason}"
+        for index, command in enumerate(log.commands if log else (), start=1)
+    )
+    stale = tuple(sorted({_enum_value(artifact.kind) for artifact in job.derived_snapshot_artifacts if artifact.stale}))
+    status = (
+        _enum_value(readiness.status)
+        if readiness
+        else ("blocked" if blocker_ids else "needs_review" if review_ids else "not_checked")
+    )
+    return PacketReviewSurface(
+        packet_id=job.job_id,
+        revision=log.revision if log else snapshot.command_log_position,
+        snapshot_id=snapshot.snapshot_id,
+        snapshot_sha256=snapshot.content_sha256,
+        readiness=status,
+        blocker_ids=blocker_ids,
+        review_issue_ids=review_ids,
+        domain_statuses=domain_statuses,
+        documents=documents,
+        header_facts=headers,
+        rows=rows,
+        conflict_labels=tuple(sorted(conflicts)),
+        stale_domains=stale,
+        audit_labels=audit,
+    )
+
+
+def append_packet_review_command(
+    job: BatchJob,
+    *,
+    actor_id: str,
+    expected_revision: int,
+    command_type: ReviewCommandType,
+    target_id: str,
+    reason: str,
+    after_value: str | None = None,
+    description: str | None = None,
+    idempotency_key: str | None = None,
+) -> None:
+    """Append a typed command and create the next immutable reviewed snapshot."""
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots:
+        raise ValueError("Reviewed packet snapshot is not available.")
+    previous = ledger.current_snapshot
+    if previous.owner_id != job.owner_id or previous.packet_id != job.job_id:
+        raise PermissionError("packet snapshot is not accessible")
+    log = job.packet_review_command_log or PacketReviewCommandLog(
+        base_artifact_sha256=next(iter(previous.base_artifact_hashes.values()), previous.content_sha256)
+    )
+    if idempotency_key:
+        existing = next((item for item in log.commands if item.idempotency_key == idempotency_key), None)
+        if existing is not None:
+            same_payload = (
+                existing.expected_revision == expected_revision
+                and existing.command_type is command_type
+                and existing.target_id == target_id
+                and existing.reason == reason
+                and existing.after_value == after_value
+                and (
+                    description is None
+                    or (existing.goods_row is not None and existing.goods_row.description == description)
+                )
+            )
+            if same_payload:
+                return
+            raise ValueError("idempotency key was reused with a different payload")
+    row = None
+    if command_type in {
+        ReviewCommandType.ADD_GOODS_ROW,
+        ReviewCommandType.EDIT_GOODS_ROW,
+        ReviewCommandType.REOPEN_GOODS_ROW,
+    }:
+        prior = next((item for item in previous.reviewed_rows if item.line_id == target_id), None)
+        row = (prior or ReviewedGoodsRow(line_id=target_id, description=description or "")).model_copy(
+            update={"description": description if description is not None else (prior.description if prior else "")}
+        )
+    command_id = f"review:{uuid4().hex}"
+    command = PacketReviewCommand(
+        command_id=command_id,
+        idempotency_key=idempotency_key or command_id,
+        command_type=command_type,
+        actor_id=actor_id,
+        occurred_at=datetime.now(UTC),
+        expected_revision=expected_revision,
+        reason=reason,
+        target_id=target_id,
+        after_value=after_value,
+        goods_row=row,
+        observation_ids=row.observation_ids if row else (),
+    )
+    updated_log = log.append(command)
+    if updated_log is log:
+        return
+    if command_type == ReviewCommandType.APPROVE_DOMAIN:
+        if target_id != "packet":
+            raise ValueError("packet approval command must target packet")
+        job.packet_review_command_log = updated_log
+        job.packet_snapshot_ledger = ledger.approve(
+            snapshot_id=previous.snapshot_id,
+            expected_sha256=previous.content_sha256,
+            actor_id=actor_id,
+            owner_id=job.owner_id,
+            reason=reason,
+            approved_at=datetime.now(UTC),
+        )
+        return
+    values = dict(previous.reviewed_values)
+    rows = {item.line_id: item for item in previous.reviewed_rows}
+    if command_type == ReviewCommandType.CORRECT_FACT and after_value is not None:
+        values[target_id] = after_value
+    elif command_type in {
+        ReviewCommandType.ADD_GOODS_ROW,
+        ReviewCommandType.EDIT_GOODS_ROW,
+        ReviewCommandType.REOPEN_GOODS_ROW,
+    }:
+        if row is not None:
+            rows[target_id] = row
+    elif command_type == ReviewCommandType.DELETE_GOODS_ROW:
+        rows.pop(target_id, None)
+    issues = previous.issues
+    if command_type in {ReviewCommandType.RESOLVE_ISSUE, ReviewCommandType.DISMISS_ISSUE}:
+        issues = tuple(
+            item.model_copy(update={"resolved": True}) if item.issue_id == target_id else item for item in issues
+        )
+    current = ReviewedPacketSnapshot.build(
+        snapshot_id=f"{job.job_id}:revision:{len(ledger.snapshots)}",
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        revision=len(ledger.snapshots),
+        base_artifact_hashes=previous.base_artifact_hashes,
+        command_log_position=updated_log.revision,
+        reviewed_values=values,
+        reviewed_rows=tuple(rows.values()),
+        reviewed_links=previous.reviewed_links,
+        issues=issues,
+        schema_versions=previous.schema_versions,
+        actor_id=actor_id,
+        created_at=datetime.now(UTC),
+    )
+    invalidation = invalidate_for_snapshot_change(previous, current, tuple(job.derived_snapshot_artifacts))
+    job.packet_review_command_log = updated_log
+    job.packet_snapshot_ledger = ledger.add_snapshot(current)
+    job.derived_snapshot_artifacts = [*invalidation.stale_artifacts, *invalidation.reusable_artifacts]
+    # A readiness result is snapshot-bound. Never display it as current after an edit.
+    if job.domain_readiness is not None and (job.domain_readiness.input_snapshot_sha256 != current.content_sha256):
+        job.domain_readiness = None
+
+
+def _review_fact(
+    fact: object,
+    *,
+    artifacts: dict[str, OcrLayoutArtifact],
+) -> ReviewFact:
+    anchors = getattr(fact, "anchors", ())
+    sources = tuple(
+        _source_link(fact, anchor, artifacts.get(anchor.source_document))
+        for anchor in anchors
+        if anchor.source_document
+    )
+    ambiguous = bool(
+        getattr(fact, "requires_confirmation", False)
+        or getattr(fact, "contradictions", ())
+        or getattr(fact, "missing_source_warnings", ())
+    )
+    return ReviewFact(
+        field_key=fact.key,
+        label=fact.label or fact.key.replace("_", " ").title(),
+        value=str(fact.value) if fact.value is not None else "",
+        confidence=fact.confidence,
+        sources=sources,
+        state="ambiguous" if ambiguous else "confirmed" if sources else "missing",
+    )
+
+
+def _reviewed_row(row: ReviewedGoodsRow, extracted: ReviewRow | None) -> ReviewRow:
+    source_by_key = {fact.field_key: fact.sources for fact in extracted.values} if extracted else {}
+    values = (
+        ReviewFact(
+            field_key="goods.description",
+            label="Description",
+            value=row.description,
+            sources=source_by_key.get("goods.description", ()),
+            state="confirmed" if row.observation_ids else "ambiguous",
+        ),
+    )
+    return ReviewRow(
+        line_id=row.line_id, values=values, warning=extracted.warning if extracted else "Reviewer-added row"
+    )
+
+
+def _enum_value(value: object) -> str:
+    return str(getattr(value, "value", value))
+
+
+def _load_document_artifacts(
+    bundle: object,
+    loader: Callable[[str], OcrLayoutArtifact] | None,
+) -> dict[str, OcrLayoutArtifact]:
+    if bundle is None or loader is None:
+        return {}
+    loaded: dict[str, OcrLayoutArtifact] = {}
+    for document in bundle.documents:
+        key = document.segment_id or document.filename
+        for artifact_id in document.source_artifact_ids:
+            try:
+                artifact = loader(artifact_id)
+            except (OSError, ValueError):
+                continue
+            loaded[key] = artifact
+            loaded[document.filename] = artifact
+            if document.segment_id:
+                loaded[document.segment_id] = artifact
+            break
+    return loaded
+
+
+def _page_text(artifact: OcrLayoutArtifact | None) -> tuple[tuple[int, str], ...]:
+    if artifact is None:
+        return ()
+    return tuple(
+        (
+            page.page_number,
+            "\n".join(block.text for block in page.blocks if block.text).strip() or artifact.normalized_text,
+        )
+        for page in sorted(artifact.pages, key=lambda item: item.page_number)
+    )
+
+
+def _source_link(fact: object, anchor: object, artifact: OcrLayoutArtifact | None) -> SourceLink:
+    span = None
+    polygon = None
+    table_id = getattr(anchor, "table_id", None)
+    if artifact is not None:
+        needle = (anchor.excerpt or str(fact.value or "")).strip()
+        start = artifact.normalized_text.casefold().find(needle.casefold()) if needle else -1
+        if start >= 0:
+            span = (start, start + len(needle))
+        page = next(
+            (item for item in artifact.pages if item.page_number == (anchor.page_number or 1)),
+            None,
+        )
+        if page is not None:
+            bbox, inferred_table = _matching_bbox(page, needle)
+            polygon = _normalized_polygon(bbox, page.width, page.height)
+            table_id = table_id or inferred_table
+    return SourceLink(
+        document_id=anchor.source_document,
+        page_number=anchor.page_number,
+        field_key=fact.key,
+        excerpt=anchor.excerpt,
+        character_span=span,
+        polygon=polygon,
+        table_id=table_id,
+    )
+
+
+def _matching_bbox(page: object, needle: str) -> tuple[OcrBoundingBox | None, str | None]:
+    folded = needle.casefold()
+    for table in page.tables:
+        for cell in table.cells:
+            cell_text = cell.text.casefold().strip()
+            if folded and cell_text and (folded in cell_text or cell_text in folded):
+                return cell.bbox, table.table_id
+    for block in page.blocks:
+        block_text = block.text.casefold().strip()
+        if folded and block_text and (folded in block_text or block_text in folded):
+            return block.bbox, None
+    return None, None
+
+
+def _normalized_polygon(
+    bbox: OcrBoundingBox | None,
+    width: float,
+    height: float,
+) -> tuple[tuple[float, float], ...] | None:
+    if bbox is None or width <= 0 or height <= 0:
+        return None
+    x0, x1 = sorted((max(0.0, bbox.x0), min(width, bbox.x1)))
+    y0, y1 = sorted((max(0.0, bbox.y0), min(height, bbox.y1)))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (
+        (x0 / width, y0 / height),
+        (x1 / width, y0 / height),
+        (x1 / width, y1 / height),
+        (x0 / width, y1 / height),
+    )

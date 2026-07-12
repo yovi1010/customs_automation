@@ -90,10 +90,15 @@ from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 from app.components.banner import build_footer, demo_banner
+from app.components.batch_review_surface import render_packet_review_surface
 from app.db.safe_delete import safe_delete
 from app.errors import friendly_error
 from app.factory import create_app
 from app.i18n import get_lang, set_lang, t
+from app.routes.batch_review_surface import (
+    append_packet_review_command,
+    build_packet_review_surface,
+)
 from app.pages.batch.fasthtml_routes import (
     DocumentEvidencePanel,
     FileQueueItemsList,
@@ -181,6 +186,10 @@ from customs_assistant.batch.document_intelligence.review_corrections import (
 )
 from customs_assistant.batch.document_intelligence.review_queue import (
     apply_review_queue_action,
+)
+from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandType,
+    ReviewRevisionConflict,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
@@ -5064,6 +5073,110 @@ def get(job_id: str, session=None):
     if not job:
         return PlainTextResponse("Batch job not found", status_code=404)
     return PacketReviewSummaryPanel(job)
+
+
+@rt("/batch/packet-review/{job_id}/surface")
+def get(job_id: str, row_page: int = 1, document_page: int = 1, session=None):
+    """Return the owner-scoped source-grounded packet review surface."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    try:
+        surface = build_packet_review_surface(
+            job, artifact_loader=_ocr_layout_artifact_store.load
+        )
+    except (ValueError, PermissionError) as exc:
+        return PlainTextResponse(str(exc), status_code=404)
+    return render_packet_review_surface(
+        surface,
+        row_page=row_page,
+        document_page=document_page,
+    )
+
+
+@rt("/batch/packet-review/{job_id}/commands")
+async def post(request, job_id: str, session=None):
+    """Append one typed owner-scoped review command with revision checking."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Batch job not found", status_code=404)
+    form = await request.form()
+    expected_text = _form_text(form, "expected_revision") or ""
+    try:
+        expected_revision = int(expected_text)
+        command_type = ReviewCommandType(_form_text(form, "command_type") or "")
+    except (TypeError, ValueError):
+        return PlainTextResponse("Invalid review command.", status_code=400)
+    supported_commands = {
+        ReviewCommandType.ADD_GOODS_ROW,
+        ReviewCommandType.EDIT_GOODS_ROW,
+        ReviewCommandType.DELETE_GOODS_ROW,
+        ReviewCommandType.REOPEN_GOODS_ROW,
+        ReviewCommandType.CORRECT_FACT,
+        ReviewCommandType.RESOLVE_ISSUE,
+        ReviewCommandType.DISMISS_ISSUE,
+        ReviewCommandType.APPROVE_DOMAIN,
+    }
+    if command_type not in supported_commands:
+        return PlainTextResponse("Unsupported review command.", status_code=400)
+    target_id = _form_text(form, "target_id") or ""
+    reason = _form_text(form, "reason") or ""
+    if not target_id or not reason:
+        return PlainTextResponse("Review target and reason are required.", status_code=400)
+    current_surface = build_packet_review_surface(
+        job, artifact_loader=_ocr_layout_artifact_store.load
+    )
+    if command_type == ReviewCommandType.APPROVE_DOMAIN and not current_surface.can_approve:
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    current_surface,
+                    error="Approval is blocked until blockers and stale domains are cleared.",
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    try:
+        append_packet_review_command(
+            job,
+            actor_id=_reviewer_identity(session),
+            expected_revision=expected_revision,
+            command_type=command_type,
+            target_id=target_id,
+            reason=reason,
+            after_value=_form_text(form, "after_value"),
+            description=_form_text(form, "description"),
+            idempotency_key=_form_text(form, "idempotency_key"),
+        )
+        batch_processor.save_reviewed_job(job)
+    except ReviewRevisionConflict as exc:
+        latest = _authorized_batch_job(job_id, session) or job
+        surface = build_packet_review_surface(
+            latest, artifact_loader=_ocr_layout_artifact_store.load
+        )
+        return Response(
+            content=to_xml(
+                render_packet_review_surface(
+                    surface, stale_expected_revision=exc.expected_revision
+                )
+            ),
+            media_type="text/html",
+            status_code=409,
+        )
+    except (ValueError, PermissionError) as exc:
+        return Response(
+            content=to_xml(render_packet_review_surface(current_surface, error=str(exc))),
+            media_type="text/html",
+            status_code=400,
+        )
+    return render_packet_review_surface(
+        build_packet_review_surface(
+            job, artifact_loader=_ocr_layout_artifact_store.load
+        )
+    )
 
 
 @rt("/batch/packet-review/{job_id}/queue-action")
