@@ -117,6 +117,32 @@ def test_progress_checkpoint_preserves_fresher_persisted_access_time(tmp_path) -
     assert repository["progress-job"].last_accessed == fresh_access
 
 
+def test_extraction_retry_reset_is_durable_before_item_rebuild(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    accessed = datetime(2026, 7, 13, 9, tzinfo=UTC)
+    repository.save(
+        BatchJob(
+            job_id="retry-job",
+            processed_items=1,
+            total_items=2,
+            last_accessed=accessed,
+            items=[ProcessedLineItem(line_number=1, description="partial")],
+        )
+    )
+    retry = repository["retry-job"]
+    retry.items = []
+    retry.processed_items = 0
+    retry.total_items = 3
+
+    repository.reset_extraction_progress(retry)
+
+    recovered = BatchJobRepository(tmp_path / "jobs.sqlite")["retry-job"]
+    assert recovered.items == []
+    assert recovered.processed_items == 0
+    assert recovered.total_items == 3
+    assert recovered.last_accessed == accessed
+
+
 @pytest.mark.asyncio
 async def test_recovered_legacy_extraction_rebuilds_partial_items_without_duplicates(tmp_path) -> None:
     repository = BatchJobRepository(tmp_path / "jobs.sqlite")

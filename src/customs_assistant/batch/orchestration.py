@@ -243,6 +243,34 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             )
             return True
 
+    def reset_extraction_progress(self, job: BatchJob) -> None:
+        """Atomically persist a clean extraction-attempt boundary."""
+
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job.job_id, job.owner_id, job.tenant_id),
+            ).fetchone()
+            if row is None:
+                raise PermissionError("batch job is not accessible")
+            persisted = BatchJob.model_validate_json(row["payload"])
+            persisted.items = []
+            persisted.processed_items = 0
+            persisted.total_items = job.total_items
+            persisted.processing_start_time = job.processing_start_time
+            c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (
+                    persisted.model_dump_json(exclude_none=False),
+                    _iso(_now()),
+                    job.job_id,
+                    job.owner_id,
+                    job.tenant_id,
+                ),
+            )
+
     def save_reviewed(self, job: BatchJob, *, expected_revision: int) -> None:
         """Atomically save a scoped review update based on an exact revision."""
 
