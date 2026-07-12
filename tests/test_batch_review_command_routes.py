@@ -145,14 +145,42 @@ def test_identical_idempotency_retry_has_no_snapshot_or_audit_effect() -> None:
         "after_value": "INV-42",
         "idempotency_key": "edit-invoice-42",
     }
-    append_packet_review_command(job, **arguments)
+    assert append_packet_review_command(job, **arguments) is True
     snapshot_count = len(job.packet_snapshot_ledger.snapshots)
     audit_count = len(job.packet_snapshot_ledger.audit_events)
     command_count = len(job.packet_review_command_log.commands)
-    append_packet_review_command(job, **arguments)
+    assert append_packet_review_command(job, **arguments) is False
     assert len(job.packet_snapshot_ledger.snapshots) == snapshot_count
     assert len(job.packet_snapshot_ledger.audit_events) == audit_count
     assert len(job.packet_review_command_log.commands) == command_count
+
+
+def test_repository_backed_identical_retry_skips_stale_compare_and_swap(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(_job())
+    processor = BatchProcessor(job_repository=repository)
+    arguments = {
+        "actor_id": "reviewer-1",
+        "expected_revision": 0,
+        "command_type": ReviewCommandType.CORRECT_FACT,
+        "target_id": "invoice.number",
+        "reason": "Source checked",
+        "after_value": "INV-42",
+        "idempotency_key": "edit-invoice-42",
+    }
+    first = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+    assert first is not None
+    assert append_packet_review_command(first, **arguments) is True
+    processor.save_reviewed_job(first, expected_revision=0)
+
+    retry = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+    assert retry is not None
+    assert append_packet_review_command(retry, **arguments) is False
+
+    persisted = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+    assert persisted is not None and persisted.packet_review_command_log is not None
+    assert len(persisted.packet_review_command_log.commands) == 1
+    assert persisted.packet_review_command_log.revision == 1
 
 
 def test_exact_revision_approval_is_blocked_by_snapshot_issue() -> None:
@@ -223,6 +251,39 @@ def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> Non
         assert missing.status_code == 404
 
 
+def test_htmx_identical_retry_does_not_repeat_repository_compare_and_swap(monkeypatch) -> None:
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    job = _job()
+    saves: list[int] = []
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: saves.append(expected_revision),
+        raising=False,
+    )
+    payload = {
+        "expected_revision": "0",
+        "command_type": "correct_fact",
+        "target_id": "invoice.number",
+        "reason": "Source checked",
+        "after_value": "INV-42",
+        "idempotency_key": "invoice-number-42",
+    }
+
+    with TestClient(main.app) as client:
+        first = client.post("/batch/packet-review/packet-1/commands", data=payload)
+        retry = client.post("/batch/packet-review/packet-1/commands", data=payload)
+
+    assert first.status_code == 200
+    assert retry.status_code == 200
+    assert saves == [0]
+    assert job.packet_review_command_log is not None
+    assert len(job.packet_review_command_log.commands) == 1
+
+
 def test_submit_details_accepts_session_and_enforces_scoped_lookup(monkeypatch) -> None:
     monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
     import app.main as main
@@ -233,6 +294,7 @@ def test_submit_details_accepts_session_and_enforces_scoped_lookup(monkeypatch) 
         items=[ProcessedLineItem(line_number=1, description="Synthetic item")],
     )
     authorized = False
+    saved: list[BatchJob] = []
 
     def scoped_lookup(job_id: str, session: object | None) -> BatchJob | None:
         assert job_id == "packet-1"
@@ -240,6 +302,7 @@ def test_submit_details_accepts_session_and_enforces_scoped_lookup(monkeypatch) 
         return job if authorized else None
 
     monkeypatch.setattr(main, "_authorized_batch_job", scoped_lookup)
+    monkeypatch.setattr(main, "_save_authorized_batch_job", lambda value: saved.append(value.model_copy(deep=True)))
     with TestClient(main.app) as client:
         denied = client.post(
             "/batch/item/packet-1/0/submit-details",
@@ -255,3 +318,50 @@ def test_submit_details_accepts_session_and_enforces_scoped_lookup(monkeypatch) 
         )
         assert accepted.status_code == 200
         assert job.items[0].additional_details == "reviewed"
+        assert saved[0].items[0].additional_details == "reviewed"
+        assert saved[0].items[0].resolution_status == "resolved"
+
+
+def test_submit_details_survives_repository_reload(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="packet-1",
+            owner_id="owner-1",
+            items=[ProcessedLineItem(line_number=1, description="Synthetic item")],
+        )
+    )
+    processor = BatchProcessor(job_repository=repository)
+    monkeypatch.setattr(
+        main,
+        "_authorized_batch_job",
+        lambda _job_id, _session: repository.get_scoped(
+            "packet-1", owner_id="owner-1", tenant_id="default"
+        ),
+    )
+    monkeypatch.setattr(main, "_save_authorized_batch_job", processor.save_authorized_job)
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/batch/item/packet-1/0/submit-details",
+            data={
+                "additional_details": "Reviewed composition",
+                "reviewer_candidate_code": "3901209000",
+                "reviewer_candidate_description": "Polyethylene",
+                "reviewer_candidate_reasoning": "Source specification checked",
+            },
+        )
+
+    assert response.status_code == 200
+    reloaded = BatchJobRepository(tmp_path / "jobs.sqlite").get_scoped(
+        "packet-1", owner_id="owner-1", tenant_id="default"
+    )
+    assert reloaded is not None
+    item = reloaded.items[0]
+    assert item.additional_details == "Reviewed composition"
+    assert item.reviewer_candidate_code == "3901209000"
+    assert item.resolution_status == "resolved"
+    assert item.reviewed_at is not None
