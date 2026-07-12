@@ -130,3 +130,35 @@ def test_vertical_origin_correction_makes_prior_taric_ntm_artifact_stale() -> No
     assert stale[DerivedArtifactKind.TARIC_NTM].is_current(
         snapshot_id="snapshot-1", snapshot_sha256=HASH
     ) is False
+
+
+def test_reviewed_row_origin_correction_makes_prior_taric_ntm_artifact_stale() -> None:
+    def snapshot(revision: int, origin_country: str) -> ReviewedPacketSnapshot:
+        return ReviewedPacketSnapshot.build(
+            snapshot_id=f"snapshot-row-{revision}",
+            packet_id="packet-1",
+            owner_id="tenant-1",
+            revision=revision,
+            base_artifact_hashes={"ocr": HASH},
+            command_log_position=revision,
+            reviewed_values={},
+            reviewed_rows=(
+                ReviewedGoodsRow(
+                    line_id="source-line-1",
+                    description="Polyethylene granules",
+                    origin_country=origin_country,
+                ),
+            ),
+            actor_id="reviewer",
+            created_at=datetime(2026, 7, 12, tzinfo=UTC),
+        )
+
+    result = invalidate_for_snapshot_change(
+        snapshot(0, "TR"),
+        snapshot(1, "CN"),
+        tuple(_artifact(kind) for kind in DerivedArtifactKind),
+    )
+
+    assert DerivedArtifactKind.TARIC_NTM in {
+        artifact.kind for artifact in result.stale_artifacts
+    }

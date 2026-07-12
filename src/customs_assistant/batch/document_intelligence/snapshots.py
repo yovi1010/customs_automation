@@ -364,7 +364,13 @@ _DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
         }
     ),
     "origin.": frozenset(
-        {DerivedArtifactKind.ORIGIN, DerivedArtifactKind.DUTY, DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}
+        {
+            DerivedArtifactKind.ORIGIN,
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
     ),
     "valuation.": frozenset(
         {
