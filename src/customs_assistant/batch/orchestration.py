@@ -276,6 +276,41 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 ),
             )
 
+    def save_item(self, job: BatchJob, *, item_index: int) -> None:
+        """Atomically replace one authorized item without overwriting job audit state."""
+
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job.job_id, job.owner_id, job.tenant_id),
+            ).fetchone()
+            if row is None:
+                raise PermissionError("batch job is not accessible")
+            persisted = BatchJob.model_validate_json(row["payload"])
+            if (
+                item_index < 0
+                or item_index >= len(job.items)
+                or item_index >= len(persisted.items)
+            ):
+                raise IndexError("batch item is not available")
+            if persisted.items[item_index].line_number != job.items[item_index].line_number:
+                raise ValueError("batch item identity changed")
+            items = [item.model_copy(deep=True) for item in persisted.items]
+            items[item_index] = job.items[item_index].model_copy(deep=True)
+            persisted.items = items
+            c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (
+                    persisted.model_dump_json(exclude_none=False),
+                    _iso(_now()),
+                    job.job_id,
+                    job.owner_id,
+                    job.tenant_id,
+                ),
+            )
+
     def clear_unprotected(self) -> int:
         removed = 0
         for job_id in list(self):

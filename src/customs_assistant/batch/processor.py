@@ -741,6 +741,15 @@ class BatchProcessor:
             else:
                 self.jobs[job.job_id] = job
 
+    def save_authorized_item(self, job: BatchJob, *, item_index: int) -> None:
+        """Persist one scoped item mutation without replacing concurrent audit state."""
+
+        with self._lock:
+            if self.job_repository is not None:
+                self.job_repository.save_item(job, item_index=item_index)
+            else:
+                self.jobs[job.job_id] = job
+
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:
         """Update a specific line item (user edit)."""
         with self._lock:
