@@ -5,6 +5,7 @@ Define all models, providers, and settings here.
 
 import os
 from enum import StrEnum
+from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
@@ -394,6 +395,14 @@ class CustomsConfig(BaseModel):
     - CUSTOMS_ORIGIN_PROVIDER=openai
     - CUSTOMS_ORIGIN_MODEL=gpt-5-mini
     """
+
+    batch_job_repository_path: str = Field(
+        default_factory=lambda: os.getenv(
+            "CUSTOMS_BATCH_JOB_REPOSITORY_PATH",
+            str(Path.home() / ".customs_automation" / "batch_jobs.sqlite"),
+        ),
+        description="Writable SQLite path for durable batch jobs and stage artifacts.",
+    )
 
     # Classification task (TARIC code determination)
     classification: ModelConfig = Field(

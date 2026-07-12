@@ -339,6 +339,18 @@ def _store_job(client: TestClient, batch_processor: object, job: BatchJob) -> No
     batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
 
 
+def _persisted_job(batch_processor: object, job: BatchJob) -> BatchJob:
+    """Reload the authoritative job after a route persists its mutation."""
+
+    persisted = batch_processor.get_job(
+        job.job_id,
+        owner_id=job.owner_id,
+        tenant_id=job.tenant_id,
+    )
+    assert persisted is not None
+    return persisted
+
+
 def test_review_queue_action_route_accept_updates_status_and_event(
     packet_review_action_client: tuple[TestClient, object],
 ) -> None:
@@ -357,6 +369,7 @@ def test_review_queue_action_route_accept_updates_status_and_event(
     )
 
     assert response.status_code == 200
+    job = _persisted_job(batch_processor, job)
     assert job.packet_review_queue is not None
     item = job.packet_review_queue.items[0]
     assert item.status == "accepted"
@@ -390,6 +403,7 @@ def test_review_queue_action_route_edit_updates_status_and_event(
     )
 
     assert response.status_code == 200
+    job = _persisted_job(batch_processor, job)
     assert job.packet_review_queue is not None
     assert job.packet_review_queue.items[0].status == "corrected"
     assert len(job.human_correction_events) == 1
@@ -453,6 +467,7 @@ def test_review_queue_action_route_edit_updates_target_row_payload(
     )
 
     assert response.status_code == 200
+    job = _persisted_job(batch_processor, job)
     assert job.packet_review_queue is not None
     assert job.packet_review_queue.items[0].status == "corrected"
     assert job.items[0].invoice_value == 1250.0
@@ -481,6 +496,7 @@ def test_review_queue_action_route_reject_updates_status_and_event(
     )
 
     assert response.status_code == 200
+    job = _persisted_job(batch_processor, job)
     assert job.packet_review_queue is not None
     assert job.packet_review_queue.items[0].status == "rejected"
     assert len(job.human_correction_events) == 1
@@ -513,6 +529,7 @@ def test_review_queue_action_route_resolve_updates_status_and_event(
     )
 
     assert response.status_code == 200
+    job = _persisted_job(batch_processor, job)
     assert job.packet_review_queue is not None
     assert job.packet_review_queue.items[0].status == "resolved"
     assert len(job.human_correction_events) == 1
@@ -546,6 +563,7 @@ def test_review_queue_action_route_ignore_with_reason_updates_status_and_event(
     )
 
     assert response.status_code == 200
+    job = _persisted_job(batch_processor, job)
     assert job.packet_review_queue is not None
     assert job.packet_review_queue.items[0].status == "ignored"
     assert len(job.human_correction_events) == 1
