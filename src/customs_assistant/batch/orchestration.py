@@ -222,6 +222,14 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 or job.total_items < persisted.total_items
             ):
                 return False
+            worker_access = job.last_accessed
+            persisted_access = persisted.last_accessed
+            if worker_access.tzinfo is None:
+                worker_access = worker_access.replace(tzinfo=UTC)
+            if persisted_access.tzinfo is None:
+                persisted_access = persisted_access.replace(tzinfo=UTC)
+            if persisted_access > worker_access:
+                job.last_accessed = persisted.last_accessed
             c.execute(
                 "UPDATE batch_jobs SET payload=?,updated_at=? "
                 "WHERE job_id=? AND owner_id=? AND tenant_id=?",

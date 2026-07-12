@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -95,6 +95,26 @@ def test_scoped_progress_read_does_not_overwrite_newer_checkpoint(tmp_path) -> N
     assert visible is not None
     assert visible.processed_items == 2
     assert repository["progress-job"].processed_items == 2
+
+
+def test_progress_checkpoint_preserves_fresher_persisted_access_time(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    initial = datetime(2026, 7, 12, 8, tzinfo=UTC)
+    repository.save(BatchJob(job_id="progress-job", last_accessed=initial))
+    stale_worker = repository["progress-job"]
+    fresh_access = initial + timedelta(hours=1)
+
+    assert repository.touch_scoped(
+        "progress-job",
+        owner_id="legacy",
+        tenant_id="default",
+        accessed_at=fresh_access,
+    ) is not None
+    stale_worker.total_items = 2
+    stale_worker.processed_items = 1
+    assert repository.save_progress(stale_worker) is True
+
+    assert repository["progress-job"].last_accessed == fresh_access
 
 
 @pytest.mark.asyncio
