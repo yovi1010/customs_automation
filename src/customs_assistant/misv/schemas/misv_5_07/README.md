@@ -11,6 +11,8 @@ This directory contains the approved BGXML-01 XSD subset needed to compile
 - Root schema: `BG415A.xsd`
 - Extraction date: `2026-07-02`
 - Purpose: local schema compilation and validation of human-reviewed draft XML.
+- Release manifest: `release_manifest.json` (runtime-verifiable retained artifacts,
+  explicit unavailable artifacts, and unverified effective/publisher status).
 
 The bundle intentionally excludes the workbook, DOCX specifications, WSDL,
 release notes, archive, generated XML samples, and customer data. It is not a

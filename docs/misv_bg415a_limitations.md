@@ -47,6 +47,38 @@ Current TARIC and business-rule checks are not fully covered in the MVP because 
 
 These gaps should surface as `needs_review` or `not_checked` guardrails, not as success.
 
+## Versioned Conformance Evidence
+
+`schemas/misv_5_07/release_manifest.json` pins every retained XSD byte and records the
+missing workbook, WSDL, and release notes explicitly. Runtime manifest verification
+detects missing or altered files. The archive was owner-supplied, but its publisher
+channel and the release effective date have not been independently verified; the
+manifest therefore remains `local_unverified` and cannot be promoted as an active
+business-rule release.
+
+The deterministic conformance report uses stable rule IDs and exact Decimal checks
+for item counts, invoice totals, gross/net mass, and injected offline currency-list
+evidence. Rules requiring the missing workbook or current TARIC/NTM data remain
+blocking `not_checked`. A reviewer acknowledgement cannot turn those results into
+business-rule readiness. Promotion additionally requires a passing fixture/corpus
+gate, an evidence-pack digest, and Bulgarian customs-domain specialist approval.
+
+The checks presently implemented are local consistency policy, not claims about
+unavailable MISV workbook semantics:
+
+- `LC-ITEM-COUNT-001`: header item count equals the number of emitted goods items.
+- `LC-GROSS-MASS-001`: header gross mass equals the exact Decimal sum of item gross masses.
+- `LC-INVOICE-TOTAL-001`: header invoice total equals the exact Decimal sum of item values.
+- `LC-NET-GROSS-001`: each item net mass is less than or equal to its gross mass.
+- `BG415A.BR.CURRENCY.001`: all currencies occur in an exact, content-addressed,
+  current offline code-list snapshot; otherwise the result is `not_checked`.
+
+Release upgrades are immutable: ingest and checksum a new candidate, compare it to
+the active manifest, migrate synthetic fixtures, run regression/conformance gates,
+obtain specialist approval, then activate it while retaining the prior release as a
+rollback target. A failed gate cannot promote. Rollback is a new activation decision,
+not mutation or deletion of historical manifests.
+
 ## XML Signing And B2B Submission
 
 XML signing and MISV B2B submission are out of scope for this MVP. The draft writer does not emit a digital signature. The export service records `can_submit=false` and `not_submitted_to_misv=true`.

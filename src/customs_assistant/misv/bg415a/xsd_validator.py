@@ -12,6 +12,11 @@ from defusedxml import ElementTree
 from lxml import etree
 from pydantic import BaseModel, Field
 
+from customs_assistant.misv.release_manifest import (
+    load_misv_release_manifest,
+    verify_misv_release_manifest,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -101,9 +106,7 @@ def collect_bg415a_schema_files(
             continue
         schema_path = xsd_dir / relative_path
         if not schema_path.is_file():
-            raise MisvBg415ASchemaBundleError(
-                f"Missing MISV BG415A schema file: {relative_path.as_posix()}."
-            )
+            raise MisvBg415ASchemaBundleError(f"Missing MISV BG415A schema file: {relative_path.as_posix()}.")
         seen.add(relative_path)
         try:
             document = ElementTree.parse(schema_path)
@@ -140,6 +143,8 @@ def compile_bg415a_schema(
 
     xsd_dir = schema_dir or bundled_bg415a_xsd_dir()
     try:
+        if schema_dir is None:
+            _verify_bundled_release(xsd_dir)
         schema_files = collect_bg415a_schema_files(xsd_dir, root_schema=root_schema)
         _compile_bg415a_xml_schema(xsd_dir, root_schema=root_schema)
     except MisvBg415ASchemaBundleError as exc:
@@ -184,6 +189,8 @@ def validate_bg415a_xml(
     xsd_dir = schema_dir or bundled_bg415a_xsd_dir()
     display_path = str(source_path) if source_path is not None else None
     try:
+        if schema_dir is None:
+            _verify_bundled_release(xsd_dir)
         collect_bg415a_schema_files(xsd_dir, root_schema=root_schema)
         schema = _compile_bg415a_xml_schema(xsd_dir, root_schema=root_schema)
     except MisvBg415ASchemaBundleError as exc:
@@ -231,7 +238,6 @@ def validate_bg415a_xml(
             message="Validation: PASS",
             source_path=display_path,
         )
-
     errors = tuple(_validation_error_from_log_entry(entry) for entry in schema.error_log)
     if not errors:
         errors = (
@@ -247,6 +253,15 @@ def validate_bg415a_xml(
         source_path=display_path,
         errors=errors,
     )
+
+
+def _verify_bundled_release(xsd_dir: Path) -> None:
+    release_root = xsd_dir.parent
+    manifest = load_misv_release_manifest(release_root / "release_manifest.json")
+    verification = verify_misv_release_manifest(manifest, artifact_root=release_root)
+    if not verification.valid:
+        issue_codes = ", ".join(f"{item.artifact_id}:{item.code}" for item in verification.issues)
+        raise MisvBg415ASchemaBundleError(f"MISV release manifest verification failed: {issue_codes}.")
 
 
 def validate_bg415a_xml_file(
@@ -383,9 +398,7 @@ def _schema_locations(root: ElementTree.Element) -> tuple[str, ...]:
 def _normalize_relative_schema_path(schema_location: str) -> Path:
     normalized = PurePosixPath(schema_location.replace("\\", "/"))
     if normalized.is_absolute() or ".." in normalized.parts:
-        raise MisvBg415ASchemaBundleError(
-            f"Unsafe MISV BG415A schema reference: {schema_location}."
-        )
+        raise MisvBg415ASchemaBundleError(f"Unsafe MISV BG415A schema reference: {schema_location}.")
     return Path(*normalized.parts)
 
 
@@ -400,9 +413,7 @@ def _resolve_relative_schema_path(
     try:
         child_path.resolve().relative_to(schema_dir.resolve())
     except ValueError as exc:
-        raise MisvBg415ASchemaBundleError(
-            f"MISV BG415A schema reference escapes bundle: {schema_location}."
-        ) from exc
+        raise MisvBg415ASchemaBundleError(f"MISV BG415A schema reference escapes bundle: {schema_location}.") from exc
     if not child_path.is_file():
         raise MisvBg415ASchemaBundleError(
             "Missing MISV BG415A schema file: "
@@ -422,10 +433,7 @@ def _schema_checksums(schema_dir: Path, schema_files: tuple[Path, ...]) -> tuple
 def _lxml_error_messages(exc: Exception) -> tuple[str, ...]:
     error_log = getattr(exc, "error_log", None)
     if error_log:
-        return tuple(
-            f"line {entry.line}, column {entry.column}: {entry.message}"
-            for entry in error_log
-        )
+        return tuple(f"line {entry.line}, column {entry.column}: {entry.message}" for entry in error_log)
     text = str(exc).strip()
     return (text or exc.__class__.__name__,)
 

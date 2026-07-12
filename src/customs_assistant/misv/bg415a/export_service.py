@@ -31,6 +31,7 @@ from customs_assistant.misv.bg415a.xsd_validator import (
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from pathlib import Path
 
     from customs_assistant.batch.declaration_export import DeclarationExportPackage
     from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
@@ -228,6 +229,7 @@ def _build_bg415a_draft_export(
     export_package: DeclarationExportPackage | None = None,
     acknowledge_review: bool = False,
     generated_at: datetime | None = None,
+    schema_dir: Path | None = None,
 ) -> Bg415AExportResult:
     """Build a guarded BG415A unsigned draft XML export.
 
@@ -239,6 +241,7 @@ def _build_bg415a_draft_export(
         export_package: Optional declaration export package fallback.
         acknowledge_review: Explicit reviewer acknowledgement for review-only readiness.
         generated_at: Optional deterministic timestamp for tests.
+        schema_dir: Exact active-release XSD directory; defaults to the bundled local release.
 
     Returns:
         Export result. Blocked and unacknowledged review-only results never include XML bytes.
@@ -283,7 +286,7 @@ def _build_bg415a_draft_export(
         )
 
     xml_bytes = write_bg415a_draft_xml(declaration)
-    validation = validate_bg415a_xml(xml_bytes, source_path=_source_path(readiness_check))
+    validation = validate_bg415a_xml(xml_bytes, source_path=_source_path(readiness_check), schema_dir=schema_dir)
     if not validation.valid:
         return _export_result(
             readiness_check,
@@ -416,11 +419,7 @@ def _line_payloads(
 
 
 def _issue_messages(issues: Sequence[object]) -> tuple[str, ...]:
-    return tuple(
-        text
-        for issue in issues
-        if (text := str(getattr(issue, "message", "")).strip())
-    )
+    return tuple(text for issue in issues if (text := str(getattr(issue, "message", "")).strip()))
 
 
 def _validation_error_messages(validation: Bg415AXsdValidationResult) -> tuple[str, ...]:

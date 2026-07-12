@@ -18,10 +18,26 @@ from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine 
 from customs_assistant.batch.document_intelligence.review_commands import PacketReviewCommandLog  # noqa: TC001
 from customs_assistant.batch.document_intelligence.snapshots import PacketSnapshotLedger  # noqa: TC001
 from customs_assistant.batch.domain_dossiers import SnapshotBoundDomainDossiers  # noqa: TC001
+from customs_assistant.misv.bg415a.business_rules import (
+    Bg415AConformanceReport,
+    build_bg415a_conformance_report,
+    evaluate_bg415a_business_rules,
+)
 from customs_assistant.misv.bg415a.export_service import _build_bg415a_draft_export
 from customs_assistant.misv.bg415a.export_state import Bg415ASetupAuditCommand  # noqa: TC001
 from customs_assistant.misv.bg415a.mapper import Bg415AMappingContext  # noqa: TC001
-from customs_assistant.misv.bg415a.xsd_validator import compile_bg415a_schema
+from customs_assistant.misv.bg415a.xsd_validator import (
+    bundled_bg415a_xsd_dir,
+    compile_bg415a_schema,
+    validate_bg415a_xml,
+)
+from customs_assistant.misv.release_manifest import (
+    MisvReleaseActivationStore,
+    MisvReleaseManifest,
+    load_misv_release_manifest,
+    misv_release_manifest_sha256,
+    verify_misv_release_manifest,
+)
 
 MAPPING_VERSION = "BG415A.approved_snapshot_mapping.v2"
 
@@ -475,6 +491,7 @@ class DeclarationSnapshotApproval(_Model):
 
 class SnapshotExportStatus(StrEnum):
     BLOCKED = "blocked"
+    NEEDS_REVIEW = "needs_review"
     READY = "ready"
 
 
@@ -500,8 +517,35 @@ class Bg415AExportAttempt(_Model):
     rule_versions_json: str
     evidence_index_sha256: str
     lineage_manifest_sha256: str
+    misv_release_id: str
+    release_manifest_sha256: str
+    conformance_report_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    conformance_report_json: str | None = None
+    release_activation_event_id: str | None = None
+    release_mode: Literal["active_verified", "local_unverified_fallback"]
     can_submit: Literal[False] = False
     draft_notice: str = "Unsigned local draft; not submitted to MISV or proof of customs acceptance."
+
+    @model_validator(mode="after")
+    def validate_conformance_binding(self) -> Self:
+        if self.conformance_report_json is None:
+            if self.conformance_report_sha256 is not None or self.status is not SnapshotExportStatus.BLOCKED:
+                raise ValueError("only blocked attempts may omit conformance evidence")
+            return self
+        report = Bg415AConformanceReport.model_validate_json(self.conformance_report_json)
+        digest = hashlib.sha256(self.conformance_report_json.encode()).hexdigest()
+        if (
+            self.conformance_report_sha256 != digest
+            or report.declaration_snapshot_sha256 != self.snapshot_sha256
+            or report.xml_sha256 != self.xml_sha256
+            or report.misv_release_id != self.misv_release_id
+            or report.release_manifest_sha256 != self.release_manifest_sha256
+        ):
+            raise ValueError("conformance report is not bound to the export attempt")
+        expected_status = SnapshotExportStatus.NEEDS_REVIEW if report.approval_blocked else SnapshotExportStatus.READY
+        if self.status is not expected_status:
+            raise ValueError("export status does not match conformance gate")
+        return self
 
 
 class SnapshotExportResult(_Model):
@@ -509,6 +553,7 @@ class SnapshotExportResult(_Model):
     xml_bytes: bytes | None = None
     xml_sha256: str | None = None
     errors: tuple[str, ...] = ()
+    conformance_report: Bg415AConformanceReport | None = None
     attempt: Bg415AExportAttempt
 
 
@@ -756,6 +801,8 @@ def export_approved_bg415a_snapshot(
     actor_id: str,
     acknowledgement_id: str | None,
     current_ledger: PacketSnapshotLedger,
+    release_store: MisvReleaseActivationStore | None = None,
+    allow_local_unverified_fallback: bool = True,
 ) -> SnapshotExportResult:
     """Export exclusively from a persisted, exactly approved declaration snapshot."""
     snapshot = store.get_snapshot(snapshot_id, owner_id=owner_id, tenant_id=tenant_id)
@@ -774,8 +821,26 @@ def export_approved_bg415a_snapshot(
         errors.append("Exact declaration snapshot approval is missing or superseded.")
     if not store.has_acknowledgement(snapshot=snapshot, actor_id=actor_id, acknowledgement_id=acknowledgement_id):
         errors.append("A durable acknowledgement scoped to this snapshot and actor is required.")
-    schema = compile_bg415a_schema()
+    active_release = release_store.active_event() if release_store is not None else None
+    if active_release is not None:
+        release_root = Path(active_release.artifact_root)
+        release_manifest = MisvReleaseManifest.model_validate_json(active_release.manifest_json)
+        release_mode: Literal["active_verified", "local_unverified_fallback"] = "active_verified"
+    elif allow_local_unverified_fallback:
+        release_root = bundled_bg415a_xsd_dir().parent
+        release_manifest = load_misv_release_manifest(release_root / "release_manifest.json")
+        release_mode = "local_unverified_fallback"
+    else:
+        release_root = bundled_bg415a_xsd_dir().parent
+        release_manifest = load_misv_release_manifest(release_root / "release_manifest.json")
+        release_mode = "local_unverified_fallback"
+        errors.append("No approved active MISV release is configured.")
+    schema = compile_bg415a_schema(schema_dir=release_root / "xsd")
+    release_verification = verify_misv_release_manifest(release_manifest, artifact_root=release_root)
+    if not schema.compiled or not release_verification.valid:
+        errors.append("Pinned MISV release artifacts failed runtime verification.")
     xml_bytes: bytes | None = None
+    conformance_report: Bg415AConformanceReport | None = None
     if not errors:
         result = _build_bg415a_draft_export(
             batch_id=snapshot.packet_id,
@@ -784,11 +849,17 @@ def export_approved_bg415a_snapshot(
             mapping_context=snapshot.mapping_context,
             acknowledge_review=True,
             generated_at=declaration_approval.approved_at,
+            schema_dir=release_root / "xsd",
         )  # type: ignore[union-attr]
         xml_bytes = result.xml_bytes
         if xml_bytes is None:
             errors.extend(result.errors)
         else:
+            active_xsd = validate_bg415a_xml(xml_bytes, schema_dir=release_root / "xsd")
+            if not active_xsd.valid:
+                errors.append("XML failed validation against the selected MISV release schema.")
+                xml_bytes = None
+        if xml_bytes is not None:
             emitted = _emitted_xml_values(xml_bytes)
             lineage = {item.xml_path: item for item in snapshot.lineage}
             missing = set(emitted) - set(lineage)
@@ -804,6 +875,28 @@ def export_approved_bg415a_snapshot(
             if missing or mismatched:
                 xml_bytes = None
     xml_hash = hashlib.sha256(xml_bytes).hexdigest() if xml_bytes else None
+    if xml_bytes is not None and result.mapping_result.declaration is not None:
+        rule_results = evaluate_bg415a_business_rules(
+            result.mapping_result.declaration,
+            currency_codes=None,
+            evaluated_at=declaration_approval.approved_at,
+        )  # type: ignore[union-attr]
+        conformance_report = build_bg415a_conformance_report(
+            misv_release_id=release_manifest.release_id,
+            release_manifest_sha256=misv_release_manifest_sha256(release_manifest),
+            declaration_snapshot_sha256=snapshot.content_sha256,
+            xml_sha256=xml_hash,  # type: ignore[arg-type]
+            rule_set_version="BG415A.business_rules.v1",
+            enrichment_snapshot_sha256={},
+            results=rule_results,
+        )
+    conformance_json = conformance_report.model_dump_json() if conformance_report else None
+    conformance_hash = hashlib.sha256(conformance_json.encode()).hexdigest() if conformance_json else None
+    export_status = SnapshotExportStatus.BLOCKED
+    if xml_bytes is not None and conformance_report is not None:
+        export_status = (
+            SnapshotExportStatus.NEEDS_REVIEW if conformance_report.approval_blocked else SnapshotExportStatus.READY
+        )
     attempt = Bg415AExportAttempt(
         audit_id=f"bg415a:{snapshot.snapshot_id}:{time.time_ns()}",
         snapshot_id=snapshot.snapshot_id,
@@ -816,9 +909,9 @@ def export_approved_bg415a_snapshot(
         declaration_approval_id=declaration_approval.approval_id if declaration_approval else None,
         packet_snapshot_id=snapshot.packet_snapshot_id,
         packet_snapshot_sha256=snapshot.packet_snapshot_sha256,
-        status=SnapshotExportStatus.READY if xml_bytes else SnapshotExportStatus.BLOCKED,
+        status=export_status,
         xml_sha256=xml_hash,
-        xsd_version=schema.schema_version,
+        xsd_version=release_manifest.misv_version,
         xsd_checksum=hashlib.sha256("".join(schema.checksums).encode()).hexdigest(),
         readiness_json=json.dumps(
             [item.model_dump(mode="json") for item in snapshot.domain_readiness], separators=(",", ":")
@@ -827,10 +920,21 @@ def export_approved_bg415a_snapshot(
         rule_versions_json=_canonical_json(snapshot.rule_versions),
         evidence_index_sha256=_model_hash(snapshot.evidence_index),
         lineage_manifest_sha256=_models_hash(snapshot.lineage),
+        misv_release_id=release_manifest.release_id,
+        release_manifest_sha256=misv_release_manifest_sha256(release_manifest),
+        conformance_report_sha256=conformance_hash,
+        conformance_report_json=conformance_json,
+        release_activation_event_id=active_release.event_id if active_release else None,
+        release_mode=release_mode,
     )
     store.save_attempt(attempt)
     return SnapshotExportResult(
-        status=attempt.status, xml_bytes=xml_bytes, xml_sha256=xml_hash, errors=tuple(errors), attempt=attempt
+        status=attempt.status,
+        xml_bytes=xml_bytes,
+        xml_sha256=xml_hash,
+        errors=tuple(errors),
+        conformance_report=conformance_report,
+        attempt=attempt,
     )
 
 
