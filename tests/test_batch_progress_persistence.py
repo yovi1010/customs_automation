@@ -1,0 +1,97 @@
+import asyncio
+from datetime import date
+
+import pytest
+
+from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
+from customs_assistant.batch.orchestration import BatchJobRepository
+from customs_assistant.batch.processor import BatchProcessor
+
+
+class SignalingRepository(BatchJobRepository):
+    """Repository test double that exposes a deterministic checkpoint barrier."""
+
+    checkpoint: asyncio.Event | None = None
+
+    def save_progress(self, job: BatchJob) -> bool:
+        saved = super().save_progress(job)
+        if saved and job.processed_items == 1 and job.status is JobStatus.PROCESSING:
+            assert self.checkpoint is not None
+            self.checkpoint.set()
+        return saved
+
+
+@pytest.mark.asyncio
+async def test_repository_reader_observes_in_flight_items_and_progress_before_completion(tmp_path) -> None:
+    repository = SignalingRepository(tmp_path / "jobs.sqlite")
+    repository.checkpoint = asyncio.Event()
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    job = BatchJob(
+        job_id="progress-job",
+        owner_id="alice",
+        tenant_id="tenant-a",
+        status=JobStatus.PROCESSING,
+    )
+    repository.save(job)
+    release_second = asyncio.Event()
+
+    async def extract_items(*_args: object, **_kwargs: object):
+        return ([{"description": "first"}, {"description": "second"}], date(2026, 7, 12))
+
+    async def process_item(item: ProcessedLineItem, **_kwargs: object) -> ProcessedLineItem:
+        if item.line_number == 2:
+            await release_second.wait()
+        return item
+
+    processor.extractor.extract_items = extract_items  # type: ignore[method-assign]
+    processor._process_single_item = process_item  # type: ignore[method-assign]
+    processing = asyncio.create_task(
+        processor._process_job(
+            "progress-job",
+            UploadedInvoice(filename="invoice.pdf", file_type="pdf", raw_content=b"synthetic"),
+        )
+    )
+
+    await repository.checkpoint.wait()
+    restarted = BatchProcessor(
+        job_repository=BatchJobRepository(tmp_path / "jobs.sqlite"),
+        requests_per_minute=999,
+    )
+    visible = restarted.get_job("progress-job", owner_id="alice", tenant_id="tenant-a")
+    assert visible is not None
+    assert visible.status is JobStatus.PROCESSING
+    assert visible.total_items == 2
+    assert len(visible.items) == 2
+    assert visible.processed_items == 1
+    assert restarted.get_job("progress-job", owner_id="mallory", tenant_id="tenant-a") is None
+
+    release_second.set()
+    await processing
+    completed = restarted.get_job("progress-job", owner_id="alice", tenant_id="tenant-a")
+    assert completed is not None
+    assert completed.processed_items == 2
+
+
+def test_progress_checkpoint_cannot_move_counts_backwards(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="progress-job", processed_items=1, total_items=2))
+    stale = BatchJob(job_id="progress-job", processed_items=0, total_items=2)
+
+    assert repository.save_progress(stale) is False
+    assert repository["progress-job"].processed_items == 1
+
+
+def test_scoped_progress_read_does_not_overwrite_newer_checkpoint(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="progress-job", owner_id="alice", processed_items=1, total_items=2))
+    stale = repository.get_scoped("progress-job", owner_id="alice", tenant_id="default")
+    assert stale is not None
+    current = stale.model_copy(update={"processed_items": 2})
+    assert repository.save_progress(current) is True
+
+    reader = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    visible = reader.get_job("progress-job", owner_id="alice", tenant_id="default")
+
+    assert visible is not None
+    assert visible.processed_items == 2
+    assert repository["progress-job"].processed_items == 2
