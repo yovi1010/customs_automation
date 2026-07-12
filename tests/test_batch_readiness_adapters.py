@@ -9,6 +9,7 @@ from customs_assistant.batch.domain_readiness import (
     adapt_filing_domains,
     adapt_review_queue,
     adapt_taric_groups,
+    build_readiness_aggregate,
 )
 
 HASH = "b" * 64
@@ -54,7 +55,9 @@ def test_filing_completeness_and_taric_adapters():
         decision_id="decision-1",
     )
     assert (
-        adapt_filing_domains(SimpleNamespace(domains=[domain]), snapshot_id="s", snapshot_sha256=HASH)[0].status
+        adapt_filing_domains(
+            SimpleNamespace(domains=[domain]), line_id="L1", snapshot_id="s", snapshot_sha256=HASH
+        )[0].status
         is ReadinessStatus.BLOCKED
     )
     field = SimpleNamespace(
@@ -74,6 +77,37 @@ def test_filing_completeness_and_taric_adapters():
     assert completeness.status is ReadinessStatus.NOT_CHECKED
     group = SimpleNamespace(status="not_checked", review_actions=[], member_line_ids=["L1"], group_id="G1")
     assert adapt_taric_groups([group], snapshot_id="s", snapshot_sha256=HASH).status is ReadinessStatus.NOT_CHECKED
+
+
+def test_filing_blockers_are_distinct_and_line_scoped_across_items():
+    def filing_state(line_id: str, decision_id: str):
+        domain = SimpleNamespace(
+            domain="origin",
+            finality="requires_input",
+            blocking_reasons=["proof missing"],
+            required_evidence=["proof"],
+            decision_id=decision_id,
+        )
+        return adapt_filing_domains(
+            SimpleNamespace(domains=[domain]),
+            line_id=line_id,
+            snapshot_id="s",
+            snapshot_sha256=HASH,
+        )[0]
+
+    aggregate = build_readiness_aggregate(
+        packet_id="p",
+        snapshot_id="s",
+        snapshot_sha256=HASH,
+        states=[filing_state("L1", "decision-1"), filing_state("L2", "decision-2")],
+    )
+
+    issues = aggregate.state_for(ReadinessDimension.ORIGIN).issues
+    assert tuple(issue.issue_id for issue in issues) == (
+        "filing.origin.L1.0",
+        "filing.origin.L2.0",
+    )
+    assert tuple(issue.affected_line_ids for issue in issues) == (("L1",), ("L2",))
 
 
 def test_bg415a_ready_mapping_does_not_claim_xsd_or_business_rules():

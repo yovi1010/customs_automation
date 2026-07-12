@@ -163,7 +163,7 @@ def build_readiness_aggregate(
             state = DomainReadinessState(
                 dimension=dimension,
                 status=ReadinessStatus.NOT_CHECKED,
-                check_version=state.check_version,
+                check_version="+".join(sorted({item.check_version for item in candidates})),
                 input_snapshot_id=snapshot_id,
                 input_snapshot_sha256=snapshot_sha256,
                 issues=(issue,),
@@ -218,7 +218,14 @@ def build_batch_job_readiness(job: BatchJob, snapshot: ReviewedPacketSnapshot) -
     for item in job.items:
         filing = getattr(item, "filing_readiness", None)
         if filing is not None:
-            states.extend(adapt_filing_domains(filing, snapshot_id=snapshot_id, snapshot_sha256=snapshot_sha256))
+            states.extend(
+                adapt_filing_domains(
+                    filing,
+                    line_id=item.line_id or str(item.line_number),
+                    snapshot_id=snapshot_id,
+                    snapshot_sha256=snapshot_sha256,
+                )
+            )
     states.append(
         adapt_taric_groups(
             job.declaration_group_taric_statuses,
@@ -256,7 +263,13 @@ def adapt_review_queue(queue: object, *, snapshot_id: str, snapshot_sha256: str)
     return _state(ReadinessDimension.REVIEW, status, issues, snapshot_id, snapshot_sha256, "review_queue.v1")
 
 
-def adapt_filing_domains(filing: object, *, snapshot_id: str, snapshot_sha256: str) -> tuple[DomainReadinessState, ...]:
+def adapt_filing_domains(
+    filing: object,
+    *,
+    line_id: str,
+    snapshot_id: str,
+    snapshot_sha256: str,
+) -> tuple[DomainReadinessState, ...]:
     """Adapt legacy line filing domains while retaining decision lineage."""
     mapping = {
         "classification": ReadinessDimension.CLASSIFICATION,
@@ -275,11 +288,12 @@ def adapt_filing_domains(filing: object, *, snapshot_id: str, snapshot_sha256: s
         severity = ReadinessSeverity.BLOCKING if finality in {"blocked", "requires_input"} else ReadinessSeverity.REVIEW
         issues = tuple(
             ReadinessIssue(
-                issue_id=f"filing.{dimension.value}.{index}",
+                issue_id=f"filing.{dimension.value}.{line_id}.{index}",
                 dimension=dimension,
                 severity=severity,
                 reason=str(reason),
                 reviewer_action=str(required[index]) if index < len(required) else "",
+                affected_line_ids=(line_id,),
                 evidence_ids=((str(domain.decision_id),) if getattr(domain, "decision_id", None) else ()),
             )
             for index, reason in enumerate(reasons or required)
