@@ -20,7 +20,9 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
     SnapshotIssue,
 )
-from customs_assistant.batch.models import BatchJob
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+from customs_assistant.batch.orchestration import BatchJobRepository
+from customs_assistant.batch.processor import BatchProcessor
 
 
 def _job(*, blocked: bool = False) -> BatchJob:
@@ -93,6 +95,45 @@ def test_stale_command_fails_without_mutating_snapshot_or_source() -> None:
     assert job.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"] == "INV-42"
 
 
+def test_repository_rejects_stale_review_save_without_losing_first_command(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(_job())
+    processor = BatchProcessor(job_repository=repository)
+    first = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+    second = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+    assert first is not None and second is not None
+
+    append_packet_review_command(
+        first,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="invoice.number",
+        reason="First edit",
+        after_value="INV-42",
+    )
+    append_packet_review_command(
+        second,
+        actor_id="reviewer-2",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="invoice.number",
+        reason="Concurrent edit",
+        after_value="INV-99",
+    )
+
+    processor.save_reviewed_job(first, expected_revision=0)
+    with pytest.raises(ReviewRevisionConflict):
+        processor.save_reviewed_job(second, expected_revision=0)
+
+    persisted = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+    assert persisted is not None
+    assert persisted.packet_review_command_log is not None
+    assert [command.after_value for command in persisted.packet_review_command_log.commands] == ["INV-42"]
+    assert persisted.packet_snapshot_ledger is not None
+    assert persisted.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"] == "INV-42"
+
+
 def test_identical_idempotency_retry_has_no_snapshot_or_audit_effect() -> None:
     job = _job()
     arguments = {
@@ -129,7 +170,12 @@ def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> Non
 
     job = _job()
     monkeypatch.setattr(main, "_authorized_batch_job", lambda job_id, session: job if job_id == job.job_id else None)
-    monkeypatch.setattr(main.batch_processor, "save_reviewed_job", lambda value: None, raising=False)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda value, *, expected_revision: None,
+        raising=False,
+    )
     with TestClient(main.app) as client:
         summary = client.get("/batch/packet-review/packet-1")
         assert summary.status_code == 200
@@ -175,3 +221,37 @@ def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> Non
         assert "Unsupported review command" in unsupported.text
         missing = client.get("/batch/packet-review/not-owned/surface")
         assert missing.status_code == 404
+
+
+def test_submit_details_accepts_session_and_enforces_scoped_lookup(monkeypatch) -> None:
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    job = BatchJob(
+        job_id="packet-1",
+        owner_id="owner-1",
+        items=[ProcessedLineItem(line_number=1, description="Synthetic item")],
+    )
+    authorized = False
+
+    def scoped_lookup(job_id: str, session: object | None) -> BatchJob | None:
+        assert job_id == "packet-1"
+        assert session is not None
+        return job if authorized else None
+
+    monkeypatch.setattr(main, "_authorized_batch_job", scoped_lookup)
+    with TestClient(main.app) as client:
+        denied = client.post(
+            "/batch/item/packet-1/0/submit-details",
+            data={"additional_details": "reviewed"},
+        )
+        assert denied.status_code == 200
+        assert denied.text == ""
+
+        authorized = True
+        accepted = client.post(
+            "/batch/item/packet-1/0/submit-details",
+            data={"additional_details": "reviewed"},
+        )
+        assert accepted.status_code == 200
+        assert job.items[0].additional_details == "reviewed"

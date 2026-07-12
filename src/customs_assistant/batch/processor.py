@@ -717,8 +717,17 @@ class BatchProcessor:
         with self._lock:
             return [job.model_copy(deep=True) for job in self.jobs.values()]
 
-    def save_reviewed_job(self, job: BatchJob) -> None:
+    def save_reviewed_job(self, job: BatchJob, *, expected_revision: int) -> None:
         """Persist an already owner-authorized reviewed job update."""
+
+        with self._lock:
+            if self.job_repository is not None:
+                self.job_repository.save_reviewed(job, expected_revision=expected_revision)
+            else:
+                self.jobs[job.job_id] = job
+
+    def save_authorized_job(self, job: BatchJob) -> None:
+        """Persist a non-command route mutation after scoped authorization."""
 
         with self._lock:
             if self.job_repository is not None:

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from customs_assistant.batch.document_intelligence.review_commands import ReviewRevisionConflict
 from customs_assistant.batch.models import BatchJob
 
 
@@ -170,6 +171,39 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
 
     def save(self, job: BatchJob) -> None:
         self[job.job_id] = job
+
+    def save_reviewed(self, job: BatchJob, *, expected_revision: int) -> None:
+        """Atomically save a scoped review update based on an exact revision."""
+
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job.job_id, job.owner_id, job.tenant_id),
+            ).fetchone()
+            if row is None:
+                raise PermissionError("batch job is not accessible")
+            persisted = BatchJob.model_validate_json(row["payload"])
+            current_revision = (
+                persisted.packet_review_command_log.revision
+                if persisted.packet_review_command_log is not None
+                else 0
+            )
+            if current_revision != expected_revision:
+                raise ReviewRevisionConflict(expected_revision, current_revision)
+            c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=?,owner_id=?,tenant_id=? "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (
+                    job.model_dump_json(exclude_none=False),
+                    _iso(_now()),
+                    job.owner_id,
+                    job.tenant_id,
+                    job.job_id,
+                    job.owner_id,
+                    job.tenant_id,
+                ),
+            )
 
     def clear_unprotected(self) -> int:
         removed = 0

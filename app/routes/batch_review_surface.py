@@ -46,6 +46,9 @@ def build_packet_review_surface(
         raise PermissionError("packet snapshot is not accessible")
     bundle = job.document_bundle
     artifacts = _load_document_artifacts(bundle, artifact_loader)
+    document_ids = {
+        document.filename: document.segment_id or document.filename for document in (bundle.documents if bundle else ())
+    }
     documents = tuple(
         ReviewDocument(
             document_id=document.segment_id or document.filename,
@@ -63,14 +66,27 @@ def build_packet_review_surface(
         id(fact) for line in (bundle.declaration_facts.goods.lines if bundle else []) for fact in line.facts()
     }
     headers = tuple(
-        _review_fact(fact, artifacts=artifacts)
+        _review_fact(
+            fact,
+            artifacts=artifacts,
+            reviewed_values=snapshot.reviewed_values,
+            document_ids=document_ids,
+        )
         for fact in sorted(facts, key=lambda item: item.key)
         if id(fact) not in goods_fact_ids
     )
     extracted_rows = {
         line.line_id: ReviewRow(
             line_id=line.line_id,
-            values=tuple(_review_fact(fact, artifacts=artifacts) for fact in line.facts()),
+            values=tuple(
+                _review_fact(
+                    fact,
+                    artifacts=artifacts,
+                    reviewed_values=snapshot.reviewed_values,
+                    document_ids=document_ids,
+                )
+                for fact in line.facts()
+            ),
             warning="; ".join(item.reason for item in line.missing_source_warnings),
         )
         for line in (bundle.declaration_facts.goods.lines if bundle else [])
@@ -261,10 +277,17 @@ def _review_fact(
     fact: object,
     *,
     artifacts: dict[str, OcrLayoutArtifact],
+    reviewed_values: dict[str, str],
+    document_ids: dict[str, str],
 ) -> ReviewFact:
     anchors = getattr(fact, "anchors", ())
     sources = tuple(
-        _source_link(fact, anchor, artifacts.get(anchor.source_document))
+        _source_link(
+            fact,
+            anchor,
+            artifacts.get(anchor.source_document),
+            document_id=document_ids.get(anchor.source_document, anchor.source_document),
+        )
         for anchor in anchors
         if anchor.source_document
     )
@@ -276,7 +299,7 @@ def _review_fact(
     return ReviewFact(
         field_key=fact.key,
         label=fact.label or fact.key.replace("_", " ").title(),
-        value=str(fact.value) if fact.value is not None else "",
+        value=reviewed_values.get(fact.key, str(fact.value) if fact.value is not None else ""),
         confidence=fact.confidence,
         sources=sources,
         state="ambiguous" if ambiguous else "confirmed" if sources else "missing",
@@ -337,7 +360,13 @@ def _page_text(artifact: OcrLayoutArtifact | None) -> tuple[tuple[int, str], ...
     )
 
 
-def _source_link(fact: object, anchor: object, artifact: OcrLayoutArtifact | None) -> SourceLink:
+def _source_link(
+    fact: object,
+    anchor: object,
+    artifact: OcrLayoutArtifact | None,
+    *,
+    document_id: str,
+) -> SourceLink:
     span = None
     polygon = None
     table_id = getattr(anchor, "table_id", None)
@@ -355,7 +384,7 @@ def _source_link(fact: object, anchor: object, artifact: OcrLayoutArtifact | Non
             polygon = _normalized_polygon(bbox, page.width, page.height)
             table_id = table_id or inferred_table
     return SourceLink(
-        document_id=anchor.source_document,
+        document_id=document_id,
         page_number=anchor.page_number,
         field_key=fact.key,
         excerpt=anchor.excerpt,
