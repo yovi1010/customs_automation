@@ -708,11 +708,18 @@ def _approved_domain_dossiers(
     if ledger is None or ledger.active_approval is None:
         return None
     snapshot = ledger.current_snapshot
+    line_mapping: dict[str, list[str]] = {}
+    for line in lines:
+        line_mapping.setdefault(line.source_line_id, []).append(line.line_id)
     return build_snapshot_bound_domain_dossiers(
         snapshot=snapshot,
         bundle=bundle,
         line_ids=[line.line_id for line in lines],
         group_ids=[group.group_id for group in groups],
+        line_id_mapping={
+            source_line_id: tuple(sorted(set(target_ids)))
+            for source_line_id, target_ids in sorted(line_mapping.items())
+        },
     )
 
 

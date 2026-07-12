@@ -6,12 +6,14 @@ import pytest
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
 from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink, LinkDecision
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
+from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
 from customs_assistant.batch.domain_dossiers import build_snapshot_bound_domain_dossiers
 from customs_assistant.batch.models import BatchJob
+from customs_assistant.core.observations import ExactCustomsNumber
 
 
 def _snapshot() -> ReviewedPacketSnapshot:
@@ -98,3 +100,79 @@ async def test_pipeline_exposes_dossiers_only_for_active_approved_snapshot() -> 
         document_bundle=DocumentBundle(bundle_id="packet-1"),
     )
     assert unapproved.domain_dossiers is None
+
+
+def test_reviewed_rows_populate_all_domain_dossiers_through_line_lineage() -> None:
+    base = _snapshot()
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snap-reviewed-row",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_rows=(
+            ReviewedGoodsRow(
+                line_id="source-line-1",
+                description="Reviewed polyethylene granules",
+                quantity=ExactCustomsNumber.parse("10", locale=None),
+                unit="KG",
+                line_value=ExactCustomsNumber.parse("125.50", locale=None, currency="EUR"),
+                currency="EUR",
+                origin_country="DE",
+                observation_ids=("obs-row-1",),
+            ),
+        ),
+        reviewed_links=base.reviewed_links,
+        actor_id="reviewer",
+        created_at=datetime(2026, 7, 12),
+    )
+
+    dossiers = build_snapshot_bound_domain_dossiers(
+        snapshot=snapshot,
+        bundle=DocumentBundle(bundle_id="packet-1"),
+        line_ids=["decl-line-1"],
+        line_id_mapping={"source-line-1": ("decl-line-1",)},
+    )
+
+    assert dossiers.classification.status == "ready"
+    assert dossiers.classification.facts[0].value == "Reviewed polyethylene granules"
+    assert dossiers.classification.facts[0].line_ids == ("decl-line-1",)
+    assert dossiers.classification.facts[0].observation_ids == ("obs-row-1",)
+    assert dossiers.origin.status == "ready"
+    assert dossiers.origin.evidence[0].value == "DE"
+    assert dossiers.origin.evidence[0].line_ids == ("decl-line-1",)
+    assert dossiers.valuation.status == "ready"
+    assert dossiers.valuation.amounts[0].amount == Decimal("125.50")
+    assert dossiers.valuation.amounts[0].currency == "EUR"
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [{}, {"source-line-1": ("decl-line-1", "decl-line-2")}],
+)
+def test_unmapped_or_ambiguous_reviewed_row_fails_closed(mapping: dict[str, tuple[str, ...]]) -> None:
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snap-unmapped-row",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_rows=(ReviewedGoodsRow(line_id="source-line-1", description="Do not guess"),),
+        actor_id="reviewer",
+        created_at=datetime(2026, 7, 12),
+    )
+
+    dossiers = build_snapshot_bound_domain_dossiers(
+        snapshot=snapshot,
+        bundle=DocumentBundle(bundle_id="packet-1"),
+        line_ids=["decl-line-1", "decl-line-2"],
+        line_id_mapping=mapping,
+    )
+
+    assert dossiers.classification.facts == ()
+    assert dossiers.classification.status == "needs_review"
+    assert any("reviewed_row_lineage" in item for item in dossiers.classification.missing_facts)

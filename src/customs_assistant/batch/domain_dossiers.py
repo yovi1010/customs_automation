@@ -14,6 +14,7 @@ from customs_assistant.batch.document_intelligence.entity_graph import EntityGra
 if TYPE_CHECKING:
     from customs_assistant.batch.document_intelligence.models import DocumentBundle
     from customs_assistant.batch.document_intelligence.snapshots import ReviewedPacketSnapshot
+    from customs_assistant.core.observations import ExactCustomsNumber
 
 
 class _DossierModel(BaseModel):
@@ -161,6 +162,7 @@ def build_snapshot_bound_domain_dossiers(
     bundle: DocumentBundle,
     line_ids: list[str] | tuple[str, ...] = (),
     group_ids: list[str] | tuple[str, ...] = (),
+    line_id_mapping: dict[str, tuple[str, ...]] | None = None,
 ) -> SnapshotBoundDomainDossiers:
     """Build deterministic dossiers only from the reviewed snapshot projection."""
 
@@ -176,6 +178,12 @@ def build_snapshot_bound_domain_dossiers(
             key=lambda item: item.link_id,
         )
     )
+    routed, row_lineage_issues = _routed_values(
+        snapshot,
+        lines,
+        links,
+        line_id_mapping=line_id_mapping,
+    )
     common = dict(
         snapshot_id=snapshot.snapshot_id,
         snapshot_sha256=snapshot.content_sha256,
@@ -183,11 +191,10 @@ def build_snapshot_bound_domain_dossiers(
         line_ids=lines,
         group_ids=groups,
         approved_links=links,
-        missing_facts=tuple(sorted(bundle.missing_information)),
+        missing_facts=tuple(sorted({*bundle.missing_information, *row_lineage_issues})),
         conflicting_facts=tuple(sorted({item.field_key for item in bundle.conflicts})),
         rule_data_versions=dict(sorted(snapshot.schema_versions.items())),
     )
-    routed = _routed_values(snapshot, lines, links)
     return SnapshotBoundDomainDossiers(
         classification=ClassificationDossier(
             **common,
@@ -253,8 +260,12 @@ def _status(
 
 
 def _routed_values(
-    snapshot: ReviewedPacketSnapshot, line_ids: tuple[str, ...], links: tuple[EntityGraphLink, ...]
-) -> dict[str, list[DossierFact]]:
+    snapshot: ReviewedPacketSnapshot,
+    line_ids: tuple[str, ...],
+    links: tuple[EntityGraphLink, ...],
+    *,
+    line_id_mapping: dict[str, tuple[str, ...]] | None,
+) -> tuple[dict[str, list[DossierFact]], tuple[str, ...]]:
     observations = tuple(sorted({obs for link in links for obs in link.observation_ids}))
     result: dict[str, list[DossierFact]] = {"classification": [], "origin": [], "valuation": []}
     for key, value in sorted(snapshot.reviewed_values.items()):
@@ -268,7 +279,110 @@ def _routed_values(
         result[domain].append(
             DossierFact(field_key=field_key, value=value, line_ids=scope_lines, observation_ids=observations)
         )
-    return result
+    lineage_issues: list[str] = []
+    for row in sorted(snapshot.reviewed_rows, key=lambda item: item.line_id):
+        target_ids = _reviewed_row_target_ids(
+            row.line_id,
+            line_ids=line_ids,
+            line_id_mapping=line_id_mapping,
+        )
+        if len(target_ids) != 1:
+            status = "unmapped" if not target_ids else "ambiguous"
+            lineage_issues.append(f"reviewed_row_lineage.{status}.{row.line_id}")
+            continue
+        target_id = target_ids[0]
+        row_observations = tuple(sorted(set(row.observation_ids)))
+        _append_row_fact(
+            result,
+            "classification",
+            "description",
+            row.description,
+            target_id,
+            row_observations,
+        )
+        if row.quantity is not None and row.quantity.canonical is not None:
+            _append_row_fact(
+                result,
+                "classification",
+                "quantity",
+                row.quantity.canonical,
+                target_id,
+                row_observations,
+            )
+            _append_row_fact(
+                result,
+                "valuation",
+                "quantity",
+                row.quantity.canonical,
+                target_id,
+                row_observations,
+            )
+        _append_row_fact(result, "classification", "unit", row.unit, target_id, row_observations)
+        _append_row_fact(result, "valuation", "unit", row.unit, target_id, row_observations)
+        _append_row_amount(result, "unit_price_amount", row.unit_price, row.currency, target_id, row_observations)
+        _append_row_amount(result, "line_amount", row.line_value, row.currency, target_id, row_observations)
+        _append_row_fact(result, "valuation", "currency", row.currency, target_id, row_observations)
+        _append_row_fact(
+            result,
+            "origin",
+            "country_marking",
+            row.origin_country,
+            target_id,
+            row_observations,
+        )
+    for facts in result.values():
+        facts.sort(key=lambda item: (item.line_ids, item.field_key, item.value, item.observation_ids))
+    return result, tuple(sorted(lineage_issues))
+
+
+def _reviewed_row_target_ids(
+    source_line_id: str,
+    *,
+    line_ids: tuple[str, ...],
+    line_id_mapping: dict[str, tuple[str, ...]] | None,
+) -> tuple[str, ...]:
+    """Resolve one reviewed source row without guessing across declaration lines."""
+
+    if line_id_mapping is not None:
+        return tuple(sorted(set(line_id_mapping.get(source_line_id, ()))))
+    if not line_ids or source_line_id in line_ids:
+        return (source_line_id,)
+    return ()
+
+
+def _append_row_fact(
+    result: dict[str, list[DossierFact]],
+    domain: str,
+    field_key: str,
+    value: str | None,
+    line_id: str,
+    observation_ids: tuple[str, ...],
+) -> None:
+    if value is None or not value.strip():
+        return
+    result[domain].append(
+        DossierFact(
+            field_key=field_key,
+            value=value,
+            line_ids=(line_id,),
+            observation_ids=observation_ids,
+        )
+    )
+
+
+def _append_row_amount(
+    result: dict[str, list[DossierFact]],
+    field_key: str,
+    number: ExactCustomsNumber | None,
+    fallback_currency: str | None,
+    line_id: str,
+    observation_ids: tuple[str, ...],
+) -> None:
+    if number is None or number.canonical is None:
+        return
+    currency = number.currency or fallback_currency
+    value = f"{number.canonical} {currency}" if currency else number.canonical
+    _append_row_fact(result, "valuation", field_key, value, line_id, observation_ids)
 
 
 def _origin_fact(fact: DossierFact) -> OriginDossierEvidence:
