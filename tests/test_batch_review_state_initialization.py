@@ -2,12 +2,16 @@
 
 from unittest.mock import patch
 
-from app.routes.batch_review_surface import build_packet_review_surface
+from fasthtml.core import to_xml
+
+from app.components.batch_review_surface import render_packet_review_surface
+from app.routes.batch_review_surface import append_packet_review_command, build_packet_review_surface
 from customs_assistant.batch.document_intelligence import DocumentReconciler
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
 )
-from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.models import BatchJob, UploadedInvoice
 from customs_assistant.batch.ocr_quality import (
     OcrBoundingBox,
     OcrLayoutArtifact,
@@ -103,3 +107,50 @@ def test_layout_artifact_enriches_source_span_polygon_and_page_text() -> None:
     assert source.character_span is not None
     assert source.polygon == ((0.1, 0.1), (0.3, 0.1), (0.3, 0.13), (0.1, 0.13))
     assert surface.documents[0].page_text[0][1] == "INV-2026-001"
+
+
+def test_corrected_header_value_is_projected_with_original_source() -> None:
+    bundle = _bundle()
+    ledger, log = initialize_packet_review_state(packet_id="packet-1", owner_id="owner-1", bundle=bundle)
+    job = BatchJob(
+        job_id="packet-1",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=log,
+    )
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="invoice.invoice_number",
+        reason="Checked source",
+        after_value="INV-CORRECTED",
+    )
+
+    invoice_fact = next(
+        fact
+        for fact in build_packet_review_surface(job).header_facts
+        if fact.field_key == "invoice.invoice_number"
+    )
+    assert invoice_fact.value == "INV-CORRECTED"
+    assert invoice_fact.sources
+
+
+def test_segmented_source_href_matches_rendered_document_target() -> None:
+    bundle = _bundle()
+    bundle.documents[0].segment_id = "segment-1"
+    bundle.documents[0].page_range = [1]
+    ledger, log = initialize_packet_review_state(packet_id="packet-1", owner_id="owner-1", bundle=bundle)
+    job = BatchJob(
+        job_id="packet-1",
+        owner_id="owner-1",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=log,
+    )
+
+    html = to_xml(render_packet_review_surface(build_packet_review_surface(job)))
+    assert 'href="#source-segment-1-page-1"' in html
+    assert 'id="source-segment-1-page-1"' in html

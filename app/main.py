@@ -4251,7 +4251,7 @@ def _authorized_batch_job(job_id: str, session: object | None) -> BatchJob | Non
 def _save_authorized_batch_job(job: BatchJob) -> None:
     """Persist a route mutation through the processor's authoritative store."""
 
-    save = getattr(batch_processor, "save_reviewed_job", None)
+    save = getattr(batch_processor, "save_authorized_job", None)
     if callable(save):
         save(job)
     else:
@@ -5164,7 +5164,7 @@ async def post(request, job_id: str, session=None):
             description=_form_text(form, "description"),
             idempotency_key=_form_text(form, "idempotency_key"),
         )
-        batch_processor.save_reviewed_job(job)
+        batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
     except ReviewRevisionConflict as exc:
         latest = _authorized_batch_job(job_id, session) or job
         surface = build_packet_review_surface(
@@ -7816,6 +7816,7 @@ def post(job_id: str, idx: int, session=None):
 def post(
     job_id: str,
     idx: int,
+    session=None,
     additional_details: str = "",
     reviewer_candidate_code: str = "",
     reviewer_candidate_description: str = "",
