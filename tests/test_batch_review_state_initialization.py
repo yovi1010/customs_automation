@@ -1,11 +1,14 @@
 """Vertical packet-review initialization from a real reconciled bundle."""
 
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 from fasthtml.core import to_xml
 
 from app.components.batch_review_surface import render_packet_review_surface
 from app.routes.batch_review_surface import append_packet_review_command, build_packet_review_surface
+from customs_assistant.batch.decision_pipeline import _approved_domain_dossiers
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.document_intelligence import DocumentReconciler
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.review_state import (
@@ -43,6 +46,42 @@ def test_real_bundle_initializes_revision_zero_and_surface() -> None:
     assert log.revision == 0
     assert snapshot.reviewed_values
     assert snapshot.reviewed_rows
+
+
+def test_real_reviewed_row_routes_to_normalized_line_dossier() -> None:
+    bundle = _bundle()
+    ledger, _ = initialize_packet_review_state(
+        packet_id="packet-1",
+        owner_id="owner-1",
+        bundle=bundle,
+    )
+    snapshot = ledger.current_snapshot
+    ledger = ledger.approve(
+        snapshot_id=snapshot.snapshot_id,
+        expected_sha256=snapshot.content_sha256,
+        actor_id="reviewer-1",
+        owner_id="owner-1",
+        reason="Reviewed source packet",
+        approved_at=datetime.now(UTC),
+    )
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-001",
+        source_line_id=snapshot.reviewed_rows[0].line_id,
+        description="Laptop computer",
+    )
+
+    dossiers = _approved_domain_dossiers(
+        job=BatchJob(job_id="packet-1", owner_id="owner-1", packet_snapshot_ledger=ledger),
+        bundle=bundle,
+        lines=[line],
+        groups=[],
+    )
+
+    assert dossiers is not None
+    assert dossiers.classification.status == "ready"
+    assert {fact.line_ids for fact in dossiers.classification.facts} == {("decl-line-001",)}
+    assert any(fact.value == "Laptop computer" for fact in dossiers.classification.facts)
+    assert dossiers.valuation.status == "ready"
 
 
 def test_submit_job_initializes_review_state_before_background_processing() -> None:
