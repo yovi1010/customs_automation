@@ -41,6 +41,18 @@ def test_snapshot_hash_is_deterministic_and_ignores_mapping_order() -> None:
     assert first.content_sha256 == second.content_sha256
 
 
+@pytest.mark.parametrize("field_name", ["base_artifact_hashes", "reviewed_values", "schema_versions"])
+def test_snapshot_content_mappings_cannot_be_mutated_in_place(field_name: str) -> None:
+    snapshot = _snapshot(values={"invoice.total_amount": "100 EUR"})
+    original_hash = snapshot.content_sha256
+
+    with pytest.raises(TypeError, match="immutable"):
+        getattr(snapshot, field_name)["changed"] = "value"
+
+    assert snapshot.content_sha256 == original_hash
+    assert ReviewedPacketSnapshot.model_validate_json(snapshot.model_dump_json()) == snapshot
+
+
 def test_approved_revision_is_immutable_and_new_revision_supersedes_it() -> None:
     ledger = PacketSnapshotLedger.empty(packet_id="packet-1", owner_id="tenant-1")
     ledger = ledger.add_snapshot(_snapshot())

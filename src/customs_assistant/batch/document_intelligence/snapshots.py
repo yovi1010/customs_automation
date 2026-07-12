@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import datetime  # noqa: TC003 - resolved by Pydantic at runtime
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Literal, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -16,6 +16,35 @@ from customs_assistant.batch.document_intelligence.review_commands import Review
 
 class _SnapshotModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+_Key = TypeVar("_Key")
+_Value = TypeVar("_Value")
+
+
+class _FrozenDict(dict[_Key, _Value]):
+    """Dictionary-compatible immutable mapping for persisted snapshot contracts."""
+
+    def _immutable(self, *_args: object, **_kwargs: object) -> None:
+        raise TypeError("reviewed snapshot mappings are immutable")
+
+    __setitem__ = _immutable
+    __delitem__ = _immutable
+    clear = _immutable
+    pop = _immutable
+    popitem = _immutable
+    setdefault = _immutable
+    update = _immutable
+
+    def __copy__(self) -> _FrozenDict[_Key, _Value]:
+        return self
+
+    def __deepcopy__(self, _memo: dict[int, object]) -> _FrozenDict[_Key, _Value]:
+        return self
+
+
+def _frozen_mapping(values: dict[_Key, _Value]) -> _FrozenDict[_Key, _Value]:
+    return _FrozenDict(values)
 
 
 class SnapshotIssue(_SnapshotModel):
@@ -49,6 +78,9 @@ class ReviewedPacketSnapshot(_SnapshotModel):
     def validate_content_hash(self) -> Self:
         if self.content_sha256 != _snapshot_content_hash(self):
             raise ValueError("snapshot content hash does not match reviewed content")
+        object.__setattr__(self, "base_artifact_hashes", _frozen_mapping(self.base_artifact_hashes))
+        object.__setattr__(self, "reviewed_values", _frozen_mapping(self.reviewed_values))
+        object.__setattr__(self, "schema_versions", _frozen_mapping(self.schema_versions))
         return self
 
     @classmethod
@@ -350,6 +382,30 @@ _DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
             DerivedArtifactKind.XML,
         }
     ),
+    "invoice.goods_value": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "invoice.total_amount": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "currency.transaction_currency": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
     "invoice.incoterm": frozenset(
         {
             DerivedArtifactKind.VALUATION,
@@ -357,6 +413,17 @@ _DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
             DerivedArtifactKind.READINESS,
             DerivedArtifactKind.XML,
         }
+    ),
+    "incoterm.code": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "country.origin_country": frozenset(
+        {DerivedArtifactKind.ORIGIN, DerivedArtifactKind.DUTY, DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}
     ),
     "link.": frozenset(set(DerivedArtifactKind)),
     "allocation.": frozenset(

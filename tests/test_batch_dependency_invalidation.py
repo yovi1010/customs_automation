@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow
 from customs_assistant.batch.document_intelligence.snapshots import (
     DerivedArtifact,
@@ -54,6 +56,24 @@ def test_valuation_change_invalidates_valuation_duty_and_xml() -> None:
 def test_reviewer_note_does_not_invalidate_domain_results() -> None:
     result = compute_invalidation({"review.note"}, tuple(_artifact(kind) for kind in DerivedArtifactKind))
     assert result.stale_artifacts == ()
+
+
+@pytest.mark.parametrize(
+    ("field_key", "expected"),
+    [
+        ("invoice.goods_value", {"valuation", "duty", "readiness", "xml"}),
+        ("invoice.total_amount", {"valuation", "duty", "readiness", "xml"}),
+        ("currency.transaction_currency", {"valuation", "duty", "readiness", "xml"}),
+        ("incoterm.code", {"valuation", "duty", "readiness", "xml"}),
+        ("country.origin_country", {"origin", "duty", "readiness", "xml"}),
+    ],
+)
+def test_review_schema_keys_invalidate_all_dependent_artifacts(
+    field_key: str, expected: set[str]
+) -> None:
+    result = compute_invalidation({field_key}, tuple(_artifact(kind) for kind in DerivedArtifactKind))
+
+    assert {artifact.kind.value for artifact in result.stale_artifacts} == expected
 
 
 def test_stale_artifacts_are_not_returned_as_current() -> None:
