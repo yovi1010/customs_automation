@@ -1041,6 +1041,11 @@ class BatchProcessor:
                     self._checkpoint_progress(job)
 
             with self._lock:
+                # Extraction recovery always rebuilds this attempt's deterministic
+                # item projection. Persisted partial appends from a crashed attempt
+                # must never become input to the next attempt.
+                job.items = []
+                job.processed_items = 0
                 job.total_items = len(raw_items)
                 job.processing_start_time = datetime.now()
                 self._checkpoint_progress(job)
