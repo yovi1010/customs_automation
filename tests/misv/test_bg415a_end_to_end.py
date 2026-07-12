@@ -17,7 +17,7 @@ from customs_assistant.batch.declaration_lines import (
 from customs_assistant.misv.bg415a.export_service import (
     BG415A_DRAFT_WARNING,
     Bg415AExportStatus,
-    build_bg415a_draft_export,
+    _build_bg415a_draft_export,
     check_bg415a_draft_export_readiness,
 )
 from customs_assistant.misv.bg415a.mapper import (
@@ -101,7 +101,7 @@ def test_batch_to_bg415a_draft_xml_end_to_end() -> None:
     assert canonical_xml == repeated_canonical_xml
     _assert_stable_bg415a_structure(xml_bytes)
 
-    service_result = build_bg415a_draft_export(
+    service_result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=lines,
         metadata_profile_data=metadata,
@@ -155,7 +155,7 @@ def test_bg415a_export_blocked_when_declaration_metadata_missing() -> None:
         "BG415A/CUSDEC/GOODSSHIPMENT/IMPORTER/TIN",
     }.issubset(blocked_paths)
 
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=lines,
         metadata_profile_data=None,
@@ -200,7 +200,7 @@ def test_bg415a_export_blocked_when_procedure_metadata_missing() -> None:
     assert readiness_check.readiness.can_generate_xml is False
     assert "BG415A/CUSDEC/GOODSSHIPMENT/GOODITEM/Procedure" in blocked_paths
 
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=lines,
         metadata_profile_data=metadata,
@@ -224,7 +224,7 @@ def test_bg415a_export_needs_review_acknowledgement_end_to_end() -> None:
     lines = _synthetic_lines(batch)
     mapping_context = _synthetic_context(batch)
 
-    unacknowledged = build_bg415a_draft_export(
+    unacknowledged = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=lines,
         metadata_profile_data=metadata,
@@ -245,7 +245,7 @@ def test_bg415a_export_needs_review_acknowledgement_end_to_end() -> None:
         "Explicit reviewer acknowledgement is required before draft XML download.",
     )
 
-    acknowledged = build_bg415a_draft_export(
+    acknowledged = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=lines,
         metadata_profile_data=metadata,

@@ -22,7 +22,7 @@ from customs_assistant.batch.models import BatchJob, JobStatus
 from customs_assistant.misv.bg415a.export_service import (
     BG415A_DRAFT_WARNING,
     Bg415AExportStatus,
-    build_bg415a_draft_export,
+    _build_bg415a_draft_export,
     check_bg415a_draft_export_readiness,
 )
 from customs_assistant.misv.bg415a.mapper import (
@@ -56,7 +56,7 @@ def test_bg415a_export_service_blocks_missing_metadata() -> None:
         mapping_context=_synthetic_context(),
         generated_at=GENERATED_AT,
     )
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=_synthetic_lines(),
         metadata_profile_data=None,
@@ -77,7 +77,7 @@ def test_bg415a_export_service_blocks_missing_metadata() -> None:
 def test_bg415a_export_service_requires_ack_for_needs_review() -> None:
     """Review-only readiness must not download XML without explicit acknowledgement."""
 
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=_synthetic_lines(),
         metadata_profile_data=_load_fixture("synthetic_metadata.json"),
@@ -98,7 +98,7 @@ def test_bg415a_export_service_requires_ack_for_needs_review() -> None:
 def test_bg415a_export_service_returns_xml_for_ready_fixture() -> None:
     """The complete synthetic fixture can generate unsigned draft XML after acknowledgement."""
 
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=_synthetic_lines(),
         metadata_profile_data=_load_fixture("synthetic_metadata.json"),
@@ -118,10 +118,10 @@ def test_bg415a_export_service_returns_xml_for_ready_fixture() -> None:
     assert result.audit_metadata.readiness.status == Bg415AReadinessStatus.NEEDS_REVIEW
 
 
-def test_bg415a_export_route_uses_application_xml(
+def test_bg415a_export_route_rejects_mutable_job_and_query_acknowledgement(
     bg415a_route_client: tuple[TestClient, object],
 ) -> None:
-    """The app XML export route should return application/xml for downloadable drafts."""
+    """The route must not export mutable lines or treat a query flag as approval."""
 
     client, batch_processor = bg415a_route_client
     job = BatchJob(
@@ -133,16 +133,14 @@ def test_bg415a_export_route_uses_application_xml(
 
     response = client.get(f"/batch/export/{job.job_id}/xml?acknowledge_review=true")
 
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/xml"
-    assert response.content.startswith(b"<?xml")
-    assert b"<BG415A>" in response.content
+    assert response.status_code == 409
+    assert "approved declaration snapshot_id is required" in response.text
 
 
 def test_bg415a_export_filename_contains_batch_id_and_lrn() -> None:
     """Generated filenames should preserve batch scope, LRN, and review status."""
 
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=_synthetic_lines(),
         metadata_profile_data=_load_fixture("synthetic_metadata.json"),
@@ -159,7 +157,7 @@ def test_bg415a_export_filename_contains_batch_id_and_lrn() -> None:
 def test_bg415a_export_records_draft_warning() -> None:
     """Audit metadata must record the draft-only warning for operator review."""
 
-    result = build_bg415a_draft_export(
+    result = _build_bg415a_draft_export(
         batch_id=BATCH_ID,
         lines=_synthetic_lines(),
         metadata_profile_data=_load_fixture("synthetic_metadata.json"),
