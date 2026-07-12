@@ -1,0 +1,177 @@
+"""Typed command and optimistic-concurrency behavior for packet review."""
+
+from datetime import UTC, datetime
+
+import pytest
+from fasthtml.core import to_xml
+from starlette.testclient import TestClient
+
+from app.components.batch_review_surface import render_packet_review_surface
+from app.routes.batch_review_surface import (
+    append_packet_review_command,
+    build_packet_review_surface,
+)
+from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandType,
+    ReviewRevisionConflict,
+)
+from customs_assistant.batch.document_intelligence.snapshots import (
+    PacketSnapshotLedger,
+    ReviewedPacketSnapshot,
+    SnapshotIssue,
+)
+from customs_assistant.batch.models import BatchJob
+
+
+def _job(*, blocked: bool = False) -> BatchJob:
+    issue = (SnapshotIssue(issue_id="blocker-1", severity="blocking"),) if blocked else ()
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snapshot-0",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        issues=issue,
+        actor_id="system",
+        created_at=datetime.now(UTC),
+    )
+    return BatchJob(
+        job_id="packet-1",
+        owner_id="owner-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(packet_id="packet-1", owner_id="owner-1").add_snapshot(
+            snapshot
+        ),
+    )
+
+
+def test_command_uses_expected_revision_and_renders_updated_projection() -> None:
+    job = _job()
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="invoice.number",
+        reason="Matched source page",
+        after_value="INV-42",
+    )
+    surface = build_packet_review_surface(job)
+    html = to_xml(render_packet_review_surface(surface))
+    assert surface.revision == 1
+    assert job.packet_review_command_log is not None
+    assert job.packet_review_command_log.commands[0].command_type is ReviewCommandType.CORRECT_FACT
+    assert job.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"] == "INV-42"
+    assert 'name="expected_revision"' in html
+    assert 'value="1"' in html
+
+
+def test_stale_command_fails_without_mutating_snapshot_or_source() -> None:
+    job = _job()
+    append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.CORRECT_FACT,
+        target_id="invoice.number",
+        reason="First edit",
+        after_value="INV-42",
+    )
+    snapshot_count = len(job.packet_snapshot_ledger.snapshots)
+    with pytest.raises(ReviewRevisionConflict):
+        append_packet_review_command(
+            job,
+            actor_id="reviewer-2",
+            expected_revision=0,
+            command_type=ReviewCommandType.CORRECT_FACT,
+            target_id="invoice.number",
+            reason="Stale edit",
+            after_value="INV-99",
+        )
+    assert len(job.packet_snapshot_ledger.snapshots) == snapshot_count
+    assert job.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"] == "INV-42"
+
+
+def test_identical_idempotency_retry_has_no_snapshot_or_audit_effect() -> None:
+    job = _job()
+    arguments = {
+        "actor_id": "reviewer-1",
+        "expected_revision": 0,
+        "command_type": ReviewCommandType.CORRECT_FACT,
+        "target_id": "invoice.number",
+        "reason": "Source checked",
+        "after_value": "INV-42",
+        "idempotency_key": "edit-invoice-42",
+    }
+    append_packet_review_command(job, **arguments)
+    snapshot_count = len(job.packet_snapshot_ledger.snapshots)
+    audit_count = len(job.packet_snapshot_ledger.audit_events)
+    command_count = len(job.packet_review_command_log.commands)
+    append_packet_review_command(job, **arguments)
+    assert len(job.packet_snapshot_ledger.snapshots) == snapshot_count
+    assert len(job.packet_snapshot_ledger.audit_events) == audit_count
+    assert len(job.packet_review_command_log.commands) == command_count
+
+
+def test_exact_revision_approval_is_blocked_by_snapshot_issue() -> None:
+    job = _job(blocked=True)
+    surface = build_packet_review_surface(job)
+    assert surface.can_approve is False
+    assert "Approve exact revision 0" in to_xml(render_packet_review_surface(surface))
+
+
+def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> None:
+    """The HTTP adapter uses the scoped lookup and returns a visible stale banner."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    job = _job()
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda job_id, session: job if job_id == job.job_id else None)
+    monkeypatch.setattr(main.batch_processor, "save_reviewed_job", lambda value: None, raising=False)
+    with TestClient(main.app) as client:
+        summary = client.get("/batch/packet-review/packet-1")
+        assert summary.status_code == 200
+        assert "/batch/packet-review/packet-1/surface" in summary.text
+        shown = client.get("/batch/packet-review/packet-1/surface")
+        assert shown.status_code == 200
+        assert "Approve exact revision 0" in shown.text
+        first = client.post(
+            "/batch/packet-review/packet-1/commands",
+            data={
+                "expected_revision": "0",
+                "command_type": "correct_fact",
+                "target_id": "invoice.number",
+                "reason": "Source checked",
+                "after_value": "INV-42",
+            },
+            headers={"HX-Request": "true"},
+        )
+        assert first.status_code == 200
+        stale = client.post(
+            "/batch/packet-review/packet-1/commands",
+            data={
+                "expected_revision": "0",
+                "command_type": "correct_fact",
+                "target_id": "invoice.number",
+                "reason": "Stale source check",
+                "after_value": "INV-99",
+            },
+            headers={"HX-Request": "true"},
+        )
+        assert stale.status_code == 409
+        assert 'data-revision-conflict="true"' in stale.text
+        unsupported = client.post(
+            "/batch/packet-review/packet-1/commands",
+            data={
+                "expected_revision": "1",
+                "command_type": "approve_link",
+                "target_id": "link-1",
+                "reason": "Not implemented",
+            },
+        )
+        assert unsupported.status_code == 400
+        assert "Unsupported review command" in unsupported.text
+        missing = client.get("/batch/packet-review/not-owned/surface")
+        assert missing.status_code == 404

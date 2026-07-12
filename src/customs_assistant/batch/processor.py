@@ -37,6 +37,9 @@ from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueue,
     build_review_queue,
 )
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
 from customs_assistant.batch.document_intelligence.review_summary import (
     build_packet_review_summary,
 )
@@ -123,6 +126,21 @@ _SUPPORTING_CONTEXT_LIST_FIELDS = (
     "intended_use_notes",
     "suppressed_context",
 )
+
+
+def _ensure_packet_review_state(job: BatchJob) -> None:
+    """Initialize immutable review state once a reconciled bundle is available."""
+
+    if job.document_bundle is None or job.packet_snapshot_ledger is not None:
+        return
+    ledger, command_log = initialize_packet_review_state(
+        packet_id=job.job_id,
+        owner_id=job.owner_id,
+        bundle=job.document_bundle,
+        validation_report=job.document_validation_report,
+    )
+    job.packet_snapshot_ledger = ledger
+    job.packet_review_command_log = command_log
 
 _SUPPORTING_CONTEXT_SCALAR_FIELDS = (
     "seller_country",
@@ -576,6 +594,7 @@ class BatchProcessor:
                 document_bundle=invoice.document_bundle,
                 validation_report=invoice.document_validation_report,
             )
+        _ensure_packet_review_state(job)
 
         with self._lock:
             self.jobs[job_id] = job
@@ -698,6 +717,20 @@ class BatchProcessor:
         with self._lock:
             return [job.model_copy(deep=True) for job in self.jobs.values()]
 
+    def save_reviewed_job(self, job: BatchJob) -> None:
+        """Persist an already owner-authorized reviewed job update."""
+
+        with self._lock:
+            if self.job_repository is not None:
+                current = self.job_repository.get_scoped(
+                    job.job_id, owner_id=job.owner_id, tenant_id=job.tenant_id
+                )
+                if current is None:
+                    raise PermissionError("batch job is not accessible")
+                self.job_repository.save(job)
+            else:
+                self.jobs[job.job_id] = job
+
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:
         """Update a specific line item (user edit)."""
         with self._lock:
@@ -788,6 +821,7 @@ class BatchProcessor:
                     job.packet_review_summary = packet_review_summary
                     job.packet_review_queue = packet_review_queue
                     job.packet_readiness = packet_readiness
+                    _ensure_packet_review_state(job)
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                 if (
@@ -847,6 +881,7 @@ class BatchProcessor:
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
                     job.processing_start_time = datetime.now()
+                    _ensure_packet_review_state(job)
 
                 result = await self.decision_pipeline.run(
                     job=job,

@@ -1,0 +1,396 @@
+"""Source-grounded, bounded packet-review work surface."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Literal
+
+from fasthtml.common import (
+    H2,
+    H3,
+    A,
+    Article,
+    Aside,
+    Button,
+    Details,
+    Div,
+    Form,
+    Hidden,
+    Input,
+    Label,
+    Li,
+    P,
+    Section,
+    Small,
+    Span,
+    Strong,
+    Summary,
+    Table,
+    Tbody,
+    Td,
+    Th,
+    Thead,
+    Tr,
+    Ul,
+)
+from pydantic import BaseModel, ConfigDict, Field
+
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+MAX_ROWS_PER_PAGE = 50
+MAX_DOCUMENTS_PER_PAGE = 20
+MAX_AUDIT_EVENTS = 50
+
+
+class _SurfaceModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SourceLink(_SurfaceModel):
+    """Exact reviewer navigation target for a promoted value."""
+
+    document_id: str
+    page_number: int | None = Field(default=None, ge=1)
+    field_key: str
+    excerpt: str = ""
+    character_span: tuple[int, int] | None = None
+    polygon: tuple[tuple[float, float], ...] | None = None
+    table_id: str | None = None
+    observation_ids: tuple[str, ...] = ()
+
+    @property
+    def href(self) -> str:
+        page = self.page_number or 1
+        return f"#source-{_fragment(self.document_id)}-page-{page}"
+
+
+class ReviewFact(_SurfaceModel):
+    """One displayed value and its evidence state."""
+
+    field_key: str
+    label: str
+    value: str
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    sources: tuple[SourceLink, ...] = ()
+    state: Literal["confirmed", "ambiguous", "missing"] = "confirmed"
+
+
+class ReviewRow(_SurfaceModel):
+    """Bounded invoice-grid row."""
+
+    line_id: str
+    values: tuple[ReviewFact, ...]
+    warning: str = ""
+
+
+class ReviewDocument(_SurfaceModel):
+    """Document/segment summary with bounded page navigation."""
+
+    document_id: str
+    title: str
+    role: str
+    extraction_state: str
+    pages: tuple[int, ...] = ()
+    page_text: tuple[tuple[int, str], ...] = ()
+
+
+class PacketReviewSurface(_SurfaceModel):
+    """UI-only projection over immutable packet review contracts."""
+
+    packet_id: str
+    revision: int = Field(ge=0)
+    snapshot_id: str
+    snapshot_sha256: str
+    readiness: str
+    blocker_ids: tuple[str, ...] = ()
+    review_issue_ids: tuple[str, ...] = ()
+    domain_statuses: tuple[str, ...] = ()
+    documents: tuple[ReviewDocument, ...] = ()
+    header_facts: tuple[ReviewFact, ...] = ()
+    rows: tuple[ReviewRow, ...] = ()
+    conflict_labels: tuple[str, ...] = ()
+    stale_domains: tuple[str, ...] = ()
+    audit_labels: tuple[str, ...] = ()
+
+    @property
+    def can_approve(self) -> bool:
+        return self.readiness in {"ready", "ready_for_declaration"} and not self.blocker_ids and not self.stale_domains
+
+
+def render_packet_review_surface(
+    surface: PacketReviewSurface,
+    *,
+    row_page: int = 1,
+    document_page: int = 1,
+    error: str = "",
+    stale_expected_revision: int | None = None,
+):
+    """Render a deterministic accessible review partial with bounded collections."""
+
+    row_page, shown_rows, row_pages = _page(surface.rows, row_page, MAX_ROWS_PER_PAGE)
+    document_page, shown_documents, document_pages = _page(surface.documents, document_page, MAX_DOCUMENTS_PER_PAGE)
+    status_class = {
+        "blocked": "text-bg-danger",
+        "needs_review": "text-bg-warning",
+        "ready": "text-bg-success",
+        "ready_for_declaration": "text-bg-success",
+    }.get(surface.readiness, "text-bg-secondary")
+    notices = []
+    if stale_expected_revision is not None:
+        notices.append(
+            Div(
+                Strong("This review changed in another tab."),
+                f" Your edit targeted revision {stale_expected_revision}; reload revision {surface.revision}.",
+                cls="alert alert-warning",
+                role="alert",
+                data_revision_conflict="true",
+            )
+        )
+    if surface.stale_domains:
+        notices.append(
+            Div(
+                Strong("Downstream results are stale."),
+                " Rerun required: " + ", ".join(surface.stale_domains) + ".",
+                cls="alert alert-warning",
+                role="status",
+                data_stale_domains=",".join(surface.stale_domains),
+            )
+        )
+    if error:
+        notices.append(Div(error, cls="alert alert-danger", role="alert"))
+
+    return Div(
+        *notices,
+        Section(
+            Div(
+                Div(
+                    H2("Packet review", cls="h4 mb-1"),
+                    P(
+                        f"Packet {surface.packet_id} · exact revision {surface.revision}",
+                        cls="text-body-secondary mb-0",
+                    ),
+                ),
+                Span(surface.readiness.replace("_", " "), cls=f"badge {status_class}"),
+                cls="d-flex justify-content-between align-items-start gap-3",
+            ),
+            Div(
+                _metric("Documents", len(surface.documents)),
+                _metric("Rows", len(surface.rows)),
+                _metric("Blockers", len(surface.blocker_ids)),
+                _metric("Review items", len(surface.review_issue_ids)),
+                cls="row g-2 mt-2",
+            ),
+            cls="card card-body mb-3",
+            aria_label="Packet summary",
+        ),
+        Section(
+            H3("Domain readiness", cls="h5"),
+            Div(*(Span(item, cls="badge text-bg-light me-1") for item in surface.domain_statuses))
+            if surface.domain_statuses
+            else _empty("Domain checks have not been run for this revision."),
+            cls="card card-body mb-3",
+            aria_label="Domain readiness",
+        ),
+        Div(
+            Section(
+                H3("Promoted packet facts", cls="h5"),
+                *(_fact_card(fact) for fact in surface.header_facts),
+                _empty("No promoted header facts are available.") if not surface.header_facts else "",
+                cls="card card-body",
+                aria_label="Promoted packet facts",
+            ),
+            Aside(
+                H3("Source viewer", cls="h5"),
+                *(_document_card(document) for document in shown_documents),
+                _empty("No page layout is available; text anchors are shown where present.")
+                if not shown_documents
+                else "",
+                _pager(surface.packet_id, "document_page", document_page, document_pages, row_page),
+                cls="card card-body",
+                aria_label="Source documents",
+            ),
+            cls="row row-cols-1 row-cols-xl-2 g-3 mb-3",
+        ),
+        Section(
+            H3("Invoice lines", cls="h5"),
+            Div(
+                Table(
+                    Thead(Tr(Th("Line", scope="col"), Th("Values", scope="col"), Th("Review", scope="col"))),
+                    Tbody(*(_row(item, surface) for item in shown_rows)),
+                    cls="table table-sm align-middle",
+                ),
+                cls="table-responsive",
+            )
+            if shown_rows
+            else _empty("No invoice rows were promoted. This is not confirmation that the invoice is empty."),
+            _pager(surface.packet_id, "row_page", row_page, row_pages, document_page),
+            cls="card card-body mb-3",
+            aria_label="Invoice review grid",
+        ),
+        Div(
+            _list_panel("Conflicts and links", surface.conflict_labels, "No conflicts or ambiguous links."),
+            _list_panel("Audit history", surface.audit_labels[-MAX_AUDIT_EVENTS:], "No review commands yet."),
+            cls="row row-cols-1 row-cols-lg-2 g-3 mb-3",
+        ),
+        Form(
+            Hidden(name="expected_revision", value=str(surface.revision)),
+            Hidden(name="command_type", value=ReviewCommandType.APPROVE_DOMAIN.value),
+            Hidden(name="target_id", value="packet"),
+            Hidden(name="reason", value=f"Approve exact packet revision {surface.revision}"),
+            Button(
+                f"Approve exact revision {surface.revision}",
+                type="submit",
+                cls="btn btn-primary",
+                disabled=not surface.can_approve,
+                aria_disabled=str(not surface.can_approve).lower(),
+            ),
+            Small(
+                " Resolve blockers and rerun stale domains before approval."
+                if not surface.can_approve
+                else " Approval is bound to this content hash.",
+                cls="text-body-secondary ms-2",
+            ),
+            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+            hx_swap="outerHTML",
+        ),
+        id=f"packet-review-surface-{_fragment(surface.packet_id)}",
+        data_revision=str(surface.revision),
+        data_snapshot_sha256=surface.snapshot_sha256,
+        cls="container-fluid py-3",
+    )
+
+
+def _fact_card(fact: ReviewFact):
+    badge = {"confirmed": "success", "ambiguous": "warning", "missing": "secondary"}[fact.state]
+    links = tuple(
+        A(
+            f"{source.document_id}, page {source.page_number or 'unknown'}",
+            href=source.href,
+            cls="source-link me-2",
+            data_document_id=source.document_id,
+            data_page_number=str(source.page_number or ""),
+            data_field_key=source.field_key,
+            data_character_span=(
+                f"{source.character_span[0]}:{source.character_span[1]}" if source.character_span else ""
+            ),
+            data_polygon=str(source.polygon or ""),
+            data_table_id=source.table_id or "",
+        )
+        for source in fact.sources
+    )
+    return Article(
+        Div(Strong(fact.label), Span(fact.state, cls=f"badge text-bg-{badge}"), cls="d-flex gap-2"),
+        P(fact.value or "Not provided", cls="mb-1"),
+        Small(f"Confidence {fact.confidence:.0%}", cls="text-body-secondary d-block")
+        if fact.confidence is not None
+        else "",
+        Div(*links, cls="small") if links else Small("No source anchor", cls="text-danger"),
+        cls="border rounded p-2 mb-2",
+        data_field_key=fact.field_key,
+        data_evidence_state=fact.state,
+    )
+
+
+def _row(row: ReviewRow, surface: PacketReviewSurface):
+    return Tr(
+        Th(row.line_id, scope="row"),
+        Td(*(_fact_card(fact) for fact in row.values)),
+        Td(
+            Span(row.warning, cls="text-warning-emphasis") if row.warning else Span("No row warnings"),
+            _correction_form(surface, row),
+        ),
+        id=f"line-{_fragment(row.line_id)}",
+    )
+
+
+def _correction_form(surface: PacketReviewSurface, row: ReviewRow):
+    description = next((fact.value for fact in row.values if fact.field_key.endswith("description")), "")
+    return Details(
+        Summary("Edit row", cls="btn btn-sm btn-outline-secondary mt-2"),
+        Form(
+            Hidden(name="expected_revision", value=str(surface.revision)),
+            Hidden(name="command_type", value=ReviewCommandType.EDIT_GOODS_ROW.value),
+            Hidden(name="target_id", value=row.line_id),
+            Label("Description", Input(name="description", value=description, cls="form-control")),
+            Label("Reason", Input(name="reason", required=True, cls="form-control")),
+            Button("Save review command", type="submit", cls="btn btn-sm btn-primary mt-2"),
+            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+            hx_swap="outerHTML",
+            cls="mt-2",
+        ),
+    )
+
+
+def _document_card(document: ReviewDocument):
+    pages = document.pages or (1,)
+    text_by_page = dict(document.page_text)
+    return Article(
+        Strong(document.title or document.document_id),
+        P(f"{document.role} · {document.extraction_state}", cls="small text-body-secondary"),
+        Div(
+            *(
+                Div(
+                    Span(f"Page {page}", cls="badge text-bg-light me-1"),
+                    P(text_by_page.get(page, "Layout text unavailable."), cls="small mt-2 mb-0 text-break"),
+                    id=f"source-{_fragment(document.document_id)}-page-{page}",
+                    tabindex="-1",
+                    cls="border-top py-2",
+                    data_source_page=str(page),
+                )
+                for page in pages
+            ),
+        ),
+        cls="border rounded p-2 mb-2",
+    )
+
+
+def _metric(label: str, value: int):
+    return Div(Strong(str(value), cls="d-block fs-5"), Small(label), cls="col-6 col-md-3")
+
+
+def _empty(message: str):
+    return P(message, cls="text-body-secondary fst-italic", role="status")
+
+
+def _list_panel(title: str, labels: Sequence[str], empty: str):
+    return Section(
+        H3(title, cls="h5"),
+        Ul(*(Li(label) for label in labels), cls="mb-0") if labels else _empty(empty),
+        cls="card card-body",
+    )
+
+
+def _pager(packet_id: str, key: str, current: int, pages: int, other: int):
+    if pages <= 1:
+        return ""
+    other_key = "document_page" if key == "row_page" else "row_page"
+    links = []
+    for page in range(1, pages + 1):
+        query = f"{key}={page}&{other_key}={other}"
+        links.append(
+            A(
+                str(page),
+                href=f"/batch/packet-review/{packet_id}/surface?{query}",
+                hx_get=f"/batch/packet-review/{packet_id}/surface?{query}",
+                hx_target=f"#packet-review-surface-{_fragment(packet_id)}",
+                hx_swap="outerHTML",
+                aria_current="page" if page == current else None,
+                cls="btn btn-sm btn-primary" if page == current else "btn btn-sm btn-outline-secondary",
+            )
+        )
+    return Div(*links, cls="btn-group", role="navigation", aria_label=f"{key} pagination")
+
+
+def _page(items: Sequence[object], requested: int, size: int):
+    pages = max(1, (len(items) + size - 1) // size)
+    current = min(max(1, requested), pages)
+    start = (current - 1) * size
+    return current, items[start : start + size], pages
+
+
+def _fragment(value: str) -> str:
+    return "".join(character if character.isalnum() or character in "-_" else "-" for character in value)

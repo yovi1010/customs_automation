@@ -21,6 +21,7 @@ from customs_assistant.batch.document_intelligence.models import DocumentBundle
 from customs_assistant.batch.document_intelligence.packet_readiness import (
     PacketReadinessState,
 )
+from customs_assistant.batch.document_intelligence.review_commands import PacketReviewCommandLog
 from customs_assistant.batch.document_intelligence.review_corrections import (
     HumanCorrectionEvent,
 )
@@ -1006,6 +1007,7 @@ class BatchJob(BaseModel):
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     bg415a_export_state: Bg415AExportJobState | None = None
     packet_snapshot_ledger: PacketSnapshotLedger | None = None
+    packet_review_command_log: PacketReviewCommandLog | None = None
     derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)

@@ -1,0 +1,105 @@
+"""Vertical packet-review initialization from a real reconciled bundle."""
+
+from unittest.mock import patch
+
+from app.routes.batch_review_surface import build_packet_review_surface
+from customs_assistant.batch.document_intelligence import DocumentReconciler
+from customs_assistant.batch.document_intelligence.review_state import (
+    initialize_packet_review_state,
+)
+from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.ocr_quality import (
+    OcrBoundingBox,
+    OcrLayoutArtifact,
+    OcrLayoutBlock,
+    OcrPageLayout,
+)
+from customs_assistant.batch.processor import BatchProcessor
+
+_INVOICE = """Commercial Invoice
+Invoice No: INV-2026-001
+Product Laptop computer HS code 847130 quantity 10 pcs goods value 18000 EUR
+"""
+
+
+def _bundle():
+    return DocumentReconciler().reconcile_text(
+        _INVOICE,
+        filename="commercial_invoice.pdf",
+        source_type="ocr_verified",
+    )
+
+
+def test_real_bundle_initializes_revision_zero_and_surface() -> None:
+    bundle = _bundle()
+    ledger, log = initialize_packet_review_state(packet_id="packet-1", owner_id="owner-1", bundle=bundle)
+    snapshot = ledger.current_snapshot
+    assert snapshot.revision == 0
+    assert snapshot.command_log_position == 0
+    assert log.revision == 0
+    assert snapshot.reviewed_values
+    assert snapshot.reviewed_rows
+
+
+def test_submit_job_initializes_review_state_before_background_processing() -> None:
+    bundle = _bundle()
+    processor = BatchProcessor()
+    with patch("customs_assistant.batch.processor.threading.Thread.start"):
+        job_id = processor.submit_job(
+            UploadedInvoice(
+                filename="commercial_invoice.pdf",
+                file_type="pdf",
+                raw_content=b"synthetic",
+                document_bundle=bundle,
+            ),
+            owner_id="owner-1",
+        )
+    job = processor.get_job(job_id, owner_id="owner-1")
+    assert job is not None
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_review_command_log is not None
+    assert build_packet_review_surface(job).documents
+
+
+def test_layout_artifact_enriches_source_span_polygon_and_page_text() -> None:
+    bundle = _bundle()
+    bundle.documents[0].source_artifact_ids = ["artifact-1"]
+    artifact = OcrLayoutArtifact(
+        artifact_id="artifact-1",
+        document_id="commercial_invoice.pdf",
+        provider="synthetic",
+        source="test",
+        normalized_text=_INVOICE,
+        pages=[
+            OcrPageLayout(
+                page_number=1,
+                width=1000,
+                height=2000,
+                blocks=[
+                    OcrLayoutBlock(
+                        text="INV-2026-001",
+                        bbox=OcrBoundingBox(x0=100, y0=200, x1=300, y1=260),
+                    )
+                ],
+            )
+        ],
+    )
+    processor = BatchProcessor()
+    with patch("customs_assistant.batch.processor.threading.Thread.start"):
+        job_id = processor.submit_job(
+            UploadedInvoice(
+                filename="commercial_invoice.pdf",
+                file_type="pdf",
+                raw_content=b"synthetic",
+                document_bundle=bundle,
+            ),
+            owner_id="owner-1",
+        )
+    job = processor.get_job(job_id, owner_id="owner-1")
+    assert job is not None
+    surface = build_packet_review_surface(job, artifact_loader=lambda _: artifact)
+    invoice_fact = next(item for item in surface.header_facts if item.value == "INV-2026-001")
+    source = invoice_fact.sources[0]
+    assert source.character_span is not None
+    assert source.polygon == ((0.1, 0.1), (0.3, 0.1), (0.3, 0.13), (0.1, 0.13))
+    assert surface.documents[0].page_text[0][1] == "INV-2026-001"
