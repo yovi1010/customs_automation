@@ -30,6 +30,7 @@ from customs_assistant.batch.document_intelligence.models import (
     document_evidence_uses,
     document_legal_function,
 )
+from customs_assistant.batch.document_intelligence.entity_graph import GraphEntity, PacketEntityGraph
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.reconciler.classification import (
     ReconcilerClassificationMixin,
@@ -406,11 +407,7 @@ class DocumentReconciler(
         r"(?P<value>[A-Z0-9][A-Z0-9./-]{2,})",
         re.IGNORECASE,
     )
-    _INCOTERM_PLACE_ALPHA_CLASS = (
-        "A-Za-z"
-        "\u00c7\u011e\u0130\u00d6\u015e\u00dc"
-        "\u00e7\u011f\u0131\u00f6\u015f\u00fc"
-    )
+    _INCOTERM_PLACE_ALPHA_CLASS = "A-Za-z\u00c7\u011e\u0130\u00d6\u015e\u00dc\u00e7\u011f\u0131\u00f6\u015f\u00fc"
     _INCOTERM_RE = re.compile(
         r"\b(?P<term>EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"
         rf"(?:[\s,;:-]+(?P<place>[{_INCOTERM_PLACE_ALPHA_CLASS}]"
@@ -652,10 +649,7 @@ class DocumentReconciler(
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
 
-        if (
-            self._should_prompt_for_supporting_goods_confirmation(document_record)
-            and goods_candidates
-        ):
+        if self._should_prompt_for_supporting_goods_confirmation(document_record) and goods_candidates:
             missing_information.append("commercial_invoice_value")
             valuation_evidence.missing_fields.append("commercial_invoice_value")
             goods_fact = EvidenceFact(
@@ -756,9 +750,8 @@ class DocumentReconciler(
             attach_missing_source_warnings=attach_missing_source_warnings,
             document_type_override=document_type_override,
         )
-        document_type = (
-            document_type_override
-            or (bundle.documents[0].document_type if bundle.documents else DocumentType.UNKNOWN)
+        document_type = document_type_override or (
+            bundle.documents[0].document_type if bundle.documents else DocumentType.UNKNOWN
         )
         if document_type != DocumentType.COMMERCIAL_INVOICE:
             return bundle
@@ -835,10 +828,7 @@ class DocumentReconciler(
 
         if not getattr(schema, "line_item_columns", None):
             return
-        existing_candidates = [
-            candidate.model_copy(deep=True)
-            for candidate in bundle.goods_candidates
-        ]
+        existing_candidates = [candidate.model_copy(deep=True) for candidate in bundle.goods_candidates]
         currency = extraction_agent._schema_currency(extraction, bundle)
         layout_candidates: list[GoodsLineCandidate] = []
         for item in extraction.line_items:
@@ -951,9 +941,7 @@ class DocumentReconciler(
             layout_count=layout_count,
             existing_count=existing_count,
         )
-        bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(
-            bundle.goods_candidates
-        )
+        bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(bundle.goods_candidates)
 
     @staticmethod
     def _refresh_layout_invoice_line_extraction(
@@ -966,23 +954,17 @@ class DocumentReconciler(
         """Refresh invoice-line diagnostics after layout rows replace candidates."""
 
         extraction = bundle.invoice_line_extraction
-        extraction.candidates = [
-            candidate.model_copy(deep=True) for candidate in merged_candidates
-        ]
+        extraction.candidates = [candidate.model_copy(deep=True) for candidate in merged_candidates]
         if extraction.candidates:
             extraction.warnings = [
-                warning
-                for warning in extraction.warnings
-                if warning != "no_invoice_lines_extracted"
+                warning for warning in extraction.warnings if warning != "no_invoice_lines_extracted"
             ]
             extraction.state = InvoiceLineExtractionState.COMPLETE
             extraction.coverage_invariants_passed = True
             extraction.unresolved_gaps = []
         strategy_name = "layout_schema_line_items"
         extraction.strategy_attempts = [
-            attempt
-            for attempt in extraction.strategy_attempts
-            if attempt.strategy_name != strategy_name
+            attempt for attempt in extraction.strategy_attempts if attempt.strategy_name != strategy_name
         ]
         extraction.strategy_attempts.append(
             InvoiceLineStrategyAttempt(
@@ -1000,13 +982,9 @@ class DocumentReconciler(
                 strategy_name=strategy_name,
                 description="Layout schema line items replaced invoice-line candidates.",
                 candidate_key=(
-                    f"text_count={existing_count};layout_count={layout_count};"
-                    f"result_count={len(merged_candidates)}"
+                    f"text_count={existing_count};layout_count={layout_count};result_count={len(merged_candidates)}"
                 ),
-                reason=(
-                    "Layout artifact line items superseded or enriched the "
-                    "text-derived invoice-line candidates."
-                ),
+                reason=("Layout artifact line items superseded or enriched the text-derived invoice-line candidates."),
             )
         )
 
@@ -1293,16 +1271,19 @@ class DocumentReconciler(
         )
         return fact.key, str(fact.value), anchors
 
-    def reconcile_layout_documents(self, documents: list[DocumentInput]) -> DocumentBundle:
+    def reconcile_layout_documents(
+        self,
+        documents: list[DocumentInput],
+        *,
+        packet_id: str | None = None,
+        tenant_id: str = "unscoped",
+    ) -> DocumentBundle:
         """Reconcile documents while requiring canonical layout provenance."""
 
         missing = [document.filename for document in documents if not document.layout_artifacts]
         if missing:
-            raise ValueError(
-                "layout artifact required for layout-aware reconciliation: "
-                + ", ".join(missing)
-            )
-        return self.reconcile_documents(documents)
+            raise ValueError("layout artifact required for layout-aware reconciliation: " + ", ".join(missing))
+        return self.reconcile_documents(documents, packet_id=packet_id, tenant_id=tenant_id)
 
     @staticmethod
     def _attach_layout_lineage(
@@ -1317,11 +1298,7 @@ class DocumentReconciler(
             if document is None:
                 continue
             record.source_artifact_ids = list(
-                dict.fromkeys(
-                    artifact.artifact_id
-                    for artifact in document.layout_artifacts
-                    if artifact.artifact_id
-                )
+                dict.fromkeys(artifact.artifact_id for artifact in document.layout_artifacts if artifact.artifact_id)
             )
             record.source_page_ids = list(
                 dict.fromkeys(
@@ -1341,7 +1318,13 @@ class DocumentReconciler(
                 )
             )
 
-    def reconcile_documents(self, documents: list[DocumentInput]) -> DocumentBundle:
+    def reconcile_documents(
+        self,
+        documents: list[DocumentInput],
+        *,
+        packet_id: str | None = None,
+        tenant_id: str = "unscoped",
+    ) -> DocumentBundle:
         """Reconcile multiple uploaded OCR documents into one shipment bundle.
 
         Args:
@@ -1386,14 +1369,8 @@ class DocumentReconciler(
             for record in document_records
             if primary_record is None or record.filename != primary_record.filename
         ]
-        source_types_by_document = {
-            record.filename: record.document_type
-            for record in document_records
-        }
-        source_roles_by_document = {
-            record.filename: record.role
-            for record in document_records
-        }
+        source_types_by_document = {record.filename: record.document_type for record in document_records}
+        source_roles_by_document = {record.filename: record.role for record in document_records}
         all_goods = [
             candidate
             for bundle in child_bundles
@@ -1440,15 +1417,30 @@ class DocumentReconciler(
         for conflict in declaration_facts.conflicts:
             if conflict not in conflicts:
                 conflicts.append(conflict)
-        document_links = self._build_document_links(
+        entity_links = self._build_document_links(
             document_records,
             primary_record,
             child_bundles,
         )
+        bundle_id = packet_id or self._bundle_id([document.filename for document in documents])
+        entity_graph = PacketEntityGraph(
+            packet_id=bundle_id,
+            tenant_id=tenant_id,
+            entities=tuple(
+                GraphEntity(
+                    entity_id=record.document_id or record.segment_id,
+                    entity_type="document",
+                    source_document_id=record.document_id or record.segment_id,
+                )
+                for record in document_records
+                if record.document_id or record.segment_id
+            ),
+            links=tuple(entity_links),
+        )
         for conflict in self._detect_classification_code_conflicts(
             declaration_facts,
             document_records=document_records,
-            document_links=document_links,
+            entity_links=entity_graph.links,
         ):
             if conflict not in conflicts:
                 conflicts.append(conflict)
@@ -1471,14 +1463,17 @@ class DocumentReconciler(
             child_bundles,
             document_records,
             primary_record,
-            document_links,
+            entity_graph.links,
         )
-
         return DocumentBundle(
-            bundle_id=self._bundle_id([document.filename for document in documents]),
+            bundle_id=bundle_id,
             documents=document_records,
-            document_links=document_links,
+            document_links=[],
+            entity_graph=entity_graph,
             primary_goods_document=primary_record.filename if primary_record else None,
+            primary_goods_document_id=(primary_record.document_id or primary_record.segment_id)
+            if primary_record
+            else None,
             primary_invoice_scope=primary_invoice_scope,
             supporting_documents=supporting_documents,
             goods_candidates=all_goods,
@@ -1505,11 +1500,7 @@ class DocumentReconciler(
         """Return packet-level invoice line extraction diagnostics."""
 
         child_states = [bundle.invoice_line_extraction.state for bundle in child_bundles]
-        unresolved_gaps = [
-            gap
-            for bundle in child_bundles
-            for gap in bundle.invoice_line_extraction.unresolved_gaps
-        ]
+        unresolved_gaps = [gap for bundle in child_bundles for gap in bundle.invoice_line_extraction.unresolved_gaps]
         state = (
             InvoiceLineExtractionState.BLOCKED
             if not candidates
@@ -1533,11 +1524,7 @@ class DocumentReconciler(
                 for bundle in child_bundles
                 for table in bundle.invoice_line_extraction.tables
             ],
-            warnings=[
-                warning
-                for bundle in child_bundles
-                for warning in bundle.invoice_line_extraction.warnings
-            ],
+            warnings=[warning for bundle in child_bundles for warning in bundle.invoice_line_extraction.warnings],
             strategy_attempts=[
                 attempt.model_copy(deep=True)
                 for bundle in child_bundles
@@ -1685,6 +1672,20 @@ class DocumentReconciler(
         record.source_file_id = document.source_file_id
         record.parent_filename = document.parent_filename
         record.segment_id = document.segment_id
+        record.document_id = (
+            document.segment_id
+            or (
+                f"upload:{document.source_file_id}:pages:{'-'.join(str(page) for page in document.page_range)}"
+                if document.source_file_id is not None and document.page_range
+                else ""
+            )
+            or (f"upload:{document.source_file_id}" if document.source_file_id is not None else "")
+            or (f"upload:{document.file_id}" if document.file_id is not None else "")
+        )
+        if record.document_id:
+            for fact in (*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives):
+                for anchor in fact.anchors:
+                    anchor.source_document_id = record.document_id
         record.page_range = list(document.page_range)
         record.page_source_summary = document.page_source_summary
         record.quality_warnings = list(document.quality_warnings)
@@ -1713,8 +1714,7 @@ class DocumentReconciler(
         if any(scope in material_scopes for scope in document.triage_disagreement_scope):
             return True
         return any(
-            any(scope in material_scopes for scope in audit.disagreement_scope)
-            for audit in document.triage_audits
+            any(scope in material_scopes for scope in audit.disagreement_scope) for audit in document.triage_audits
         )
 
     def _downgrade_unconfirmed_material_triage_bundle(
@@ -1758,10 +1758,7 @@ class DocumentReconciler(
             fact = getattr(bundle.origin_evidence, attr_name)
             if fact is None:
                 continue
-            if not any(
-                provenance.source_document == record.filename
-                for provenance in fact.provenance
-            ):
+            if not any(provenance.source_document == record.filename for provenance in fact.provenance):
                 continue
             bundle.origin_evidence.origin_needs_review.append(
                 fact.model_copy(

@@ -526,6 +526,7 @@ def _document_record(
     warnings: list[str] | None = None,
 ) -> DocumentRecord:
     return DocumentRecord(
+        document_id=f"golden-document:{filename}",
         filename=filename,
         document_type=document_type,
         role=role,

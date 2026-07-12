@@ -35,9 +35,7 @@ _ORIGIN_SIGNAL_DOCUMENT_TYPES: frozenset[DocumentType] = frozenset(
         DocumentType.SUPPLIER_DECLARATION,
     }
 )
-_FREIGHT_SIGNAL_DOCUMENT_TYPES: frozenset[DocumentType] = frozenset(
-    {DocumentType.FREIGHT_INVOICE}
-)
+_FREIGHT_SIGNAL_DOCUMENT_TYPES: frozenset[DocumentType] = frozenset({DocumentType.FREIGHT_INVOICE})
 _FREIGHT_FIELD_MARKERS = (
     "freight",
     "transport_cost",
@@ -66,11 +64,7 @@ def infer_expected_document_keys(
     """
 
     normalized_workflow = (workflow or "import").strip().casefold()
-    keys = (
-        list(IMPORT_BASELINE_DOCUMENT_KEYS)
-        if normalized_workflow == "import"
-        else ["commercial_invoice"]
-    )
+    keys = list(IMPORT_BASELINE_DOCUMENT_KEYS) if normalized_workflow == "import" else ["commercial_invoice"]
 
     if _origin_proof_is_expected(bundle):
         keys.append("origin_proof")
@@ -91,9 +85,7 @@ def _origin_proof_is_expected(bundle: DocumentBundle) -> bool:
     ):
         return True
 
-    if any(
-        DocumentEvidenceUse.ORIGIN in link.usable_for for link in bundle.document_links
-    ):
+    if any(DocumentEvidenceUse.ORIGIN.value in link.usable_for for link in bundle.entity_graph.approved_links()):
         return True
 
     origin = bundle.origin_evidence
@@ -115,19 +107,13 @@ def _origin_proof_is_expected(bundle: DocumentBundle) -> bool:
     countries = bundle.declaration_facts.countries
     if _has_declaration_fact(countries.origin_country):
         return True
-    return any(
-        _has_declaration_fact(line.origin_country)
-        for line in bundle.declaration_facts.goods.lines
-    )
+    return any(_has_declaration_fact(line.origin_country) for line in bundle.declaration_facts.goods.lines)
 
 
 def _freight_invoice_is_expected(bundle: DocumentBundle) -> bool:
     """Return whether freight context warrants a freight-invoice checklist item."""
 
-    if any(
-        record.document_type in _FREIGHT_SIGNAL_DOCUMENT_TYPES
-        for record in _active_documents(bundle.documents)
-    ):
+    if any(record.document_type in _FREIGHT_SIGNAL_DOCUMENT_TYPES for record in _active_documents(bundle.documents)):
         return True
 
     if bundle.valuation_evidence.freight_amounts:

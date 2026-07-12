@@ -57,9 +57,7 @@ def test_commodity_code_adjacent_table_cell_extracts_code() -> None:
 def test_html_table_cells_extract_labeled_code() -> None:
     """HTML table cell boundaries are treated as adjacent table context."""
 
-    matches = extract_labeled_tariff_codes(
-        "<table><tr><td>Commodity Code</td><td>39012090</td></tr></table>"
-    )
+    matches = extract_labeled_tariff_codes("<table><tr><td>Commodity Code</td><td>39012090</td></tr></table>")
 
     assert [match.normalized_code for match in matches] == ["39012090"]
 
@@ -154,10 +152,7 @@ def test_set1_style_linked_documents_feed_document_hs_codes() -> None:
 
     normalization = normalize_declaration_lines(
         bundle.declaration_facts,
-        source_document_types={
-            document.filename: document.document_type
-            for document in bundle.documents
-        },
+        source_document_types={document.filename: document.document_type for document in bundle.documents},
         primary_goods_document=bundle.primary_goods_document,
         document_links=bundle.document_links,
     )
@@ -165,10 +160,7 @@ def test_set1_style_linked_documents_feed_document_hs_codes() -> None:
     assert len(normalization.lines) == 1
     evidence = normalization.lines[0].classification_evidence
     assert evidence is not None
-    codes = {
-        (code.normalized_code, code.source_document)
-        for code in evidence.document_hs_codes
-    }
+    codes = {(code.normalized_code, code.source_document) for code in evidence.document_hs_codes}
     assert ("39012090", "bill_of_lading.pdf") in codes
     assert ("39012090", "helper.md") in codes
     assert ("39012090", "random_numbers.pdf") not in codes
@@ -182,6 +174,7 @@ def test_conflicting_linked_document_codes_create_review_blocker() -> None:
         [
             DocumentInput(
                 filename="invoice.pdf",
+                file_id=1,
                 text="Commercial Invoice\nProduct PE - HDPE PIPE - HOSTALEN CRP100 BLACK\nQuantity 23.375 MT",
                 is_primary=True,
                 confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
@@ -189,6 +182,7 @@ def test_conflicting_linked_document_codes_create_review_blocker() -> None:
             ),
             DocumentInput(
                 filename="bill_of_lading.pdf",
+                file_id=2,
                 text="""
                 Bill of Lading
                 Commodity: Hostalen CRP 100 Black HDPE polyethylene compound in bags on pallets
@@ -200,6 +194,7 @@ def test_conflicting_linked_document_codes_create_review_blocker() -> None:
             ),
             DocumentInput(
                 filename="packing_list.pdf",
+                file_id=3,
                 text="""
                 Packing List
                 Goods: Hostalen CRP 100 Black HDPE polyethylene compound in bags on pallets
@@ -214,18 +209,14 @@ def test_conflicting_linked_document_codes_create_review_blocker() -> None:
 
     normalization = normalize_declaration_lines(
         bundle.declaration_facts,
-        source_document_types={
-            document.filename: document.document_type
-            for document in bundle.documents
-        },
+        source_document_types={document.filename: document.document_type for document in bundle.documents},
         primary_goods_document=bundle.primary_goods_document,
         document_links=bundle.document_links,
     )
     line = normalization.lines[0]
     assert line.classification_evidence is not None
     assert any(
-        conflict.field_key == "goods.document_hs_code"
-        for conflict in line.classification_evidence.contradictions
+        conflict.field_key == "goods.document_hs_code" for conflict in line.classification_evidence.contradictions
     )
 
     workbench = build_declaration_classification_workbench(
@@ -234,8 +225,7 @@ def test_conflicting_linked_document_codes_create_review_blocker() -> None:
     )
 
     assert any(
-        action.action_id == "competing_tariff_code_conflict" and action.blocking
-        for action in workbench.review_actions
+        action.action_id == "competing_tariff_code_conflict" and action.blocking for action in workbench.review_actions
     )
 
 
@@ -246,6 +236,7 @@ def test_lower_reliability_conflicting_code_is_resolved_by_stronger_source() -> 
         [
             DocumentInput(
                 filename="invoice.pdf",
+                file_id=1,
                 text="Commercial Invoice\nProduct PE - HDPE PIPE - HOSTALEN CRP100 BLACK\nQuantity 23.375 MT",
                 is_primary=True,
                 confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
@@ -253,6 +244,7 @@ def test_lower_reliability_conflicting_code_is_resolved_by_stronger_source() -> 
             ),
             DocumentInput(
                 filename="bill_of_lading.pdf",
+                file_id=2,
                 text="""
                 Bill of Lading
                 Commodity: Hostalen CRP 100 Black HDPE polyethylene compound in bags on pallets
@@ -264,6 +256,7 @@ def test_lower_reliability_conflicting_code_is_resolved_by_stronger_source() -> 
             ),
             DocumentInput(
                 filename="customs_helper.pdf",
+                file_id=3,
                 text="""
                 Customs helper
                 Goods: Hostalen CRP 100 Black HDPE polyethylene compound in bags on pallets
@@ -276,7 +269,4 @@ def test_lower_reliability_conflicting_code_is_resolved_by_stronger_source() -> 
         ]
     )
 
-    assert not any(
-        conflict.field_key == "goods.document_hs_code"
-        for conflict in bundle.conflicts
-    )
+    assert not any(conflict.field_key == "goods.document_hs_code" for conflict in bundle.conflicts)

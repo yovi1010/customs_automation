@@ -9,6 +9,8 @@ import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
+from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink, LinkDecision
+
 from customs_assistant.batch.document_intelligence.conflicts import (
     is_missing_value,
     normalize_conflict_value,
@@ -26,8 +28,6 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentEvidenceUse,
     DocumentInput,
-    DocumentLink,
-    DocumentLinkApplicability,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,
@@ -155,19 +155,15 @@ class ReconcilerConflictMixin:
         declaration_facts: DeclarationFactBundle,
         *,
         document_records: list[DocumentRecord],
-        document_links: list[DocumentLink],
+        entity_links: Sequence[EntityGraphLink],
     ) -> list[EvidenceConflict]:
         """Detect unresolved conflicts between linked document tariff codes."""
 
+        records_by_name = {record.filename: record for record in document_records if record.filename}
         source_types = {
-            record.filename: record.document_type
-            for record in document_records
+            record.document_id or record.segment_id: record.document_type for record in document_records
         }
-        links_by_source = {
-            link.source_filename: link
-            for link in document_links
-            if link.source_filename
-        }
+        links_by_source_id = {link.source_entity_id: link for link in entity_links}
         code_facts: list[tuple[int, str, DeclarationFact]] = []
         seen: set[tuple[str, str, str, int | None, int | None]] = set()
         for fact in (
@@ -181,7 +177,8 @@ class ReconcilerConflictMixin:
                 continue
             if not self._classification_code_fact_in_scope(
                 fact,
-                links_by_source=links_by_source,
+                records_by_name=records_by_name,
+                links_by_source_id=links_by_source_id,
             ):
                 continue
             source_document = self._first_fact_source_document(fact)
@@ -196,7 +193,9 @@ class ReconcilerConflictMixin:
             if key in seen:
                 continue
             seen.add(key)
-            document_type = source_types.get(source_document, DocumentType.UNKNOWN)
+            record = records_by_name.get(source_document)
+            source_id = record.document_id or record.segment_id if record else ""
+            document_type = source_types.get(source_id, DocumentType.UNKNOWN)
             code_facts.append(
                 (
                     self._classification_code_reliability_rank(document_type),
@@ -241,11 +240,12 @@ class ReconcilerConflictMixin:
     def _classification_code_fact_in_scope(
         fact: DeclarationFact,
         *,
-        links_by_source: dict[str, DocumentLink],
+        records_by_name: dict[str, DocumentRecord],
+        links_by_source_id: dict[str, EntityGraphLink],
     ) -> bool:
         """Return whether a tariff-code fact may affect classification review."""
 
-        if not links_by_source:
+        if not links_by_source_id:
             return True
         source_documents = {
             anchor.source_document
@@ -255,16 +255,19 @@ class ReconcilerConflictMixin:
         if not source_documents:
             return True
         for source_document in source_documents:
-            link = links_by_source.get(source_document)
+            record = records_by_name.get(source_document)
+            if record is None:
+                return True
+            link = links_by_source_id.get(record.document_id or record.segment_id)
             if link is None:
                 return True
-            if link.applicability == DocumentLinkApplicability.UNLINKED:
+            if link.decision is LinkDecision.REJECTED:
                 continue
-            if link.applicability == DocumentLinkApplicability.NEEDS_REVIEW:
+            if link.decision is LinkDecision.CANDIDATE:
                 return True
             if (
-                link.applicability == DocumentLinkApplicability.LINKED
-                and DocumentEvidenceUse.CLASSIFICATION in link.usable_for
+                link.decision is LinkDecision.APPROVED
+                and DocumentEvidenceUse.CLASSIFICATION.value in link.usable_for
             ):
                 return True
         return False

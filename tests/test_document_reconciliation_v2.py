@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import pytest
 from fasthtml.core import to_xml
 
@@ -12,7 +14,6 @@ from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentEvidenceUse,
     DocumentInput,
-    DocumentLink,
     DocumentLinkApplicability,
     DocumentLinkScope,
     DocumentReconciler,
@@ -27,6 +28,7 @@ from customs_assistant.batch.document_intelligence import (
     TransportEvidence,
     ValuationEvidence,
 )
+from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink, LinkDecision
 from customs_assistant.batch.document_intelligence.models import (
     SupportingFactReliability,
     supporting_evidence_bucket_for_field,
@@ -154,9 +156,7 @@ def test_reconciler_classifies_original_invoice_vehicle_table():
     assert document.role == DocumentRole.PRIMARY_GOODS_INVOICE
     assert document.confidence >= 0.8
     assert len(bundle.goods_candidates) == 4
-    assert bundle.goods_candidates[0].description == (
-        "Ford Fusion 2017 Accidented Vehicle for Export"
-    )
+    assert bundle.goods_candidates[0].description == ("Ford Fusion 2017 Accidented Vehicle for Export")
     assert bundle.goods_candidates[0].value == 2100.0
     assert bundle.goods_candidates[0].currency == "CAD"
     assert bundle.declaration_facts.invoice.total_amount is not None
@@ -187,8 +187,7 @@ def test_reconciler_extracts_multiline_invoice_parties_from_mistral_ocr():
     )
     assert bundle.declaration_facts.parties.buyer is not None
     assert bundle.declaration_facts.parties.buyer.value == (
-        "REBEL IMPEX 1 Belmeken Str, apt. 15 Contact: Daniel Angelov "
-        "Tel: +359889557908 BULSTAT: 205472494"
+        "REBEL IMPEX 1 Belmeken Str, apt. 15 Contact: Daniel Angelov Tel: +359889557908 BULSTAT: 205472494"
     )
     assert len(bundle.goods_candidates) == 4
     assert bundle.declaration_facts.invoice.total_amount is not None
@@ -386,10 +385,7 @@ def test_reconciler_extracts_global_currency_amount_patterns(
     assert bundle.declaration_facts.invoice.total_amount is not None
     assert bundle.declaration_facts.invoice.total_amount.value == expected_amount
     assert bundle.declaration_facts.currencies.transaction_currency is not None
-    assert (
-        bundle.declaration_facts.currencies.transaction_currency.value
-        == expected_currency
-    )
+    assert bundle.declaration_facts.currencies.transaction_currency.value == expected_currency
 
 
 def test_reconciler_avoids_ambiguous_currency_word_false_positive():
@@ -419,9 +415,7 @@ def test_reconciler_ignores_cmr_footer_when_rechnung_has_freight_signals():
     """Freight invoices often mention CMR only in legal footer text."""
 
     reconciler = DocumentReconciler()
-    text = FREIGHT_INVOICE_TEXT + (
-        "\nFür Beförderungsleistungen im internationalen Straßenverkehr die CMR."
-    )
+    text = FREIGHT_INVOICE_TEXT + ("\nFür Beförderungsleistungen im internationalen Straßenverkehr die CMR.")
 
     bundle = reconciler.reconcile_text(text, filename="inv_4.pdf")
 
@@ -559,10 +553,7 @@ def test_proforma_reference_does_not_override_commercial_invoice_number():
 
     assert bundle.declaration_facts.invoice.invoice_number is not None
     assert bundle.declaration_facts.invoice.invoice_number.value == "CI-TR-24-064-2"
-    assert any(
-        str(fact.value) == "PI-TR-24-064"
-        for fact in bundle.declaration_facts.alternatives
-    )
+    assert any(str(fact.value) == "PI-TR-24-064" for fact in bundle.declaration_facts.alternatives)
 
 
 def test_numeric_invoice_number_still_extracts_when_clearly_labelled():
@@ -652,9 +643,7 @@ def test_reconciler_separates_freight_amounts_from_goods_value():
 
     bundle = reconciler.reconcile_text(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")
 
-    freight_values = {
-        fact.value for fact in bundle.valuation_evidence.freight_amounts
-    }
+    freight_values = {fact.value for fact in bundle.valuation_evidence.freight_amounts}
     assert "1.850,00 EUR" in freight_values
     assert bundle.valuation_evidence.goods_value is None
     assert "commercial_invoice_value" in bundle.valuation_evidence.missing_fields
@@ -794,21 +783,21 @@ def test_reconcile_documents_selects_primary_and_links_supporting_documents():
             DocumentInput(
                 filename="commercial_invoice.pdf",
                 text=commercial_invoice,
+                file_id=1,
                 is_primary=True,
             ),
-            DocumentInput(filename="freight_invoice.pdf", text=FREIGHT_INVOICE_TEXT),
+            DocumentInput(filename="freight_invoice.pdf", text=FREIGHT_INVOICE_TEXT, file_id=2),
         ]
     )
 
     assert bundle.primary_goods_document == "commercial_invoice.pdf"
     assert bundle.supporting_documents == ["freight_invoice.pdf"]
-    link = bundle.document_links[0]
-    assert link.source_filename == "freight_invoice.pdf"
-    assert link.target_filename == "commercial_invoice.pdf"
-    assert link.applicability == DocumentLinkApplicability.LINKED
-    assert link.scope == DocumentLinkScope.SHIPMENT
-    assert DocumentEvidenceUse.TRANSPORT in link.usable_for
-    assert DocumentEvidenceUse.VALUATION in link.usable_for
+    link = bundle.entity_graph.approved_links()[0]
+    assert link.source_entity_id == "upload:2"
+    assert link.target_entity_id == "upload:1"
+    assert link.scope == DocumentLinkScope.SHIPMENT.value
+    assert DocumentEvidenceUse.TRANSPORT.value in link.usable_for
+    assert DocumentEvidenceUse.VALUATION.value in link.usable_for
     assert {candidate.description for candidate in bundle.merged_goods_candidates} == {
         "Zitrusfrüchte",
     }
@@ -822,6 +811,7 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
         [
             DocumentInput(
                 filename="commercial_invoice.pdf",
+                file_id=11,
                 text="""
                 Commercial Invoice
                 Invoice No CI-2026-431
@@ -836,6 +826,7 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
             ),
             DocumentInput(
                 filename="packing_list.pdf",
+                file_id=12,
                 text="""
                 Packing List
                 Invoice No CI-2026-431
@@ -849,6 +840,7 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
             ),
             DocumentInput(
                 filename="certificate_of_analysis.pdf",
+                file_id=13,
                 text="""
                 Certificate of Analysis
                 Invoice No CI-2026-431
@@ -861,6 +853,7 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
             ),
             DocumentInput(
                 filename="unrelated_certificate_of_analysis.pdf",
+                file_id=14,
                 text="""
                 Certificate of Analysis
                 Product Industrial resin pellets
@@ -871,6 +864,7 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
             ),
             DocumentInput(
                 filename="service_invoice.pdf",
+                file_id=15,
                 text="""
                 Service Invoice
                 Customs representation service charge 150.00 EUR
@@ -891,10 +885,9 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
     )
 
     assert bundle.primary_goods_document == "commercial_invoice.pdf"
-    assert [
-        (item["description"], item["value"], item["currency"])
-        for item in bundle.extraction_items()
-    ] == [("Citrus concentrate", 1200.0, "EUR")]
+    assert [(item["description"], item["value"], item["currency"]) for item in bundle.extraction_items()] == [
+        ("Citrus concentrate", 1200.0, "EUR")
+    ]
 
     store = bundle.supporting_evidence_store
     assert set(store.buckets) == set(SupportingEvidenceBucket)
@@ -903,27 +896,23 @@ def test_reconcile_documents_builds_supporting_document_evidence_store():
     assert any(item.source_document == "packing_list.pdf" for item in quantity_items)
     assert all(not item.can_create_goods_line for item in quantity_items)
     assert any(
-        item.kind == "goods_candidate"
-        and item.source_document == "packing_list.pdf"
-        and item.requires_review
+        item.kind == "goods_candidate" and item.source_document == "packing_list.pdf" and item.requires_review
         for item in quantity_items
     )
 
     analysis_items = store.items_for(SupportingEvidenceBucket.ANALYSIS_CLASSIFICATION)
     assert any(
-        item.source_document == "certificate_of_analysis.pdf"
-        and DocumentEvidenceUse.CLASSIFICATION in item.usable_for
+        item.source_document == "certificate_of_analysis.pdf" and DocumentEvidenceUse.CLASSIFICATION in item.usable_for
         for item in analysis_items
     )
     unrelated_analysis_items = [
-        item
-        for item in analysis_items
-        if item.source_document == "unrelated_certificate_of_analysis.pdf"
+        item for item in analysis_items if item.source_document == "unrelated_certificate_of_analysis.pdf"
     ]
     assert unrelated_analysis_items
     assert all(
         item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
-        and item.link_applicability in {
+        and item.link_applicability
+        in {
             DocumentLinkApplicability.NEEDS_REVIEW,
             DocumentLinkApplicability.UNLINKED,
         }
@@ -942,11 +931,13 @@ def test_linked_service_invoice_charge_retains_valuation_field_use() -> None:
     """Linked service-invoice charge facts should not be downgraded by review-only document links."""
 
     primary = DocumentRecord(
+        document_id="doc-primary",
         filename="commercial_invoice.pdf",
         document_type=DocumentType.COMMERCIAL_INVOICE,
         role=DocumentRole.PRIMARY_GOODS_INVOICE,
     )
     service = DocumentRecord(
+        document_id="doc-service",
         filename="service_invoice.pdf",
         document_type=DocumentType.SERVICE_INVOICE,
         role=DocumentRole.IGNORE,
@@ -979,12 +970,15 @@ def test_linked_service_invoice_charge_retains_valuation_field_use() -> None:
         [primary, service],
         primary,
         [
-            DocumentLink(
-                source_filename="service_invoice.pdf",
-                target_filename="commercial_invoice.pdf",
-                relation="same invoice reference; service charge evidence only",
-                applicability=DocumentLinkApplicability.LINKED,
-                usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            EntityGraphLink(
+                link_id="service-to-primary",
+                source_entity_id="doc-service",
+                target_entity_id="doc-primary",
+                link_type="same invoice reference; service charge evidence only",
+                confidence=Decimal("1"),
+                decision=LinkDecision.APPROVED,
+                reviewer_command_id="review-service-link",
+                usable_for=(DocumentEvidenceUse.REVIEW_ONLY.value,),
             )
         ],
     )
@@ -998,10 +992,7 @@ def test_linked_service_invoice_charge_retains_valuation_field_use() -> None:
         DocumentEvidenceUse.VALUATION,
         DocumentEvidenceUse.REVIEW_ONLY,
     ]
-    assert (
-        charge_item.reliability
-        is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
-    )
+    assert charge_item.reliability is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
     assert "Authoritative only for this field" in charge_item.use_explanation
     assert charge_item.can_create_goods_line is False
 
@@ -1010,11 +1001,13 @@ def test_carried_forward_service_invoice_charge_retains_valuation_field_use() ->
     """Linked carried-forward service charges recover field-level valuation use."""
 
     primary = DocumentRecord(
+        document_id="doc-primary",
         filename="commercial_invoice.pdf",
         document_type=DocumentType.COMMERCIAL_INVOICE,
         role=DocumentRole.PRIMARY_GOODS_INVOICE,
     )
     service = DocumentRecord(
+        document_id="doc-service",
         filename="service_invoice.pdf",
         document_type=DocumentType.SERVICE_INVOICE,
         role=DocumentRole.IGNORE,
@@ -1050,12 +1043,15 @@ def test_carried_forward_service_invoice_charge_retains_valuation_field_use() ->
         [primary, service],
         primary,
         [
-            DocumentLink(
-                source_filename="service_invoice.pdf",
-                target_filename="commercial_invoice.pdf",
-                relation="same invoice reference; service charge evidence only",
-                applicability=DocumentLinkApplicability.LINKED,
-                usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            EntityGraphLink(
+                link_id="service-to-primary",
+                source_entity_id="doc-service",
+                target_entity_id="doc-primary",
+                link_type="same invoice reference; service charge evidence only",
+                confidence=Decimal("1"),
+                decision=LinkDecision.APPROVED,
+                reviewer_command_id="review-service-link",
+                usable_for=(DocumentEvidenceUse.REVIEW_ONLY.value,),
             )
         ],
     )
@@ -1063,8 +1059,7 @@ def test_carried_forward_service_invoice_charge_retains_valuation_field_use() ->
     charge_item = next(
         item
         for item in store.items_for(SupportingEvidenceBucket.SERVICE_CHARGES)
-        if item.field_key == "valuation.service_charge"
-        and item.kind == "declaration_fact"
+        if item.field_key == "valuation.service_charge" and item.kind == "declaration_fact"
     )
     assert charge_item.usable_for == [
         DocumentEvidenceUse.VALUATION,
@@ -1072,10 +1067,7 @@ def test_carried_forward_service_invoice_charge_retains_valuation_field_use() ->
     ]
     assert charge_item.source_reliability_for_field == "low"
     assert charge_item.evidence_strength == "corroborating"
-    assert (
-        charge_item.reliability
-        is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
-    )
+    assert charge_item.reliability is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD
     assert charge_item.can_create_goods_line is False
 
 
@@ -1159,8 +1151,7 @@ def test_carried_document_record_values_refresh_after_metadata_override():
     document_items = [
         item
         for item in bundle.supporting_evidence_store.all_items()
-        if item.kind == "document_record"
-        and item.source_document == "certificate_of_analysis.pdf"
+        if item.kind == "document_record" and item.source_document == "certificate_of_analysis.pdf"
     ]
 
     assert len(document_items) == 1
@@ -1209,23 +1200,13 @@ def test_reconcile_documents_preserves_downgraded_supporting_candidate_in_store(
         ]
     )
 
-    assert not any(
-        candidate.source_document_type == DocumentType.PACKING_LIST
-        for candidate in bundle.goods_candidates
-    )
-    quantity_items = bundle.supporting_evidence_store.items_for(
-        SupportingEvidenceBucket.QUANTITY_WEIGHT
-    )
+    assert not any(candidate.source_document_type == DocumentType.PACKING_LIST for candidate in bundle.goods_candidates)
+    quantity_items = bundle.supporting_evidence_store.items_for(SupportingEvidenceBucket.QUANTITY_WEIGHT)
     downgraded_candidates = [
-        item
-        for item in quantity_items
-        if item.kind == "goods_candidate" and item.source_document == "packing_list.pdf"
+        item for item in quantity_items if item.kind == "goods_candidate" and item.source_document == "packing_list.pdf"
     ]
     assert downgraded_candidates
-    assert all(
-        item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
-        for item in downgraded_candidates
-    )
+    assert all(item.usable_for == [DocumentEvidenceUse.REVIEW_ONLY] for item in downgraded_candidates)
     assert all(not item.can_create_goods_line for item in downgraded_candidates)
 
 
@@ -1263,21 +1244,15 @@ def test_transit_transport_facts_route_to_transport_supporting_evidence_bucket()
         ]
     )
 
-    transport_items = bundle.supporting_evidence_store.items_for(
-        SupportingEvidenceBucket.TRANSPORT
-    )
+    transport_items = bundle.supporting_evidence_store.items_for(SupportingEvidenceBucket.TRANSPORT)
     assert any(
-        item.source_document == "transit_declaration.pdf"
-        and item.field_key == "transport.container_number"
+        item.source_document == "transit_declaration.pdf" and item.field_key == "transport.container_number"
         for item in transport_items
     )
 
-    customs_items = bundle.supporting_evidence_store.items_for(
-        SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON
-    )
+    customs_items = bundle.supporting_evidence_store.items_for(SupportingEvidenceBucket.CUSTOMS_OUTPUT_COMPARISON)
     assert not any(
-        item.source_document == "transit_declaration.pdf"
-        and item.field_key.startswith("transport.")
+        item.source_document == "transit_declaration.pdf" and item.field_key.startswith("transport.")
         for item in customs_items
     )
 
@@ -1327,10 +1302,7 @@ def test_explicit_primary_selection_demotes_other_auto_primary_invoices():
     }
     report = DocumentValidationEngine().validate(bundle)
     assert report.status is not DocumentValidationStatus.BLOCKED
-    assert not any(
-        issue.issue_id == "multiple_primary_goods_invoices"
-        for issue in report.issues
-    )
+    assert not any(issue.issue_id == "multiple_primary_goods_invoices" for issue in report.issues)
 
 
 def test_ca03_tentative_upload_primary_does_not_override_later_invoice():
@@ -1341,8 +1313,7 @@ def test_ca03_tentative_upload_primary_does_not_override_later_invoice():
             DocumentInput(
                 filename="analysis.pdf",
                 text=(
-                    "CERTIFICATE OF ANALYSIS\nProduct Widgets\n"
-                    "Country of origin Turkey\nNo commercial values shown."
+                    "CERTIFICATE OF ANALYSIS\nProduct Widgets\nCountry of origin Turkey\nNo commercial values shown."
                 ),
                 tentative_primary=True,
                 confirmed_document_type=DocumentType.CERTIFICATE_OF_ANALYSIS,
@@ -1404,9 +1375,7 @@ def test_triage002_single_strong_invoice_beats_weak_invoice_like_support_page():
 
     assert bundle.primary_goods_document == "commercial_invoice.pdf"
     roles_by_filename = {record.filename: record.role for record in bundle.documents}
-    assert roles_by_filename["invoice_reference_page.pdf"] != (
-        DocumentRole.PRIMARY_GOODS_INVOICE
-    )
+    assert roles_by_filename["invoice_reference_page.pdf"] != (DocumentRole.PRIMARY_GOODS_INVOICE)
 
     report = DocumentValidationEngine().validate(bundle)
     assert report.status is not DocumentValidationStatus.BLOCKED
@@ -1419,21 +1388,16 @@ def test_triage002_single_strong_invoice_beats_weak_invoice_like_support_page():
         validation_report=report,
         outcome="complete",
     )
-    candidates = {
-        candidate.filename: candidate for candidate in trace.primary_invoice_candidates
-    }
+    candidates = {candidate.filename: candidate for candidate in trace.primary_invoice_candidates}
 
     assert candidates["commercial_invoice.pdf"].selected is True
     assert candidates["commercial_invoice.pdf"].selection_score is not None
     assert candidates["invoice_reference_page.pdf"].selection_score is not None
     assert (
-        candidates["commercial_invoice.pdf"].selection_score
-        > candidates["invoice_reference_page.pdf"].selection_score
+        candidates["commercial_invoice.pdf"].selection_score > candidates["invoice_reference_page.pdf"].selection_score
     )
     assert "seller_buyer" in candidates["commercial_invoice.pdf"].decision_reason
-    assert "rejected_weak_evidence" in candidates[
-        "invoice_reference_page.pdf"
-    ].decision_reason
+    assert "rejected_weak_evidence" in candidates["invoice_reference_page.pdf"].decision_reason
 
 
 def test_triage002_multiple_strong_invoice_candidates_block_for_review():
@@ -1475,8 +1439,7 @@ def test_triage002_multiple_strong_invoice_candidates_block_for_review():
     report = DocumentValidationEngine().validate(bundle)
     assert report.status == DocumentValidationStatus.BLOCKED
     assert any(
-        issue.issue_id == "multiple_primary_goods_invoices"
-        and "Keep one primary invoice" in issue.suggested_action
+        issue.issue_id == "multiple_primary_goods_invoices" and "Keep one primary invoice" in issue.suggested_action
         for issue in report.issues
     )
 
@@ -1562,24 +1525,17 @@ def test_ca03_primary_scope_includes_credit_note_without_goods_line():
     assert bundle.primary_goods_document == "COMMERCIAL INVOICE.pdf#pages=1"
     assert bundle.primary_invoice_scope is not None
     assert bundle.primary_invoice_scope.parent_filename == "COMMERCIAL INVOICE.pdf"
-    assert [
-        (segment.filename, segment.included_for)
-        for segment in bundle.primary_invoice_scope.included_segments
-    ] == [
+    assert [(segment.filename, segment.included_for) for segment in bundle.primary_invoice_scope.included_segments] == [
         ("COMMERCIAL INVOICE.pdf#pages=1", "primary_invoice"),
         ("COMMERCIAL INVOICE.pdf#pages=2", "valuation_adjustment"),
     ]
 
-    source_document_types = {
-        document.filename: document.document_type for document in bundle.documents
-    }
+    source_document_types = {document.filename: document.document_type for document in bundle.documents}
     normalized = normalize_declaration_lines(
         bundle.declaration_facts,
         source_document_types=source_document_types,
         primary_goods_document=bundle.primary_goods_document,
-        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(
-            include_adjustments=False
-        ),
+        primary_invoice_scope_documents=bundle.primary_invoice_scope_documents(include_adjustments=False),
         document_links=bundle.document_links,
     )
 
@@ -1607,10 +1563,7 @@ def test_ca03_selected_primary_without_goods_value_table_is_blocked():
     report = DocumentValidationEngine().validate(bundle)
 
     assert report.status == DocumentValidationStatus.BLOCKED
-    assert any(
-        issue.issue_id == "primary_invoice_missing_goods_value_table"
-        for issue in report.issues
-    )
+    assert any(issue.issue_id == "primary_invoice_missing_goods_value_table" for issue in report.issues)
 
 
 def test_reconcile_documents_marks_unrelated_support_documents_review_only():
@@ -1620,34 +1573,28 @@ def test_reconcile_documents_marks_unrelated_support_documents_review_only():
         [
             DocumentInput(
                 filename="inv_1.pdf",
+                file_id=21,
                 text=VEHICLE_ORIGINAL_INVOICE_TEXT,
                 is_primary=True,
             ),
-            DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT),
-            DocumentInput(filename="orange_invoice.pdf", text=BG_INVOICE_TEXT),
+            DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT, file_id=22),
+            DocumentInput(filename="orange_invoice.pdf", text=BG_INVOICE_TEXT, file_id=23),
         ]
     )
 
     assert bundle.primary_goods_document == "inv_1.pdf"
-    assert {
-        link.source_filename: link.applicability
-        for link in bundle.document_links
-    } == {
-        "turkish_freight.pdf": DocumentLinkApplicability.UNLINKED,
-        "orange_invoice.pdf": DocumentLinkApplicability.UNLINKED,
+    assert {link.source_entity_id: link.decision.value for link in bundle.entity_graph.links} == {
+        "upload:22": "rejected",
+        "upload:23": "rejected",
     }
-    assert all(
-        link.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
-        for link in bundle.document_links
-    )
+    assert all(link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,) for link in bundle.entity_graph.links)
 
     scoped_context = bundle.origin_supporting_context_for_primary()
     assert scoped_context.get("country_of_dispatch") is None
     assert scoped_context.get("shipping_route") is None
     assert "Zitrus" not in str(scoped_context)
     assert any(
-        "turkish_freight.pdf was not applied" in note
-        for note in scoped_context["excluded_supporting_documents"]
+        "turkish_freight.pdf was not applied" in note for note in scoped_context["excluded_supporting_documents"]
     )
 
 
@@ -1691,10 +1638,7 @@ def test_reconcile_documents_extraction_items_use_only_primary_invoice():
         for candidate in bundle.merged_goods_candidates
     )
     extraction_items = bundle.extraction_items()
-    assert [
-        (item["description"], item["value"], item["currency"])
-        for item in extraction_items
-    ] == [
+    assert [(item["description"], item["value"], item["currency"]) for item in extraction_items] == [
         ("Артикул 1", 2340.0, "BGN"),
         ("Артикул 4", 120.0, "BGN"),
         ("Артикул 5", 300.0, "BGN"),
@@ -1736,17 +1680,13 @@ def test_document_bundle_origin_context_feeds_existing_origin_bridge():
     """
 
     bundle = reconciler.reconcile_text(origin_text, filename="eur1.pdf")
-    fields = build_ocr_fields_from_context(
-        supporting_context=bundle.origin_supporting_context()
-    )
+    fields = build_ocr_fields_from_context(supporting_context=bundle.origin_supporting_context())
 
     assert fields.proof_type_detected == "EUR.1"
     assert fields.claimed_origin_country == "NO"
     assert fields.country_of_dispatch == "Norway"
     assert fields.direct_transport is True
-    assert fields.direct_transport_evidence == [
-        "Goods transported directly under a single transport document."
-    ]
+    assert fields.direct_transport_evidence == ["Goods transported directly under a single transport document."]
     assert "Proof type detected: EUR.1" in fields.evidence
     assert "eur1.pdf line 2" in fields.citations
 
@@ -1776,9 +1716,7 @@ def test_document_evidence_panel_renders_review_contract():
     from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
 
     set_lang("en")
-    html = to_xml(
-        DocumentEvidencePanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")
-    ).lower()
+    html = to_xml(DocumentEvidencePanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")).lower()
 
     assert "verify data" in html
     assert "freight invoice" in html
@@ -1804,10 +1742,11 @@ def test_document_evidence_panel_renders_excluded_support_notes():
         [
             DocumentInput(
                 filename="inv_1.pdf",
+                file_id=31,
                 text=VEHICLE_ORIGINAL_INVOICE_TEXT,
                 is_primary=True,
             ),
-            DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT),
+            DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT, file_id=32),
         ]
     )
 
@@ -1827,9 +1766,7 @@ def test_document_evidence_panel_renders_original_invoice_as_invoice():
     from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
 
     set_lang("en")
-    html = to_xml(
-        DocumentEvidencePanel(VEHICLE_ORIGINAL_INVOICE_TEXT, filename="inv_1.pdf")
-    ).lower()
+    html = to_xml(DocumentEvidencePanel(VEHICLE_ORIGINAL_INVOICE_TEXT, filename="inv_1.pdf")).lower()
 
     assert "commercial invoice" in html
     assert "primary goods invoice" in html
@@ -1860,9 +1797,7 @@ def test_ocr_text_panel_refreshes_document_evidence_after_edits():
     from app.pages.batch.fasthtml_routes import OcrTextPanel
 
     set_lang("en")
-    html = to_xml(
-        OcrTextPanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf", file_id=7)
-    ).lower()
+    html = to_xml(OcrTextPanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf", file_id=7)).lower()
 
     assert "document-evidence-panel" in html
     assert "document_filename" in html
@@ -1959,8 +1894,7 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
     scoped_context = bundle.origin_supporting_context_for_primary()
     assert scoped_context.get("country_of_dispatch") is None
     assert any(
-        "freight_invoice.pdf was not applied" in note
-        for note in scoped_context["excluded_supporting_documents"]
+        "freight_invoice.pdf was not applied" in note for note in scoped_context["excluded_supporting_documents"]
     )
 
 
@@ -2005,12 +1939,12 @@ def test_confirmed_batch_bundle_carries_origin_context_from_all_documents():
     assert origin_context["claimed_origin_country"] == "Norway"
     assert origin_context["country_of_dispatch"] == "Norway"
     assert origin_context["origin_certificates"] == [
-            {
-                "cert_type": "EUR.1",
-                "details": "Movement Certificate EUR.1",
-                "citation": "eur1.pdf line 1",
-            }
-        ]
+        {
+            "cert_type": "EUR.1",
+            "details": "Movement Certificate EUR.1",
+            "citation": "eur1.pdf line 1",
+        }
+    ]
     assert "SHIPMENT ORIGIN PROOF: EUR.1" in context
     assert "SHIPMENT DIRECT TRANSPORT EVIDENCE:" in context
 
@@ -2064,13 +1998,10 @@ def test_reconcile_documents_uses_source_priority_across_bundle():
     assert "commercial_invoice_value" not in bundle.missing_information
     assert "commercial_invoice_value" not in bundle.valuation_evidence.missing_fields
     assert any(
-        fact.key == "country.origin_country" and fact.value == "China"
-        for fact in bundle.declaration_facts.alternatives
+        fact.key == "country.origin_country" and fact.value == "China" for fact in bundle.declaration_facts.alternatives
     )
     assert any(
-        conflict.field_key == "country.origin_country"
-        and "Norway" in conflict.values[0]
-        and "China" in conflict.values
+        conflict.field_key == "country.origin_country" and "Norway" in conflict.values[0] and "China" in conflict.values
         for conflict in bundle.conflicts
     )
 
@@ -2225,10 +2156,7 @@ def test_post_merge_missing_source_warnings_use_whole_bundle():
         ]
     )
 
-    warning_keys = {
-        warning.field_key
-        for warning in bundle.declaration_facts.missing_source_warnings
-    }
+    warning_keys = {warning.field_key for warning in bundle.declaration_facts.missing_source_warnings}
     assert "document.primary_goods_document" not in warning_keys
     assert "invoice.goods_value" not in warning_keys
     assert "country.origin_country" not in warning_keys

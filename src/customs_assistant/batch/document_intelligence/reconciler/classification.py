@@ -28,7 +28,6 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentEvidenceUse,
     DocumentInput,
-    DocumentLink,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,

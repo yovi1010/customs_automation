@@ -1398,6 +1398,7 @@ class DocumentRecord(BaseModel):
             this record was selected, rejected, or excluded from candidacy.
     """
 
+    document_id: str = ""
     filename: str = ""
     document_type: DocumentType = DocumentType.UNKNOWN
     role: DocumentRole = DocumentRole.UNKNOWN
@@ -2088,6 +2089,7 @@ class DeclarationSourceAnchor(BaseModel):
     """
 
     source_document: str = ""
+    source_document_id: str = ""
     source_type: str = "ocr"
     field_path: str = ""
     excerpt: str = ""
@@ -2682,6 +2684,7 @@ class DocumentBundle(BaseModel):
     document_links: list[DocumentLink] = Field(default_factory=list)
     entity_graph: PacketEntityGraph = Field(default_factory=PacketEntityGraph)
     primary_goods_document: str | None = None
+    primary_goods_document_id: str | None = None
     primary_invoice_scope: PrimaryInvoiceScope | None = None
     supporting_documents: list[str] = Field(default_factory=list)
     goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
@@ -2705,11 +2708,7 @@ class DocumentBundle(BaseModel):
     def approved_charge_allocations(self) -> list[ChargeAllocationResult]:
         """Return only deterministic approved allocations for valuation."""
 
-        return [
-            item
-            for item in self.entity_graph.charge_allocations
-            if item.decision.value == "approved"
-        ]
+        return [item for item in self.entity_graph.charge_allocations if item.decision.value == "approved"]
 
     def fact_routing_summary(self) -> FactRoutingSummary:
         """Return safe aggregate metadata for fact routing observability.
@@ -2720,9 +2719,7 @@ class DocumentBundle(BaseModel):
 
         applied_facts = self.declaration_facts.all_facts()
         suppressed_count = len(self.declaration_facts.alternatives)
-        suppressed_count += sum(
-            1 for link in self.document_links if link.applicability is not DocumentLinkApplicability.LINKED
-        )
+        suppressed_count += sum(1 for link in self._resolved_entity_graph().links if link.decision.value != "approved")
         blocker_count = (
             len(self.declaration_facts.missing_source_warnings)
             + len(self.declaration_facts.conflicts)
@@ -2956,15 +2953,19 @@ class DocumentBundle(BaseModel):
         """
 
         if not self.primary_goods_document:
-            return list(self.supporting_documents)
+            return []
+        primary_id = self.primary_goods_document_id
+        if primary_id is None:
+            return []
         documents: list[str] = []
-        for link in self.document_links:
-            if link.target_filename != self.primary_goods_document:
+        for link in self._resolved_entity_graph().approved_links():
+            if link.target_entity_id != primary_id:
                 continue
-            if not _link_is_decisive_for(link, usable_for):
+            if usable_for is not None and usable_for.value not in link.usable_for:
                 continue
-            if link.source_filename not in documents:
-                documents.append(link.source_filename)
+            filename = self._display_name_for_document_id(link.source_entity_id)
+            if filename and filename not in documents:
+                documents.append(filename)
         return documents
 
     def upstream_origin_corroboration_notes(self) -> list[str]:
@@ -2975,13 +2976,15 @@ class DocumentBundle(BaseModel):
             review but must not drive product-origin selection by itself.
         """
 
+        primary_id = self.primary_goods_document_id
         upstream_documents = {
-            link.source_filename
-            for link in self.document_links
-            if link.target_filename == self.primary_goods_document
-            and link.applicability == DocumentLinkApplicability.LINKED
-            and link.shipment_linkage == DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN
-            and DocumentEvidenceUse.ORIGIN in link.usable_for
+            filename
+            for link in self._resolved_entity_graph().links
+            if link.decision.value != "rejected"
+            if link.target_entity_id == primary_id
+            and link.shipment_linkage == DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN.value
+            and DocumentEvidenceUse.ORIGIN.value in link.usable_for
+            if (filename := self._display_name_for_document_id(link.source_entity_id))
         }
         if not upstream_documents:
             return []
@@ -3007,14 +3010,49 @@ class DocumentBundle(BaseModel):
         """
 
         notes: list[str] = []
-        for link in self.document_links:
-            if link.applicability == DocumentLinkApplicability.LINKED:
+        graph = self._resolved_entity_graph()
+        for link in graph.links:
+            if link.decision.value == "approved":
                 continue
-            reason = (
-                "; ".join(link.exclusion_reasons) or "no shared shipment reference with the primary commercial invoice"
-            )
-            notes.append(f"{link.source_filename} was not applied: {reason}.")
+            reason = "; ".join(link.exclusion_reasons) or "relationship requires review"
+            filename = self._display_name_for_document_id(link.source_entity_id) or "Unknown document"
+            notes.append(f"{filename} was not applied: {reason}.")
+        for issue in graph.migration_issues:
+            note = f"{issue.filename} was not applied: {issue.message}"
+            if note not in notes:
+                notes.append(note)
         return notes
+
+    def _resolved_entity_graph(self) -> PacketEntityGraph:
+        """Migrate historical storage once at the compatibility read boundary."""
+
+        if self.entity_graph.links or self.entity_graph.migration_issues or not self.document_links:
+            return self.entity_graph
+        from customs_assistant.batch.document_intelligence.legacy_link_migration import (
+            migrate_legacy_document_links,
+        )
+
+        return migrate_legacy_document_links(
+            packet_id=self.bundle_id or "legacy-unscoped-packet",
+            tenant_id=self.entity_graph.tenant_id or "unscoped",
+            records=self.documents,
+            links=self.document_links,
+        ).graph
+
+    def _document_id_for_display_name(self, filename: str) -> str | None:
+        """Resolve display metadata only when it maps to one stable document ID."""
+
+        matches = [record.document_id or record.segment_id for record in self.documents if record.filename == filename]
+        matches = [item for item in matches if item]
+        return matches[0] if len(matches) == 1 else None
+
+    def _display_name_for_document_id(self, document_id: str) -> str | None:
+        """Return presentation metadata for one stable graph document identity."""
+
+        matches = [
+            record.filename for record in self.documents if (record.document_id or record.segment_id) == document_id
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def _origin_supporting_context_for_sources(
         self,

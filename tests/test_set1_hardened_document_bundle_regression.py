@@ -154,8 +154,7 @@ async def test_set1_hardened_document_bundle_preserves_decisive_evidence() -> No
     bill_code = next(
         code
         for code in evidence.document_hs_codes
-        if code.source_document == "Bill_of_Landing.pdf"
-        and code.normalized_code == "39012090"
+        if code.source_document == "Bill_of_Landing.pdf" and code.normalized_code == "39012090"
     )
     assert bill_code.usable_for == ["review_only"]
     assert bill_code.evidence_strength == "audit_only"
@@ -177,25 +176,25 @@ async def test_set1_hardened_document_bundle_preserves_decisive_evidence() -> No
     assert selected.source is DeclarationClassificationCandidateSource.MODEL_PRIMARY
     assert selected.taric_code != "3901200000"
     assert not any(
-        candidate.source
-        is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
+        candidate.source is DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED_EXPANDED
         for candidate in workbench.candidates
     )
     assert workbench.source_hs_code is None
     assert workbench.can_advance_to_taric_enrichment is False
-    physical_form_action = next(
-        action
-        for action in workbench.review_actions
-        if action.action_id == "physical_form_conflict"
+    actions_by_id = {action.action_id: action for action in workbench.review_actions}
+    assert "physical_form_conflict" in actions_by_id, (
+        [(item.value, item.shipment_match_status, item.usable_for) for item in evidence.primary_form_indicators],
+        sorted(actions_by_id),
     )
+    physical_form_action = actions_by_id["physical_form_conflict"]
     assert physical_form_action.blocking is True
     assert "primary-form evidence" in physical_form_action.reason
     assert "no linked finished pipe" in physical_form_action.reason
 
     assert line.origin_country == "DE"
-    atr_link = next(link for link in bundle.document_links if link.source_filename == "A_TR.pdf")
-    assert DocumentEvidenceUse.MOVEMENT in atr_link.usable_for
-    assert DocumentEvidenceUse.ORIGIN not in atr_link.usable_for
+    atr_link = next(link for link in bundle.entity_graph.links if link.source_entity_id == "upload:205")
+    assert DocumentEvidenceUse.MOVEMENT.value in atr_link.usable_for
+    assert DocumentEvidenceUse.ORIGIN.value not in atr_link.usable_for
     origin_entries = [
         entry
         for entry in result.synthesis.line_summaries[0].evidence_table
@@ -271,6 +270,7 @@ def _set1_documents() -> list[DocumentInput]:
     return [
         DocumentInput(
             filename="commercial_invoice.pdf",
+            file_id=201,
             text="""
             COMMERCIAL INVOICE
             Invoice No: INV-SET1-2024
@@ -292,6 +292,7 @@ def _set1_documents() -> list[DocumentInput]:
         ),
         DocumentInput(
             filename="Bill_of_Landing.pdf",
+            file_id=202,
             text="""
             BILL OF LADING
             Invoice No: INV-SET1-2024
@@ -311,6 +312,7 @@ def _set1_documents() -> list[DocumentInput]:
         ),
         DocumentInput(
             filename="inspection_certificate.pdf",
+            file_id=203,
             text="""
             INSPECTION CERTIFICATE
             Invoice No: INV-SET1-2024
@@ -327,6 +329,7 @@ def _set1_documents() -> list[DocumentInput]:
         ),
         DocumentInput(
             filename="certificat_origin.pdf",
+            file_id=204,
             text="""
             CERTIFICATE OF ORIGIN
             Invoice No: INV-SET1-2024
@@ -341,6 +344,7 @@ def _set1_documents() -> list[DocumentInput]:
         ),
         DocumentInput(
             filename="A_TR.pdf",
+            file_id=205,
             text="""
             A.TR MOVEMENT CERTIFICATE
             Invoice No: INV-SET1-2024
@@ -356,6 +360,7 @@ def _set1_documents() -> list[DocumentInput]:
         ),
         DocumentInput(
             filename="some_helper_custom_doc.pdf",
+            file_id=206,
             text="""
             CUSTOMS DECLARATION HELPER
             Invoice No: INV-SET1-2024
@@ -378,18 +383,14 @@ def _set1_documents() -> list[DocumentInput]:
 def _bill_of_lading_extraction() -> SchemaExtractionResult:
     """Return fixture schema extraction for the B/L goods row."""
 
-    excerpt = (
-        "HOSTALEN CRP 100 BLACK HDPE polyethylene compound HS-No 39012090 "
-        "935 bags on 17 pallets"
-    )
+    excerpt = "HOSTALEN CRP 100 BLACK HDPE polyethylene compound HS-No 39012090 935 bags on 17 pallets"
     return SchemaExtractionResult(
         document_type=DocumentType.BILL_OF_LADING,
         role=DocumentRole.SUPPORTING_TRANSPORT,
         line_items=[
             SchemaLineItem(
                 description=(
-                    "PE - HDPE PIPE - HOSTALEN CRP100 BLACK HOSTALEN CRP 100 BLACK "
-                    "HDPE polyethylene compound"
+                    "PE - HDPE PIPE - HOSTALEN CRP100 BLACK HOSTALEN CRP 100 BLACK HDPE polyethylene compound"
                 ),
                 document_hs_code="39012090",
                 trade_name="Hostalen CRP 100 Black",

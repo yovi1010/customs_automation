@@ -4,10 +4,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+
+from customs_assistant.batch.document_intelligence.entity_graph import (
+    EntityGraphLink,
+    EntityLinkObservation,
+    LinkDecision,
+)
 
 from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
 from customs_assistant.batch.document_intelligence.merging import (
@@ -23,7 +31,6 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentEvidenceUse,
     DocumentInput,
-    DocumentLink,
     DocumentLinkApplicability,
     DocumentLinkScope,
     DocumentShipmentLinkage,
@@ -119,18 +126,10 @@ class ReconcilerMergingMixin:
             return self._select_primary_document_legacy(records, inputs)
 
         inputs_by_filename = {document.filename: document for document in inputs}
-        bundles_by_filename = {
-            record.filename: bundle
-            for bundle in child_bundles
-            for record in bundle.documents[:1]
-        }
+        bundles_by_filename = {record.filename: bundle for bundle in child_bundles for record in bundle.documents[:1]}
         for record in records:
             self._set_primary_invoice_selection_trace(record, None, [], "")
-        explicit_primary_names = {
-            document.filename
-            for document in inputs
-            if document.is_primary
-        }
+        explicit_primary_names = {document.filename for document in inputs if document.is_primary}
         explicit_primary_records = [
             record
             for record in records
@@ -153,9 +152,7 @@ class ReconcilerMergingMixin:
             self._emit_primary_selection_event(
                 "primary_selected_explicit_user_choice",
                 commercial_invoice_count=sum(
-                    1
-                    for record in records
-                    if record.document_type == DocumentType.COMMERCIAL_INVOICE
+                    1 for record in records if record.document_type == DocumentType.COMMERCIAL_INVOICE
                 ),
                 selected_document_type=explicit_primary_records[0].document_type.value,
                 selected_role=explicit_primary_records[0].role.value,
@@ -248,9 +245,7 @@ class ReconcilerMergingMixin:
             return None
 
         strong_candidates = [
-            candidate
-            for candidate in scored_candidates
-            if candidate[0] >= self._PRIMARY_INVOICE_STRONG_SCORE
+            candidate for candidate in scored_candidates if candidate[0] >= self._PRIMARY_INVOICE_STRONG_SCORE
         ]
         if len(strong_candidates) > 1:
             for score, record, reasons in scored_candidates:
@@ -285,9 +280,7 @@ class ReconcilerMergingMixin:
                 record,
                 score,
                 reasons,
-                "selected_strongest_evidence"
-                if record.filename == top_record.filename
-                else "rejected_weak_evidence",
+                "selected_strongest_evidence" if record.filename == top_record.filename else "rejected_weak_evidence",
             )
         self._emit_primary_selection_event(
             "primary_selected_evidence_score",
@@ -336,7 +329,10 @@ class ReconcilerMergingMixin:
         for record in records:
             if record.filename not in primary_names:
                 continue
-            if record.document_type == DocumentType.COMMERCIAL_INVOICE and record.role == DocumentRole.PRIMARY_GOODS_INVOICE:
+            if (
+                record.document_type == DocumentType.COMMERCIAL_INVOICE
+                and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ):
                 self._emit_primary_selection_event(
                     "primary_selected_explicit_user_choice",
                     commercial_invoice_count=0,
@@ -399,14 +395,8 @@ class ReconcilerMergingMixin:
     ) -> None:
         """Attach primary-invoice selection audit metadata to a document record."""
 
-        record.primary_invoice_selection_score = (
-            round(score, 2) if score is not None else None
-        )
-        record.primary_invoice_selection_reasons = [
-            str(reason)
-            for reason in reasons
-            if str(reason).strip()
-        ]
+        record.primary_invoice_selection_score = round(score, 2) if score is not None else None
+        record.primary_invoice_selection_reasons = [str(reason) for reason in reasons if str(reason).strip()]
         record.primary_invoice_selection_decision = decision
 
     def _primary_invoice_evidence_score(
@@ -510,9 +500,7 @@ class ReconcilerMergingMixin:
     def _has_goods_table_text_signal(text: str) -> bool:
         """Return whether text has a plausible goods/value table header."""
 
-        has_goods_label = bool(
-            re.search(r"\b(description|product|goods|commodity|item)\b", text, re.IGNORECASE)
-        )
+        has_goods_label = bool(re.search(r"\b(description|product|goods|commodity|item)\b", text, re.IGNORECASE))
         has_quantity = bool(re.search(r"\b(quantity|qty|net\s+weight|kg|pcs)\b", text, re.IGNORECASE))
         has_amount = bool(
             re.search(
@@ -551,14 +539,8 @@ class ReconcilerMergingMixin:
                 continue
             same_parent = (
                 record.filename == primary_record.filename
-                or (
-                    parent_filename
-                    and (record.parent_filename or record.filename) == parent_filename
-                )
-                or (
-                    source_file_id is not None
-                    and record.source_file_id == source_file_id
-                )
+                or (parent_filename and (record.parent_filename or record.filename) == parent_filename)
+                or (source_file_id is not None and record.source_file_id == source_file_id)
             )
             if not same_parent:
                 continue
@@ -651,9 +633,7 @@ class ReconcilerMergingMixin:
         """Return whether a candidate can contribute to declaration goods."""
 
         source_documents = [
-            provenance.source_document
-            for provenance in candidate.provenance
-            if provenance.source_document
+            provenance.source_document for provenance in candidate.provenance if provenance.source_document
         ]
         if not source_documents:
             return source_authority_for_field(
@@ -682,9 +662,7 @@ class ReconcilerMergingMixin:
         source_types_by_document = {
             record.filename: record.document_type for bundle in bundles for record in bundle.documents
         }
-        source_roles_by_document = {
-            record.filename: record.role for bundle in bundles for record in bundle.documents
-        }
+        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
         for bundle in bundles:
             if (
                 evidence.goods_value is None
@@ -793,9 +771,7 @@ class ReconcilerMergingMixin:
         source_types_by_document = {
             record.filename: record.document_type for bundle in bundles for record in bundle.documents
         }
-        source_roles_by_document = {
-            record.filename: record.role for bundle in bundles for record in bundle.documents
-        }
+        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
         for bundle in bundles:
             origin = bundle.origin_evidence
             if (
@@ -861,9 +837,7 @@ class ReconcilerMergingMixin:
         source_types_by_document = {
             record.filename: record.document_type for bundle in bundles for record in bundle.documents
         }
-        source_roles_by_document = {
-            record.filename: record.role for bundle in bundles for record in bundle.documents
-        }
+        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
         for bundle in bundles:
             transport = bundle.transport_evidence
             if evidence.route_from is None and transport.route_from:
@@ -928,9 +902,7 @@ class ReconcilerMergingMixin:
         source_types_by_document = {
             record.filename: record.document_type for bundle in bundles for record in bundle.documents
         }
-        source_roles_by_document = {
-            record.filename: record.role for bundle in bundles for record in bundle.documents
-        }
+        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
         primary_source_documents = self._primary_source_documents_from_scope(
             primary_invoice_scope,
         )
@@ -1121,21 +1093,16 @@ class ReconcilerMergingMixin:
         child_bundles: Sequence[DocumentBundle],
         records: Sequence[DocumentRecord],
         primary_record: DocumentRecord | None,
-        document_links: Sequence[DocumentLink],
+        entity_links: Sequence[EntityGraphLink],
     ) -> SupportingDocumentEvidenceStore:
         """Build a typed store for supporting facts and candidates."""
 
         store = SupportingDocumentEvidenceStore()
-        records_by_document = {
-            record.filename: record
-            for record in records
-            if record.filename
-        }
-        links_by_source = {
-            link.source_filename: link
-            for link in document_links
-            if link.source_filename
-        }
+        records_by_document = {record.filename: record for record in records if record.filename}
+        links_by_source_id = {link.source_entity_id: link for link in entity_links}
+
+        def link_for(record: DocumentRecord) -> EntityGraphLink | None:
+            return links_by_source_id.get(record.document_id or record.segment_id)
         seen: set[tuple[str, str, str, str, str]] = set()
 
         def add_item(item: SupportingDocumentEvidenceItem) -> None:
@@ -1157,7 +1124,7 @@ class ReconcilerMergingMixin:
             add_item(
                 self._supporting_record_evidence_item(
                     record,
-                    links_by_source.get(record.filename),
+                    link_for(record),
                 )
             )
 
@@ -1171,7 +1138,7 @@ class ReconcilerMergingMixin:
                         self._supporting_candidate_evidence_item(
                             candidate,
                             record,
-                            links_by_source.get(source_document),
+                            link_for(record),
                         )
                     )
 
@@ -1184,7 +1151,7 @@ class ReconcilerMergingMixin:
                         self._supporting_fact_evidence_item(
                             fact,
                             record,
-                            links_by_source.get(source_document),
+                            link_for(record),
                         )
                     )
 
@@ -1196,7 +1163,7 @@ class ReconcilerMergingMixin:
                     self._supporting_existing_evidence_item(
                         item,
                         record,
-                        links_by_source.get(item.source_document),
+                        link_for(record),
                     )
                 )
 
@@ -1216,13 +1183,11 @@ class ReconcilerMergingMixin:
     def _supporting_record_evidence_item(
         self,
         record: DocumentRecord,
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
     ) -> SupportingDocumentEvidenceItem:
         """Return a store item that preserves document-level evidence."""
 
-        legal_function = record.legal_function or document_legal_function(
-            record.document_type
-        )
+        legal_function = record.legal_function or document_legal_function(record.document_type)
         field_key = "document.legal_function"
         uses = self._effective_supporting_evidence_uses(
             record.usable_for or document_evidence_uses(record.document_type, record.role),
@@ -1286,7 +1251,7 @@ class ReconcilerMergingMixin:
         self,
         fact: DeclarationFact,
         record: DocumentRecord,
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
     ) -> SupportingDocumentEvidenceItem:
         """Return a store item for one supporting declaration fact."""
 
@@ -1330,9 +1295,7 @@ class ReconcilerMergingMixin:
             allowed_uses=list(uses),
         )
         provenance = [
-            anchor.to_provenance()
-            for anchor in fact.anchors
-            if anchor.source_document == record.filename
+            anchor.to_provenance() for anchor in fact.anchors if anchor.source_document == record.filename
         ] or [anchor.to_provenance() for anchor in fact.anchors]
         excerpt = self._fact_evidence_excerpt(fact, record.filename)
         return SupportingDocumentEvidenceItem(
@@ -1371,7 +1334,7 @@ class ReconcilerMergingMixin:
         self,
         candidate: GoodsLineCandidate,
         record: DocumentRecord,
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
     ) -> SupportingDocumentEvidenceItem:
         """Return a store item for a supporting goods candidate."""
 
@@ -1416,9 +1379,7 @@ class ReconcilerMergingMixin:
             allowed_uses=list(uses),
         )
         candidate_provenance = [
-            provenance
-            for provenance in candidate.provenance
-            if provenance.source_document == record.filename
+            provenance for provenance in candidate.provenance if provenance.source_document == record.filename
         ] or list(candidate.provenance)
         excerpt = next((provenance.excerpt for provenance in candidate_provenance if provenance.excerpt), "")
         return SupportingDocumentEvidenceItem(
@@ -1463,7 +1424,7 @@ class ReconcilerMergingMixin:
         self,
         item: SupportingDocumentEvidenceItem,
         record: DocumentRecord,
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
     ) -> SupportingDocumentEvidenceItem:
         """Return a carried-forward child-store item gated by packet metadata."""
 
@@ -1554,14 +1515,14 @@ class ReconcilerMergingMixin:
     @staticmethod
     def _effective_supporting_evidence_uses(
         policy_uses: list[DocumentEvidenceUse],
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
         *,
         document_type: DocumentType = DocumentType.UNKNOWN,
         field_key: str = "",
     ) -> list[DocumentEvidenceUse]:
         """Return evidence uses allowed by the primary-document link."""
 
-        if link is None or link.applicability != DocumentLinkApplicability.LINKED:
+        if link is None or link.decision is not LinkDecision.APPROVED:
             return [DocumentEvidenceUse.REVIEW_ONLY]
         if ReconcilerMergingMixin._is_linked_service_charge_field(
             document_type,
@@ -1571,7 +1532,7 @@ class ReconcilerMergingMixin:
             return list(policy_uses)
         if not link.usable_for:
             return list(policy_uses) or [DocumentEvidenceUse.REVIEW_ONLY]
-        allowed = [use for use in policy_uses if use in link.usable_for]
+        allowed = [use for use in policy_uses if use.value in link.usable_for]
         return allowed or [DocumentEvidenceUse.REVIEW_ONLY]
 
     @staticmethod
@@ -1596,38 +1557,28 @@ class ReconcilerMergingMixin:
     def _supporting_fact_use_explanation(
         reliability: SupportingFactReliability,
         allowed_uses: list[DocumentEvidenceUse],
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
     ) -> str:
         """Return a deterministic reviewer explanation for fact disposition."""
 
         if reliability is SupportingFactReliability.IGNORE:
             return "Ignored by document policy; no downstream use is allowed."
         if reliability is SupportingFactReliability.AUDIT_ONLY:
-            return (
-                "Retained for audit context only; it cannot support declaration "
-                "facts or final decisions."
-            )
+            return "Retained for audit context only; it cannot support declaration facts or final decisions."
         exclusion_reasons = list(link.exclusion_reasons) if link is not None else []
         if reliability is SupportingFactReliability.REVIEW_ONLY:
             reason = "; ".join(exclusion_reasons) or (
                 "document or field policy requires explicit reviewer confirmation"
             )
             return f"Visible for reviewer rescue only; not auto-used because {reason}."
-        domain_uses = [
-            use.value
-            for use in allowed_uses
-            if use is not DocumentEvidenceUse.REVIEW_ONLY
-        ]
+        domain_uses = [use.value for use in allowed_uses if use is not DocumentEvidenceUse.REVIEW_ONLY]
         uses_text = ", ".join(domain_uses) or "no automated workflow"
         if reliability is SupportingFactReliability.AUTHORITATIVE_FOR_FIELD:
             return (
                 f"Authoritative only for this field and allowed for {uses_text}; "
                 "it cannot create a declaration goods line."
             )
-        return (
-            f"May corroborate {uses_text}; it cannot silently create or replace "
-            "a declaration goods line."
-        )
+        return f"May corroborate {uses_text}; it cannot silently create or replace a declaration goods line."
 
     @staticmethod
     def _candidate_source_documents(candidate: GoodsLineCandidate) -> list[str]:
@@ -1674,10 +1625,7 @@ class ReconcilerMergingMixin:
         """Return provenance for a document-level item."""
 
         if record.provenance:
-            return [
-                provenance.model_copy(update={"field_path": field_key})
-                for provenance in record.provenance[:3]
-            ]
+            return [provenance.model_copy(update={"field_path": field_key}) for provenance in record.provenance[:3]]
         return [
             EvidenceProvenance(
                 source_document=record.filename,
@@ -1706,41 +1654,51 @@ class ReconcilerMergingMixin:
 
     @staticmethod
     def _link_applicability(
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
     ) -> DocumentLinkApplicability:
         """Return link applicability for a store item."""
 
-        return link.applicability if link is not None else DocumentLinkApplicability.NEEDS_REVIEW
+        if link is None:
+            return DocumentLinkApplicability.NEEDS_REVIEW
+        return {
+            LinkDecision.APPROVED: DocumentLinkApplicability.LINKED,
+            LinkDecision.REJECTED: DocumentLinkApplicability.UNLINKED,
+        }.get(link.decision, DocumentLinkApplicability.NEEDS_REVIEW)
 
     @staticmethod
     def _link_shipment_linkage(
-        link: DocumentLink | None,
+        link: EntityGraphLink | None,
     ) -> DocumentShipmentLinkage:
         """Return shipment linkage for a store item."""
 
-        return link.shipment_linkage if link is not None else DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+        if link is None:
+            return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
+        return DocumentShipmentLinkage(link.shipment_linkage)
 
     def _build_document_links(
         self,
         records: list[DocumentRecord],
         primary_record: DocumentRecord | None,
         child_bundles: list[DocumentBundle] | None = None,
-    ) -> list[DocumentLink]:
+    ) -> list[EntityGraphLink]:
         """Build evidence-scored links to the primary commercial invoice."""
 
         if primary_record is None:
             return []
-        bundles_by_filename: dict[str, DocumentBundle] = {}
+        bundles_by_id: dict[str, DocumentBundle] = {}
         for bundle in child_bundles or []:
             for record in bundle.documents:
-                if record.filename:
-                    bundles_by_filename[record.filename] = bundle
-        primary_bundle = bundles_by_filename.get(primary_record.filename)
-        links: list[DocumentLink] = []
+                stable_id = record.document_id or record.segment_id
+                if stable_id:
+                    bundles_by_id[stable_id] = bundle
+        primary_bundle = bundles_by_id.get(primary_record.document_id or primary_record.segment_id)
+        links: list[EntityGraphLink] = []
         for record in records:
-            if record.filename == primary_record.filename:
+            if not (record.document_id or record.segment_id):
                 continue
-            support_bundle = bundles_by_filename.get(record.filename)
+            if (record.document_id or record.segment_id) == (primary_record.document_id or primary_record.segment_id):
+                continue
+            support_bundle = bundles_by_id.get(record.document_id or record.segment_id)
             links.append(
                 self._assess_document_link(
                     primary_record,
@@ -1758,7 +1716,7 @@ class ReconcilerMergingMixin:
         *,
         primary_bundle: DocumentBundle | None,
         support_bundle: DocumentBundle | None,
-    ) -> DocumentLink:
+    ) -> EntityGraphLink:
         """Score whether one support document applies to the primary invoice."""
 
         primary_refs = self._bundle_reference_tokens(primary_bundle)
@@ -1777,17 +1735,13 @@ class ReconcilerMergingMixin:
         support_quantities = self._bundle_quantity_tokens(support_bundle)
         shared_quantities = sorted(primary_quantities & support_quantities)
         same_parent_bundle = (
-            bool(primary_record.parent_filename)
-            and primary_record.parent_filename == support_record.parent_filename
+            primary_record.source_file_id is not None and primary_record.source_file_id == support_record.source_file_id
         )
 
         party_overlap = self._bundle_party_tokens(primary_bundle) & self._bundle_party_tokens(support_bundle)
         date_overlap = self._bundle_date_tokens(primary_bundle) & self._bundle_date_tokens(support_bundle)
         medium_score = (
-            int(bool(party_overlap))
-            + int(bool(date_overlap))
-            + int(bool(shared_goods))
-            + int(bool(shared_quantities))
+            int(bool(party_overlap)) + int(bool(date_overlap)) + int(bool(shared_goods)) + int(bool(shared_quantities))
         )
 
         reasons: list[str] = []
@@ -1849,9 +1803,7 @@ class ReconcilerMergingMixin:
             confidence = 0.2
             scope = DocumentLinkScope.UNKNOWN
             usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
-            exclusion_reasons = [
-                "no shared shipment reference with the primary commercial invoice"
-            ]
+            exclusion_reasons = ["no shared shipment reference with the primary commercial invoice"]
             if product_mismatch:
                 exclusion_reasons.append("goods description differs from the primary commercial invoice")
 
@@ -1862,17 +1814,84 @@ class ReconcilerMergingMixin:
             shared_goods=bool(shared_goods),
             shared_quantities=bool(shared_quantities),
         )
-        return DocumentLink(
-            source_filename=support_record.filename,
-            target_filename=primary_record.filename,
-            relation=relation,
-            confidence=confidence,
-            evidence=evidence or support_record.provenance,
-            applicability=applicability,
-            scope=scope,
-            usable_for=usable_for,
-            shipment_linkage=shipment_linkage,
-            exclusion_reasons=exclusion_reasons,
+        source_id = support_record.document_id or support_record.segment_id
+        target_id = primary_record.document_id or primary_record.segment_id
+        evidence_items = evidence or support_record.provenance
+        evidence_payload_json = json.dumps(
+            {
+                "source_entity_id": source_id,
+                "target_entity_id": target_id,
+                "relation": relation,
+                "scope": scope.value,
+                "reasons": sorted(reasons),
+                "provenance": sorted(
+                    (
+                        {
+                            "field_path": item.field_path,
+                            "observation_ids": sorted(item.observation_ids),
+                            "page_number": item.page_number,
+                        }
+                        for item in evidence_items
+                    ),
+                    key=lambda item: json.dumps(item, sort_keys=True),
+                ),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        evidence_sha256 = hashlib.sha256(evidence_payload_json.encode()).hexdigest()
+        extracted_observation_ids = tuple(
+            sorted({observation_id for item in evidence_items for observation_id in item.observation_ids})
+        )
+        if extracted_observation_ids:
+            observations = tuple(
+                EntityLinkObservation(
+                    observation_id=observation_id,
+                    source_entity_id=source_id,
+                    target_entity_id=target_id,
+                    rule_id="source_observation_link.v1",
+                    evidence_payload_json=evidence_payload_json,
+                    evidence_sha256=evidence_sha256,
+                )
+                for observation_id in extracted_observation_ids
+            )
+        elif evidence_items or reasons:
+            observations = (
+                EntityLinkObservation(
+                    observation_id=f"link-observation:{evidence_sha256[:24]}",
+                    source_entity_id=source_id,
+                    target_entity_id=target_id,
+                    rule_id="deterministic_document_link.v1",
+                    evidence_payload_json=evidence_payload_json,
+                    evidence_sha256=evidence_sha256,
+                ),
+            )
+        else:
+            observations = ()
+        observation_ids = tuple(item.observation_id for item in observations)
+        decision = {
+            DocumentLinkApplicability.LINKED: LinkDecision.APPROVED,
+            DocumentLinkApplicability.UNLINKED: LinkDecision.REJECTED,
+        }.get(applicability, LinkDecision.CANDIDATE)
+        if decision is LinkDecision.APPROVED and not observation_ids:
+            decision = LinkDecision.CANDIDATE
+        link_id = (
+            "entity-link:"
+            + hashlib.sha256(f"{source_id}|{target_id}|{relation}|{scope.value}".encode()).hexdigest()[:24]
+        )
+        return EntityGraphLink(
+            link_id=link_id,
+            source_entity_id=source_id,
+            target_entity_id=target_id,
+            link_type=relation,
+            confidence=Decimal(str(confidence)),
+            observation_ids=observation_ids,
+            observations=observations,
+            decision=decision,
+            scope=scope.value,
+            usable_for=tuple(item.value for item in usable_for),
+            shipment_linkage=shipment_linkage.value,
+            exclusion_reasons=tuple(exclusion_reasons),
         )
 
     def _has_current_origin_proof(
@@ -1888,10 +1907,7 @@ class ReconcilerMergingMixin:
             DocumentType.SUPPLIER_DECLARATION,
         }:
             return False
-        if (
-            record.role != DocumentRole.SUPPORTING_ORIGIN
-            and DocumentEvidenceUse.ORIGIN not in record.usable_for
-        ):
+        if record.role != DocumentRole.SUPPORTING_ORIGIN and DocumentEvidenceUse.ORIGIN not in record.usable_for:
             return False
         if bundle is None or bundle.origin_evidence.claimed_origin is None:
             return False
@@ -1924,15 +1940,11 @@ class ReconcilerMergingMixin:
             return DocumentShipmentLinkage.CUSTOMS_HELPER
         if record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
             return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
-        if (
-            applicability == DocumentLinkApplicability.LINKED
-            and record.document_type
-            in {
-                DocumentType.CERTIFICATE_OF_ORIGIN,
-                DocumentType.PROOF_OF_ORIGIN,
-                DocumentType.SUPPLIER_DECLARATION,
-            }
-        ):
+        if applicability == DocumentLinkApplicability.LINKED and record.document_type in {
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+        }:
             return DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT
         if DocumentEvidenceUse.TRANSPORT in self._evidence_uses_for_document(record):
             return DocumentShipmentLinkage.CURRENT_TRANSPORT_OR_MOVEMENT
@@ -1951,9 +1963,7 @@ class ReconcilerMergingMixin:
         if record.usable_for:
             policy_uses = document_evidence_uses(record.document_type, record.role)
             return [
-                use
-                for use in policy_uses
-                if use in record.usable_for or use == DocumentEvidenceUse.REVIEW_ONLY
+                use for use in policy_uses if use in record.usable_for or use == DocumentEvidenceUse.REVIEW_ONLY
             ] or policy_uses
         return document_evidence_uses(record.document_type, record.role)
 
@@ -1965,10 +1975,7 @@ class ReconcilerMergingMixin:
         """Return compact provenance for document-link decisions."""
 
         if record.provenance:
-            return [
-                provenance.model_copy(update={"field_path": field_path})
-                for provenance in record.provenance[:3]
-            ]
+            return [provenance.model_copy(update={"field_path": field_path}) for provenance in record.provenance[:3]]
         return [
             EvidenceProvenance(
                 source_document=record.filename,
@@ -2150,8 +2157,4 @@ class ReconcilerMergingMixin:
             "freight",
             "rechnung",
         }
-        return {
-            token.casefold()
-            for token in self._WORD_TOKEN_RE.findall(text)
-            if token.casefold() not in stop_words
-        }
+        return {token.casefold() for token in self._WORD_TOKEN_RE.findall(text) if token.casefold() not in stop_words}

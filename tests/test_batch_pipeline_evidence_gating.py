@@ -88,6 +88,7 @@ def _document(
     """Return a typed document record for eligibility tests."""
 
     return DocumentRecord(
+        document_id=f"pipeline-document:{filename}",
         filename=filename,
         document_type=document_type,
         role=role,
