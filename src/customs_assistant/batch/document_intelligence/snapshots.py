@@ -423,7 +423,13 @@ _DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
         }
     ),
     "country.origin_country": frozenset(
-        {DerivedArtifactKind.ORIGIN, DerivedArtifactKind.DUTY, DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}
+        {
+            DerivedArtifactKind.ORIGIN,
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
     ),
     "link.": frozenset(set(DerivedArtifactKind)),
     "allocation.": frozenset(
