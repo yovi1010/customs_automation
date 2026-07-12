@@ -58,6 +58,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRecord,
     DocumentType,
 )
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.domain_dossiers import (
     SnapshotBoundDomainDossiers,
     build_snapshot_bound_domain_dossiers,
@@ -710,6 +711,19 @@ def _approved_domain_dossiers(
     if ledger is None or ledger.active_approval is None:
         return None
     snapshot = ledger.current_snapshot
+    normalized_scope = set(
+        source_line_ids_in_scope
+        if source_line_ids_in_scope is not None
+        else (line.source_line_id for line in lines)
+    )
+    active_reviewed_row_ids = {row.line_id for row in snapshot.reviewed_rows}
+    if job.packet_review_command_log is not None:
+        normalized_scope.update(
+            command.target_id
+            for command in job.packet_review_command_log.commands
+            if command.command_type is ReviewCommandType.ADD_GOODS_ROW
+            and command.target_id in active_reviewed_row_ids
+        )
     line_mapping: dict[str, list[str]] = {}
     for line in lines:
         line_mapping.setdefault(line.source_line_id, []).append(line.line_id)
@@ -722,11 +736,7 @@ def _approved_domain_dossiers(
             source_line_id: tuple(sorted(set(target_ids)))
             for source_line_id, target_ids in sorted(line_mapping.items())
         },
-        source_line_ids_in_scope=(
-            source_line_ids_in_scope
-            if source_line_ids_in_scope is not None
-            else tuple(sorted(line_mapping))
-        ),
+        source_line_ids_in_scope=tuple(sorted(normalized_scope)),
     )
 
 

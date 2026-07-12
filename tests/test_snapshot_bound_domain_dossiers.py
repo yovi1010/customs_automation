@@ -1,12 +1,13 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 
-from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+from app.routes.batch_review_surface import append_packet_review_command
+from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline, _approved_domain_dossiers
 from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink, LinkDecision
 from customs_assistant.batch.document_intelligence.models import DocumentBundle
-from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType, ReviewedGoodsRow
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
@@ -234,3 +235,57 @@ def test_in_scope_reviewed_row_without_lineage_still_fails_closed() -> None:
 
     assert dossiers.classification.status == "needs_review"
     assert "reviewed_row_lineage.unmapped.lost-1" in dossiers.classification.missing_facts
+
+
+def test_reviewer_added_row_is_in_dossier_scope_and_fails_closed_until_normalized() -> None:
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snap-base",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        actor_id="system",
+        created_at=datetime(2026, 7, 13, tzinfo=UTC),
+    )
+    job = BatchJob(
+        job_id="packet-1",
+        owner_id="owner-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id="packet-1", owner_id="owner-1"
+        ).add_snapshot(snapshot),
+    )
+    append_packet_review_command(
+        job,
+        actor_id="reviewer",
+        expected_revision=0,
+        command_type=ReviewCommandType.ADD_GOODS_ROW,
+        target_id="reviewer-row-1",
+        reason="Missing invoice row added from source page",
+        description="Reviewer-added goods",
+    )
+    current = job.packet_snapshot_ledger.current_snapshot
+    job.packet_snapshot_ledger = job.packet_snapshot_ledger.approve(
+        snapshot_id=current.snapshot_id,
+        expected_sha256=current.content_sha256,
+        actor_id="reviewer",
+        owner_id="owner-1",
+        reason="Approved packet",
+        approved_at=datetime(2026, 7, 13, tzinfo=UTC),
+    )
+
+    dossiers = _approved_domain_dossiers(
+        job=job,
+        bundle=DocumentBundle(bundle_id="packet-1"),
+        lines=[],
+        groups=[],
+        source_line_ids_in_scope=(),
+    )
+
+    assert dossiers is not None
+    assert dossiers.classification.status == "needs_review"
+    assert (
+        "reviewed_row_lineage.unmapped.reviewer-row-1"
+        in dossiers.classification.missing_facts
+    )
