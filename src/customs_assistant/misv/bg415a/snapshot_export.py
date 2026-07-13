@@ -400,7 +400,7 @@ class SnapshotReadinessBinding(_Model):
 class DraftDeclarationSnapshot(_Model):
     """Content-addressed declaration input; approval is deliberately separate."""
 
-    schema_version: str = "draft_declaration_snapshot.v2"
+    schema_version: str = "draft_declaration_snapshot.v3"
     snapshot_id: str
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     packet_id: str
@@ -412,6 +412,7 @@ class DraftDeclarationSnapshot(_Model):
     metadata_profile_data: dict[str, object]
     mapping_context: Bg415AMappingContext
     domain_readiness: tuple[SnapshotReadinessBinding, ...]
+    product_mode: Literal["review_draft", "declaration_ready"] = "review_draft"
     required_domains: tuple[str, ...]
     evidence_index: EvidenceIndex
     lineage: tuple[DeclarationFieldLineage, ...]
@@ -457,9 +458,14 @@ class DraftDeclarationSnapshot(_Model):
             status = getattr(state.status, "value", state.status) if state is not None else None
             if isinstance(status, str) and "." in status:
                 status = status.rsplit(".", 1)[-1].lower()
+            allowed_status = status == "ready" or (
+                self.product_mode == "review_draft"
+                and normalized(domain) == "bg415a_mapping"
+                and status == "needs_review"
+            )
             if (
                 state is None
-                or status != "ready"
+                or not allowed_status
                 or state.input_snapshot_id != self.packet_snapshot_id
                 or state.input_snapshot_sha256 != self.packet_snapshot_sha256
             ):

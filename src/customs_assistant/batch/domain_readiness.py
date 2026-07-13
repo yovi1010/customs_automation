@@ -59,6 +59,13 @@ class BlockingScope(StrEnum):
     SUBMISSION = "submission"
 
 
+class DeclarationDownloadMode(StrEnum):
+    """Explicit product mode selected for a declaration download."""
+
+    REVIEW_DRAFT = "review_draft"
+    DECLARATION_READY = "declaration_ready"
+
+
 class _ReadinessModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -105,6 +112,17 @@ class DomainReadinessState(_ReadinessModel):
         return self
 
 
+class DeclarationDownloadReadiness(_ReadinessModel):
+    """Download gate that leaves every canonical domain state unchanged."""
+
+    mode: DeclarationDownloadMode
+    can_download: bool
+    acknowledged: bool = False
+    requires_acknowledgement: bool = False
+    incomplete_dimensions: tuple[ReadinessDimension, ...] = ()
+    blocking_dimensions: tuple[ReadinessDimension, ...] = ()
+
+
 class BatchReadinessAggregate(_ReadinessModel):
     """Complete canonical readiness response for one reviewed snapshot."""
 
@@ -124,6 +142,47 @@ class BatchReadinessAggregate(_ReadinessModel):
     def permits(self, required: Iterable[ReadinessDimension]) -> bool:
         """Return true only when every required check explicitly passed."""
         return all(self.state_for(item).status is ReadinessStatus.READY for item in required)
+
+    def download_readiness(
+        self,
+        mode: DeclarationDownloadMode,
+        *,
+        acknowledged: bool = False,
+    ) -> DeclarationDownloadReadiness:
+        """Return an explicit review-draft or declaration-ready download gate."""
+
+        incomplete = tuple(state.dimension for state in self.dimensions if state.status is not ReadinessStatus.READY)
+        if mode is DeclarationDownloadMode.DECLARATION_READY:
+            return DeclarationDownloadReadiness(
+                mode=mode,
+                can_download=not incomplete,
+                acknowledged=acknowledged,
+                incomplete_dimensions=incomplete,
+                blocking_dimensions=incomplete,
+            )
+
+        mapping = self.state_for(ReadinessDimension.BG415A_MAPPING)
+        xsd = self.state_for(ReadinessDimension.XSD)
+        blocking = tuple(
+            dimension
+            for dimension, allowed in (
+                (
+                    ReadinessDimension.BG415A_MAPPING,
+                    mapping.status in {ReadinessStatus.READY, ReadinessStatus.NEEDS_REVIEW},
+                ),
+                (ReadinessDimension.XSD, xsd.status is ReadinessStatus.READY),
+            )
+            if not allowed
+        )
+        requires_acknowledgement = bool(incomplete)
+        return DeclarationDownloadReadiness(
+            mode=mode,
+            can_download=not blocking and (acknowledged or not requires_acknowledgement),
+            acknowledged=acknowledged,
+            requires_acknowledgement=requires_acknowledgement,
+            incomplete_dimensions=incomplete,
+            blocking_dimensions=blocking,
+        )
 
 
 def build_readiness_aggregate(
@@ -204,6 +263,15 @@ def build_batch_job_readiness(job: BatchJob, snapshot: ReviewedPacketSnapshot) -
     snapshot_id = snapshot.snapshot_id
     snapshot_sha256 = snapshot.content_sha256
     states: list[DomainReadinessState] = []
+    bundle = job.document_bundle
+    if bundle is not None:
+        states.extend(
+            adapt_document_bundle(
+                bundle,
+                snapshot_id=snapshot_id,
+                snapshot_sha256=snapshot_sha256,
+            )
+        )
     validation = job.document_validation_report
     if validation is not None:
         states.append(adapt_document_validation(validation, snapshot_id=snapshot_id, snapshot_sha256=snapshot_sha256))
@@ -227,6 +295,14 @@ def build_batch_job_readiness(job: BatchJob, snapshot: ReviewedPacketSnapshot) -
                 )
             )
     states.append(
+        adapt_duty(
+            job.items,
+            valuation_worksheet=job.declaration_valuation_worksheet,
+            snapshot_id=snapshot_id,
+            snapshot_sha256=snapshot_sha256,
+        )
+    )
+    states.append(
         adapt_taric_groups(
             job.declaration_group_taric_statuses,
             snapshot_id=snapshot_id,
@@ -238,6 +314,166 @@ def build_batch_job_readiness(job: BatchJob, snapshot: ReviewedPacketSnapshot) -
         snapshot_id=snapshot_id,
         snapshot_sha256=snapshot_sha256,
         states=states,
+    )
+
+
+def replace_readiness_states(
+    aggregate: BatchReadinessAggregate,
+    replacements: Iterable[DomainReadinessState],
+) -> BatchReadinessAggregate:
+    """Replace only named dimensions while preserving every other domain state."""
+
+    by_dimension = {state.dimension: state for state in aggregate.dimensions}
+    for state in replacements:
+        by_dimension[state.dimension] = state
+    return build_readiness_aggregate(
+        packet_id=aggregate.packet_id,
+        snapshot_id=aggregate.input_snapshot_id,
+        snapshot_sha256=aggregate.input_snapshot_sha256,
+        states=by_dimension.values(),
+        readiness_version=aggregate.readiness_version,
+    )
+
+
+def adapt_document_bundle(
+    bundle: object,
+    *,
+    snapshot_id: str,
+    snapshot_sha256: str,
+) -> tuple[DomainReadinessState, DomainReadinessState]:
+    """Adapt extraction quality and triage/segmentation from a document bundle."""
+
+    documents = tuple(getattr(bundle, "documents", ()) or ())
+    extraction_issues: list[ReadinessIssue] = []
+    triage_issues: list[ReadinessIssue] = []
+    for index, document in enumerate(documents, start=1):
+        document_id = str(
+            getattr(document, "document_id", "")
+            or getattr(document, "segment_id", "")
+            or f"document-{index}"
+        )
+        quality_warnings = tuple(getattr(document, "quality_warnings", ()) or ())
+        if quality_warnings:
+            extraction_issues.append(
+                ReadinessIssue(
+                    issue_id=f"extraction.quality.{document_id}",
+                    dimension=ReadinessDimension.EXTRACTION,
+                    severity=ReadinessSeverity.REVIEW,
+                    reason="; ".join(str(item) for item in quality_warnings),
+                    reviewer_action="Review OCR text and source-page evidence.",
+                    affected_entity_ids=(document_id,),
+                )
+            )
+        document_type = str(
+            getattr(getattr(document, "document_type", None), "value", getattr(document, "document_type", ""))
+        )
+        role = str(getattr(getattr(document, "role", None), "value", getattr(document, "role", "")))
+        disagreement = tuple(getattr(document, "triage_disagreement_scope", ()) or ())
+        if document_type in {"", "unknown", "other"} or role in {"", "unknown"} or disagreement:
+            triage_issues.append(
+                ReadinessIssue(
+                    issue_id=f"triage.review.{document_id}",
+                    dimension=ReadinessDimension.TRIAGE_SEGMENTATION,
+                    severity=ReadinessSeverity.REVIEW,
+                    reason=(
+                        "Document family or legal role requires reviewer confirmation."
+                        if not disagreement
+                        else "Document triage has a material deterministic/LLM disagreement."
+                    ),
+                    reviewer_action="Confirm the document family, role, and page segmentation.",
+                    affected_entity_ids=(document_id,),
+                )
+            )
+    extraction_status = (
+        _status_from_issues(tuple(extraction_issues), checked=True) if documents else ReadinessStatus.NOT_CHECKED
+    )
+    triage_status = (
+        _status_from_issues(tuple(triage_issues), checked=True) if documents else ReadinessStatus.NOT_CHECKED
+    )
+    return (
+        _state(
+            ReadinessDimension.EXTRACTION,
+            extraction_status,
+            tuple(extraction_issues),
+            snapshot_id,
+            snapshot_sha256,
+            "document_bundle_extraction.v1",
+        ),
+        _state(
+            ReadinessDimension.TRIAGE_SEGMENTATION,
+            triage_status,
+            tuple(triage_issues),
+            snapshot_id,
+            snapshot_sha256,
+            "document_bundle_triage.v1",
+        ),
+    )
+
+
+def adapt_duty(
+    items: Iterable[object],
+    *,
+    valuation_worksheet: object | None,
+    snapshot_id: str,
+    snapshot_sha256: str,
+) -> DomainReadinessState:
+    """Adapt line duty calculation without conflating it with valuation readiness."""
+
+    worksheet_lines = {
+        str(getattr(line, "line_id", "")): line for line in (getattr(valuation_worksheet, "lines", ()) or ())
+    }
+    statuses: list[ReadinessStatus] = []
+    issues: list[ReadinessIssue] = []
+    for index, item in enumerate(items, start=1):
+        line_id = str(getattr(item, "line_id", None) or getattr(item, "line_number", index))
+        worksheet_line = worksheet_lines.get(line_id)
+        duty = getattr(worksheet_line, "duty", None)
+        worksheet_status = str(getattr(duty, "status", ""))
+        duty_rate = getattr(duty, "duty_rate", None)
+        duty_amount = getattr(duty, "duty_amount", None)
+        treatment = getattr(item, "duty_treatment_result", None)
+        treatment_status = str(getattr(treatment, "status", ""))
+        calculated = (
+            (worksheet_status == "calculated" and duty_rate is not None and duty_amount is not None)
+            or (
+                treatment_status == "selected"
+                and getattr(treatment, "duty_rate", None) is not None
+                and getattr(treatment, "duty_amount", None) is not None
+            )
+            or (getattr(item, "duty_rate", None) is not None and getattr(item, "duty_amount", None) is not None)
+        )
+        if calculated:
+            statuses.append(ReadinessStatus.READY)
+            continue
+        manual_required = worksheet_status == "manual_required" or bool(
+            getattr(item, "duty_treatment_review_required", False)
+        )
+        status = ReadinessStatus.BLOCKED if manual_required else ReadinessStatus.NOT_CHECKED
+        severity = ReadinessSeverity.BLOCKING if manual_required else ReadinessSeverity.REVIEW
+        statuses.append(status)
+        issues.append(
+            ReadinessIssue(
+                issue_id=f"duty.{line_id}.{'manual_required' if manual_required else 'not_checked'}",
+                dimension=ReadinessDimension.DUTY,
+                severity=severity,
+                blocking_scope=BlockingScope.LINE,
+                reason=(
+                    "Duty requires manual calculation or treatment review."
+                    if manual_required
+                    else "Duty rate and amount have not been determined."
+                ),
+                reviewer_action="Resolve the TARIC duty measure and calculate duty for this line.",
+                affected_line_ids=(line_id,),
+            )
+        )
+    status = _aggregate_status(statuses) if statuses else ReadinessStatus.NOT_CHECKED
+    return _state(
+        ReadinessDimension.DUTY,
+        status,
+        tuple(issues),
+        snapshot_id,
+        snapshot_sha256,
+        "duty_calculation.v1",
     )
 
 
@@ -389,7 +625,13 @@ def adapt_taric_groups(groups: Iterable[object], *, snapshot_id: str, snapshot_s
     return _state(ReadinessDimension.TARIC_NTM, status, tuple(issues), snapshot_id, snapshot_sha256, "taric_group.v1")
 
 
-def adapt_bg415a(readiness: object, *, snapshot_id: str, snapshot_sha256: str) -> tuple[DomainReadinessState, ...]:
+def adapt_bg415a(
+    readiness: object,
+    *,
+    snapshot_id: str,
+    snapshot_sha256: str,
+    xsd_validation: object | None = None,
+) -> tuple[DomainReadinessState, ...]:
     """Split BG415A mapping from XSD and external not-checked checks."""
     issues = tuple(
         ReadinessIssue(
@@ -413,6 +655,22 @@ def adapt_bg415a(readiness: object, *, snapshot_id: str, snapshot_sha256: str) -
         "needs_review": ReadinessStatus.NEEDS_REVIEW,
         "blocked": ReadinessStatus.BLOCKED,
     }.get(raw, ReadinessStatus.NOT_CHECKED)
+    xsd_issues = tuple(
+        ReadinessIssue(
+            issue_id=f"bg415a.xsd.{index}",
+            dimension=ReadinessDimension.XSD,
+            severity=ReadinessSeverity.BLOCKING,
+            blocking_scope=BlockingScope.XML_EXPORT,
+            reason=str(getattr(item, "message", item)),
+            reviewer_action="Correct the XML mapping and validate again against the active XSD.",
+        )
+        for index, item in enumerate(getattr(xsd_validation, "errors", ()) or ())
+    )
+    xsd_status = (
+        ReadinessStatus.NOT_CHECKED
+        if xsd_validation is None
+        else (ReadinessStatus.READY if bool(getattr(xsd_validation, "valid", False)) else ReadinessStatus.BLOCKED)
+    )
     return (
         _state(
             ReadinessDimension.BG415A_MAPPING,
@@ -423,7 +681,12 @@ def adapt_bg415a(readiness: object, *, snapshot_id: str, snapshot_sha256: str) -
             "bg415a_readiness.v1",
         ),
         _state(
-            ReadinessDimension.XSD, ReadinessStatus.NOT_CHECKED, (), snapshot_id, snapshot_sha256, "bg415a_readiness.v1"
+            ReadinessDimension.XSD,
+            xsd_status,
+            xsd_issues,
+            snapshot_id,
+            snapshot_sha256,
+            "bg415a_xsd.v1",
         ),
         _state(
             ReadinessDimension.EXTERNAL_BUSINESS_RULES,
@@ -516,6 +779,8 @@ def _issue_key(item: ReadinessIssue) -> tuple[str, str, str]:
 __all__ = [
     "BatchReadinessAggregate",
     "BlockingScope",
+    "DeclarationDownloadMode",
+    "DeclarationDownloadReadiness",
     "DomainReadinessState",
     "ReadinessDimension",
     "ReadinessIssue",
@@ -523,10 +788,13 @@ __all__ = [
     "ReadinessStatus",
     "adapt_bg415a",
     "adapt_declaration_completeness",
+    "adapt_document_bundle",
     "adapt_document_validation",
+    "adapt_duty",
     "adapt_filing_domains",
     "adapt_review_queue",
     "adapt_taric_groups",
     "build_batch_job_readiness",
     "build_readiness_aggregate",
+    "replace_readiness_states",
 ]

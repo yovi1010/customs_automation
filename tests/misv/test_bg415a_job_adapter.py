@@ -235,7 +235,11 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
             input_snapshot_id=packet.snapshot_id,
             input_snapshot_sha256=packet.content_sha256,
         )
-        for dimension in ReadinessDimension
+        for dimension in (
+            ReadinessDimension.EXTRACTION,
+            ReadinessDimension.TRIAGE_SEGMENTATION,
+            ReadinessDimension.DECLARATION_LINES,
+        )
     )
     job.domain_readiness = build_readiness_aggregate(
         packet_id=job.job_id,
@@ -297,17 +301,55 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
         )
         assert response.status_code == 200, response.text
 
+    setup_page = client.get(f"/batch/export/{job.job_id}/xml/setup")
+    assert setup_page.status_code == 200
+    assert 'id="bg415a-domain-readiness"' in setup_page.text
+    assert "TARIC / NTM" in setup_page.text
+    readiness_response = client.get(f"/batch/export/{job.job_id}/xml/readiness")
+    assert readiness_response.status_code == 409
+    readiness_payload = readiness_response.json()
+    assert readiness_payload["schema_version"] == "batch_domain_readiness.v1"
+    route_readiness = {
+        state["dimension"]: state["status"]
+        for state in readiness_payload["dimensions"]
+    }
+    assert route_readiness["xsd"] == "not_checked"
+    assert route_readiness["taric_ntm"] == "not_checked"
+
+    metadata_calls_before_snapshot = len(metadata_timestamps)
     created = client.post(f"/batch/export/{job.job_id}/xml/snapshots")
     assert created.status_code == 201, created.text
-    assert len(metadata_timestamps) == 1
-    assert metadata_timestamps[0] is not None
+    assert len(metadata_timestamps) == metadata_calls_before_snapshot + 1
+    assert metadata_timestamps[-1] is not None
     draft = created.json()
+    assert draft["product_mode"] == "review_draft"
+    readiness_by_dimension = {
+        state["dimension"]: state for state in draft["domain_readiness"]
+    }
     assert all(
-        state["status"] == "ready"
-        and state["input_snapshot_id"] == draft["packet_snapshot_id"]
+        state["input_snapshot_id"] == draft["packet_snapshot_id"]
         and state["input_snapshot_sha256"] == draft["packet_snapshot_sha256"]
         for state in draft["domain_readiness"]
     ), draft["domain_readiness"]
+    assert {
+        dimension
+        for dimension, state in readiness_by_dimension.items()
+        if state["status"] == "ready"
+    } == {
+        "extraction",
+        "triage_segmentation",
+        "packet_completeness",
+        "review",
+        "declaration_lines",
+        "classification",
+        "origin",
+        "valuation",
+        "duty",
+        "xsd",
+    }
+    assert readiness_by_dimension["bg415a_mapping"]["status"] == "needs_review"
+    assert readiness_by_dimension["taric_ntm"]["status"] == "not_checked"
+    assert readiness_by_dimension["external_business_rules"]["status"] == "not_checked"
     approved = client.post(
         f"/batch/export/{job.job_id}/xml/snapshots/{draft['snapshot_id']}/approve",
         data={"snapshot_sha256": draft["content_sha256"], "reason": "reviewed declaration"},
@@ -324,6 +366,9 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     )
     assert downloaded.status_code == 200, downloaded.text
     assert downloaded.content.startswith(b"<?xml")
+    assert downloaded.headers["X-Customs-Product-Mode"] == "review_draft"
+    assert "taric_ntm" in downloaded.headers["X-Customs-Incomplete-Domains"]
+    assert "external_business_rules" in downloaded.headers["X-Customs-Incomplete-Domains"]
 
 
 @pytest.fixture()

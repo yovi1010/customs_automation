@@ -49,6 +49,7 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
+from customs_assistant.batch.domain_readiness import build_batch_job_readiness
 from customs_assistant.batch.models import (
     BatchJob,
     ConfidenceLevel,
@@ -148,6 +149,15 @@ def _ensure_packet_review_state(job: BatchJob) -> None:
     )
     job.packet_snapshot_ledger = ledger
     job.packet_review_command_log = command_log
+
+
+def _refresh_job_domain_readiness(job: BatchJob) -> None:
+    """Rebuild the canonical aggregate for the current immutable packet snapshot."""
+
+    ledger = job.packet_snapshot_ledger
+    if ledger is None or not ledger.snapshots:
+        return
+    job.domain_readiness = build_batch_job_readiness(job, ledger.current_snapshot)
 
 _SUPPORTING_CONTEXT_SCALAR_FIELDS = (
     "seller_country",
@@ -602,6 +612,7 @@ class BatchProcessor:
                 validation_report=invoice.document_validation_report,
             )
         _ensure_packet_review_state(job)
+        _refresh_job_domain_readiness(job)
 
         with self._lock:
             self.jobs[job_id] = job
@@ -935,6 +946,7 @@ class BatchProcessor:
                     job.packet_review_queue = packet_review_queue
                     job.packet_readiness = packet_readiness
                     _ensure_packet_review_state(job)
+                    _refresh_job_domain_readiness(job)
                     self._checkpoint_progress(job)
                     if invoice.supporting_context is not None:
                         job.supporting_context = invoice.supporting_context
@@ -967,6 +979,7 @@ class BatchProcessor:
                         job.total_items = 0
                         job.processed_items = 0
                         job.packet_decision_trace = packet_decision_trace
+                        _refresh_job_domain_readiness(job)
                     return
 
             # DocumentBundle is authoritative for multi-document customs packs. Do not
@@ -996,6 +1009,7 @@ class BatchProcessor:
                         job.supporting_context = invoice.supporting_context
                     job.processing_start_time = datetime.now()
                     _ensure_packet_review_state(job)
+                    _refresh_job_domain_readiness(job)
                     self._checkpoint_progress(job)
 
                 result = await self.decision_pipeline.run(
@@ -1066,6 +1080,7 @@ class BatchProcessor:
                             origin_workbench=result.origin_preferences,
                             decision_synthesis=result.synthesis,
                         )
+                        _refresh_job_domain_readiness(job)
                         return
                     job.status = JobStatus.COMPLETE
                     job.packet_decision_trace = build_packet_decision_trace(
@@ -1082,6 +1097,7 @@ class BatchProcessor:
                         origin_workbench=result.origin_preferences,
                         decision_synthesis=result.synthesis,
                     )
+                    _refresh_job_domain_readiness(job)
                     self._update_eta(job)
                 return
 

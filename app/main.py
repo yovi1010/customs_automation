@@ -197,6 +197,7 @@ from customs_assistant.batch.document_intelligence.segments import (
 )
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.domain_readiness import DeclarationDownloadMode
 from customs_assistant.batch.models import (
     BatchReviewerOverrideRecord,
     BatchJob,
@@ -5474,8 +5475,14 @@ def get(request, job_id: str, session=None):
     from customs_assistant.misv.bg415a.snapshot_export import export_approved_bg415a_snapshot
     try:
         release_store = _misv_release_activation_store()
+        snapshot_store = _bg415a_snapshot_export_store()
+        declaration_snapshot = snapshot_store.get_snapshot(
+            snapshot_id,
+            owner_id=job.owner_id,
+            tenant_id=job.tenant_id,
+        )
         result = export_approved_bg415a_snapshot(
-            store=_bg415a_snapshot_export_store(), snapshot_id=snapshot_id,
+            store=snapshot_store, snapshot_id=snapshot_id,
             owner_id=job.owner_id, tenant_id=job.tenant_id,
             actor_id=_session_id_from_mapping(session), acknowledgement_id=acknowledgement_id,
             current_ledger=job.packet_snapshot_ledger,
@@ -5497,6 +5504,12 @@ def get(request, job_id: str, session=None):
         headers={
             "Content-Disposition": f'attachment; filename="BG415A_DRAFT_{snapshot_id}.xml"',
             "X-BG415A-Draft-Only": "true",
+            "X-Customs-Product-Mode": declaration_snapshot.product_mode,
+            "X-Customs-Incomplete-Domains": ",".join(
+                state.dimension
+                for state in declaration_snapshot.domain_readiness
+                if state.status != "ready"
+            ),
         },
     )
 
@@ -5614,7 +5627,10 @@ async def post(request, job_id: str, snapshot_id: str, session=None):
 def _build_bg415a_declaration_draft(job: BatchJob):
     """Project one immutable declaration draft from current reviewed job contracts."""
     from customs_assistant.batch.domain_dossiers import build_snapshot_bound_domain_dossiers
-    from customs_assistant.batch.domain_readiness import ReadinessDimension
+    from customs_assistant.batch.domain_readiness import (
+        DeclarationDownloadMode,
+        ReadinessDimension,
+    )
     from customs_assistant.misv.bg415a.export_service import _build_bg415a_draft_export
     from customs_assistant.misv.bg415a.snapshot_export import (
         DraftDeclarationSnapshot,
@@ -5658,45 +5674,31 @@ def _build_bg415a_declaration_draft(job: BatchJob):
     if rendered.xml_bytes is None:
         raise ValueError("BG415A mapping or XSD validation failed")
     evidence = bind_mapper_system_evidence(evidence, rendered.xml_bytes)
-    required_dimensions = (
-        ReadinessDimension.CLASSIFICATION, ReadinessDimension.ORIGIN,
-        ReadinessDimension.VALUATION, ReadinessDimension.DUTY,
+    canonical_readiness = _canonical_bg415a_readiness_for_job(
+        job,
+        rendered,
+        xsd_validation=rendered.xsd_validation,
     )
-    required = tuple(item.value for item in required_dimensions)
-    readiness_items = []
-    for dimension in required_dimensions:
-        approval_command = next(
-            (
-                item
-                for item in reversed(command_log.commands)
-                if item.command_type.value == ReviewCommandType.APPROVE_DOMAIN.value
-                and item.target_id == dimension.value
-            ),
-            None,
+    if canonical_readiness is None:
+        raise ValueError("Canonical declaration readiness is unavailable")
+    download_gate = canonical_readiness.download_readiness(
+        DeclarationDownloadMode.REVIEW_DRAFT,
+        acknowledged=True,
+    )
+    if not download_gate.can_download:
+        blocked = ", ".join(item.value for item in download_gate.blocking_dimensions)
+        raise ValueError(f"Review-draft XML is blocked by: {blocked}")
+    readiness = tuple(
+        SnapshotReadinessBinding(
+            dimension=state.dimension.value,
+            status=state.status.value,
+            check_version=state.check_version,
+            input_snapshot_id=state.input_snapshot_id,
+            input_snapshot_sha256=state.input_snapshot_sha256,
         )
-        if approval_command is not None:
-            readiness_items.append(
-                SnapshotReadinessBinding(
-                    dimension=dimension.value,
-                    status="ready",
-                    check_version=f"packet_review_command:{approval_command.command_id}",
-                    input_snapshot_id=packet.snapshot_id,
-                    input_snapshot_sha256=packet.content_sha256,
-                )
-            )
-            continue
-        if job.domain_readiness is not None:
-            state = job.domain_readiness.state_for(dimension)
-            readiness_items.append(
-                SnapshotReadinessBinding(
-                    dimension=state.dimension.value,
-                    status=state.status.value,
-                    check_version=state.check_version,
-                    input_snapshot_id=state.input_snapshot_id,
-                    input_snapshot_sha256=state.input_snapshot_sha256,
-                )
-            )
-    readiness = tuple(readiness_items)
+        for state in canonical_readiness.dimensions
+    )
+    required = ("bg415a_mapping", "xsd")
     return DraftDeclarationSnapshot.build(
         snapshot_id=f"declaration:{job.job_id}:{uuid.uuid4().hex}", packet_id=job.job_id,
         owner_id=job.owner_id, tenant_id=job.tenant_id,
@@ -5704,7 +5706,7 @@ def _build_bg415a_declaration_draft(job: BatchJob):
         normalized_lines=lines,
         metadata_profile_data=metadata_profile_data or {},
         mapping_context=mapping_context, domain_readiness=readiness,
-        required_domains=required, evidence_index=evidence,
+        required_domains=required, product_mode="review_draft", evidence_index=evidence,
         lineage=build_xml_lineage_manifest(
             rendered.xml_bytes, evidence_index=evidence,
             field_source_map=build_bg415a_field_source_map(
@@ -5712,7 +5714,9 @@ def _build_bg415a_declaration_draft(job: BatchJob):
                 line_ids=tuple(line.line_id for line in lines),
             ),
         ),
-        code_list_versions={"taric": "not_checked"},
+        code_list_versions={
+            "taric": canonical_readiness.state_for(ReadinessDimension.TARIC_NTM).status.value,
+        },
         rule_versions={"mapping": "BG415A.approved_snapshot_mapping.v2"},
     )
 
@@ -5840,9 +5844,13 @@ def get(job_id: str, session=None):
         return PlainTextResponse("Job not found", status_code=404)
 
     readiness_check = _bg415a_export_readiness_for_job(job)
-    status_code = 200 if readiness_check.readiness.can_generate_xml else 409
+    canonical = _canonical_bg415a_readiness_for_job(job, readiness_check)
+    status_code = 200 if canonical is not None and canonical.download_readiness(
+        DeclarationDownloadMode.REVIEW_DRAFT,
+        acknowledged=_bg415a_saved_acknowledgement_for_job(job),
+    ).can_download else 409
     return Response(
-        content=readiness_check.audit_metadata.model_dump_json(indent=2),
+        content=(canonical or readiness_check.audit_metadata).model_dump_json(indent=2),
         media_type="application/json",
         status_code=status_code,
     )
@@ -5860,6 +5868,36 @@ def _bg415a_export_readiness_for_job(job: BatchJob):
         lines=_packet_review_declaration_lines(job),
         metadata_profile_data=_bg415a_metadata_profile_payload_for_job(job),
         mapping_context=_bg415a_mapping_context_for_job(job),
+    )
+
+
+def _canonical_bg415a_readiness_for_job(job: BatchJob, readiness_check, *, xsd_validation=None):
+    """Merge BG415A mapper/XSD checks into the one packet readiness response."""
+
+    from customs_assistant.batch.domain_readiness import (
+        adapt_bg415a,
+        build_batch_job_readiness,
+        replace_readiness_states,
+    )
+
+    aggregate = job.domain_readiness
+    ledger = job.packet_snapshot_ledger
+    if ledger is not None:
+        snapshot = ledger.current_snapshot
+        if aggregate is None or aggregate.input_snapshot_sha256 != snapshot.content_sha256:
+            aggregate = build_batch_job_readiness(job, snapshot)
+    if aggregate is None:
+        return None
+    if xsd_validation is None:
+        xsd_validation = getattr(readiness_check, "xsd_validation", None)
+    return replace_readiness_states(
+        aggregate,
+        adapt_bg415a(
+            readiness_check.readiness,
+            xsd_validation=xsd_validation,
+            snapshot_id=aggregate.input_snapshot_id,
+            snapshot_sha256=aggregate.input_snapshot_sha256,
+        ),
     )
 
 
@@ -5939,8 +5977,15 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
         readiness_check.readiness,
         field_sources=field_sources,
     )
+    canonical_readiness = _canonical_bg415a_readiness_for_job(job, readiness_check)
     status_style = _bg415a_status_style(readiness_view.status.value)
-    can_download = readiness_view.can_download
+    can_download = readiness_view.can_download and (
+        canonical_readiness is None
+        or canonical_readiness.download_readiness(
+            DeclarationDownloadMode.REVIEW_DRAFT,
+            acknowledged=_bg415a_saved_acknowledgement_for_job(job),
+        ).can_download
+    )
     download_href = f"/batch/export/{job.job_id}/xml"
     if readiness_view.requires_acknowledgement:
         download_href = f"{download_href}?acknowledge_review=true"
@@ -5982,7 +6027,15 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
                 ),
                 Form(
                     Div(
-                        _bg415a_readiness_panel(readiness_view),
+                        Div(
+                            *(
+                                [_bg415a_domain_readiness_panel(canonical_readiness)]
+                                if canonical_readiness is not None
+                                else []
+                            ),
+                            _bg415a_readiness_panel(readiness_view),
+                            cls="d-flex flex-column gap-3",
+                        ),
                         Div(
                             _bg415a_profile_panel(
                                 state, _bg415a_stored_profiles(job.owner_id)
@@ -6069,6 +6122,73 @@ def _bg415a_readiness_panel(readiness_view) -> object:
             for section in readiness_view.sections
         ],
         id="bg415a-readiness",
+        style=_bg415a_panel_style(),
+    )
+
+
+def _bg415a_domain_readiness_panel(readiness) -> object:
+    """Render every canonical declaration domain on the XML work surface."""
+
+    labels = {
+        "extraction": "Extraction",
+        "triage_segmentation": "Document triage / segmentation",
+        "packet_completeness": "Packet completeness",
+        "review": "Packet review",
+        "declaration_lines": "Declaration lines",
+        "classification": "Classification",
+        "origin": "Origin",
+        "valuation": "Valuation",
+        "duty": "Duty",
+        "taric_ntm": "TARIC / NTM",
+        "bg415a_mapping": "BG415A mapping",
+        "xsd": "XSD validation",
+        "external_business_rules": "External business rules",
+    }
+    rows = []
+    for state in readiness.dimensions:
+        dimension = state.dimension.value
+        status = state.status.value
+        status_label = status.replace("_", " ").capitalize()
+        if state.issues:
+            details = [
+                Div(
+                    P(issue.reason, style="margin:4px 0 0; color:#334155; font-size:12px;"),
+                    *(
+                        [P(issue.reviewer_action, style="margin:2px 0 0; color:#64748B; font-size:12px;")]
+                        if issue.reviewer_action
+                        else []
+                    ),
+                )
+                for issue in state.issues
+            ]
+        elif status == "not_checked":
+            details = [
+                P(
+                    "Check has not run. Acknowledgement does not mark an unchecked domain ready.",
+                    style="margin:4px 0 0; color:#64748B; font-size:12px;",
+                )
+            ]
+        else:
+            details = []
+        rows.append(
+            Div(
+                Div(
+                    Span(labels.get(dimension, dimension.replace("_", " ").title()), style="font-weight:700;"),
+                    Span(status_label, style=_bg415a_status_style(status)),
+                    cls="d-flex justify-content-between gap-2",
+                ),
+                *details,
+                style="padding:10px 0; border-bottom:1px solid #E2E8F0;",
+            )
+        )
+    return Div(
+        H3("Declaration domain readiness", style="font-size:16px; font-weight:700; color:#0F172A;"),
+        P(
+            "Canonical snapshot-bound status used by BATCH review and XML export.",
+            style="color:#64748B; font-size:13px; margin-bottom:12px;",
+        ),
+        *rows,
+        id="bg415a-domain-readiness",
         style=_bg415a_panel_style(),
     )
 

@@ -269,6 +269,7 @@ def append_packet_review_command(
                 created_at=datetime.now(UTC),
             )
             job.packet_snapshot_ledger = ledger.add_snapshot(next_snapshot)
+        _refresh_readiness_after_review_commands(job)
         return True
     values = dict(previous.reviewed_values)
     rows = {item.line_id: item for item in previous.reviewed_rows}
@@ -307,10 +308,84 @@ def append_packet_review_command(
     job.packet_review_command_log = updated_log
     job.packet_snapshot_ledger = ledger.add_snapshot(current)
     job.derived_snapshot_artifacts = [*invalidation.stale_artifacts, *invalidation.reusable_artifacts]
-    # A readiness result is snapshot-bound. Never display it as current after an edit.
-    if job.domain_readiness is not None and (job.domain_readiness.input_snapshot_sha256 != current.content_sha256):
-        job.domain_readiness = None
+    _refresh_readiness_after_review_commands(job)
     return True
+
+
+def _refresh_readiness_after_review_commands(job: BatchJob) -> None:
+    """Keep a current fail-closed aggregate after review changes or approvals."""
+
+    from customs_assistant.batch.domain_readiness import (
+        DomainReadinessState,
+        ReadinessDimension,
+        ReadinessStatus,
+        build_readiness_aggregate,
+    )
+
+    ledger = job.packet_snapshot_ledger
+    log = job.packet_review_command_log
+    if ledger is None or not ledger.snapshots:
+        return
+    snapshot = ledger.current_snapshot
+    commands = list(log.commands if log else ())
+    latest_command = commands[-1] if commands else None
+    last_mutation = max(
+        (
+            index
+            for index, command in enumerate(commands)
+            if command.command_type is not ReviewCommandType.APPROVE_DOMAIN
+        ),
+        default=-1,
+    )
+    dimension_by_target = {
+        "classification": (ReadinessDimension.CLASSIFICATION,),
+        "origin": (ReadinessDimension.ORIGIN,),
+        "valuation": (ReadinessDimension.VALUATION,),
+        "duty": (ReadinessDimension.DUTY,),
+        "packet": (ReadinessDimension.PACKET_COMPLETENESS, ReadinessDimension.REVIEW),
+    }
+    states_by_dimension: dict[ReadinessDimension, DomainReadinessState] = {}
+    prior = job.domain_readiness
+    if (
+        latest_command is not None
+        and latest_command.command_type is ReviewCommandType.APPROVE_DOMAIN
+        and prior is not None
+    ):
+        states_by_dimension.update(
+            {
+                state.dimension: state.model_copy(
+                    update={
+                        "input_snapshot_id": snapshot.snapshot_id,
+                        "input_snapshot_sha256": snapshot.content_sha256,
+                    }
+                )
+                for state in prior.dimensions
+            }
+        )
+    approved: dict[ReadinessDimension, PacketReviewCommand] = {}
+    for command in commands[last_mutation + 1 :]:
+        if command.command_type is not ReviewCommandType.APPROVE_DOMAIN:
+            continue
+        for dimension in dimension_by_target.get(command.target_id, ()):
+            approved[dimension] = command
+    states_by_dimension.update(
+        {
+            dimension: DomainReadinessState(
+                dimension=dimension,
+                status=ReadinessStatus.READY,
+                check_version=f"packet_review_command:{command.command_id}",
+                input_snapshot_id=snapshot.snapshot_id,
+                input_snapshot_sha256=snapshot.content_sha256,
+            )
+            for dimension, command in approved.items()
+        }
+    )
+    job.domain_readiness = build_readiness_aggregate(
+        packet_id=job.job_id,
+        snapshot_id=snapshot.snapshot_id,
+        snapshot_sha256=snapshot.content_sha256,
+        states=states_by_dimension.values(),
+    )
 
 
 def _review_fact(
