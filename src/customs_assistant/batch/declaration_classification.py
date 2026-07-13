@@ -29,7 +29,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from customs_assistant.batch.declaration_line_grouping import DeclarationClassificationCandidateGroup
-    from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+    from customs_assistant.batch.declaration_lines import (
+        ClassificationEvidenceProfile,
+        NormalizedDeclarationLine,
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -1095,6 +1098,7 @@ def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossie
         "melt_flow_rate",
         "density",
         "specific_gravity",
+        "technical_analysis",
     ):
         technical.extend(fact_values.get(key, []))
     if technical:
@@ -1166,55 +1170,84 @@ def _line_context(line: NormalizedDeclarationLine) -> str:
 
 
 def _append_profile_facts(
-    evidence: object,
+    evidence: ClassificationEvidenceProfile,
     facts: list[ClassificationEvidenceDossierFact],
     seen: set[tuple[str, str, str, str]],
 ) -> None:
-    if getattr(evidence, "summary", ""):
+    if evidence.summary:
         _append_dossier_fact(
             facts,
             seen,
             fact_type="summary",
-            value=str(getattr(evidence, "summary")),
-            shipment_match_status=str(getattr(evidence, "shipment_match_status", "linked")),
+            value=evidence.summary,
+            shipment_match_status=evidence.shipment_match_status,
         )
     for fact_type, value in (
-        ("trade_name", getattr(evidence, "trade_name", None)),
-        ("material_family", getattr(evidence, "material_family", None)),
-        ("polymer_type", getattr(evidence, "polymer_type", None)),
-        ("grade_or_application", getattr(evidence, "grade_or_application", None)),
-        ("composition", getattr(evidence, "composition", None)),
-        ("manufacturer", getattr(evidence, "manufacturer", None)),
-        ("technical_standard", getattr(evidence, "technical_standard", None)),
-        ("melt_flow_rate", getattr(evidence, "melt_flow_rate", None)),
-        ("physical_form", getattr(evidence, "physical_form", None)),
-        ("packaging_summary", getattr(evidence, "packaging_summary", None)),
+        ("trade_name", evidence.trade_name),
+        ("material_family", evidence.material_family),
+        ("polymer_type", evidence.polymer_type),
+        ("grade_or_application", evidence.grade_or_application),
+        ("composition", evidence.composition),
+        ("manufacturer", evidence.manufacturer),
+        ("technical_standard", evidence.technical_standard),
+        ("melt_flow_rate", evidence.melt_flow_rate),
+        ("physical_form", evidence.physical_form),
+        ("packaging_summary", evidence.packaging_summary),
         ("package_count", _package_count_text(evidence)),
-        ("package_type", getattr(evidence, "package_type", None)),
-        ("net_weight", getattr(evidence, "net_weight", None)),
-        ("gross_weight", getattr(evidence, "gross_weight", None)),
+        ("package_type", evidence.package_type),
+        ("net_weight", evidence.net_weight),
+        ("gross_weight", evidence.gross_weight),
     ):
         _append_dossier_fact(facts, seen, fact_type=fact_type, value=value)
-    if getattr(evidence, "density_value", None) is not None:
-        unit = f" {getattr(evidence, 'density_unit', '')}" if getattr(evidence, "density_unit", None) else ""
+    if evidence.density_value is not None:
+        unit = f" {evidence.density_unit}" if evidence.density_unit else ""
         _append_dossier_fact(
             facts,
             seen,
             fact_type="density",
-            value=f"density {_format_decimal(getattr(evidence, 'density_value'))}{unit}",
+            value=f"density {_format_decimal(evidence.density_value)}{unit}",
         )
-    if getattr(evidence, "specific_gravity", None) is not None:
+    if evidence.specific_gravity is not None:
         _append_dossier_fact(
             facts,
             seen,
             fact_type="specific_gravity",
-            value=f"specific gravity {_format_decimal(getattr(evidence, 'specific_gravity'))}",
+            value=f"specific gravity {_format_decimal(evidence.specific_gravity)}",
         )
-    for indicator in getattr(evidence, "primary_form_indicators", []) or []:
+    for row in evidence.technical_analysis_rows:
+        provenance = row.source_provenance[0] if row.source_provenance else None
+        result = f"{row.result}{row.unit or ''}"
+        details = [f"{row.analyte} {result}".strip()]
+        if row.method:
+            details.append(f"method {row.method}")
+        if row.specification:
+            details.append(f"specification {row.specification}")
+        if row.lot_batch_number:
+            details.append(f"lot/batch {row.lot_batch_number}")
+        _append_dossier_fact(
+            facts,
+            seen,
+            fact_type="technical_analysis",
+            value="; ".join(details),
+            source_document=(
+                provenance.source_document
+                if provenance is not None
+                else ""
+            ),
+            field_path=(
+                provenance.field_path
+                if provenance is not None
+                else ""
+            ),
+            confidence=row.confidence,
+            evidence_strength="corroborating",
+            usable_for=["classification"],
+        )
+    for indicator in evidence.primary_form_indicators:
         _append_indicator_fact(facts, seen, indicator, fact_type="primary_form")
-    for indicator in getattr(evidence, "intended_use_indicators", []) or []:
+    for indicator in evidence.intended_use_indicators:
         _append_indicator_fact(facts, seen, indicator, fact_type="intended_use")
-    for indicator in getattr(evidence, "finished_article_indicators", []) or []:
+    for indicator in evidence.finished_article_indicators:
         _append_indicator_fact(facts, seen, indicator, fact_type="finished_article")
 
 

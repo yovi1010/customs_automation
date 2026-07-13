@@ -17,6 +17,7 @@ from customs_assistant.batch.document_intelligence.material_field_verifier impor
     MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    CertificateOriginGoodsRow,
     DeclarationFact,
     DeclarationFactCategory,
     DeclarationGoodsLine,
@@ -37,6 +38,7 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaLineItem,
     SchemaValidationIssue,
     StructuredDocumentExtraction,
+    TechnicalAnalysisRow,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.table_columns import (
@@ -76,6 +78,19 @@ tax-inclusive amounts are present.
 """
 
 _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_RAW_TABLE_MARKUP_RE = re.compile(
+    r"</?(?:table|thead|tbody|tfoot|tr|th|td)(?:\s[^>]*)?>",
+    flags=re.IGNORECASE,
+)
+_MARKUP_SENSITIVE_CERTIFICATE_FIELDS = {
+    "certificate.issuing_authority",
+    "certificate.stamp",
+}
+_TECHNICAL_ANALYSIS_DOCUMENT_TYPES = {
+    DocumentType.CERTIFICATE_OF_ANALYSIS,
+    DocumentType.CERTIFICATE_OF_QUALITY,
+    DocumentType.INSPECTION_CERTIFICATE,
+}
 _CURRENCY_EVIDENCE_WINDOW = 48
 _CURRENCY_CODES = frozenset(
     {
@@ -2628,6 +2643,14 @@ OCR text:
                         "article_dimensions_present": item.article_dimensions_present,
                         "finished_article_indicators": item.finished_article_indicators,
                         "primary_form_indicators": item.primary_form_indicators,
+                        "certificate_reference": item.certificate_reference,
+                        "issuing_authority": item.issuing_authority,
+                        "analyte": item.analyte,
+                        "analysis_result": item.analysis_result,
+                        "analysis_unit": item.analysis_unit,
+                        "test_method": item.test_method,
+                        "specification": item.specification,
+                        "lot_batch_number": item.lot_batch_number,
                         "line_value": item.line_value,
                         "currency": item.currency,
                         "confidence": item.confidence,
@@ -3460,6 +3483,22 @@ OCR text:
                 continue
             if value.value in (None, ""):
                 continue
+            if (
+                spec.key in _MARKUP_SENSITIVE_CERTIFICATE_FIELDS
+                and self._contains_raw_table_markup(value.value)
+            ):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key=value.key,
+                        message=(
+                            "Raw table markup cannot populate certificate authority "
+                            "or stamp fields."
+                        ),
+                        severity="review_required",
+                        source_excerpt=value.source_excerpt,
+                    )
+                )
+                continue
             if selected and spec.material:
                 source_match = source_matcher.match_field(value, spec=spec, schema=schema)
                 if not source_match.matched:
@@ -3521,6 +3560,12 @@ OCR text:
             )
         value.value = evidence.code
         return None
+
+    @staticmethod
+    def _contains_raw_table_markup(value: object | None) -> bool:
+        """Return whether a candidate contains unparsed OCR table markup."""
+
+        return bool(_RAW_TABLE_MARKUP_RE.search(str(value or "")))
 
     @staticmethod
     def _apply_field_source_anchor(
@@ -3699,12 +3744,52 @@ OCR text:
         valid: list[SchemaLineItem] = []
         issues: list[SchemaValidationIssue] = []
         for index, item in enumerate(line_items, 1):
-            if not item.description.strip():
+            if (
+                schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES
+                and not str(item.analyte or "").strip()
+            ):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="technical.analyte",
+                        message="Technical analysis row analyte is missing.",
+                        severity="review_required",
+                        line_index=index,
+                    )
+                )
+                continue
+            if (
+                schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES
+                and not str(item.analysis_result or "").strip()
+            ):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="technical.result",
+                        message="Technical analysis row result is missing.",
+                        severity="review_required",
+                        line_index=index,
+                    )
+                )
+                continue
+            if (
+                schema.document_type not in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES
+                and not item.description.strip()
+            ):
                 issues.append(
                     SchemaValidationIssue(
                         field_key="goods.description",
                         message="Line item description is missing.",
                         severity="review_required",
+                        line_index=index,
+                    )
+                )
+                continue
+            if self._contains_raw_table_markup(item.issuing_authority):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="certificate.issuing_authority",
+                        message="Raw table markup cannot populate certificate authority fields.",
+                        severity="review_required",
+                        source_excerpt=item.source_excerpt,
                         line_index=index,
                     )
                 )
@@ -4456,6 +4541,25 @@ OCR text:
             return
         currency = self._schema_currency(extraction, bundle)
         for index, item in enumerate(extraction.line_items, start=1):
+            if schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES:
+                self._append_technical_analysis_row(
+                    bundle,
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    line_index=index,
+                )
+                continue
+            if schema.document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
+                self._append_certificate_goods_row(
+                    bundle,
+                    item,
+                    extraction=extraction,
+                    filename=filename,
+                    source_type=source_type,
+                    line_index=index,
+                )
+                continue
             candidate = self._candidate_from_item(
                 item,
                 document_type=schema.document_type,
@@ -4493,6 +4597,144 @@ OCR text:
             )
             if supporting_line is not None:
                 bundle.declaration_facts.goods.lines.append(supporting_line)
+
+    def _append_certificate_goods_row(
+        self,
+        bundle: DocumentBundle,
+        item: SchemaLineItem,
+        *,
+        extraction: SchemaExtractionResult,
+        filename: str,
+        source_type: str,
+        line_index: int,
+    ) -> None:
+        """Persist one origin-certificate goods row with page/table provenance."""
+
+        quantity = Decimal(str(item.quantity)) if item.quantity is not None else None
+        provenance = self._item_provenance(
+            item,
+            filename=filename,
+            source_type=source_type,
+            field_path=f"certificate.goods_rows[{line_index}]",
+        )
+        origin_country = item.origin_country or self._extraction_field_text(
+            extraction,
+            "country.origin_country",
+        )
+        certificate_reference = item.certificate_reference or self._extraction_field_text(
+            extraction,
+            "certificate.reference",
+        )
+        issuing_authority = item.issuing_authority or self._extraction_field_text(
+            extraction,
+            "certificate.issuing_authority",
+        )
+        row = CertificateOriginGoodsRow(
+            origin_country=origin_country,
+            description=" ".join(item.description.split()).strip(),
+            quantity=quantity,
+            unit=item.unit,
+            document_hs_code=item.document_hs_code,
+            certificate_reference=self._safe_certificate_text(certificate_reference),
+            issuing_authority=self._safe_certificate_text(issuing_authority),
+            source_provenance=provenance,
+            confidence=min(item.confidence, 0.95),
+        )
+        if row not in bundle.declaration_facts.certificate_goods_rows:
+            bundle.declaration_facts.certificate_goods_rows.append(row)
+
+    @staticmethod
+    def _extraction_field_text(
+        extraction: SchemaExtractionResult,
+        field_key: str,
+    ) -> str | None:
+        """Return one selected scalar field from a schema extraction."""
+
+        for field in [*extraction.fields, *extraction.totals]:
+            if field.key == field_key and field.value not in (None, ""):
+                return str(field.value).strip() or None
+        return None
+
+    @staticmethod
+    def _safe_certificate_text(value: str | None) -> str | None:
+        """Suppress raw OCR table markup from certificate identity fields."""
+
+        text = str(value or "").strip()
+        if not text or _RAW_TABLE_MARKUP_RE.search(text):
+            return None
+        return text
+
+    def _append_technical_analysis_row(
+        self,
+        bundle: DocumentBundle,
+        item: SchemaLineItem,
+        *,
+        filename: str,
+        source_type: str,
+        line_index: int,
+    ) -> None:
+        """Persist one COA/quality analyte row as classification evidence."""
+
+        analyte = str(item.analyte or "").strip()
+        result = str(item.analysis_result or "").strip()
+        if not analyte or not result:
+            return
+        provenance = self._item_provenance(
+            item,
+            filename=filename,
+            source_type=source_type,
+            field_path=f"technical.analysis_rows[{line_index}]",
+        )
+        row = TechnicalAnalysisRow(
+            product_description=" ".join(item.description.split()).strip(),
+            analyte=analyte,
+            result=result,
+            unit=str(item.analysis_unit or "").strip() or None,
+            method=str(item.test_method or "").strip() or None,
+            specification=str(item.specification or "").strip() or None,
+            lot_batch_number=str(item.lot_batch_number or "").strip() or None,
+            source_provenance=provenance,
+            confidence=min(item.confidence, 0.95),
+        )
+        if row not in bundle.declaration_facts.technical_analysis_rows:
+            bundle.declaration_facts.technical_analysis_rows.append(row)
+
+    @staticmethod
+    def _item_provenance(
+        item: SchemaLineItem,
+        *,
+        filename: str,
+        source_type: str,
+        field_path: str,
+    ) -> list[EvidenceProvenance]:
+        """Return normalized source provenance for a preserved structured row."""
+
+        if item.source_provenance:
+            return [
+                provenance.model_copy(
+                    update={
+                        "source_document": provenance.source_document or filename,
+                        "source_type": provenance.source_type or source_type,
+                        "field_path": provenance.field_path or field_path,
+                        "excerpt": (
+                            provenance.excerpt
+                            or item.source_excerpt
+                            or item.description
+                        )[:500],
+                        "confidence": min(provenance.confidence, item.confidence),
+                    }
+                )
+                for provenance in item.source_provenance
+            ]
+        return [
+            EvidenceProvenance(
+                source_document=filename,
+                source_type=source_type,
+                field_path=field_path,
+                excerpt=(item.source_excerpt or item.description)[:500],
+                confidence=item.confidence,
+            )
+        ]
 
     def _apply_validation_issues(
         self,
@@ -4660,6 +4902,7 @@ OCR text:
 
         field_specs: tuple[tuple[str, str, DeclarationFactCategory], ...] = (
             ("description", "goods.description", DeclarationFactCategory.GOODS),
+            ("origin_country", "goods.origin_country", DeclarationFactCategory.GOODS),
             ("document_hs_code", "goods.document_hs_code", DeclarationFactCategory.GOODS),
             ("trade_name", "goods.trade_name", DeclarationFactCategory.GOODS),
             ("material_family", "goods.material_family", DeclarationFactCategory.GOODS),
@@ -4670,6 +4913,8 @@ OCR text:
             ("article_dimensions_present", "goods.article_dimensions_present", DeclarationFactCategory.GOODS),
             ("finished_article_indicators", "goods.finished_article_indicators", DeclarationFactCategory.GOODS),
             ("primary_form_indicators", "goods.primary_form_indicators", DeclarationFactCategory.GOODS),
+            ("certificate_reference", "certificate.reference", DeclarationFactCategory.REFERENCE_NUMBER),
+            ("issuing_authority", "certificate.issuing_authority", DeclarationFactCategory.PARTY),
         )
         facts: list[DeclarationFact] = []
         calibrated_confidence = min(item.confidence, 0.72)
@@ -4985,6 +5230,10 @@ OCR text:
                 and not self._has_selected_fact(bundle, field.key)
             ):
                 return True
+        if schema.document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
+            return not bundle.declaration_facts.certificate_goods_rows
+        if schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES:
+            return not bundle.declaration_facts.technical_analysis_rows
         if schema.line_item_columns and not bundle.goods_candidates:
             return True
         return schema.document_type == DocumentType.FREIGHT_INVOICE and not bundle.valuation_evidence.freight_amounts

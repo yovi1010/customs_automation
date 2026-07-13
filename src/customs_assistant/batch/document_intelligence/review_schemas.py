@@ -473,6 +473,28 @@ _COMMERCIAL_LINE_COLUMNS = [
 ]
 
 
+_CERTIFICATE_ORIGIN_GOODS_COLUMNS = [
+    _column("description", "Goods description", required=True, material=True),
+    _column("quantity", "Quantity", ReviewFieldType.QUANTITY, material=True),
+    _column("unit", "Unit", material=True),
+    _column("origin_country", "Origin country", ReviewFieldType.COUNTRY, required=True, material=True),
+    _column("document_hs_code", "Printed HS/CN", material=True),
+    _column("certificate_reference", "Certificate reference", material=True),
+    _column("issuing_authority", "Issuing authority", material=True),
+]
+
+
+_TECHNICAL_ANALYSIS_LINE_COLUMNS = [
+    _column("description", "Product description", material=True),
+    _column("analyte", "Analyte / property", required=True, material=True),
+    _column("analysis_result", "Result", required=True, material=True),
+    _column("analysis_unit", "Unit", material=True),
+    _column("test_method", "Method", material=True),
+    _column("specification", "Specification", material=True),
+    _column("lot_batch_number", "Lot / batch", material=True),
+]
+
+
 _TRANSPORT_FIELDS = [
     _field(
         "reference.transport_reference",
@@ -795,6 +817,34 @@ _ORIGIN_FIELDS = [
 ]
 
 
+_CERTIFICATE_ORIGIN_HEADER_FIELDS = [
+    _field(
+        "certificate.reference",
+        "Certificate reference",
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[DocumentType.CERTIFICATE_OF_ORIGIN],
+        form_field="field_certificate_reference",
+    ),
+    _field(
+        "certificate.issuing_authority",
+        "Issuing authority",
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[DocumentType.CERTIFICATE_OF_ORIGIN],
+        form_field="field_certificate_issuing_authority",
+    ),
+    _field(
+        "certificate.stamp",
+        "Stamp / seal evidence",
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[DocumentType.CERTIFICATE_OF_ORIGIN],
+        form_field="field_certificate_stamp",
+    ),
+]
+
+
 _ATR_ORIGIN_FIELDS = [
     field
     for field in _ORIGIN_FIELDS
@@ -952,7 +1002,8 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
         role=DocumentRole.SUPPORTING_ORIGIN,
         title="Certificate of origin",
-        fields=_ORIGIN_FIELDS,
+        fields=[*_ORIGIN_FIELDS, *_CERTIFICATE_ORIGIN_HEADER_FIELDS],
+        line_item_columns=_CERTIFICATE_ORIGIN_GOODS_COLUMNS,
     ),
     DocumentType.NON_MANIPULATION_STATEMENT: DocumentReviewSchema(
         document_type=DocumentType.NON_MANIPULATION_STATEMENT,
@@ -995,18 +1046,21 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         role=DocumentRole.SUPPORTING_GOODS_DETAIL,
         title="Certificate of analysis",
         fields=_INSPECTION_TECHNICAL_FIELDS,
+        line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
     ),
     DocumentType.CERTIFICATE_OF_QUALITY: DocumentReviewSchema(
         document_type=DocumentType.CERTIFICATE_OF_QUALITY,
         role=DocumentRole.SUPPORTING_GOODS_DETAIL,
         title="Certificate of quality",
         fields=_INSPECTION_TECHNICAL_FIELDS,
+        line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
     ),
     DocumentType.INSPECTION_CERTIFICATE: DocumentReviewSchema(
         document_type=DocumentType.INSPECTION_CERTIFICATE,
         role=DocumentRole.SUPPORTING_GOODS_DETAIL,
         title="Inspection certificate",
         fields=_INSPECTION_TECHNICAL_FIELDS,
+        line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
     ),
     DocumentType.PAYMENT_ORDER: DocumentReviewSchema(
         document_type=DocumentType.PAYMENT_ORDER,

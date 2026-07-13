@@ -1,6 +1,7 @@
 """Typed document-reconciliation models for batch ingestion."""
 
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
 
@@ -373,14 +374,30 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
         field_usable_for={
             "origin.proof_type": _ORIGIN_REVIEW_USES,
             "origin.claimed_origin": _ORIGIN_REVIEW_USES,
+            "goods.origin_country": _ORIGIN_REVIEW_USES,
+            "goods.description": (
+                DocumentEvidenceUse.CLASSIFICATION,
+                DocumentEvidenceUse.ORIGIN,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "goods.document_hs_code": (
+                DocumentEvidenceUse.CLASSIFICATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
         },
         source_reliability_for_field={
             "origin.proof_type": "medium",
             "origin.claimed_origin": "high",
+            "goods.origin_country": "high",
+            "goods.description": "medium",
+            "goods.document_hs_code": "medium",
         },
         evidence_strength_for_field={
             "origin.proof_type": "corroborating",
             "origin.claimed_origin": "corroborating",
+            "goods.origin_country": "corroborating",
+            "goods.description": "corroborating",
+            "goods.document_hs_code": "corroborating",
         },
     ),
     DocumentType.PROOF_OF_ORIGIN: DocumentEvidencePolicy(
@@ -1813,6 +1830,14 @@ class SchemaLineItem(BaseModel):
         article_dimensions_present: Whether finished-article dimensions are visible.
         finished_article_indicators: Visible cues for finished articles.
         primary_form_indicators: Visible cues for primary-form goods.
+        certificate_reference: Certificate number linked to an origin goods row.
+        issuing_authority: Authority that issued the certificate.
+        analyte: Substance or property tested on a technical certificate row.
+        analysis_result: Result exactly as reported by the laboratory.
+        analysis_unit: Unit printed for the reported result.
+        test_method: Test or calculation method printed for the analyte.
+        specification: Acceptance range or specification printed for the analyte.
+        lot_batch_number: Product lot or batch linked to the result row.
         source_excerpt: Short OCR row supporting the item.
         confidence: Extraction confidence.
     """
@@ -1834,6 +1859,14 @@ class SchemaLineItem(BaseModel):
     article_dimensions_present: bool | None = None
     finished_article_indicators: list[str] = Field(default_factory=list)
     primary_form_indicators: list[str] = Field(default_factory=list)
+    certificate_reference: str | None = None
+    issuing_authority: str | None = None
+    analyte: str | None = None
+    analysis_result: str | None = None
+    analysis_unit: str | None = None
+    test_method: str | None = None
+    specification: str | None = None
+    lot_batch_number: str | None = None
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
@@ -2474,6 +2507,58 @@ class GoodsDeclarationFacts(BaseModel):
         return facts
 
 
+class CertificateOriginGoodsRow(BaseModel):
+    """Goods row extracted from a non-preferential origin certificate.
+
+    Args:
+        origin_country: Product-origin country printed for the row.
+        description: Goods description printed for the row.
+        quantity: Exact numeric quantity printed for the row.
+        unit: Quantity unit printed for the row.
+        document_hs_code: Supplier/authority-printed HS or CN candidate.
+        certificate_reference: Certificate number or reference.
+        issuing_authority: Issuing chamber or competent authority.
+        source_provenance: Page/table/row anchors supporting the row.
+        confidence: Aggregate extraction confidence.
+    """
+
+    origin_country: str | None = None
+    description: str = ""
+    quantity: Decimal | None = None
+    unit: str | None = None
+    document_hs_code: str | None = None
+    certificate_reference: str | None = None
+    issuing_authority: str | None = None
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+
+
+class TechnicalAnalysisRow(BaseModel):
+    """One analyte/result row from a COA or quality certificate.
+
+    Args:
+        product_description: Product description linked to the analysis row.
+        analyte: Substance, component, or property tested.
+        result: Result exactly as reported, including comparators when present.
+        unit: Unit printed for the result.
+        method: Test or calculation method.
+        specification: Acceptance range or product specification.
+        lot_batch_number: Lot or batch that the row describes.
+        source_provenance: Page/table/row anchors supporting the row.
+        confidence: Aggregate extraction confidence.
+    """
+
+    product_description: str = ""
+    analyte: str
+    result: str
+    unit: str | None = None
+    method: str | None = None
+    specification: str | None = None
+    lot_batch_number: str | None = None
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+
+
 class DeclarationFactBundle(BaseModel):
     """Typed declaration facts extracted from the shipment document bundle.
 
@@ -2488,6 +2573,8 @@ class DeclarationFactBundle(BaseModel):
         countries: Country facts.
         reference_numbers: Reference-number facts.
         goods: Goods row facts.
+        certificate_goods_rows: Goods rows preserved from origin certificates.
+        technical_analysis_rows: COA/quality analyte rows used as technical evidence.
         alternatives: Non-selected source facts retained for review.
         conflicts: Contradictions detected across declaration facts.
         missing_source_warnings: Missing-source warnings across declaration facts.
@@ -2503,6 +2590,8 @@ class DeclarationFactBundle(BaseModel):
     countries: CountryDeclarationFacts = Field(default_factory=CountryDeclarationFacts)
     reference_numbers: ReferenceNumberDeclarationFacts = Field(default_factory=ReferenceNumberDeclarationFacts)
     goods: GoodsDeclarationFacts = Field(default_factory=GoodsDeclarationFacts)
+    certificate_goods_rows: list[CertificateOriginGoodsRow] = Field(default_factory=list)
+    technical_analysis_rows: list[TechnicalAnalysisRow] = Field(default_factory=list)
     alternatives: list[DeclarationFact] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)

@@ -4,6 +4,7 @@ from customs_assistant.batch.document_intelligence.material_field_verifier impor
     MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    CertificateOriginGoodsRow,
     CountryDeclarationFacts,
     CurrencyDeclarationFacts,
     DeclarationFact,
@@ -68,6 +69,7 @@ from customs_assistant.batch.document_intelligence.models import (
     SupportingDocumentEvidenceItem,
     SupportingDocumentEvidenceStore,
     SupportingEvidenceBucket,
+    TechnicalAnalysisRow,
     TransportDeclarationFacts,
     TransportEvidence,
     TriageDecisionAudit,
@@ -157,6 +159,7 @@ __all__ = [
     "MAX_CORRECTION_SOURCE_EXCERPT_CHARS",
     "PACKET_DOCUMENT_CHECKLIST_KEYS",
     "ApprovedPacketSnapshot",
+    "CertificateOriginGoodsRow",
     "CountryDeclarationFacts",
     "CurrencyDeclarationFacts",
     "DeclarationFact",
@@ -261,6 +264,7 @@ __all__ = [
     "SupportingDocumentEvidenceItem",
     "SupportingDocumentEvidenceStore",
     "SupportingEvidenceBucket",
+    "TechnicalAnalysisRow",
     "TransportDeclarationFacts",
     "TransportEvidence",
     "TriageDecisionAudit",

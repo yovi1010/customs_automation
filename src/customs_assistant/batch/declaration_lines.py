@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.batch.document_intelligence import (
+    CertificateOriginGoodsRow,
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
@@ -25,6 +26,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentRecord,
     DocumentShipmentLinkage,
     DocumentType,
+    TechnicalAnalysisRow,
 )
 from customs_assistant.batch.document_intelligence.entity_graph import LinkDecision, PacketEntityGraph
 from customs_assistant.batch.document_intelligence.models import (
@@ -524,6 +526,7 @@ class ClassificationEvidenceProfile(BaseModel):
         specific_gravity: Specific gravity when supplied.
         physical_form_evidence: Structured physical form facts.
         document_hs_codes: Document-supplied HS/CN/TARIC code facts.
+        technical_analysis_rows: Product-matched COA/quality analyte rows.
         primary_form_indicators: Evidence pointing to primary-form goods.
         finished_article_indicators: Evidence pointing to finished articles.
         intended_use_indicators: Evidence pointing to grade/application.
@@ -556,6 +559,7 @@ class ClassificationEvidenceProfile(BaseModel):
     specific_gravity: Decimal | None = None
     physical_form_evidence: PhysicalFormEvidence | None = None
     document_hs_codes: list[DocumentSuppliedClassificationCode] = Field(default_factory=list)
+    technical_analysis_rows: list[TechnicalAnalysisRow] = Field(default_factory=list)
     primary_form_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
     finished_article_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
     intended_use_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
@@ -1440,6 +1444,23 @@ def _origin_country_candidate_facts(
     candidates: list[tuple[DeclarationFact, str, DocumentType]] = []
     if goods_line.origin_country is not None:
         candidates.append((goods_line.origin_country, "goods.origin_country", goods_line.source_document_type))
+    for fact in goods_line.supporting_facts:
+        if fact.key.casefold() == "goods.origin_country":
+            candidates.append((fact, "goods.origin_country", DocumentType.UNKNOWN))
+    for row in _certificate_goods_rows_for_line(goods_line, fact_bundle):
+        if row.origin_country:
+            candidates.append(
+                (
+                    _certificate_row_fact(
+                        row,
+                        key="goods.origin_country",
+                        value=row.origin_country,
+                        label="Certificate goods origin country",
+                    ),
+                    "goods.origin_country",
+                    DocumentType.CERTIFICATE_OF_ORIGIN,
+                )
+            )
     if fact_bundle.countries.origin_country is not None:
         candidates.append((fact_bundle.countries.origin_country, "country.origin_country", DocumentType.UNKNOWN))
     for fact in fact_bundle.alternatives:
@@ -2125,6 +2146,11 @@ def build_classification_evidence_profile(
         source_document_types=source_document_types or {},
         links_by_source=links_by_source,
     )
+    technical_analysis_rows = _technical_analysis_rows_for_line(
+        goods_line,
+        fact_bundle,
+        links_by_source=links_by_source,
+    )
     shipment_match_status, shipment_match_score = _profile_match_summary(
         document_hs_codes,
         primary_indicators,
@@ -2154,6 +2180,7 @@ def build_classification_evidence_profile(
         specific_gravity=specific_gravity,
         physical_form_evidence=physical_form_evidence,
         document_hs_codes=document_hs_codes,
+        technical_analysis_rows=technical_analysis_rows,
         primary_form_indicators=primary_indicators,
         finished_article_indicators=finished_indicators,
         intended_use_indicators=intended_use_indicators,
@@ -2178,6 +2205,7 @@ def _classification_facts(
     seen: set[tuple[str, str, str, str, int | None]] = set()
     for fact in (
         *goods_line.facts(),
+        *_certificate_classification_facts_for_line(goods_line, fact_bundle),
         *_supporting_classification_facts(
             supporting_lines,
             links_by_source=links_by_source,
@@ -2207,6 +2235,90 @@ def _classification_facts(
     return facts
 
 
+def _certificate_classification_facts_for_line(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+) -> list[DeclarationFact]:
+    """Return certificate description/code facts for the matching product."""
+
+    facts: list[DeclarationFact] = []
+    for row in _certificate_goods_rows_for_line(goods_line, fact_bundle):
+        if row.description:
+            facts.append(
+                _certificate_row_fact(
+                    row,
+                    key="goods.description",
+                    value=row.description,
+                    label="Certificate goods description",
+                )
+            )
+        if row.document_hs_code:
+            facts.append(
+                _certificate_row_fact(
+                    row,
+                    key="goods.document_hs_code",
+                    value=row.document_hs_code,
+                    label="Certificate printed HS/CN code",
+                )
+            )
+    return facts
+
+
+def _certificate_goods_rows_for_line(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+) -> list[CertificateOriginGoodsRow]:
+    """Return origin-certificate rows safely matched to one declaration line."""
+
+    description = _fact_text(goods_line.description) or ""
+    allow_unscoped = len(fact_bundle.goods.lines) == 1
+    return [
+        row
+        for row in fact_bundle.certificate_goods_rows
+        if (
+            (row.description and _product_descriptions_match(description, row.description))
+            or (not row.description and allow_unscoped)
+        )
+    ]
+
+
+def _certificate_row_fact(
+    row: CertificateOriginGoodsRow,
+    *,
+    key: str,
+    value: str,
+    label: str,
+) -> DeclarationFact:
+    """Convert a typed certificate row value into anchored decision evidence."""
+
+    anchors = [
+        DeclarationSourceAnchor(
+            source_document=provenance.source_document,
+            source_type=provenance.source_type,
+            field_path=key,
+            excerpt=provenance.excerpt,
+            page_number=provenance.page_number,
+            table_id=provenance.table_id,
+            row_number=provenance.row_number,
+            line_number=provenance.line_number,
+            confidence=min(provenance.confidence, row.confidence),
+            source_document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+            authority_reason="Matched origin-certificate goods row.",
+        )
+        for provenance in row.source_provenance
+    ]
+    return DeclarationFact(
+        key=key,
+        category=DeclarationFactCategory.GOODS,
+        value=value,
+        label=label,
+        confidence=row.confidence,
+        anchors=anchors,
+        material=True,
+        notes="Preserved from an origin-certificate goods row.",
+    )
+
+
 def _product_matched_supporting_goods_lines(
     primary_line: DeclarationGoodsLine,
     goods_lines: list[DeclarationGoodsLine],
@@ -2230,6 +2342,77 @@ def _product_matched_supporting_goods_lines(
             continue
         supporting_lines.append(supporting_line)
     return supporting_lines
+
+
+def _technical_analysis_rows_for_line(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+    *,
+    links_by_source: dict[str, DocumentLink],
+) -> list[TechnicalAnalysisRow]:
+    """Return linked COA/quality rows that describe one declaration product."""
+
+    description = _fact_text(goods_line.description) or ""
+    matched: list[TechnicalAnalysisRow] = []
+    for row in fact_bundle.technical_analysis_rows:
+        if row.product_description and not _product_descriptions_match(
+            description,
+            row.product_description,
+        ):
+            continue
+        if not _technical_analysis_row_may_enrich(
+            row,
+            links_by_source=links_by_source,
+        ):
+            continue
+        matched.append(row.model_copy(deep=True))
+    return matched
+
+
+def _product_descriptions_match(left: str, right: str) -> bool:
+    """Return whether two product descriptions have a safe lexical match."""
+
+    left_key = _compact_product_key(left)
+    right_key = _compact_product_key(right)
+    if left_key and right_key and (left_key in right_key or right_key in left_key):
+        return True
+    left_tokens = set(_product_match_tokens(left))
+    right_tokens = set(_product_match_tokens(right))
+    if not left_tokens or not right_tokens:
+        return False
+    shared = left_tokens & right_tokens
+    return len(shared) >= 2 and len(shared) / min(len(left_tokens), len(right_tokens)) >= 0.5
+
+
+def _technical_analysis_row_may_enrich(
+    row: TechnicalAnalysisRow,
+    *,
+    links_by_source: dict[str, DocumentLink],
+) -> bool:
+    """Return whether shipment linkage permits a technical row to classify."""
+
+    if not links_by_source:
+        return True
+    source_documents = {
+        provenance.source_document
+        for provenance in row.source_provenance
+        if provenance.source_document
+    }
+    if not source_documents:
+        return True
+    for source_document in source_documents:
+        link = links_by_source.get(source_document)
+        if link is None:
+            return True
+        if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
+            continue
+        if link.applicability == DocumentLinkApplicability.UNLINKED:
+            continue
+        if link.applicability == DocumentLinkApplicability.NEEDS_REVIEW:
+            return True
+        if DocumentEvidenceUse.CLASSIFICATION in link.usable_for:
+            return True
+    return False
 
 
 def _supporting_classification_facts(
@@ -3134,6 +3317,14 @@ def _classification_evidence_summary(profile: ClassificationEvidenceProfile) -> 
         )
         if codes:
             fragments.append(f"document HS/CN {codes}")
+    if profile.technical_analysis_rows:
+        fragments.append(
+            "analysis "
+            + "; ".join(
+                f"{row.analyte} {row.result}{row.unit or ''}"
+                for row in profile.technical_analysis_rows[:4]
+            )
+        )
     if profile.primary_form_indicators:
         fragments.append(
             "primary-form indicators "

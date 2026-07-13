@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from decimal import Decimal
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, ValidationError, field_validator
 
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
@@ -19,7 +20,10 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
     DocumentValidationReport,
 )
-from customs_assistant.core.models import CustomsMetadataValue
+from customs_assistant.core.models import CustomsMetadataValue  # noqa: TC001
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 
 HumanCorrectionType = Literal[
@@ -351,6 +355,31 @@ _SUPPORTED_TARGETS: dict[str, _CorrectionTarget] = {
     ),
 }
 
+_STRUCTURED_ROW_FIELD_RE = re.compile(
+    r"^(?P<collection>certificate_goods_rows|technical_analysis_rows)"
+    r"\[(?P<index>\d+)\]\.(?P<attribute>[a-z_]+)$"
+)
+_STRUCTURED_ROW_FIELDS: dict[str, set[str]] = {
+    "certificate_goods_rows": {
+        "origin_country",
+        "description",
+        "quantity",
+        "unit",
+        "document_hs_code",
+        "certificate_reference",
+        "issuing_authority",
+    },
+    "technical_analysis_rows": {
+        "product_description",
+        "analyte",
+        "result",
+        "unit",
+        "method",
+        "specification",
+        "lot_batch_number",
+    },
+}
+
 
 def apply_review_corrections(
     bundle: DocumentBundle,
@@ -375,6 +404,16 @@ def apply_review_corrections(
     for raw_correction in corrections:
         correction = _as_correction(raw_correction)
         field_key = correction.field_key.strip()
+        handled, row_audit, row_rejection = _apply_structured_row_correction(
+            updated_bundle,
+            correction,
+        )
+        if handled:
+            if row_audit is not None:
+                applied.append(row_audit)
+            if row_rejection is not None:
+                rejected.append(row_rejection)
+            continue
         target = _SUPPORTED_TARGETS.get(field_key)
         if target is None:
             rejected.append(
@@ -435,6 +474,92 @@ def apply_review_corrections(
         applied_corrections=applied,
         rejected_corrections=rejected,
         validation_report=validation_report,
+    )
+
+
+def _apply_structured_row_correction(
+    bundle: DocumentBundle,
+    correction: ReviewFieldCorrection,
+) -> tuple[
+    bool,
+    ReviewCorrectionAuditRecord | None,
+    ReviewCorrectionRejection | None,
+]:
+    """Apply a correction to a preserved certificate or analysis row."""
+
+    field_key = correction.field_key.strip()
+    match = _STRUCTURED_ROW_FIELD_RE.fullmatch(field_key)
+    if match is None:
+        return False, None, None
+    collection_name = match.group("collection")
+    attribute_name = match.group("attribute")
+    if attribute_name not in _STRUCTURED_ROW_FIELDS[collection_name]:
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Unsupported structured row field: {field_key}",
+        )
+    if not _has_corrected_value(correction.corrected_value):
+        return True, None, _row_correction_rejection(
+            correction,
+            "Correction value is empty.",
+        )
+
+    rows = getattr(bundle.declaration_facts, collection_name)
+    row_index = int(match.group("index"))
+    if row_index >= len(rows):
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Structured row index is out of range: {row_index}",
+        )
+    row = rows[row_index]
+    previous_raw = getattr(row, attribute_name)
+    payload = row.model_dump(mode="python")
+    payload[attribute_name] = correction.corrected_value
+    try:
+        corrected_row = type(row).model_validate(payload)
+    except ValidationError as exc:
+        return True, None, _row_correction_rejection(
+            correction,
+            f"Correction value is invalid for {field_key}: {exc.errors()[0]['msg']}",
+        )
+    rows[row_index] = corrected_row
+
+    first_provenance = corrected_row.source_provenance[0] if corrected_row.source_provenance else None
+    source_document = correction.source_document or (
+        first_provenance.source_document if first_provenance is not None else ""
+    )
+    page_range = list(correction.page_range)
+    if not page_range and first_provenance is not None and first_provenance.page_number is not None:
+        page_range = [first_provenance.page_number]
+    previous_value: CustomsMetadataValue = (
+        str(previous_raw) if isinstance(previous_raw, Decimal) else previous_raw
+    )
+    return (
+        True,
+        ReviewCorrectionAuditRecord(
+            field_key=field_key,
+            previous_value=previous_value,
+            corrected_value=correction.corrected_value,
+            reviewer_id=correction.reviewer_id,
+            source_document=source_document,
+            page_range=page_range,
+            correction_id=correction.correction_id,
+        ),
+        None,
+    )
+
+
+def _row_correction_rejection(
+    correction: ReviewFieldCorrection,
+    reason: str,
+) -> ReviewCorrectionRejection:
+    """Return a consistent rejection for a structured-row correction."""
+
+    return ReviewCorrectionRejection(
+        field_key=correction.field_key,
+        corrected_value=correction.corrected_value,
+        reason=reason,
+        correction_id=correction.correction_id,
     )
 
 
