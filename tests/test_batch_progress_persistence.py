@@ -143,6 +143,31 @@ def test_extraction_retry_reset_is_durable_before_item_rebuild(tmp_path) -> None
     assert recovered.last_accessed == accessed
 
 
+def test_extraction_retry_reset_refuses_completed_persisted_job(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="completed-job",
+            status=JobStatus.COMPLETE,
+            processed_items=1,
+            total_items=1,
+            items=[ProcessedLineItem(line_number=1, description="complete")],
+        )
+    )
+    stale_retry = BatchJob(
+        job_id="completed-job",
+        status=JobStatus.PROCESSING,
+        total_items=2,
+    )
+
+    assert repository.reset_extraction_progress(stale_retry) is False
+
+    persisted = repository["completed-job"]
+    assert persisted.status is JobStatus.COMPLETE
+    assert persisted.processed_items == persisted.total_items == 1
+    assert [item.description for item in persisted.items] == ["complete"]
+
+
 @pytest.mark.asyncio
 async def test_recovered_legacy_extraction_rebuilds_partial_items_without_duplicates(tmp_path) -> None:
     repository = BatchJobRepository(tmp_path / "jobs.sqlite")
