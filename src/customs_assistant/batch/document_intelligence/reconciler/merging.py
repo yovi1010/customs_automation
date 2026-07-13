@@ -1103,6 +1103,7 @@ class ReconcilerMergingMixin:
 
         def link_for(record: DocumentRecord) -> EntityGraphLink | None:
             return links_by_source_id.get(record.document_id or record.segment_id)
+
         seen: set[tuple[str, str, str, str, str]] = set()
 
         def add_item(item: SupportingDocumentEvidenceItem) -> None:
@@ -1740,14 +1741,51 @@ class ReconcilerMergingMixin:
 
         party_overlap = self._bundle_party_tokens(primary_bundle) & self._bundle_party_tokens(support_bundle)
         date_overlap = self._bundle_date_tokens(primary_bundle) & self._bundle_date_tokens(support_bundle)
+        primary_invoice_identity = self._invoice_identity(primary_bundle)
+        support_invoice_identity = self._invoice_identity(support_bundle)
+        matching_invoice_fields = tuple(
+            field
+            for field in (
+                "invoice_number",
+                "seller",
+                "buyer",
+                "currency",
+                "amount",
+                "date",
+                "line_fingerprint",
+            )
+            if primary_invoice_identity.get(field)
+            and primary_invoice_identity.get(field) == support_invoice_identity.get(field)
+        )
+        conflicting_invoice_fields = tuple(
+            field
+            for field in (
+                "invoice_number",
+                "seller",
+                "buyer",
+                "currency",
+                "amount",
+                "date",
+                "line_fingerprint",
+            )
+            if primary_invoice_identity.get(field)
+            and support_invoice_identity.get(field)
+            and primary_invoice_identity.get(field) != support_invoice_identity.get(field)
+        )
         medium_score = (
             int(bool(party_overlap)) + int(bool(date_overlap)) + int(bool(shared_goods)) + int(bool(shared_quantities))
         )
         same_invoice_representation = (
             primary_record.document_type == DocumentType.COMMERCIAL_INVOICE
             and support_record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and "invoice_number" in matching_invoice_fields
+            and len(matching_invoice_fields) >= 5
+            and not conflicting_invoice_fields
+        )
+        credit_debit_relation = (
+            support_record.document_type == DocumentType.CREDIT_NOTE
             and bool(shared_refs)
-            and bool(party_overlap or date_overlap or shared_goods or same_parent_bundle)
+            and bool(party_overlap or date_overlap or shared_goods)
         )
 
         reasons: list[str] = []
@@ -1770,6 +1808,9 @@ class ReconcilerMergingMixin:
             reasons.append("same bundled upload")
         if same_invoice_representation:
             reasons.append("matching commercial invoice representation")
+            reasons.extend(f"matching invoice {field}" for field in matching_invoice_fields)
+        if credit_debit_relation:
+            reasons.append("credit/debit document references the primary invoice")
 
         has_strong_link = bool(shared_refs or shared_ids or same_parent_bundle)
         has_medium_link = medium_score >= 2 and not product_mismatch
@@ -1781,6 +1822,8 @@ class ReconcilerMergingMixin:
             applicability = DocumentLinkApplicability.LINKED
             if same_invoice_representation:
                 relation = "represents_same_invoice_transaction"
+            elif credit_debit_relation:
+                relation = "adjusts_invoice_value"
             elif has_current_origin_proof and not (has_strong_link or has_medium_link):
                 relation = "supports_primary_origin_document"
             else:
@@ -2005,6 +2048,55 @@ class ReconcilerMergingMixin:
                 if token:
                     tokens.add(token)
         return tokens
+
+    def _invoice_identity(self, bundle: DocumentBundle | None) -> dict[str, str]:
+        """Return normalized invoice identity fields used for representation review."""
+
+        if bundle is None:
+            return {}
+        facts = bundle.declaration_facts
+
+        def fact_value(fact: object | None) -> str:
+            value = getattr(fact, "value", None)
+            if value in (None, ""):
+                return ""
+            if isinstance(value, dict):
+                value = value.get("parsed_date") or value.get("raw_date") or value
+            return re.sub(r"[^A-Z0-9]+", "", str(value).upper())
+
+        line_parts = []
+        for line in facts.goods.lines:
+            line_parts.append(
+                "|".join(
+                    (
+                        fact_value(line.description),
+                        fact_value(line.quantity),
+                        fact_value(line.unit),
+                        fact_value(line.value),
+                    )
+                )
+            )
+        if not line_parts:
+            line_parts = [
+                "|".join(
+                    (
+                        re.sub(r"[^A-Z0-9]+", "", candidate.description.upper()),
+                        str(candidate.quantity or ""),
+                        str(candidate.value or ""),
+                    )
+                )
+                for candidate in bundle.goods_candidates
+            ]
+        line_fingerprint = hashlib.sha256("\n".join(sorted(line_parts)).encode()).hexdigest() if any(line_parts) else ""
+        return {
+            "invoice_number": fact_value(facts.invoice.invoice_number or facts.reference_numbers.invoice_number),
+            "seller": fact_value(facts.parties.seller),
+            "buyer": fact_value(facts.parties.buyer),
+            "currency": fact_value(facts.currencies.transaction_currency),
+            "amount": fact_value(facts.invoice.total_amount or facts.invoice.goods_value),
+            "date": fact_value(facts.invoice.invoice_date),
+            "line_fingerprint": line_fingerprint,
+        }
 
     def _bundle_item_identifiers(self, bundle: DocumentBundle | None) -> set[str]:
         """Return item-level identifiers such as VINs or serials."""

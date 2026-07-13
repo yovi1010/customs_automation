@@ -96,6 +96,16 @@ class ReviewDocument(_SurfaceModel):
     page_text: tuple[tuple[int, str], ...] = ()
 
 
+class ReviewInvoiceRelationship(_SurfaceModel):
+    """Reviewer-facing relationship between two invoice representations."""
+
+    link_id: str
+    source_entity_id: str
+    target_entity_id: str
+    relationship: str
+    decision: str
+
+
 class PacketReviewSurface(_SurfaceModel):
     """UI-only projection over immutable packet review contracts."""
 
@@ -110,6 +120,7 @@ class PacketReviewSurface(_SurfaceModel):
     documents: tuple[ReviewDocument, ...] = ()
     header_facts: tuple[ReviewFact, ...] = ()
     rows: tuple[ReviewRow, ...] = ()
+    invoice_relationships: tuple[ReviewInvoiceRelationship, ...] = ()
     conflict_labels: tuple[str, ...] = ()
     stale_domains: tuple[str, ...] = ()
     audit_labels: tuple[str, ...] = ()
@@ -234,6 +245,15 @@ def render_packet_review_surface(
             _list_panel("Audit history", surface.audit_labels[-MAX_AUDIT_EVENTS:], "No review commands yet."),
             cls="row row-cols-1 row-cols-lg-2 g-3 mb-3",
         ),
+        Section(
+            H3("Invoice transaction relationships", cls="h5"),
+            *(_invoice_relationship_card(surface, item) for item in surface.invoice_relationships),
+            _empty("No possible duplicate, credit/debit, or independent invoice relationships were found.")
+            if not surface.invoice_relationships
+            else "",
+            cls="card card-body mb-3",
+            aria_label="Invoice transaction relationships",
+        ),
         Form(
             Hidden(name="expected_revision", value=str(surface.revision)),
             Hidden(name="command_type", value=ReviewCommandType.APPROVE_DOMAIN.value),
@@ -322,6 +342,55 @@ def _correction_form(surface: PacketReviewSurface, row: ReviewRow):
             hx_swap="outerHTML",
             cls="mt-2",
         ),
+    )
+
+
+def _invoice_relationship_card(
+    surface: PacketReviewSurface,
+    relationship: ReviewInvoiceRelationship,
+):
+    options = (
+        ("same_transaction", "Same transaction"),
+        ("credit_debit_relation", "Credit/debit relation"),
+        ("independent_invoice", "Independent invoice"),
+    )
+    return Article(
+        Strong(f"{relationship.source_entity_id} ↔ {relationship.target_entity_id}"),
+        P(
+            f"Current: {relationship.relationship} · {relationship.decision}",
+            cls="small text-body-secondary mb-2",
+        ),
+        Form(
+            Hidden(name="expected_revision", value=str(surface.revision)),
+            Hidden(name="command_type", value=ReviewCommandType.SET_INVOICE_RELATIONSHIP.value),
+            Hidden(name="target_id", value=relationship.link_id),
+            Label(
+                "Review reason",
+                Input(name="reason", required=True, cls="form-control form-control-sm mb-2"),
+            ),
+            Div(
+                *(
+                    Button(
+                        label,
+                        type="submit",
+                        name="after_value",
+                        value=value,
+                        cls=(
+                            "btn btn-sm btn-primary"
+                            if relationship.relationship == value
+                            else "btn btn-sm btn-outline-secondary"
+                        ),
+                    )
+                    for value, label in options
+                ),
+                cls="d-flex flex-wrap gap-2",
+            ),
+            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+            hx_swap="outerHTML",
+        ),
+        cls="border rounded p-2 mb-2",
+        data_invoice_relationship_link=relationship.link_id,
     )
 
 

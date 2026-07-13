@@ -67,7 +67,7 @@ def initialize_packet_review_state(
         command_log_position=0,
         reviewed_values=values,
         reviewed_rows=rows,
-        reviewed_links=tuple(bundle.approved_entity_links()),
+        reviewed_links=tuple(bundle.entity_graph.links),
         issues=issues,
         schema_versions={
             "document_bundle": "document_bundle.v1",

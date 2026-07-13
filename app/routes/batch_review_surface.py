@@ -10,8 +10,13 @@ from app.components.batch_review_surface import (
     PacketReviewSurface,
     ReviewDocument,
     ReviewFact,
+    ReviewInvoiceRelationship,
     ReviewRow,
     SourceLink,
+)
+from customs_assistant.batch.document_intelligence.entity_graph import (
+    InvoiceRelationshipDecision,
+    review_invoice_relationship,
 )
 from customs_assistant.batch.document_intelligence.review_commands import (
     PacketReviewCommand,
@@ -116,12 +121,34 @@ def build_packet_review_surface(
         f"{_enum_value(state.dimension)}: {_enum_value(state.status)}"
         for state in (readiness.dimensions if readiness else ())
     )
+    invoice_relationship_link_types = {
+        "adjusts_invoice_value",
+        "independent_invoice",
+        "possible_invoice_representation",
+        "represents_same_invoice_transaction",
+    }
+    reviewed_links = snapshot.reviewed_links
+    invoice_relationships = tuple(
+        ReviewInvoiceRelationship(
+            link_id=item.link_id,
+            source_entity_id=item.source_entity_id,
+            target_entity_id=item.target_entity_id,
+            relationship={
+                "adjusts_invoice_value": InvoiceRelationshipDecision.CREDIT_DEBIT_RELATION.value,
+                "independent_invoice": InvoiceRelationshipDecision.INDEPENDENT_INVOICE.value,
+                "represents_same_invoice_transaction": InvoiceRelationshipDecision.SAME_TRANSACTION.value,
+            }.get(item.link_type, item.link_type),
+            decision=_enum_value(item.decision),
+        )
+        for item in reviewed_links
+        if item.link_type in invoice_relationship_link_types
+    )
     conflicts = []
     if bundle:
         conflicts.extend(
             f"{item.field_key}: {item.suggested_reviewer_action}" for item in bundle.entity_graph.conflicts
         )
-        conflicts.extend(f"Link {item.link_id}: {_enum_value(item.decision)}" for item in bundle.entity_graph.links)
+    conflicts.extend(f"Link {item.link_id}: {_enum_value(item.decision)}" for item in reviewed_links)
     log = job.packet_review_command_log
     audit = tuple(
         f"Revision {index}: {_enum_value(command.command_type)} · {command.target_id} · {command.reason}"
@@ -145,6 +172,7 @@ def build_packet_review_surface(
         documents=documents,
         header_facts=headers,
         rows=rows,
+        invoice_relationships=invoice_relationships,
         conflict_labels=tuple(sorted(conflicts)),
         stale_domains=stale,
         audit_labels=audit,
@@ -273,6 +301,21 @@ def append_packet_review_command(
         return True
     values = dict(previous.reviewed_values)
     rows = {item.line_id: item for item in previous.reviewed_rows}
+    reviewed_links = previous.reviewed_links
+    if command_type == ReviewCommandType.SET_INVOICE_RELATIONSHIP:
+        relationship = InvoiceRelationshipDecision(str(after_value))
+        if not any(link.link_id == target_id for link in reviewed_links):
+            raise ValueError("unknown invoice relationship link")
+        reviewed_links = tuple(
+            review_invoice_relationship(
+                link,
+                relationship=relationship,
+                reviewer_command_id=command.command_id,
+            )
+            if link.link_id == target_id
+            else link
+            for link in reviewed_links
+        )
     if command_type == ReviewCommandType.CORRECT_FACT and after_value is not None:
         values[target_id] = after_value
     elif command_type in {
@@ -298,7 +341,7 @@ def append_packet_review_command(
         command_log_position=updated_log.revision,
         reviewed_values=values,
         reviewed_rows=tuple(rows.values()),
-        reviewed_links=previous.reviewed_links,
+        reviewed_links=reviewed_links,
         issues=issues,
         schema_versions=previous.schema_versions,
         actor_id=actor_id,

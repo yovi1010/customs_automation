@@ -10,6 +10,9 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from customs_assistant.batch.document_intelligence.entity_graph import (
+    InvoiceRelationshipDecision,
+)
 from customs_assistant.core.observations import ExactCustomsNumber  # noqa: TC001
 
 
@@ -35,6 +38,7 @@ class ReviewCommandType(StrEnum):
     RESOLVE_ISSUE = "resolve_issue"
     DISMISS_ISSUE = "dismiss_issue"
     APPROVE_LINK = "approve_link"
+    SET_INVOICE_RELATIONSHIP = "set_invoice_relationship"
     APPROVE_ALLOCATION = "approve_allocation"
 
 
@@ -82,6 +86,10 @@ class PacketReviewCommand(_ReviewModel):
             raise ValueError("goods_row line_id must match target_id")
         if self.command_type == ReviewCommandType.CORRECT_FACT and self.after_value is None:
             raise ValueError("fact correction requires after_value")
+        if self.command_type == ReviewCommandType.SET_INVOICE_RELATIONSHIP and self.after_value not in {
+            item.value for item in InvoiceRelationshipDecision
+        }:
+            raise ValueError("invoice relationship command requires a supported decision")
         return self
 
     def payload_sha256(self) -> str:

@@ -5302,6 +5302,7 @@ async def post(request, job_id: str, session=None):
         ReviewCommandType.RESOLVE_ISSUE,
         ReviewCommandType.DISMISS_ISSUE,
         ReviewCommandType.APPROVE_DOMAIN,
+        ReviewCommandType.SET_INVOICE_RELATIONSHIP,
     }
     if command_type not in supported_commands:
         return PlainTextResponse("Unsupported review command.", status_code=400)

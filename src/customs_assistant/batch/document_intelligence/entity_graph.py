@@ -28,6 +28,14 @@ class AllocationDecision(StrEnum):
     NEEDS_REVIEW = "needs_review"
 
 
+class InvoiceRelationshipDecision(StrEnum):
+    """Reviewer decision for two invoice documents in one packet."""
+
+    SAME_TRANSACTION = "same_transaction"
+    CREDIT_DEBIT_RELATION = "credit_debit_relation"
+    INDEPENDENT_INVOICE = "independent_invoice"
+
+
 class GraphEntity(_GraphModel):
     """Stable packet entity independent of filenames."""
 
@@ -87,8 +95,7 @@ class EntityGraphLink(_GraphModel):
         if self.observations and tuple(item.observation_id for item in self.observations) != self.observation_ids:
             raise ValueError("link observation IDs must match stored observation payloads")
         if any(
-            item.source_entity_id != self.source_entity_id
-            or item.target_entity_id != self.target_entity_id
+            item.source_entity_id != self.source_entity_id or item.target_entity_id != self.target_entity_id
             for item in self.observations
         ):
             raise ValueError("link observation is not bound to the relationship entities")
@@ -210,6 +217,38 @@ class PacketEntityGraph(_GraphModel):
         """Return only approved links for downstream domain adapters."""
 
         return [item for item in self.links if item.decision == LinkDecision.APPROVED]
+
+
+def review_invoice_relationship(
+    link: EntityGraphLink,
+    *,
+    relationship: InvoiceRelationshipDecision,
+    reviewer_command_id: str,
+) -> EntityGraphLink:
+    """Apply a reversible reviewer decision without discarding link evidence."""
+
+    link_type = {
+        InvoiceRelationshipDecision.SAME_TRANSACTION: "represents_same_invoice_transaction",
+        InvoiceRelationshipDecision.CREDIT_DEBIT_RELATION: "adjusts_invoice_value",
+        InvoiceRelationshipDecision.INDEPENDENT_INVOICE: "independent_invoice",
+    }[relationship]
+    decision = (
+        LinkDecision.REJECTED
+        if relationship is InvoiceRelationshipDecision.INDEPENDENT_INVOICE
+        else LinkDecision.APPROVED
+    )
+    return link.model_copy(
+        update={
+            "link_type": link_type,
+            "decision": decision,
+            "reviewer_command_id": reviewer_command_id,
+            "exclusion_reasons": (
+                ("Reviewer confirmed this is an independent invoice.",)
+                if relationship is InvoiceRelationshipDecision.INDEPENDENT_INVOICE
+                else ()
+            ),
+        }
+    )
 
 
 def detect_entity_conflicts(facts: list[EntityFact]) -> list[EntityConflict]:
