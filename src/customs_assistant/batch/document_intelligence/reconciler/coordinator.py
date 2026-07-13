@@ -30,6 +30,9 @@ from customs_assistant.batch.document_intelligence.models import (
     document_evidence_uses,
     document_legal_function,
 )
+from customs_assistant.batch.document_intelligence.legal_evidence_policy import (
+    legal_evidence_hard_negative_reason,
+)
 from customs_assistant.batch.document_intelligence.entity_graph import GraphEntity, PacketEntityGraph
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.reconciler.classification import (
@@ -1663,6 +1666,10 @@ class DocumentReconciler(
             record.document_type = document.confirmed_document_type
         if document.confirmed_role is not None:
             record.role = document.confirmed_role
+        hard_negative_reason = legal_evidence_hard_negative_reason(document.text)
+        if hard_negative_reason is not None:
+            record.document_type = DocumentType.RULES_OR_GUIDANCE
+            record.role = DocumentRole.IGNORE
         record.legal_function = document_legal_function(record.document_type)
         record.usable_for = document_evidence_uses(record.document_type, record.role)
         self._sanitize_origin_evidence_for_document_type(
@@ -1701,7 +1708,13 @@ class DocumentReconciler(
                 provenance.page_number = document.page_range[0]
         if document.page_range:
             self._apply_page_number_to_bundle_facts(bundle, document.page_range[0])
-        if self._has_unconfirmed_material_triage_disagreement(document):
+        if hard_negative_reason is not None:
+            self._downgrade_legal_evidence_hard_negative_bundle(
+                bundle,
+                record,
+                reason=hard_negative_reason,
+            )
+        elif self._has_unconfirmed_material_triage_disagreement(document):
             self._downgrade_unconfirmed_material_triage_bundle(bundle, record)
 
     @staticmethod
@@ -1728,7 +1741,11 @@ class DocumentReconciler(
         warning = "Unconfirmed material triage disagreement; extracted facts are review-only."
         if warning not in record.warnings:
             record.warnings.append(warning)
-        self._move_origin_evidence_to_review(bundle, record)
+        self._move_origin_evidence_to_review(
+            bundle,
+            record,
+            notes=("Document triage disagrees on legal use; retained for reviewer confirmation before origin use."),
+        )
         if record.document_type != DocumentType.COMMERCIAL_INVOICE:
             bundle.goods_candidates = []
             bundle.merged_goods_candidates = []
@@ -1747,10 +1764,40 @@ class DocumentReconciler(
             if self._declaration_fact_from_record(countries.origin_country, record):
                 countries.origin_country = None
 
+    def _downgrade_legal_evidence_hard_negative_bundle(
+        self,
+        bundle: DocumentBundle,
+        record: DocumentRecord,
+        *,
+        reason: str,
+    ) -> None:
+        """Bar guidance, samples, and disclaimed forms from positive evidence use."""
+
+        record.usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
+        warning = f"Legal-evidence hard negative ({reason}); document is review-only guidance."
+        if warning not in record.warnings:
+            record.warnings.append(warning)
+        self._move_origin_evidence_to_review(
+            bundle,
+            record,
+            notes=(
+                "The source disclaims evidentiary use or is guidance, a sample, "
+                "a specimen, or a template; retained for review only."
+            ),
+        )
+        bundle.goods_candidates = []
+        bundle.merged_goods_candidates = []
+        bundle.declaration_facts.goods.lines = []
+        countries = bundle.declaration_facts.countries
+        if self._declaration_fact_from_record(countries.origin_country, record):
+            countries.origin_country = None
+
     @staticmethod
     def _move_origin_evidence_to_review(
         bundle: DocumentBundle,
         record: DocumentRecord,
+        *,
+        notes: str,
     ) -> None:
         """Downgrade origin facts from a disputed source to review-only facts."""
 
@@ -1767,10 +1814,7 @@ class DocumentReconciler(
                         "label": "Origin evidence needs review",
                         "material": False,
                         "requires_confirmation": True,
-                        "notes": (
-                            "Document triage disagrees on legal use; retained for reviewer "
-                            "confirmation before origin use."
-                        ),
+                        "notes": notes,
                     }
                 )
             )

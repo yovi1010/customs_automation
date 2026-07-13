@@ -411,7 +411,7 @@ def test_incomplete_valuation_does_not_export_zero_customs_value_eur() -> None:
 
 @pytest.mark.asyncio
 async def test_set4_triage_snippets_keep_document_types_and_party_context() -> None:
-    """A.TR reverse pages and BG declarations should keep deterministic types."""
+    """A.TR instructions stay review-only while BG declarations keep their type."""
 
     fixture = _load_model(
         FIXTURE_ROOT / "set4_efatura" / "document_triage.json",

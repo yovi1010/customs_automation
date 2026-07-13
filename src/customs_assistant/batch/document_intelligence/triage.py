@@ -11,6 +11,10 @@ from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
+from customs_assistant.batch.document_intelligence.legal_evidence_policy import (
+    is_legal_evidence_hard_negative,
+    legal_evidence_hard_negative_reason,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DocumentEvidenceUse,
     DocumentRole,
@@ -101,6 +105,10 @@ unknown.
 
 Use extraction profiles:
 invoice, transport, packing, origin, bom, technical, generic, ignore.
+
+Guidance, examples, specimens, blank templates, training/reference forms, and
+documents that say they do not certify or are not a certificate are review-only.
+They must never receive a positive origin, movement, valuation, or transport role.
 """
 
 
@@ -731,6 +739,7 @@ class DocumentTriageClassifier:
             deterministic.document_type != llm_decision.document_type or deterministic.role != llm_decision.role
         )
         disagreement_scope = self._triage_disagreement_scope(deterministic, llm_decision) if disagreement else []
+        hard_negative = is_legal_evidence_hard_negative(text)
         material_review_decision = (
             self._resolve_material_disagreement(
                 text,
@@ -738,10 +747,20 @@ class DocumentTriageClassifier:
                 llm_decision=llm_decision,
                 disagreement_scope=disagreement_scope,
             )
-            if disagreement
+            if disagreement and not hard_negative
             else None
         )
-        if material_review_decision is not None:
+        if hard_negative:
+            final_decision = self._legal_evidence_hard_negative_decision(
+                text,
+                filename=filename,
+                source_type=source_type,
+                page_number=page_number,
+                base_decision=deterministic,
+                llm_decision=llm_decision,
+            )
+            final_decision_reason = "legal_evidence_hard_negative"
+        elif material_review_decision is not None:
             final_decision = material_review_decision
             final_decision_reason = "legal_material_disagreement_needs_review"
         elif llm_decision.confidence >= deterministic.confidence:
@@ -904,19 +923,6 @@ class DocumentTriageClassifier:
                 disagreement_scope=scope,
             )
         if deterministic_strong and llm_strong:
-            selected = self._safest_specific_disagreement_decision(
-                text,
-                deterministic=deterministic,
-                llm_decision=llm_decision,
-                fallback_language_codes=language_codes,
-            )
-            if selected is not None:
-                return self._material_review_decision(
-                    selected,
-                    deterministic=deterministic,
-                    llm_decision=llm_decision,
-                    disagreement_scope=scope,
-                )
             return self._unknown_material_review_decision(
                 deterministic=deterministic,
                 llm_decision=llm_decision,
@@ -988,6 +994,12 @@ class DocumentTriageClassifier:
     ) -> DocumentTriageDecision:
         """Return a selected family with review-required disagreement metadata."""
 
+        is_review_only_guidance = selected.document_type in {
+            DocumentType.RULES_OR_GUIDANCE,
+            DocumentType.INSTRUCTION_PAGE,
+        }
+        role = DocumentRole.IGNORE if is_review_only_guidance else selected.role
+        profile = ExtractionProfile.IGNORE if is_review_only_guidance else selected.recommended_extraction_profile
         missing = self._material_review_missing_signals(
             selected,
             deterministic=deterministic,
@@ -1000,8 +1012,10 @@ class DocumentTriageClassifier:
                 "text_truncated": selected.text_truncated or llm_decision.text_truncated,
                 "input_chars_sent_to_llm": llm_decision.input_chars_sent_to_llm,
                 "source": self._append_source(selected.source, "material_review"),
+                "role": role,
+                "recommended_extraction_profile": profile,
                 "legal_function": legal_function or self._legal_function_for_document_type(selected.document_type),
-                "usable_for": self._triage_uses_for_document(selected.document_type, selected.role),
+                "usable_for": self._triage_uses_for_document(selected.document_type, role),
                 "triage_disagreement_scope": disagreement_scope,
             }
         )
@@ -1553,6 +1567,13 @@ class DocumentTriageClassifier:
         )
         if artifact_decision is not None:
             return artifact_decision
+        if is_legal_evidence_hard_negative(normalized):
+            return self._legal_evidence_hard_negative_decision(
+                normalized,
+                filename=filename,
+                source_type=source_type,
+                page_number=page_number,
+            )
         notification_decision = self._notification_letter_decision(
             normalized,
             filename=filename,
@@ -1652,6 +1673,59 @@ class DocumentTriageClassifier:
             signal_explanation=signal_explanation,
         )
         return self._apply_candidate_calibration(decision)
+
+    def _legal_evidence_hard_negative_decision(
+        self,
+        text: str,
+        *,
+        filename: str,
+        source_type: str,
+        page_number: int | None,
+        base_decision: DocumentTriageDecision | None = None,
+        llm_decision: DocumentTriageDecision | None = None,
+    ) -> DocumentTriageDecision:
+        """Return a non-positive decision for guidance or non-live legal forms."""
+
+        reason = legal_evidence_hard_negative_reason(text) or "legal_evidence_hard_negative"
+        content_lines = [line.strip() for line in text.splitlines() if line.strip()]
+        evidence = self._limit_strings(content_lines[:3], limit=3, max_len=240)
+        confidence = max(base_decision.confidence if base_decision else 0.0, 0.99)
+        provenance = list(base_decision.source_provenance) if base_decision is not None else []
+        provenance.append(
+            EvidenceProvenance(
+                source_document=filename,
+                source_type=source_type,
+                field_path="document_triage.legal_evidence_hard_negative",
+                excerpt=evidence[0] if evidence else "legal evidence hard negative",
+                page_number=page_number,
+                confidence=confidence,
+            )
+        )
+        return DocumentTriageDecision(
+            filename=filename,
+            document_type=DocumentType.RULES_OR_GUIDANCE,
+            role=DocumentRole.IGNORE,
+            confidence=confidence,
+            page_range=[page_number] if page_number is not None else [],
+            evidence_snippets=evidence,
+            missing_signals=[],
+            recommended_extraction_profile=ExtractionProfile.IGNORE,
+            needs_human_review=False,
+            rationale=f"Legal-evidence hard negative ({reason}); retained as review-only guidance.",
+            source=self._append_source(base_decision.source, "hard_negative_policy")
+            if base_decision is not None
+            else "deterministic+hard_negative_policy",
+            source_provenance=provenance,
+            legal_function="review_only_guidance",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            text_truncated=llm_decision.text_truncated if llm_decision else False,
+            input_chars_original=base_decision.input_chars_original if base_decision else len(text),
+            input_chars_sent_to_llm=llm_decision.input_chars_sent_to_llm if llm_decision else 0,
+            detected_languages=list(base_decision.detected_languages) if base_decision else [],
+            language_confidence=base_decision.language_confidence if base_decision else 0.0,
+            applied_language_packs=list(base_decision.applied_language_packs) if base_decision else [],
+            signal_explanation=base_decision.signal_explanation if base_decision else TriageSignalExplanation(),
+        )
 
     def _apply_candidate_calibration(
         self,

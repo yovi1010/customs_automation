@@ -6,8 +6,8 @@
       "id": "atr_reverse_page",
       "filename": "A_TR.pdf",
       "page_number": 2,
-      "expected_document_type": "atr_movement_certificate",
-      "expected_role": "supporting_origin",
+      "expected_document_type": "rules_or_guidance",
+      "expected_role": "ignore",
       "text": "NOTES\nA description of the products must be given in the box reserved for this purpose without leaving any blank lines.\nWhere the box is not completely filled, a horizontal line must be drawn below the last line of the description, the empty space being crossed through.\n9. Enter the number of the item in question in relation to the total number of articles on the certificate.\n10. Enter the marks, numbers, quantity, kind of packages and the normal trade description of the goods.\nDolasim Belgesi A.TR explanatory notes"
     },
     {
