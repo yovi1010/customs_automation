@@ -284,6 +284,8 @@ def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -
 
     assert updated_lines[0].hs_code == "390410"
     assert item.taric_code == "390410"
+    assert item.source_identity_sha256 is not None
+    assert len(item.source_identity_sha256) == 64
     assert item.reviewer_candidate_code == "0000000000"
     assert item.classification_candidate_confirmed is False
 

@@ -684,6 +684,7 @@ class ProcessedLineItem(BaseModel):
     line_number: int
     line_id: str | None = None
     source_line_id: str | None = None
+    source_identity_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     description: str
 
     # Classification

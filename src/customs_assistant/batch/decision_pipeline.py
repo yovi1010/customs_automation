@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 from datetime import date
@@ -1415,6 +1416,7 @@ def _processed_item_from_declaration(
         line_number=line_number,
         line_id=line.line_id,
         source_line_id=line.source_line_id,
+        source_identity_sha256=_source_identity_sha256(line),
         description=line.description,
         extraction_confidence=line.confidence,
         source_provenance=[reference.to_provenance() for reference in line.document_references],
@@ -1474,6 +1476,7 @@ def _pending_processed_item_from_declaration(
         line_number=line_number,
         line_id=line.line_id,
         source_line_id=line.source_line_id,
+        source_identity_sha256=_source_identity_sha256(line),
         description=line.description,
         extraction_confidence=line.confidence,
         source_provenance=[reference.to_provenance() for reference in line.document_references],
@@ -1491,6 +1494,21 @@ def _pending_processed_item_from_declaration(
         status=ItemStatus.PENDING,
         classification_reasoning=("Document-bundle decision pipeline is processing this normalized declaration line."),
     )
+
+
+def _source_identity_sha256(line: NormalizedDeclarationLine) -> str:
+    """Bind a processed row to its extracted content and document anchors."""
+
+    payload = {
+        "source_line_id": line.source_line_id,
+        "description": " ".join(line.description.split()),
+        "document_references": [
+            reference.to_provenance().model_dump(mode="json")
+            for reference in line.document_references
+        ],
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _apply_declaration_origin_to_item(

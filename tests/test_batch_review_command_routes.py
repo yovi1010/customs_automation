@@ -504,3 +504,68 @@ def test_item_only_save_rejects_reused_ordinal_for_different_source_line(tmp_pat
 
     assert repository["packet-1"].items[0].source_line_id == "source-current"
     assert repository["packet-1"].items[0].description == "Current"
+
+
+def test_item_only_save_rejects_reused_ordinal_for_changed_source_content(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="packet-1",
+            items=[
+                ProcessedLineItem(
+                    line_number=1,
+                    line_id="decl-line-001",
+                    source_line_id="goods-001",
+                    description="Current physical row",
+                )
+            ],
+        )
+    )
+    stale = BatchJob(
+        job_id="packet-1",
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                line_id="decl-line-001",
+                source_line_id="goods-001",
+                description="Previously extracted physical row",
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="identity changed"):
+        BatchProcessor(job_repository=repository).save_authorized_item(
+            stale, item_index=0
+        )
+
+    persisted = repository["packet-1"].items[0]
+    assert persisted.description == "Current physical row"
+
+
+def test_item_only_save_accepts_review_edit_bound_to_same_source_fingerprint(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    identity = "a" * 64
+    repository.save(
+        BatchJob(
+            job_id="packet-1",
+            items=[
+                ProcessedLineItem(
+                    line_number=1,
+                    line_id="decl-line-001",
+                    source_line_id="goods-001",
+                    source_identity_sha256=identity,
+                    description="Extracted description",
+                )
+            ],
+        )
+    )
+    reviewed = repository["packet-1"]
+    reviewed.items[0].description = "Reviewer-corrected description"
+
+    BatchProcessor(job_repository=repository).save_authorized_item(
+        reviewed, item_index=0
+    )
+
+    persisted = repository["packet-1"].items[0]
+    assert persisted.description == "Reviewer-corrected description"
+    assert persisted.source_identity_sha256 == identity
