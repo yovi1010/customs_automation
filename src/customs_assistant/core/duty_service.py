@@ -130,6 +130,16 @@ class TaricFallbackReason(StrEnum):
     REQUEST_ERROR = "request_error"
 
 
+class TaricDutyLookupOutcome(StrEnum):
+    """Stable outcome labels for duty lookup audit and telemetry."""
+
+    PRECONDITION_FAILURE = "precondition_failure"
+    UPSTREAM_FAILURE = "upstream_failure"
+    NO_MEASURE = "no_measure"
+    CONDITIONAL_MEASURE = "conditional_measure"
+    SUCCESSFUL_DETERMINATION = "successful_determination"
+
+
 class TaricDutyMeasureKind(StrEnum):
     """Legal role of a duty-bearing TARIC measure."""
 
@@ -222,6 +232,8 @@ class DutyResult:
     effective_rate: float | None = None
     reviewer_questions: list[str] = field(default_factory=list)
     rate_is_final: bool = False
+    lookup_outcome: TaricDutyLookupOutcome | None = None
+    lookup_error_code: str | None = None
     fallbacks: list[TaricLookupFallback] = field(default_factory=list)
 
 
@@ -275,6 +287,8 @@ class TaricDutyMeasureEvaluation:
     trade_remedy_measures: tuple[TaricDutyMeasure, ...] = ()
     reviewer_questions: tuple[str, ...] = ()
     is_final: bool = False
+    lookup_outcome: TaricDutyLookupOutcome = TaricDutyLookupOutcome.NO_MEASURE
+    lookup_error_code: str | None = None
 
     @property
     def base_rate(self) -> float | None:
@@ -402,14 +416,18 @@ class TaricDutyService:
             condition_evidence: Explicit evidence for conditional measures.
 
         Returns:
-            Full order-independent evaluation, or ``None`` on lookup failure.
+            Full order-independent evaluation, including a typed failure outcome.
         """
 
-        if not taric_code or len(taric_code) < 10:
+        if len(taric_code) != 10 or not taric_code.isdigit():
             logger.warning(
                 f"Invalid or empty TARIC code: '{taric_code}' — skipping duty lookup"
             )
-            return None
+            return _failed_duty_measure_evaluation(
+                TaricDutyLookupOutcome.PRECONDITION_FAILURE,
+                error_code="taric_code_not_declarable",
+                reviewer_question="Confirm an exact declarable 10-digit TARIC code.",
+            )
 
         # 1. Validate if code is declarable (leaf node)
         declarability = await self.check_declarable_status(
@@ -419,18 +437,27 @@ class TaricDutyService:
         if declarability.is_declarable is not True:
             if declarability.degraded:
                 logger.warning(
-                    "TARIC declarability check degraded for %s; duty lookup skipped. "
-                    "status=%s warning_code=%s error=%s",
-                    taric_code,
+                    "TARIC declarability check degraded; duty lookup skipped. "
+                    "status=%s warning_code=%s",
                     declarability.status.value,
                     declarability.warning_code,
-                    declarability.error,
                 )
-            else:
-                logger.warning(
-                    f"TARIC code {taric_code} is NOT declarable (likely an intermediate heading)."
+                return _failed_duty_measure_evaluation(
+                    TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+                    error_code="declarability_check_unavailable",
+                    reviewer_question=(
+                        "Retry the official TARIC declarability check before relying on duty status."
+                    ),
                 )
-            return None
+            logger.warning(
+                "TARIC code is not declarable; duty measure lookup skipped. code_length=%s",
+                len(taric_code),
+            )
+            return _failed_duty_measure_evaluation(
+                TaricDutyLookupOutcome.PRECONDITION_FAILURE,
+                error_code="taric_code_not_declarable",
+                reviewer_question="Confirm an exact declarable 10-digit TARIC code.",
+            )
 
         normalized_country = normalize_country_code(origin_country) or origin_country
         soap_body = self._build_soap_request_measures(
@@ -471,11 +498,27 @@ class TaricDutyService:
 
                 except Exception as e:
                     if attempt == max_retries - 1:
-                        logger.error(f"Failed to fetch duty measure: {e}")
-                        return None
+                        logger.error(
+                            "TARIC duty measure lookup failed after %s attempts: %s",
+                            max_retries,
+                            e.__class__.__name__,
+                        )
+                        return _failed_duty_measure_evaluation(
+                            TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+                            error_code="duty_measure_retry_exhausted",
+                            reviewer_question=(
+                                "Retry the official TARIC duty measure lookup before relying on duty status."
+                            ),
+                        )
                     await asyncio.sleep(1)
 
-        return None
+        return _failed_duty_measure_evaluation(
+            TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+            error_code="duty_measure_retry_exhausted",
+            reviewer_question=(
+                "Retry the official TARIC duty measure lookup before relying on duty status."
+            ),
+        )
 
     async def get_duty_rate_with_warnings(
         self,
@@ -535,7 +578,19 @@ class TaricDutyService:
         duty_expression: DutyExpression | None = None
         fallbacks: list[TaricLookupFallback] = []
 
-        if taric_code and len(taric_code) >= 10:
+        supplemental_lookup_allowed = (
+            len(taric_code) == 10
+            and taric_code.isdigit()
+            and (
+                measure_evaluation is None
+                or measure_evaluation.lookup_outcome
+                not in {
+                    TaricDutyLookupOutcome.PRECONDITION_FAILURE,
+                    TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+                }
+            )
+        )
+        if supplemental_lookup_allowed:
             try:
                 if self._uses_default_lookup_method("_fetch_regulatory_warnings"):
                     warnings_result = await self._fetch_regulatory_warnings_with_fallbacks(
@@ -554,13 +609,16 @@ class TaricDutyService:
                         reference_date=reference_date,
                     )
             except Exception as e:
-                logger.warning(f"Failed to fetch regulatory warnings for {taric_code}: {e}")
+                logger.warning(
+                    "Failed to fetch regulatory warnings: %s",
+                    e.__class__.__name__,
+                )
                 fallbacks.append(
                     TaricLookupFallback(
                         lookup=TaricLookupKind.REGULATORY_WARNINGS,
                         reason=TaricFallbackReason.REQUEST_ERROR,
                         attempts=1,
-                        message=str(e),
+                        message=e.__class__.__name__,
                     )
                 )
 
@@ -580,13 +638,16 @@ class TaricDutyService:
                         reference_date=reference_date,
                     )
             except Exception as e:
-                logger.warning(f"Failed to fetch duty expression for {taric_code}: {e}")
+                logger.warning(
+                    "Failed to fetch duty expression: %s",
+                    e.__class__.__name__,
+                )
                 fallbacks.append(
                     TaricLookupFallback(
                         lookup=TaricLookupKind.DUTY_EXPRESSION,
                         reason=TaricFallbackReason.REQUEST_ERROR,
                         attempts=1,
-                        message=str(e),
+                        message=e.__class__.__name__,
                     )
                 )
 
@@ -612,6 +673,28 @@ class TaricDutyService:
                 measure_evaluation.is_final
                 if measure_evaluation is not None
                 else rate is not None
+            ),
+            lookup_outcome=(
+                TaricDutyLookupOutcome.UPSTREAM_FAILURE
+                if fallbacks
+                else (
+                    measure_evaluation.lookup_outcome
+                    if measure_evaluation is not None
+                    else (
+                        TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+                        if rate is not None and rate >= 0
+                        else TaricDutyLookupOutcome.NO_MEASURE
+                    )
+                )
+            ),
+            lookup_error_code=(
+                "supplemental_lookup_failed"
+                if fallbacks
+                else (
+                    measure_evaluation.lookup_error_code
+                    if measure_evaluation is not None
+                    else None
+                )
             ),
             fallbacks=fallbacks,
         )
@@ -958,7 +1041,7 @@ class TaricDutyService:
                         timeout=timeout_seconds,
                     )
                 except httpx.HTTPError as exc:
-                    last_message = str(exc)
+                    last_message = exc.__class__.__name__
                     if attempt < max_attempts:
                         logger.warning(
                             "TARIC SOAP %s request failed (attempt %s/%s); retrying fallback-safe lookup: %s",
@@ -1635,6 +1718,14 @@ class TaricDutyService:
             and not unresolved_rate_conditions
             and not selected.requires_manual_calculation
         )
+        if is_final:
+            lookup_outcome = TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+        elif conditional_measures or (
+            selected is not None and selected.requires_manual_calculation
+        ):
+            lookup_outcome = TaricDutyLookupOutcome.CONDITIONAL_MEASURE
+        else:
+            lookup_outcome = TaricDutyLookupOutcome.NO_MEASURE
         return TaricDutyMeasureEvaluation(
             measures=ordered,
             base_measure=base_measure,
@@ -1652,6 +1743,7 @@ class TaricDutyService:
             ),
             reviewer_questions=tuple(dict.fromkeys(reviewer_questions)),
             is_final=is_final,
+            lookup_outcome=lookup_outcome,
         )
 
     def _select_duty_measure(
@@ -1833,6 +1925,21 @@ class TaricDutyService:
                 continue
             parts.append(cleaned)
         return ": ".join(parts)
+
+
+def _failed_duty_measure_evaluation(
+    outcome: TaricDutyLookupOutcome,
+    *,
+    error_code: str,
+    reviewer_question: str,
+) -> TaricDutyMeasureEvaluation:
+    """Build a redacted failure evaluation without provider payload details."""
+
+    return TaricDutyMeasureEvaluation(
+        reviewer_questions=(reviewer_question,),
+        lookup_outcome=outcome,
+        lookup_error_code=error_code,
+    )
 
 
 def _duty_measure_kind(measure: TaricDutyMeasure) -> TaricDutyMeasureKind:

@@ -397,6 +397,7 @@ def _enrichment(
                 "preference": "customs_union",
             }
         ),
+        mfn_duty_rate=6.5,
         measure_risks=measure_risks or [],
         review_actions=review_actions or [],
         regulatory_summary=regulatory_summary,

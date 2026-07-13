@@ -33,7 +33,11 @@ from customs_assistant.batch.taric_enrichment import (
     enrich_approved_declaration_taric_lines,
     enrich_declaration_taric_line,
 )
-from customs_assistant.core.duty_service import DutyResult, TaricDutyService
+from customs_assistant.core.duty_service import (
+    DutyResult,
+    TaricDutyLookupOutcome,
+    TaricDutyService,
+)
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
@@ -559,7 +563,11 @@ async def test_provisional_enrichment_does_not_fallback_from_selected_8_digit_co
     )
 
     assert provider.calls == []
-    assert enrichments == []
+    assert len(enrichments) == 1
+    assert enrichments[0].status == "not_checked"
+    assert enrichments[0].lookup_outcome is TaricDutyLookupOutcome.PRECONDITION_FAILURE
+    assert enrichments[0].alternative_candidate_codes == ["3401190000"]
+    assert any(action.field_key == "taric_code" for action in enrichments[0].review_actions)
 
 
 @pytest.mark.asyncio

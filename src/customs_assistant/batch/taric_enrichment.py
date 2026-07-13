@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections.abc import Sequence  # noqa: TC003
 from datetime import date  # noqa: TC003
+from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, Field, model_validator
@@ -15,14 +16,39 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationWorkbench,
 )
 from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
-from customs_assistant.core.duty_service import DutyResult, TaricDutyService
-from customs_assistant.core.models import ReviewFieldKey, TaricAdditionalCode, TaricMeasureRisk
+from customs_assistant.core.duty_service import (
+    DutyResult,
+    TaricDutyLookupOutcome,
+    TaricDutyService,
+)
+from customs_assistant.core.models import (
+    EvidenceProvenance,
+    ReviewFieldKey,
+    TaricAdditionalCode,
+    TaricMeasureRisk,
+)
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
+from customs_assistant.observability import (
+    DeclarationWorkflowStep,
+    TelemetryStatus,
+    emit_declaration_step_event,
+)
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+
+
+class TaricPrecondition(StrEnum):
+    """Stable TARIC inputs that can block provider access."""
+
+    TARIC_CODE = "taric_code"
+    EFFECTIVE_DATE = "effective_date"
+    ORIGIN_COUNTRY = "origin_country"
+    DESTINATION_COUNTRY = "destination_country"
+    CUSTOMS_PROCEDURE = "customs_procedure"
+    PREFERENCE = "preference"
 
 
 class DeclarationTaricLineContext(BaseModel):
@@ -39,6 +65,7 @@ class DeclarationTaricLineContext(BaseModel):
         preferential_agreements: Potential preferential agreements to review.
         classification_approved: Whether classification approval is final enough for filing.
         alternative_candidate_codes: Other 10-digit workbench candidates shown for review.
+        source_references: Document/page evidence retained on precondition issues.
     """
 
     line_id: str
@@ -54,6 +81,7 @@ class DeclarationTaricLineContext(BaseModel):
     preferential_agreements: list[str] = Field(default_factory=list)
     classification_approved: bool = True
     alternative_candidate_codes: list[str] = Field(default_factory=list)
+    source_references: list[EvidenceProvenance] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def build_regulatory_context(self) -> DeclarationTaricLineContext:
@@ -86,16 +114,18 @@ class DeclarationTaricReviewAction(BaseModel):
         reason: Reviewer-facing explanation.
         measure_type_id: TARIC measure type ID that triggered the action.
         citation: Regulation, OJ, document, or source URL reference.
+        source_references: Document/page evidence supporting the action context.
     """
 
     action_id: str
     label: str
     category: str
-    field_key: ReviewFieldKey | None = None
+    field_key: str | None = None
     blocking: bool = False
     reason: str = ""
     measure_type_id: int | None = None
     citation: str | None = None
+    source_references: list[EvidenceProvenance] = Field(default_factory=list)
 
 
 class PreferentialOpportunity(BaseModel):
@@ -133,6 +163,7 @@ class DeclarationTaricEnrichment(BaseModel):
         status: Enrichment status, including provisional pre-approval lookups.
         failure_reason: Provider failure reason when lookup could not complete.
         alternative_candidate_codes: Other classification candidates preserved for review.
+        lookup_outcome: Stable outcome used by review logic and telemetry.
     """
 
     line_id: str
@@ -150,6 +181,7 @@ class DeclarationTaricEnrichment(BaseModel):
     status: Literal["checked", "provisional_not_approved", "not_checked", "lookup_failed"] = "checked"
     failure_reason: str = ""
     alternative_candidate_codes: list[str] = Field(default_factory=list)
+    lookup_outcome: TaricDutyLookupOutcome = TaricDutyLookupOutcome.NO_MEASURE
 
     @model_validator(mode="after")
     def reject_success_without_regulatory_context(self) -> DeclarationTaricEnrichment:
@@ -159,6 +191,31 @@ class DeclarationTaricEnrichment(BaseModel):
             return self
         missing_inputs = self.regulatory_context.missing_required_inputs()
         if not missing_inputs:
+            if self.mfn_duty_rate is not None and self.mfn_duty_rate >= 0:
+                self.lookup_outcome = TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+                return self
+            reason = (
+                "TARIC/NTM enrichment was not checked because the persisted audit record "
+                "does not contain a final duty rate."
+            )
+            self.status = "not_checked"
+            self.lookup_outcome = TaricDutyLookupOutcome.NO_MEASURE
+            self.failure_reason = self.failure_reason or reason
+            self.regulatory_summary = self.regulatory_summary or reason
+            if not any(action.category == "taric_no_measure" for action in self.review_actions):
+                self.review_actions.append(
+                    DeclarationTaricReviewAction(
+                        action_id=f"taric_enrichment:no_measure:{self.line_id}",
+                        label="Resolve missing TARIC duty measure",
+                        category="taric_no_measure",
+                        field_key="taric_code",
+                        blocking=True,
+                        reason=reason,
+                    )
+                )
+            self.blocking_action_count = sum(
+                1 for action in self.review_actions if action.blocking
+            )
             return self
         missing_labels = ", ".join(item.replace("_", " ") for item in missing_inputs)
         reason = (
@@ -166,6 +223,7 @@ class DeclarationTaricEnrichment(BaseModel):
             f"is missing mandatory regulatory context: {missing_labels}."
         )
         self.status = "not_checked"
+        self.lookup_outcome = TaricDutyLookupOutcome.PRECONDITION_FAILURE
         self.failure_reason = self.failure_reason or reason
         self.regulatory_summary = self.regulatory_summary or reason
         if not any(action.category == "taric_regulatory_context_missing" for action in self.review_actions):
@@ -181,6 +239,16 @@ class DeclarationTaricEnrichment(BaseModel):
             )
         self.blocking_action_count = sum(1 for action in self.review_actions if action.blocking)
         return self
+
+    def telemetry_metadata(self) -> dict[str, str | bool | int]:
+        """Return PII-safe, low-cardinality TARIC lookup telemetry metadata."""
+
+        return {
+            "taric_lookup_outcome": self.lookup_outcome.value,
+            "taric_enrichment_status": self.status,
+            "rate_available": self.mfn_duty_rate is not None and self.mfn_duty_rate >= 0,
+            "blocking_action_count": self.blocking_action_count,
+        }
 
 
 class DeclarationTaricRiskProvider(Protocol):
@@ -277,11 +345,13 @@ async def enrich_declaration_taric_line(
         Declaration-facing TARIC enrichment with review actions.
     """
 
-    service = duty_service or TaricDutyService()
     regulatory_context = context.regulatory_context or TaricRegulatoryContext()
-    missing_inputs = regulatory_context.missing_required_inputs()
+    missing_inputs = _missing_taric_preconditions(context, regulatory_context)
     if missing_inputs:
-        return _regulatory_context_not_checked(context, missing_inputs)
+        return _emit_taric_enrichment_telemetry(
+            _regulatory_context_not_checked(context, missing_inputs)
+        )
+    service = duty_service or TaricDutyService()
     result = await service.get_duty_rate_with_warnings(
         context.taric_code,
         context.origin_country or "",
@@ -291,33 +361,62 @@ async def enrich_declaration_taric_line(
     additional_codes = _additional_codes_from_context_and_risks(context, risks)
     opportunities = _preferential_opportunities(context, risks)
     review_actions = _review_actions_for_risks(risks)
+    lookup_outcome = _duty_result_lookup_outcome(result)
+    failure_reason = ""
+    if lookup_outcome is not TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION:
+        failure_reason = _lookup_outcome_reason(lookup_outcome)
+        review_actions.extend(
+            _lookup_outcome_review_actions(
+                context,
+                result,
+                lookup_outcome=lookup_outcome,
+                reason=failure_reason,
+            )
+        )
     status: Literal["checked", "provisional_not_approved"] = (
         "checked" if context.classification_approved else "provisional_not_approved"
     )
-    if not context.classification_approved:
+    if lookup_outcome is TaricDutyLookupOutcome.UPSTREAM_FAILURE:
+        resolved_status: Literal[
+            "checked", "provisional_not_approved", "not_checked", "lookup_failed"
+        ] = "lookup_failed"
+    elif lookup_outcome is not TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION:
+        resolved_status = "not_checked"
+    else:
+        resolved_status = status
+    if (
+        not context.classification_approved
+        and lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+    ):
         review_actions.append(_provisional_taric_review_action(context))
-    return DeclarationTaricEnrichment(
+    enrichment = DeclarationTaricEnrichment(
         line_id=context.line_id,
         taric_code=context.taric_code,
         origin_country=context.origin_country,
         regulatory_context=regulatory_context,
-        mfn_duty_rate=result.rate,
+        mfn_duty_rate=result.rate if result.rate is not None and result.rate >= 0 else None,
         duty_expression=result.duty_expression,
         measure_risks=risks,
         additional_codes=additional_codes,
         preferential_opportunities=opportunities,
         review_actions=review_actions,
         blocking_action_count=sum(1 for action in review_actions if action.blocking),
-        regulatory_summary=_summary(
-            result.rate,
-            risks,
-            review_actions,
-            opportunities,
-            provisional=not context.classification_approved,
+        regulatory_summary=(
+            failure_reason
+            or _summary(
+                result.rate,
+                risks,
+                review_actions,
+                opportunities,
+                provisional=not context.classification_approved,
+            )
         ),
-        status=status,
+        status=resolved_status,
+        failure_reason=failure_reason,
         alternative_candidate_codes=list(context.alternative_candidate_codes),
+        lookup_outcome=lookup_outcome,
     )
+    return _emit_taric_enrichment_telemetry(enrichment)
 
 
 def _taric_line_contexts(
@@ -345,8 +444,6 @@ def _taric_line_contexts(
         taric_code = _selected_taric_code(workbench)
         if taric_code is None:
             continue
-        if len(taric_code) != 10:
-            continue
         contexts.append(
             DeclarationTaricLineContext(
                 line_id=line.line_id,
@@ -362,6 +459,9 @@ def _taric_line_contexts(
                     workbench,
                     selected_taric_code=taric_code,
                 ),
+                source_references=[
+                    reference.to_provenance() for reference in line.document_references
+                ],
             )
         )
     return contexts
@@ -381,7 +481,145 @@ async def _enrich_taric_context_with_failure_state(
             context.taric_code,
             _provider_name(duty_service),
         )
-        return _failed_taric_enrichment(context)
+        return _emit_taric_enrichment_telemetry(_failed_taric_enrichment(context))
+
+
+def _missing_taric_preconditions(
+    context: DeclarationTaricLineContext,
+    regulatory_context: TaricRegulatoryContext,
+) -> list[TaricPrecondition]:
+    """Return missing provider prerequisites in stable reviewer order."""
+
+    missing: list[TaricPrecondition] = []
+    if len(context.taric_code) != 10 or not context.taric_code.isdigit():
+        missing.append(TaricPrecondition.TARIC_CODE)
+    missing.extend(
+        TaricPrecondition(input_name)
+        for input_name in regulatory_context.missing_required_inputs()
+    )
+    return missing
+
+
+def _duty_result_lookup_outcome(result: DutyResult) -> TaricDutyLookupOutcome:
+    """Resolve typed and legacy provider results to one fail-closed outcome."""
+
+    if result.rate is not None and result.rate >= 0:
+        if result.lookup_outcome in {
+            TaricDutyLookupOutcome.PRECONDITION_FAILURE,
+            TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+            TaricDutyLookupOutcome.CONDITIONAL_MEASURE,
+        }:
+            return result.lookup_outcome
+        return TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+    if result.lookup_outcome is not None:
+        if result.lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION:
+            return TaricDutyLookupOutcome.NO_MEASURE
+        return result.lookup_outcome
+    if result.reviewer_questions or (
+        result.measure_evaluation is not None
+        and result.measure_evaluation.conditional_measures
+    ):
+        return TaricDutyLookupOutcome.CONDITIONAL_MEASURE
+    if result.fallbacks and result.measure_evaluation is None:
+        return TaricDutyLookupOutcome.UPSTREAM_FAILURE
+    return TaricDutyLookupOutcome.NO_MEASURE
+
+
+def _lookup_outcome_reason(outcome: TaricDutyLookupOutcome) -> str:
+    """Return a redacted reviewer reason for an unresolved lookup outcome."""
+
+    reasons = {
+        TaricDutyLookupOutcome.PRECONDITION_FAILURE: (
+            "TARIC/NTM enrichment was not checked because the selected code was not "
+            "confirmed as an exact declarable TARIC code."
+        ),
+        TaricDutyLookupOutcome.UPSTREAM_FAILURE: (
+            "TARIC/NTM enrichment was not checked because the official lookup was "
+            "unavailable; retry enrichment before relying on duty or measure status."
+        ),
+        TaricDutyLookupOutcome.NO_MEASURE: (
+            "TARIC/NTM enrichment was not checked because no applicable duty measure "
+            "or final rate was returned; verify the lookup context and code."
+        ),
+        TaricDutyLookupOutcome.CONDITIONAL_MEASURE: (
+            "TARIC/NTM enrichment was not checked because applicable measure conditions "
+            "still require reviewer evidence."
+        ),
+        TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION: "",
+    }
+    return reasons[outcome]
+
+
+def _lookup_outcome_review_actions(
+    context: DeclarationTaricLineContext,
+    result: DutyResult,
+    *,
+    lookup_outcome: TaricDutyLookupOutcome,
+    reason: str,
+) -> list[DeclarationTaricReviewAction]:
+    """Build stable reviewer actions for a non-final duty lookup."""
+
+    category_by_outcome = {
+        TaricDutyLookupOutcome.PRECONDITION_FAILURE: "taric_precondition_missing",
+        TaricDutyLookupOutcome.UPSTREAM_FAILURE: "taric_enrichment_failure",
+        TaricDutyLookupOutcome.NO_MEASURE: "taric_no_measure",
+        TaricDutyLookupOutcome.CONDITIONAL_MEASURE: "taric_conditional_measure",
+    }
+    label_by_outcome = {
+        TaricDutyLookupOutcome.PRECONDITION_FAILURE: "Confirm declarable TARIC code",
+        TaricDutyLookupOutcome.UPSTREAM_FAILURE: "Retry TARIC/NTM enrichment",
+        TaricDutyLookupOutcome.NO_MEASURE: "Resolve missing TARIC duty measure",
+        TaricDutyLookupOutcome.CONDITIONAL_MEASURE: "Resolve TARIC measure conditions",
+    }
+    if lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION:
+        return []
+    questions = (
+        result.reviewer_questions
+        if lookup_outcome is TaricDutyLookupOutcome.CONDITIONAL_MEASURE
+        and result.reviewer_questions
+        else [reason]
+    )
+    return [
+        DeclarationTaricReviewAction(
+            action_id=(
+                f"taric_enrichment:{lookup_outcome.value}:{index}:{context.line_id}"
+            ),
+            label=label_by_outcome[lookup_outcome],
+            category=category_by_outcome[lookup_outcome],
+            field_key=(
+                "taric_code"
+                if lookup_outcome
+                in {
+                    TaricDutyLookupOutcome.PRECONDITION_FAILURE,
+                    TaricDutyLookupOutcome.NO_MEASURE,
+                }
+                else "manual_signoff"
+            ),
+            blocking=context.classification_approved,
+            reason=question,
+            source_references=list(context.source_references),
+        )
+        for index, question in enumerate(questions, start=1)
+    ]
+
+
+def _emit_taric_enrichment_telemetry(
+    enrichment: DeclarationTaricEnrichment,
+) -> DeclarationTaricEnrichment:
+    """Emit one PII-safe step event and return the enrichment unchanged."""
+
+    if enrichment.lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION:
+        telemetry_status = TelemetryStatus.SUCCESS
+    elif enrichment.lookup_outcome is TaricDutyLookupOutcome.UPSTREAM_FAILURE:
+        telemetry_status = TelemetryStatus.FAILURE
+    else:
+        telemetry_status = TelemetryStatus.HUMAN_REVIEW
+    emit_declaration_step_event(
+        DeclarationWorkflowStep.TARIC_ENRICHMENT,
+        telemetry_status,
+        metadata=enrichment.telemetry_metadata(),
+    )
+    return enrichment
 
 
 def _failed_taric_enrichment(
@@ -405,6 +643,7 @@ def _failed_taric_enrichment(
                 field_key="manual_signoff",
                 blocking=blocking,
                 reason=reason,
+                source_references=list(context.source_references),
             )
         ],
         blocking_action_count=1 if blocking else 0,
@@ -412,15 +651,18 @@ def _failed_taric_enrichment(
         status="lookup_failed",
         failure_reason=reason,
         alternative_candidate_codes=list(context.alternative_candidate_codes),
+        lookup_outcome=TaricDutyLookupOutcome.UPSTREAM_FAILURE,
     )
 
 
 def _regulatory_context_not_checked(
     context: DeclarationTaricLineContext,
-    missing_inputs: Sequence[str],
+    missing_inputs: Sequence[TaricPrecondition],
 ) -> DeclarationTaricEnrichment:
     regulatory_context = context.regulatory_context or TaricRegulatoryContext()
-    missing_labels = ", ".join(input_name.replace("_", " ") for input_name in missing_inputs)
+    missing_labels = ", ".join(
+        input_name.value.replace("_", " ") for input_name in missing_inputs
+    )
     reason = (
         "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: "
         f"{missing_labels}."
@@ -431,22 +673,61 @@ def _regulatory_context_not_checked(
         taric_code=context.taric_code,
         origin_country=context.origin_country,
         regulatory_context=regulatory_context,
-        review_actions=[
-            DeclarationTaricReviewAction(
-                action_id=f"taric_enrichment:missing_context:{context.line_id}",
-                label="Complete TARIC regulatory context",
-                category="taric_regulatory_context_missing",
-                field_key="manual_signoff",
-                blocking=blocking,
-                reason=reason,
-            )
-        ],
-        blocking_action_count=1 if blocking else 0,
+        review_actions=_precondition_review_actions(
+            context,
+            missing_inputs,
+            blocking=blocking,
+        ),
+        blocking_action_count=len(missing_inputs) if blocking else 0,
         regulatory_summary=reason,
         status="not_checked",
         failure_reason=reason,
         alternative_candidate_codes=list(context.alternative_candidate_codes),
+        lookup_outcome=TaricDutyLookupOutcome.PRECONDITION_FAILURE,
     )
+
+
+def _precondition_review_actions(
+    context: DeclarationTaricLineContext,
+    missing_inputs: Sequence[TaricPrecondition],
+    *,
+    blocking: bool,
+) -> list[DeclarationTaricReviewAction]:
+    """Build one stable, sourced reviewer action per missing prerequisite."""
+
+    field_keys = {
+        TaricPrecondition.TARIC_CODE: "taric_code",
+        TaricPrecondition.EFFECTIVE_DATE: "regulatory_context.effective_date",
+        TaricPrecondition.ORIGIN_COUNTRY: "regulatory_context.origin_country",
+        TaricPrecondition.DESTINATION_COUNTRY: "regulatory_context.destination_country",
+        TaricPrecondition.CUSTOMS_PROCEDURE: "regulatory_context.customs_procedure",
+        TaricPrecondition.PREFERENCE: "regulatory_context.preference",
+    }
+    labels = {
+        TaricPrecondition.TARIC_CODE: "Confirm declarable TARIC code",
+        TaricPrecondition.EFFECTIVE_DATE: "Confirm declaration effective date",
+        TaricPrecondition.ORIGIN_COUNTRY: "Confirm goods origin country",
+        TaricPrecondition.DESTINATION_COUNTRY: "Confirm import destination",
+        TaricPrecondition.CUSTOMS_PROCEDURE: "Confirm customs procedure",
+        TaricPrecondition.PREFERENCE: "Confirm preference claim",
+    }
+    return [
+        DeclarationTaricReviewAction(
+            action_id=(
+                f"taric_enrichment:missing:{input_name.value}:{context.line_id}"
+            ),
+            label=labels[input_name],
+            category="taric_precondition_missing",
+            field_key=field_keys[input_name],
+            blocking=blocking,
+            reason=(
+                f"Complete {input_name.value.replace('_', ' ')} before the official "
+                "TARIC lookup can run."
+            ),
+            source_references=list(context.source_references),
+        )
+        for input_name in missing_inputs
+    ]
 
 
 def _workbench_can_run_taric_enrichment(
@@ -463,15 +744,14 @@ def _workbench_can_run_taric_enrichment(
 def _selected_taric_code(workbench: DeclarationClassificationWorkbench) -> str | None:
     decision_code = _digits(workbench.decision.selected_taric_code or "")
     if decision_code:
-        return decision_code if len(decision_code) == 10 else None
+        return decision_code
     selected_candidates = [
         candidate
         for candidate in workbench.candidates
         if candidate.selected
     ]
     if selected_candidates:
-        selected_code = _digits(selected_candidates[0].taric_code)
-        return selected_code if len(selected_code) == 10 else None
+        return _digits(selected_candidates[0].taric_code) or None
     return None
 
 

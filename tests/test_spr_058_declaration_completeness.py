@@ -92,6 +92,7 @@ def _taric(*, blocked: bool = False) -> DeclarationTaricEnrichment:
                 "preference": "none",
             }
         ),
+        mfn_duty_rate=0.0,
         regulatory_summary="No blocking TARIC actions.",
         review_actions=[
             DeclarationTaricReviewAction(

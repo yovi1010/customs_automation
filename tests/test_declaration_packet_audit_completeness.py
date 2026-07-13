@@ -427,6 +427,7 @@ def _enrichment(line_id: str) -> DeclarationTaricEnrichment:
                 "preference": "customs_union",
             }
         ),
+        mfn_duty_rate=6.5,
         regulatory_summary="MFN duty 6.5%; no TARIC/NTM risks.",
     )
 

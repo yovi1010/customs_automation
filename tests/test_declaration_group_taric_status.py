@@ -269,7 +269,8 @@ def _enrichment(
     preferential_opportunities: list[PreferentialOpportunity] | None = None,
     review_actions: list[DeclarationTaricReviewAction] | None = None,
     blocking_action_count: int = 0,
-    regulatory_summary: str = "MFN duty unavailable; 0 TARIC measure risk(s).",
+    regulatory_summary: str = "MFN duty 0%; 0 TARIC measure risk(s).",
+    mfn_duty_rate: float = 0.0,
 ) -> DeclarationTaricEnrichment:
     return DeclarationTaricEnrichment(
         line_id=line_id,
@@ -284,6 +285,7 @@ def _enrichment(
                 "preference": "customs_union",
             }
         ),
+        mfn_duty_rate=mfn_duty_rate,
         measure_risks=measure_risks or [],
         additional_codes=additional_codes or [],
         preferential_opportunities=preferential_opportunities or [],

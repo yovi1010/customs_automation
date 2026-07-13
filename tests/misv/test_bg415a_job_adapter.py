@@ -258,6 +258,7 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
                     "preference": "none",
                 }
             ),
+            mfn_duty_rate=0.0,
         )
     ]
     batch_processor.save_authorized_job(job)

@@ -11,6 +11,7 @@ import pytest
 from customs_assistant.batch.document_intelligence import DocumentInput, DocumentReconciler
 from customs_assistant.core.config import CustomsConfig
 from customs_assistant.core.duty_service import (
+    TaricDutyLookupOutcome,
     TaricDutyService,
     TaricFallbackReason,
     TaricLookupKind,
@@ -87,7 +88,7 @@ async def test_startup_diagnostics_classify_missing_optional_assets_as_degraded(
 
 @pytest.mark.asyncio
 async def test_taric_warning_http_500_records_fallback_metadata_without_failing() -> None:
-    """TARIC measure 500s should not fail duty decisions."""
+    """TARIC measure 500s preserve duty but mark aggregate lookup unavailable."""
 
     service = TaricDutyService()
 
@@ -105,6 +106,8 @@ async def test_taric_warning_http_500_records_fallback_metadata_without_failing(
     assert result.rate == 5.0
     assert result.warnings == []
     assert result.duty_expression is None
+    assert result.lookup_outcome is TaricDutyLookupOutcome.UPSTREAM_FAILURE
+    assert result.lookup_error_code == "supplemental_lookup_failed"
     assert {fallback.lookup for fallback in result.fallbacks} == {
         TaricLookupKind.REGULATORY_WARNINGS,
         TaricLookupKind.DUTY_EXPRESSION,

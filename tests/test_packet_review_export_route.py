@@ -293,6 +293,7 @@ def _enrichment(line_id: str) -> DeclarationTaricEnrichment:
                 "preference": "customs_union",
             }
         ),
+        mfn_duty_rate=6.5,
         measure_risks=[
             TaricMeasureRisk(
                 code="3901209000",
