@@ -509,6 +509,10 @@ class ClassificationEvidenceProfile(BaseModel):
         material_family: Material family such as polyethylene.
         polymer_type: Polymer subtype such as HDPE.
         grade_or_application: Grade or intended application wording.
+        composition: Product composition or concentration wording.
+        manufacturer: Manufacturer identity from product evidence.
+        technical_standard: Technical specification or standard reference.
+        melt_flow_rate: Melt-flow specification when supplied.
         physical_form: Physical product form from documents.
         packaging_summary: Concise packaging and presentation summary.
         package_count: Package count text.
@@ -537,6 +541,10 @@ class ClassificationEvidenceProfile(BaseModel):
     material_family: str | None = None
     polymer_type: str | None = None
     grade_or_application: str | None = None
+    composition: str | None = None
+    manufacturer: str | None = None
+    technical_standard: str | None = None
+    melt_flow_rate: str | None = None
     physical_form: str | None = None
     packaging_summary: str | None = None
     package_count: str | None = None
@@ -2008,6 +2016,7 @@ _CLASSIFICATION_FACT_KEYS = {
     "goods.polymer_type",
     "goods.product_form",
     "goods.grade_or_application",
+    "goods.composition",
     "goods.package_form",
     "goods.article_dimensions_present",
     "goods.finished_article_indicators",
@@ -2018,6 +2027,7 @@ _CLASSIFICATION_FACT_KEYS = {
     "goods.specific_gravity",
     "goods.mfr",
     "goods.melt_flow_rate",
+    "goods.technical_standard",
     "package.package_count",
     "package.package_type",
     "package.pallet_count",
@@ -2058,6 +2068,10 @@ def build_classification_evidence_profile(
     material_family = _first_fact_text(facts, ("goods.material_family",))
     polymer_type = _first_fact_text(facts, ("goods.polymer_type",))
     grade_or_application = _first_fact_text(facts, ("goods.grade_or_application",))
+    composition = _first_fact_text(facts, ("goods.composition",))
+    manufacturer = _first_fact_text(facts, ("goods.mfr",))
+    technical_standard = _first_fact_text(facts, ("goods.technical_standard",))
+    melt_flow_rate = _first_fact_text(facts, ("goods.melt_flow_rate",))
     physical_form = _first_fact_text(
         facts,
         ("goods.product_form",),
@@ -2125,6 +2139,10 @@ def build_classification_evidence_profile(
         material_family=material_family,
         polymer_type=polymer_type,
         grade_or_application=grade_or_application,
+        composition=composition,
+        manufacturer=manufacturer,
+        technical_standard=technical_standard,
+        melt_flow_rate=melt_flow_rate,
         physical_form=physical_form,
         packaging_summary=packaging_summary,
         package_count=package_count,
@@ -3096,6 +3114,14 @@ def _classification_evidence_summary(profile: ClassificationEvidenceProfile) -> 
         fragments.append(f"material {material}")
     if profile.grade_or_application:
         fragments.append(f"grade/application {profile.grade_or_application}")
+    if profile.composition:
+        fragments.append(f"composition {profile.composition}")
+    if profile.manufacturer:
+        fragments.append(f"manufacturer {profile.manufacturer}")
+    if profile.technical_standard:
+        fragments.append(f"technical standard {profile.technical_standard}")
+    if profile.melt_flow_rate:
+        fragments.append(f"melt flow rate {profile.melt_flow_rate}")
     if profile.density_value is not None:
         density = _format_decimal(profile.density_value)
         unit = f" {profile.density_unit}" if profile.density_unit else ""

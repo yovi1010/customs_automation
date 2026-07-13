@@ -12,9 +12,9 @@ from customs_assistant.batch import decision_pipeline as pipeline_module
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
-    _provider_report,
     _lines_with_selected_classification,
     _processed_item_from_declaration,
+    _provider_report,
     _source_identity_sha256,
     _stage_identity,
 )
@@ -30,10 +30,12 @@ from customs_assistant.batch.declaration_classification import (
 from customs_assistant.batch.declaration_export import _commodity_code
 from customs_assistant.batch.declaration_line_grouping import (
     DeclarationLineGroupingCodeSource,
+    group_declaration_lines_for_classification,
     group_declaration_lines_for_review,
 )
 from customs_assistant.batch.declaration_lines import (
     ClassificationEvidenceProfile,
+    DeclarationLineNormalizationResult,
     DocumentSuppliedClassificationCode,
     NormalizedDeclarationLine,
     ProductMasterMatch,
@@ -197,6 +199,132 @@ async def test_decision_pipeline_result_exposes_line_groups() -> None:
     assert report["classification"].provider == "FakeClassifier"
     assert report["valuation"].provider == "FakeValuationProvider"
     assert all(identity.model for identity in result.provider_report)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_classifies_identical_product_rows_once_per_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Packaging, quantity, and price differences must not duplicate classification calls."""
+
+    lines = [
+        NormalizedDeclarationLine(
+            line_id="decl-phosphoric-001",
+            source_line_id="invoice-row-001",
+            sku="PA-85-FG",
+            description="Phosphoric acid 85% food grade",
+            quantity=24_000,
+            unit="KGM",
+            package_count="20",
+            package_type="IBCs",
+            value="16800.00",
+            currency="USD",
+            supplier="Synthetic Chemicals Ltd",
+            hs_code="28092000",
+        ),
+        NormalizedDeclarationLine(
+            line_id="decl-phosphoric-002",
+            source_line_id="invoice-row-002",
+            sku="PA-85-FG",
+            description="Phosphoric acid 85% food grade",
+            quantity=25_000,
+            unit="KGM",
+            package_count="21",
+            package_type="IBCs",
+            value="18000.00",
+            currency="USD",
+            supplier="Synthetic Chemicals Ltd",
+            hs_code="28092000",
+        ),
+    ]
+    monkeypatch.setattr(
+        pipeline_module,
+        "normalize_declaration_lines",
+        lambda *_args, **_kwargs: DeclarationLineNormalizationResult(
+            lines=lines,
+            source_line_ids_in_scope=tuple(line.source_line_id for line in lines),
+        ),
+    )
+    classifier = FakeClassifier(hostalen_classification_result(selected_code="2809200000"))
+    expansion_provider = RecordingExpansionProvider()
+    pipeline = BatchDecisionPipeline()
+    pipeline._determine_origin_preferences = AsyncMock(return_value=[])
+    pipeline._value_declaration_lines = AsyncMock(return_value=None)
+    pipeline._enrich_taric_lines = AsyncMock(return_value=[])
+
+    result = await pipeline.run(
+        job=BatchJob(job_id="grouped-phosphoric-acid"),
+        document_bundle=DocumentBundle(bundle_id="grouped-phosphoric-acid"),
+        classifier=classifier,
+        document_code_expansion_provider=expansion_provider,
+    )
+
+    assert len(classifier.items) == 1
+    assert expansion_provider.codes == ["28092000"]
+    assert [workbench.line_id for workbench in result.classification_workbenches] == [
+        "decl-phosphoric-001",
+        "decl-phosphoric-002",
+    ]
+    first, second = result.classification_workbenches
+    assert first.classification_group_id == second.classification_group_id
+    assert first.classification_group_id is not None
+    assert first.classification_group_member_line_ids == [
+        "decl-phosphoric-001",
+        "decl-phosphoric-002",
+    ]
+    assert first.candidates == second.candidates
+    assert first.gir_reasoning == second.gir_reasoning
+    assert first.classification_evidence_dossier == second.classification_evidence_dossier
+    assert first.classification_evidence_dossier is not None
+    assert first.classification_evidence_dossier.line_id == first.classification_group_id
+    dossier_fact_values = {
+        fact.value for fact in first.classification_evidence_dossier.facts
+    }
+    assert {"24000 KGM", "25000 KGM"} <= dossier_fact_values
+    assert len(result.line_groups) == 1
+    assert result.line_groups[0].line_ids == ["decl-phosphoric-001", "decl-phosphoric-002"]
+
+
+@pytest.mark.parametrize("conflict_field", ["sku", "manufacturer", "composition"])
+def test_preclassification_groups_split_material_product_identity_conflicts(
+    conflict_field: str,
+) -> None:
+    """SKU, manufacturer, and composition conflicts split and explain groups."""
+
+    lines: list[NormalizedDeclarationLine] = []
+    for index, value in enumerate(("alpha", "beta"), start=1):
+        line_kwargs: dict[str, object] = {}
+        evidence_kwargs: dict[str, object] = {}
+        if conflict_field == "sku":
+            line_kwargs["sku"] = value
+        else:
+            evidence_kwargs[conflict_field] = value
+        lines.append(
+            NormalizedDeclarationLine(
+                line_id=f"decl-conflict-{index}",
+                source_line_id=f"invoice-conflict-{index}",
+                description="Phosphoric acid food grade",
+                supplier="Synthetic Chemicals Ltd",
+                hs_code="28092000",
+                classification_evidence=ClassificationEvidenceProfile(
+                    line_id=f"decl-conflict-{index}",
+                    **evidence_kwargs,
+                ),
+                **line_kwargs,
+            )
+        )
+
+    forward = group_declaration_lines_for_classification(lines)
+    reversed_order = group_declaration_lines_for_classification(list(reversed(lines)))
+
+    assert len(forward) == 2
+    assert [group.group_id for group in forward] == [group.group_id for group in reversed_order]
+    assert [group.line_ids for group in forward] == [group.line_ids for group in reversed_order]
+    assert all(group.review_required for group in forward)
+    assert all(
+        any(conflict_field in reason for reason in group.review_reasons)
+        for group in forward
+    )
 
 
 @pytest.mark.asyncio

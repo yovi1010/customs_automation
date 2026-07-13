@@ -23,7 +23,7 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationProvider,
     DeclarationClassificationWorkbench,
     DeclarationDocumentCodeExpansionProvider,
-    classify_declaration_lines,
+    classify_declaration_line_groups,
 )
 from customs_assistant.batch.declaration_completeness import (
     DeclarationCompletenessResolution,
@@ -35,6 +35,7 @@ from customs_assistant.batch.declaration_group_classification import (
 )
 from customs_assistant.batch.declaration_line_grouping import (
     DeclarationLineReviewGroup,
+    group_declaration_lines_for_classification,
     group_declaration_lines_for_review,
 )
 from customs_assistant.batch.declaration_lines import (
@@ -333,18 +334,19 @@ class BatchDecisionPipeline:
             document_records=document_bundle.documents,
         )
         lines = normalization.lines
+        classification_groups = group_declaration_lines_for_classification(lines)
         job.document_bundle = document_bundle
         job.invoice_date = job.invoice_date or _invoice_date_from_bundle(document_bundle)
         _publish_normalized_line_progress(job, lines)
 
         if self.rate_limiter is not None:
-            for _line in lines:
+            for _group in classification_groups:
                 await self.rate_limiter.acquire()
 
         effective_classifier = classifier or (TARICClassifier() if lines else None)
         workbenches = (
-            await classify_declaration_lines(
-                lines,
+            await classify_declaration_line_groups(
+                classification_groups,
                 classifier=effective_classifier,
                 document_code_expansion_provider=document_code_expansion_provider,
                 language=language,

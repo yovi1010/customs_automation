@@ -20,7 +20,10 @@ from customs_assistant.batch.declaration_group_classification import (
     DeclarationGroupTaricDownstreamStatus,
     build_group_taric_enrichment_statuses,
 )
-from customs_assistant.batch.declaration_line_grouping import group_declaration_lines_for_review
+from customs_assistant.batch.declaration_line_grouping import (
+    DeclarationClassificationCandidateGroup,
+    group_declaration_lines_for_review,
+)
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine, normalize_declaration_lines
 from customs_assistant.batch.models import BatchJob
 from customs_assistant.batch.taric_enrichment import (
@@ -331,8 +334,8 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
     approved = await _approved_workbench_for_line(lines[0])
     provider = FakeTaricRiskProvider()
 
-    async def fake_classify_declaration_lines(
-        supplied_lines: list[NormalizedDeclarationLine],
+    async def fake_classify_declaration_line_groups(
+        supplied_groups: list[DeclarationClassificationCandidateGroup],
         *,
         classifier: object | None = None,
         document_code_expansion_provider: object | None = None,
@@ -341,13 +344,13 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
         """Return the approved synthetic workbench in pipeline line order."""
 
         _ = classifier, document_code_expansion_provider, language
-        assert [line.line_id for line in supplied_lines] == [approved.line_id]
+        assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
     monkeypatch.setattr(
         pipeline_module,
-        "classify_declaration_lines",
-        fake_classify_declaration_lines,
+        "classify_declaration_line_groups",
+        fake_classify_declaration_line_groups,
     )
 
     job = BatchJob(job_id="taric-enrichment-pipeline", document_bundle=bundle)
@@ -378,8 +381,8 @@ async def test_pipeline_backfills_item_duty_rate_from_taric_enrichment(
     approved = await _approved_workbench_for_line(lines[0])
     provider = FakeTaricRiskProvider()
 
-    async def fake_classify_declaration_lines(
-        supplied_lines: list[NormalizedDeclarationLine],
+    async def fake_classify_declaration_line_groups(
+        supplied_groups: list[DeclarationClassificationCandidateGroup],
         *,
         classifier: object | None = None,
         document_code_expansion_provider: object | None = None,
@@ -388,13 +391,13 @@ async def test_pipeline_backfills_item_duty_rate_from_taric_enrichment(
         """Return the approved synthetic workbench in pipeline line order."""
 
         _ = classifier, document_code_expansion_provider, language
-        assert [line.line_id for line in supplied_lines] == [approved.line_id]
+        assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
     monkeypatch.setattr(
         pipeline_module,
-        "classify_declaration_lines",
-        fake_classify_declaration_lines,
+        "classify_declaration_line_groups",
+        fake_classify_declaration_line_groups,
     )
 
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
@@ -422,8 +425,8 @@ async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
     approved = await _approved_workbench_for_line(lines[0])
     provider = FailingTaricRiskProvider()
 
-    async def fake_classify_declaration_lines(
-        supplied_lines: list[NormalizedDeclarationLine],
+    async def fake_classify_declaration_line_groups(
+        supplied_groups: list[DeclarationClassificationCandidateGroup],
         *,
         classifier: object | None = None,
         document_code_expansion_provider: object | None = None,
@@ -432,13 +435,13 @@ async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
         """Return the approved synthetic workbench in pipeline line order."""
 
         _ = classifier, document_code_expansion_provider, language
-        assert [line.line_id for line in supplied_lines] == [approved.line_id]
+        assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
     monkeypatch.setattr(
         pipeline_module,
-        "classify_declaration_lines",
-        fake_classify_declaration_lines,
+        "classify_declaration_line_groups",
+        fake_classify_declaration_line_groups,
     )
 
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(

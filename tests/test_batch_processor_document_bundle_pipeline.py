@@ -45,19 +45,19 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     GoodsDeclarationFacts,
 )
+from customs_assistant.batch.document_intelligence.packet_readiness import (
+    PacketReadinessStatus,
+)
 from customs_assistant.batch.document_intelligence.reconciler.coordinator import (
     DocumentReconciler,
 )
+from customs_assistant.batch.document_intelligence.review_summary import PacketReviewStatus
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationIssue,
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.document_intelligence.packet_readiness import (
-    PacketReadinessStatus,
-)
-from customs_assistant.batch.document_intelligence.review_summary import PacketReviewStatus
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
@@ -67,6 +67,7 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.display import format_taric_display
+from customs_assistant.core.duty_service import DutyResult
 from customs_assistant.core.models import Alternative, ConfidenceLevel, ValuationResult
 
 from .batch_set1_helpers import (
@@ -147,6 +148,20 @@ class FakeValuationProvider:
             duty_amount=Decimal("0"),
             total_landed_cost=customs_value,
         )
+
+
+class FakeTaricRiskProvider:
+    """Deterministic TARIC fake that prevents unit-test network traffic."""
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> DutyResult:
+        """Return a synthetic zero-duty result for pipeline isolation."""
+
+        _ = taric_code, origin_country
+        return DutyResult(rate=0.0)
 
 
 _ORIGIN_LABELS = (
@@ -387,6 +402,7 @@ def _processor(
         declaration_classifier=classifier or FakeClassifier(hostalen_classification_result()),
         document_code_expansion_provider=expansion_provider or FakeExpansionProvider(),
         declaration_valuation_provider=valuation_provider or FakeValuationProvider(),
+        declaration_taric_risk_provider=FakeTaricRiskProvider(),
     )
     processor.extractor.extract_items = AsyncMock(
         side_effect=AssertionError("document-bundle route must not call legacy extraction")

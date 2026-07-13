@@ -6,15 +6,21 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Sequence  # noqa: TC003
+from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import BaseModel, Field
 
-from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench  # noqa: TC001
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine  # noqa: TC001
+from customs_assistant.batch.declaration_lines import (
+    NormalizedDeclarationLine,
+    classification_eligible_line_hs_code,
+)
 from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
+
+if TYPE_CHECKING:
+    from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
 
 
 class DeclarationLineGroupingCodeSource(StrEnum):
@@ -55,10 +61,67 @@ class DeclarationLineReviewGroup(BaseModel):
     review_reasons: list[str] = Field(default_factory=list)
 
 
+class DeclarationClassificationProductIdentity(BaseModel):
+    """Deterministic product identity used before classification."""
+
+    source_code: str | None = None
+    normalized_description_family: str
+    sku: str | None = None
+    trade_name: str | None = None
+    manufacturer: str | None = None
+    supplier: str | None = None
+    composition: str | None = None
+    material_family: str | None = None
+    polymer_type: str | None = None
+    grade_or_application: str | None = None
+    physical_form: str | None = None
+    technical_standard: str | None = None
+    melt_flow_rate: str | None = None
+    density: str | None = None
+    specific_gravity: str | None = None
+
+
+class DeclarationClassificationCandidateGroup(BaseModel):
+    """Product-candidate group that receives one classification request."""
+
+    group_id: str
+    product_identity: DeclarationClassificationProductIdentity
+    representative_line_id: str
+    line_ids: list[str]
+    lines: list[NormalizedDeclarationLine]
+    review_required: bool = False
+    review_reasons: list[str] = Field(default_factory=list)
+
+
 class _GroupingKey(NamedTuple):
     code_source: DeclarationLineGroupingCodeSource
     code: str | None
     description_family: str
+
+
+class _ClassificationIdentityKey(NamedTuple):
+    source_code: str
+    description_family: str
+    sku: str
+    trade_name: str
+    manufacturer: str
+    supplier: str
+    composition: str
+    material_family: str
+    polymer_type: str
+    grade_or_application: str
+    physical_form: str
+    technical_standard: str
+    melt_flow_rate: str
+    density: str
+    specific_gravity: str
+
+
+@dataclass
+class _CandidateGroupState:
+    identity: _ClassificationIdentityKey
+    lines: list[NormalizedDeclarationLine] = field(default_factory=list)
+    review_reasons: list[str] = field(default_factory=list)
 
 
 class _ParsedLineValue(NamedTuple):
@@ -102,15 +165,22 @@ _DESCRIPTION_UNIT_TOKENS = {
     "bags",
     "box",
     "boxes",
+    "bulk",
     "carton",
     "cartons",
     "cm",
     "ctn",
     "ctns",
+    "container",
+    "containers",
+    "drum",
+    "drums",
     "g",
     "kg",
     "kgs",
     "kgm",
+    "ibc",
+    "ibcs",
     "m",
     "mt",
     "pack",
@@ -137,6 +207,212 @@ _CODE_SOURCE_ORDER = {
     DeclarationLineGroupingCodeSource.PRINTED_DOCUMENT_CODE: 1,
     DeclarationLineGroupingCodeSource.NO_CODE: 2,
 }
+
+_CLASSIFICATION_IDENTITY_FIELDS = _ClassificationIdentityKey._fields[2:]
+
+
+def group_declaration_lines_for_classification(
+    lines: Sequence[NormalizedDeclarationLine],
+) -> list[DeclarationClassificationCandidateGroup]:
+    """Group materially identical goods before any classifier is called.
+
+    Quantity, packaging, mass, value, and currency are deliberately excluded
+    from product identity. Explicit SKU, manufacturer, composition, or other
+    technical conflicts split groups and remain visible as review reasons.
+    """
+
+    buckets: dict[tuple[str, str], list[tuple[_ClassificationIdentityKey, NormalizedDeclarationLine]]] = {}
+    for line in lines:
+        identity = _classification_identity_key(line)
+        buckets.setdefault(identity[:2], []).append((identity, line))
+
+    states: list[_CandidateGroupState] = []
+    for base_key in sorted(buckets):
+        bucket_states: list[_CandidateGroupState] = []
+        ordered = sorted(
+            buckets[base_key],
+            key=lambda entry: (
+                -_identity_specificity(entry[0]),
+                entry[0],
+                _line_sort_key(entry[1]),
+            ),
+        )
+        for identity, line in ordered:
+            compatible = [state for state in bucket_states if _identities_are_compatible(state.identity, identity)]
+            if not compatible:
+                bucket_states.append(_CandidateGroupState(identity=identity, lines=[line]))
+                continue
+            compatible.sort(key=lambda state: state.identity)
+            selected_state = compatible[0]
+            if len(compatible) > 1:
+                selected_state.review_reasons.append(
+                    f"Line {line.line_id} lacks enough product identity to choose uniquely among related groups."
+                )
+            selected_state.identity = _merge_compatible_identities(selected_state.identity, identity)
+            selected_state.lines.append(line)
+
+        if len(bucket_states) > 1:
+            split_reason = _classification_split_reason(base_key, bucket_states)
+            for state in bucket_states:
+                state.review_reasons.append(split_reason)
+        states.extend(bucket_states)
+
+    groups = [_classification_candidate_group(state) for state in states]
+    return sorted(groups, key=_classification_group_sort_key)
+
+
+def _classification_identity_key(line: NormalizedDeclarationLine) -> _ClassificationIdentityKey:
+    evidence = line.classification_evidence
+    product_master = line.product_master_match
+    density = ""
+    specific_gravity = ""
+    if evidence is not None:
+        if evidence.density_value is not None:
+            density = _normalized_identity_value(
+                f"{evidence.density_value} {evidence.density_unit or ''}"
+            )
+        if evidence.specific_gravity is not None:
+            specific_gravity = _normalized_identity_value(evidence.specific_gravity)
+    return _ClassificationIdentityKey(
+        source_code=_digits(classification_eligible_line_hs_code(line) or ""),
+        description_family=_normalized_description_family(line.description),
+        sku=_normalized_identity_value(line.sku or (product_master.sku if product_master else None)),
+        trade_name=_normalized_identity_value(evidence.trade_name if evidence else None),
+        manufacturer=_normalized_identity_value(evidence.manufacturer if evidence else None),
+        supplier=_normalized_identity_value(
+            line.supplier or (product_master.supplier if product_master else None)
+        ),
+        composition=_normalized_identity_value(evidence.composition if evidence else None),
+        material_family=_normalized_identity_value(evidence.material_family if evidence else None),
+        polymer_type=_normalized_identity_value(evidence.polymer_type if evidence else None),
+        grade_or_application=_normalized_identity_value(
+            evidence.grade_or_application if evidence else None
+        ),
+        physical_form=_normalized_identity_value(evidence.physical_form if evidence else None),
+        technical_standard=_normalized_identity_value(
+            evidence.technical_standard if evidence else None
+        ),
+        melt_flow_rate=_normalized_identity_value(evidence.melt_flow_rate if evidence else None),
+        density=density,
+        specific_gravity=specific_gravity,
+    )
+
+
+def _identity_specificity(identity: _ClassificationIdentityKey) -> int:
+    return sum(bool(getattr(identity, field_name)) for field_name in _CLASSIFICATION_IDENTITY_FIELDS)
+
+
+def _identities_are_compatible(
+    left: _ClassificationIdentityKey,
+    right: _ClassificationIdentityKey,
+) -> bool:
+    return all(
+        not left_value or not right_value or left_value == right_value
+        for left_value, right_value in zip(left[2:], right[2:], strict=True)
+    )
+
+
+def _merge_compatible_identities(
+    left: _ClassificationIdentityKey,
+    right: _ClassificationIdentityKey,
+) -> _ClassificationIdentityKey:
+    return _ClassificationIdentityKey(
+        *(left_value or right_value for left_value, right_value in zip(left, right, strict=True))
+    )
+
+
+def _classification_split_reason(
+    base_key: tuple[str, str],
+    states: Sequence[_CandidateGroupState],
+) -> str:
+    differing_fields: list[str] = []
+    for field_name in _CLASSIFICATION_IDENTITY_FIELDS:
+        values = {
+            getattr(state.identity, field_name)
+            for state in states
+            if getattr(state.identity, field_name)
+        }
+        if len(values) > 1:
+            differing_fields.append(field_name.replace("_", " "))
+    difference = ", ".join(differing_fields) or "product identity evidence"
+    code, description_family = base_key
+    return (
+        "Related lines were split into separate classification requests because "
+        f"{difference} differs for source code {code or 'not supplied'} and "
+        f"description family '{description_family}'."
+    )
+
+
+def _classification_candidate_group(
+    state: _CandidateGroupState,
+) -> DeclarationClassificationCandidateGroup:
+    sorted_lines = sorted(state.lines, key=_line_sort_key)
+    review_reasons = _dedupe_strings(state.review_reasons)
+    return DeclarationClassificationCandidateGroup(
+        group_id=_stable_classification_group_id(state.identity),
+        product_identity=_product_identity(state.identity),
+        representative_line_id=sorted_lines[0].line_id,
+        line_ids=[line.line_id for line in sorted_lines],
+        lines=sorted_lines,
+        review_required=bool(review_reasons),
+        review_reasons=review_reasons,
+    )
+
+
+def _product_identity(
+    identity: _ClassificationIdentityKey,
+) -> DeclarationClassificationProductIdentity:
+    return DeclarationClassificationProductIdentity(
+        source_code=identity.source_code or None,
+        normalized_description_family=identity.description_family,
+        sku=identity.sku or None,
+        trade_name=identity.trade_name or None,
+        manufacturer=identity.manufacturer or None,
+        supplier=identity.supplier or None,
+        composition=identity.composition or None,
+        material_family=identity.material_family or None,
+        polymer_type=identity.polymer_type or None,
+        grade_or_application=identity.grade_or_application or None,
+        physical_form=identity.physical_form or None,
+        technical_standard=identity.technical_standard or None,
+        melt_flow_rate=identity.melt_flow_rate or None,
+        density=identity.density or None,
+        specific_gravity=identity.specific_gravity or None,
+    )
+
+
+def _stable_classification_group_id(identity: _ClassificationIdentityKey) -> str:
+    seed = "v1|" + "|".join(identity)
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+    return f"dcg-{digest}"
+
+
+def _classification_group_sort_key(
+    group: DeclarationClassificationCandidateGroup,
+) -> tuple[str, str, str, str]:
+    identity = group.product_identity
+    signature = "|".join(
+        str(getattr(identity, field_name) or "")
+        for field_name in DeclarationClassificationProductIdentity.model_fields
+    )
+    return (
+        identity.source_code or "",
+        identity.normalized_description_family,
+        signature,
+        group.group_id,
+    )
+
+
+def _normalized_identity_value(value: object) -> str:
+    if value is None:
+        return ""
+    folded = (
+        unicodedata.normalize("NFKD", str(value))
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .casefold()
+    )
+    return " ".join(re.findall(r"[a-z0-9]+", folded))
 
 
 def group_declaration_lines_for_review(

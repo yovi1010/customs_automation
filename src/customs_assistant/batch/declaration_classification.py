@@ -27,6 +27,7 @@ from customs_assistant.core.models import Alternative, ClassificationResult, Con
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from customs_assistant.batch.declaration_line_grouping import DeclarationClassificationCandidateGroup
     from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 
 
@@ -345,6 +346,10 @@ class DeclarationClassificationWorkbench(BaseModel):
         ecj_references: ECJ cases surfaced for review.
         classification_evidence_dossier: Source-weighted evidence dossier
             passed to the classifier.
+        classification_group_id: Stable pre-classification product group ID.
+        classification_group_member_line_ids: Lines sharing the group result.
+        classification_representative_line_id: Line used as the classifier item.
+        classification_group_review_reasons: Reasons the product grouping needs review.
         chapter_attribute_prompts: Chapter attributes reviewers should verify.
         clarification_required: Whether the classifier asked for clarification.
         clarification_question: Clarification question from the classifier.
@@ -367,6 +372,10 @@ class DeclarationClassificationWorkbench(BaseModel):
     bti_references: list[str] = Field(default_factory=list)
     ecj_references: list[str] = Field(default_factory=list)
     classification_evidence_dossier: ClassificationEvidenceDossier | None = None
+    classification_group_id: str | None = None
+    classification_group_member_line_ids: list[str] = Field(default_factory=list)
+    classification_representative_line_id: str | None = None
+    classification_group_review_reasons: list[str] = Field(default_factory=list)
     candidate_comparison: DeclarationClassificationComparison = Field(
         default_factory=DeclarationClassificationComparison
     )
@@ -467,6 +476,109 @@ async def classify_declaration_lines(
             for line in lines
         )
     )
+
+
+async def classify_declaration_line_groups(
+    groups: list[DeclarationClassificationCandidateGroup],
+    *,
+    classifier: DeclarationClassificationProvider | None = None,
+    document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
+    language: str = "en",
+) -> list[DeclarationClassificationWorkbench]:
+    """Classify each product-candidate group once and distribute its result.
+
+    Args:
+        groups: Deterministic product groups created before classification.
+        classifier: Optional async classifier provider. Defaults to TARICClassifier.
+        document_code_expansion_provider: Optional document-code expansion provider.
+        language: Output language for classification.
+
+    Returns:
+        Per-line workbenches in deterministic group/member order. Every member
+        of a group receives the same candidates, rationale, and evidence dossier.
+    """
+
+    provider = classifier or TARICClassifier()
+    grouped_workbenches = await asyncio.gather(
+        *(
+            _classify_declaration_line_group(
+                group,
+                classifier=provider,
+                document_code_expansion_provider=document_code_expansion_provider,
+                language=language,
+            )
+            for group in groups
+        )
+    )
+    return [workbench for group_workbenches in grouped_workbenches for workbench in group_workbenches]
+
+
+async def _classify_declaration_line_group(
+    group: DeclarationClassificationCandidateGroup,
+    *,
+    classifier: DeclarationClassificationProvider,
+    document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None,
+    language: str,
+) -> list[DeclarationClassificationWorkbench]:
+    representative = next(
+        line for line in group.lines if line.line_id == group.representative_line_id
+    )
+    source_codes = list(
+        dict.fromkeys(
+            digits
+            for line in group.lines
+            for code in _source_codes_for_line(line)
+            if (digits := _digits(code))
+        )
+    )
+    for line in group.lines:
+        logger.info(
+            "classification.normalized_line_id line_id=%s document_hs_cn_codes=%s",
+            line.line_id,
+            _join_codes(_source_codes_for_line(line)),
+        )
+    logger.info(
+        "classification.product_group_id group_id=%s member_count=%s document_hs_cn_codes=%s",
+        group.group_id,
+        len(group.lines),
+        _join_codes(source_codes),
+    )
+    expansions = await _expand_document_codes(
+        source_codes,
+        document_code_expansion_provider,
+        language=language,
+        scope_id=group.group_id,
+    )
+    dossier = build_group_classification_evidence_dossier(
+        group,
+        document_code_expansions=expansions,
+    )
+    result = await classifier.classify(
+        _item_from_line(representative, language=language, dossier=dossier)
+    )
+    base_workbench = build_declaration_classification_workbench(
+        representative,
+        result,
+        document_code_expansions=expansions,
+        classification_evidence_dossier=dossier,
+    )
+    return [
+        base_workbench.model_copy(
+            update={
+                "line_id": line.line_id,
+                "source_line_id": line.source_line_id,
+                "description": line.description,
+                "origin_country": line.origin_country,
+                "source_hs_code": classification_eligible_line_hs_code(line),
+                "classification_group_id": group.group_id,
+                "classification_group_member_line_ids": list(group.line_ids),
+                "classification_representative_line_id": group.representative_line_id,
+                "classification_group_review_reasons": list(group.review_reasons),
+            },
+            deep=True,
+        )
+        for line in group.lines
+    ]
 
 
 def build_declaration_classification_workbench(
@@ -826,6 +938,82 @@ def build_classification_evidence_dossier(
     return dossier.model_copy(update={"rendered_context": render_classification_evidence_dossier(dossier)})
 
 
+def build_group_classification_evidence_dossier(
+    group: DeclarationClassificationCandidateGroup,
+    *,
+    document_code_expansions: list[DocumentCodeCandidateExpansion] | None = None,
+) -> ClassificationEvidenceDossier:
+    """Merge every member line's evidence into one group classifier dossier."""
+
+    facts: list[ClassificationEvidenceDossierFact] = []
+    fact_seen: set[tuple[str, str, str, str]] = set()
+    candidates: list[ClassificationEvidenceDossierCandidate] = []
+    candidate_seen: set[tuple[str, str, str]] = set()
+    conflicts: list[str] = []
+    descriptions: list[str] = []
+    for line in group.lines:
+        line_dossier = build_classification_evidence_dossier(line)
+        if line.description not in descriptions:
+            descriptions.append(line.description)
+        for fact in line_dossier.facts:
+            _append_dossier_fact(
+                facts,
+                fact_seen,
+                fact_type=fact.fact_type,
+                value=fact.value,
+                source_document=fact.source_document,
+                field_path=fact.field_path,
+                confidence=fact.confidence,
+                shipment_match_status=fact.shipment_match_status,
+                source_reliability_for_field=fact.source_reliability_for_field,
+                evidence_strength=fact.evidence_strength,
+                usable_for=list(fact.usable_for),
+            )
+        for candidate in line_dossier.candidate_codes:
+            _append_dossier_candidate(
+                candidates,
+                candidate_seen,
+                code=candidate.code,
+                description=candidate.description,
+                source=candidate.source,
+                source_document=candidate.source_document,
+                reliability=candidate.reliability,
+                evidence_strength=candidate.evidence_strength,
+                usable_for=list(candidate.usable_for),
+                note=candidate.note,
+            )
+        conflicts.extend(line_dossier.conflicts)
+
+    for expansion in document_code_expansions or []:
+        _append_dossier_candidate(
+            candidates,
+            candidate_seen,
+            code=expansion.taric_code,
+            description=expansion.description,
+            source="document_supplied_expanded",
+            source_document=expansion.source_document,
+            reliability="medium",
+            evidence_strength="corroborating",
+            usable_for=["classification"],
+            note=(
+                f"Expanded from document-supplied code {_digits(expansion.source_code)}; "
+                "verify child selection."
+            ),
+        )
+
+    dossier = ClassificationEvidenceDossier(
+        line_id=group.group_id,
+        product_description=" | ".join(descriptions),
+        facts=facts,
+        candidate_codes=candidates,
+        conflicts=list(dict.fromkeys(conflicts)),
+    )
+    return dossier.model_copy(
+        update={"rendered_context": render_classification_evidence_dossier(dossier)},
+        deep=True,
+    )
+
+
 def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossier) -> str:
     """Render a deterministic classifier prompt section from a dossier."""
 
@@ -850,6 +1038,10 @@ def render_classification_evidence_dossier(dossier: ClassificationEvidenceDossie
         "material_family",
         "polymer_type",
         "grade_or_application",
+        "composition",
+        "manufacturer",
+        "technical_standard",
+        "melt_flow_rate",
         "density",
         "specific_gravity",
     ):
@@ -940,6 +1132,10 @@ def _append_profile_facts(
         ("material_family", getattr(evidence, "material_family", None)),
         ("polymer_type", getattr(evidence, "polymer_type", None)),
         ("grade_or_application", getattr(evidence, "grade_or_application", None)),
+        ("composition", getattr(evidence, "composition", None)),
+        ("manufacturer", getattr(evidence, "manufacturer", None)),
+        ("technical_standard", getattr(evidence, "technical_standard", None)),
+        ("melt_flow_rate", getattr(evidence, "melt_flow_rate", None)),
         ("physical_form", getattr(evidence, "physical_form", None)),
         ("packaging_summary", getattr(evidence, "packaging_summary", None)),
         ("package_count", _package_count_text(evidence)),
@@ -1112,11 +1308,26 @@ async def _expand_document_codes_for_workbench(
     *,
     language: str | None,
 ) -> list[DocumentCodeCandidateExpansion]:
+    return await _expand_document_codes(
+        _source_codes_for_line(line),
+        provider,
+        language=language,
+        scope_id=line.line_id,
+    )
+
+
+async def _expand_document_codes(
+    source_codes: list[str],
+    provider: DeclarationDocumentCodeExpansionProvider | None,
+    *,
+    language: str | None,
+    scope_id: str,
+) -> list[DocumentCodeCandidateExpansion]:
     if provider is None:
         return []
     expansions: list[DocumentCodeCandidateExpansion] = []
     seen: set[str] = set()
-    for code in _source_codes_for_line(line):
+    for code in source_codes:
         digits = _digits(code)
         if len(digits) not in {6, 8}:
             continue
@@ -1128,8 +1339,8 @@ async def _expand_document_codes_for_workbench(
                 digits,
             )
             logger.warning(
-                "Document CN expansion failed for declaration line %s code %s: %s",
-                line.line_id,
+                "Document CN expansion failed for classification scope %s code %s: %s",
+                scope_id,
                 digits,
                 exc,
             )
@@ -1165,6 +1376,14 @@ def _classification_evidence_context(line: NormalizedDeclarationLine) -> list[st
     if evidence.summary:
         parts.append(f"Classification evidence: {evidence.summary}")
     technical_parts: list[str] = []
+    for label, value in (
+        ("composition", evidence.composition),
+        ("manufacturer", evidence.manufacturer),
+        ("technical standard", evidence.technical_standard),
+        ("melt flow rate", evidence.melt_flow_rate),
+    ):
+        if value:
+            technical_parts.append(f"{label} {value}")
     if evidence.density_value is not None:
         density = _format_decimal(evidence.density_value)
         unit = f" {evidence.density_unit}" if evidence.density_unit else ""
