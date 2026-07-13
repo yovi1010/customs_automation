@@ -62,6 +62,7 @@ from customs_assistant.batch.ocr import DocumentExtractor
 from customs_assistant.batch.orchestration import (
     BatchJobRepository,
     DurableStageOrchestrator,
+    LeaseLostError,
     StageAttempt,
 )
 from customs_assistant.batch.rate_limiter import RateLimiter
@@ -86,6 +87,8 @@ _NO_NORMALIZED_LINES_MESSAGE = (
     "Document bundle was present but no normalized declaration lines could be produced; "
     "reviewer action required."
 )
+_STAGE_LEASE_SECONDS = 3600
+_STAGE_HEARTBEAT_INTERVAL_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -649,7 +652,7 @@ class BatchProcessor:
                 "packet_pipeline",
                 queued.input_key,
                 f"thread-{threading.get_ident()}",
-                lease_seconds=3600,
+                lease_seconds=_STAGE_LEASE_SECONDS,
             )
             if attempt is None:
                 return
@@ -657,7 +660,7 @@ class BatchProcessor:
         asyncio.set_event_loop(loop)
         try:
             loop.run_until_complete(
-                self._process_job(job_id, invoice, stage_attempt=attempt)
+                self._process_job_with_lease(job_id, invoice, attempt)
             )
             if attempt is not None and self.stage_orchestrator is not None:
                 job = self.jobs[job_id]
@@ -669,6 +672,8 @@ class BatchProcessor:
                         {"job_id": job_id, "status": job.status.value},
                         job=job,
                     )
+        except LeaseLostError:
+            logger.warning("Stopped batch job %s after durable stage lease loss", job_id)
         finally:
             # Properly clean up async resources before closing loop
             try:
@@ -685,6 +690,62 @@ class BatchProcessor:
                 logger.debug(f"Error during event loop cleanup: {e}")
             finally:
                 loop.close()
+
+    async def _process_job_with_lease(
+        self,
+        job_id: str,
+        invoice: UploadedInvoice,
+        attempt: StageAttempt | None,
+    ) -> None:
+        """Run processing while renewing and enforcing durable lease ownership."""
+
+        if attempt is None or self.stage_orchestrator is None:
+            await self._process_job(job_id, invoice, stage_attempt=attempt)
+            return
+
+        stop_heartbeat = asyncio.Event()
+        processing = asyncio.create_task(
+            self._process_job(job_id, invoice, stage_attempt=attempt)
+        )
+        heartbeat = asyncio.create_task(
+            self._renew_stage_lease(attempt, stop_heartbeat)
+        )
+        try:
+            completed, _ = await asyncio.wait(
+                {processing, heartbeat}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if heartbeat in completed:
+                await heartbeat
+                if not processing.done():
+                    raise LeaseLostError("stage lease heartbeat stopped unexpectedly")
+            await processing
+        finally:
+            stop_heartbeat.set()
+            if not processing.done():
+                processing.cancel()
+            await asyncio.gather(processing, return_exceptions=True)
+            await asyncio.gather(heartbeat, return_exceptions=True)
+
+    async def _renew_stage_lease(
+        self,
+        attempt: StageAttempt,
+        stop: asyncio.Event,
+    ) -> None:
+        """Renew one exact stage lease until processing ends or ownership is lost."""
+
+        while not stop.is_set():
+            try:
+                await asyncio.wait_for(
+                    stop.wait(), timeout=_STAGE_HEARTBEAT_INTERVAL_SECONDS
+                )
+            except TimeoutError:
+                if self.stage_orchestrator is None:
+                    raise LeaseLostError(
+                        "durable stage orchestrator is unavailable"
+                    ) from None
+                self.stage_orchestrator.heartbeat(
+                    attempt, lease_seconds=_STAGE_LEASE_SECONDS
+                )
 
     def get_job(
         self,
@@ -1190,6 +1251,9 @@ class BatchProcessor:
                 self.aggregator.aggregate(job, results)
                 self._checkpoint_progress(job)
 
+        except asyncio.CancelledError:
+            persist_final = False
+            raise
         except Exception as e:
             logger.error(f"Job {job_id} failed completely: {e}", exc_info=True)
             with self._lock:

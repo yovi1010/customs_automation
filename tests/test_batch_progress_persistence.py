@@ -3,8 +3,13 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from customs_assistant.batch import processor as processor_module
 from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
-from customs_assistant.batch.orchestration import BatchJobRepository, DurableStageOrchestrator
+from customs_assistant.batch.orchestration import (
+    BatchJobRepository,
+    DurableStageOrchestrator,
+    LeaseLostError,
+)
 from customs_assistant.batch.processor import BatchProcessor
 
 
@@ -301,6 +306,131 @@ def test_async_runner_passes_claimed_attempt_to_processing(tmp_path) -> None:
     assert attempt.job_id == "runner-job"
     assert attempt.stage == "packet_pipeline"
     assert attempt.lease_token is not None
+
+
+def test_async_runner_renews_lease_during_slow_processing(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="slow-job", status=JobStatus.PROCESSING))
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    assert processor.stage_orchestrator is not None
+    orchestrator = processor.stage_orchestrator
+    heartbeats = []
+    original_heartbeat = orchestrator.heartbeat
+
+    def record_heartbeat(attempt, *, lease_seconds=60):
+        heartbeats.append(attempt)
+        return original_heartbeat(attempt, lease_seconds=lease_seconds)
+
+    async def slow_process(
+        job_id: str,
+        _invoice: UploadedInvoice,
+        *,
+        stage_attempt=None,
+    ) -> None:
+        await asyncio.sleep(0.04)
+        completed = repository[job_id]
+        completed.status = JobStatus.COMPLETE
+        repository.save(completed)
+
+    monkeypatch.setattr(
+        processor_module, "_STAGE_HEARTBEAT_INTERVAL_SECONDS", 0.01, raising=False
+    )
+    monkeypatch.setattr(
+        processor_module, "_STAGE_LEASE_SECONDS", 1, raising=False
+    )
+    monkeypatch.setattr(orchestrator, "heartbeat", record_heartbeat)
+    processor._process_job = slow_process  # type: ignore[method-assign]
+
+    processor._run_async_job(
+        "slow-job",
+        UploadedInvoice(
+            filename="invoice.pdf", file_type="pdf", raw_content=b"synthetic"
+        ),
+    )
+
+    assert heartbeats
+    assert all(attempt.job_id == "slow-job" for attempt in heartbeats)
+    assert all(attempt.stage == "packet_pipeline" for attempt in heartbeats)
+    assert len({attempt.input_key for attempt in heartbeats}) == 1
+    assert len({attempt.lease_token for attempt in heartbeats}) == 1
+
+
+def test_async_runner_cancels_processing_when_heartbeat_loses_lease(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="lost-lease", status=JobStatus.PROCESSING))
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    assert processor.stage_orchestrator is not None
+    cancelled = False
+
+    async def slow_process(
+        _job_id: str,
+        _invoice: UploadedInvoice,
+        *,
+        stage_attempt=None,
+    ) -> None:
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    def lose_lease(*_args: object, **_kwargs: object):
+        raise LeaseLostError("lease replaced")
+
+    monkeypatch.setattr(
+        processor_module, "_STAGE_HEARTBEAT_INTERVAL_SECONDS", 0.01, raising=False
+    )
+    monkeypatch.setattr(processor.stage_orchestrator, "heartbeat", lose_lease)
+    processor._process_job = slow_process  # type: ignore[method-assign]
+
+    processor._run_async_job(
+        "lost-lease",
+        UploadedInvoice(
+            filename="invoice.pdf", file_type="pdf", raw_content=b"synthetic"
+        ),
+    )
+
+    assert cancelled is True
+    assert repository["lost-lease"].status is JobStatus.PROCESSING
+
+
+@pytest.mark.asyncio
+async def test_cancelled_stale_processing_does_not_overwrite_newer_job_state(
+    tmp_path,
+) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="cancelled-job", status=JobStatus.PROCESSING))
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    extraction_started = asyncio.Event()
+
+    async def wait_during_extraction(*_args: object, **_kwargs: object):
+        extraction_started.set()
+        await asyncio.Event().wait()
+
+    processor.extractor.extract_items = wait_during_extraction  # type: ignore[method-assign]
+    processing = asyncio.create_task(
+        processor._process_job(
+            "cancelled-job",
+            UploadedInvoice(
+                filename="invoice.pdf", file_type="pdf", raw_content=b"synthetic"
+            ),
+        )
+    )
+    await extraction_started.wait()
+    completed = repository["cancelled-job"]
+    completed.status = JobStatus.COMPLETE
+    repository.save(completed)
+
+    processing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await processing
+
+    assert repository["cancelled-job"].status is JobStatus.COMPLETE
 
 
 @pytest.mark.asyncio
