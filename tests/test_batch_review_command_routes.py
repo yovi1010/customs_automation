@@ -468,3 +468,39 @@ def test_item_only_save_rejects_same_position_with_different_stable_line_id(tmp_
 
     assert repository["packet-1"].items[0].line_id == "current-line"
     assert repository["packet-1"].items[0].description == "Current"
+
+
+def test_item_only_save_rejects_reused_ordinal_for_different_source_line(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="packet-1",
+            items=[
+                ProcessedLineItem(
+                    line_number=1,
+                    line_id="decl-line-001",
+                    source_line_id="source-current",
+                    description="Current",
+                )
+            ],
+        )
+    )
+    stale = BatchJob(
+        job_id="packet-1",
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                line_id="decl-line-001",
+                source_line_id="source-stale",
+                description="Stale overwrite",
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="identity changed"):
+        BatchProcessor(job_repository=repository).save_authorized_item(
+            stale, item_index=0
+        )
+
+    assert repository["packet-1"].items[0].source_line_id == "source-current"
+    assert repository["packet-1"].items[0].description == "Current"

@@ -1414,6 +1414,7 @@ def _processed_item_from_declaration(
     item = ProcessedLineItem(
         line_number=line_number,
         line_id=line.line_id,
+        source_line_id=line.source_line_id,
         description=line.description,
         extraction_confidence=line.confidence,
         source_provenance=[reference.to_provenance() for reference in line.document_references],
@@ -1472,6 +1473,7 @@ def _pending_processed_item_from_declaration(
     return ProcessedLineItem(
         line_number=line_number,
         line_id=line.line_id,
+        source_line_id=line.source_line_id,
         description=line.description,
         extraction_confidence=line.confidence,
         source_provenance=[reference.to_provenance() for reference in line.document_references],
