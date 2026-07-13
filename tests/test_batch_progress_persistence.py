@@ -184,6 +184,7 @@ def test_claimed_retry_stage_allows_error_job_extraction_reset(tmp_path) -> None
         BatchJob(
             job_id="retry-error",
             status=JobStatus.ERROR,
+            error="first attempt failed",
             processed_items=1,
             total_items=2,
             items=[ProcessedLineItem(line_number=1, description="partial")],
@@ -198,13 +199,108 @@ def test_claimed_retry_stage_allows_error_job_extraction_reset(tmp_path) -> None
     retry = repository["retry-error"]
     retry.total_items = 3
 
-    assert repository.reset_extraction_progress(retry) is True
+    assert repository.reset_extraction_progress(retry, stage_attempt=attempt) is True
 
     persisted = repository["retry-error"]
     assert persisted.status is JobStatus.PROCESSING
+    assert persisted.error is None
+    assert retry.error is None
     assert persisted.items == []
     assert persisted.processed_items == 0
     assert persisted.total_items == 3
+
+
+def test_stale_stage_lease_cannot_borrow_recovery_workers_reset_authority(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="retry-race",
+            status=JobStatus.ERROR,
+            error="first attempt failed",
+            processed_items=1,
+            total_items=2,
+            items=[ProcessedLineItem(line_number=1, description="partial")],
+        )
+    )
+    orchestrator = DurableStageOrchestrator(repository)
+    stage = orchestrator.enqueue("retry-race", "packet_pipeline", {"input": "synthetic"})
+    stale_attempt = orchestrator.claim(
+        "retry-race",
+        "packet_pipeline",
+        stage.input_key,
+        "stale-worker",
+        lease_seconds=-1,
+    )
+    assert stale_attempt is not None
+    current_attempt = orchestrator.claim(
+        "retry-race", "packet_pipeline", stage.input_key, "recovery-worker"
+    )
+    assert current_attempt is not None
+    retry = repository["retry-race"]
+    retry.total_items = 3
+
+    assert repository.reset_extraction_progress(
+        retry, stage_attempt=stale_attempt
+    ) is False
+
+    unchanged = repository["retry-race"]
+    assert unchanged.status is JobStatus.ERROR
+    assert unchanged.error == "first attempt failed"
+    assert unchanged.processed_items == 1
+    assert [item.description for item in unchanged.items] == ["partial"]
+
+    assert repository.reset_extraction_progress(
+        retry, stage_attempt=current_attempt
+    ) is True
+    accepted = repository["retry-race"]
+    assert accepted.status is JobStatus.PROCESSING
+    assert accepted.error is None
+    assert accepted.processed_items == 0
+    assert accepted.items == []
+
+    accepted.items = [ProcessedLineItem(line_number=1, description="rebuilt")]
+    accepted.processed_items = 1
+    assert repository.save_progress(accepted) is True
+    assert repository.reset_extraction_progress(
+        retry, stage_attempt=stale_attempt
+    ) is False
+    in_flight = repository["retry-race"]
+    assert in_flight.status is JobStatus.PROCESSING
+    assert in_flight.processed_items == 1
+    assert [item.description for item in in_flight.items] == ["rebuilt"]
+
+
+def test_async_runner_passes_claimed_attempt_to_processing(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="runner-job", status=JobStatus.PROCESSING))
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    captured_attempts = []
+
+    async def process_job(
+        job_id: str,
+        _invoice: UploadedInvoice,
+        *,
+        stage_attempt=None,
+    ) -> None:
+        captured_attempts.append(stage_attempt)
+        completed = repository[job_id]
+        completed.status = JobStatus.COMPLETE
+        repository.save(completed)
+
+    processor._process_job = process_job  # type: ignore[method-assign]
+    processor._run_async_job(
+        "runner-job",
+        UploadedInvoice(
+            filename="invoice.pdf", file_type="pdf", raw_content=b"synthetic"
+        ),
+    )
+
+    assert len(captured_attempts) == 1
+    attempt = captured_attempts[0]
+    assert attempt is not None
+    assert attempt.job_id == "runner-job"
+    assert attempt.stage == "packet_pipeline"
+    assert attempt.lease_token is not None
 
 
 @pytest.mark.asyncio

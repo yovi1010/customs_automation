@@ -59,7 +59,11 @@ from customs_assistant.batch.models import (
     UploadedInvoice,
 )
 from customs_assistant.batch.ocr import DocumentExtractor
-from customs_assistant.batch.orchestration import BatchJobRepository, DurableStageOrchestrator
+from customs_assistant.batch.orchestration import (
+    BatchJobRepository,
+    DurableStageOrchestrator,
+    StageAttempt,
+)
 from customs_assistant.batch.rate_limiter import RateLimiter
 from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvider
 from customs_assistant.batch.valuation import BatchValuator
@@ -635,7 +639,7 @@ class BatchProcessor:
 
     def _run_async_job(self, job_id: str, invoice: UploadedInvoice):
         """Run async processing in a new event loop (for thread safety)."""
-        attempt = None
+        attempt: StageAttempt | None = None
         if self.stage_orchestrator is not None:
             queued = self.stage_orchestrator.enqueue(
                 job_id, "packet_pipeline", invoice
@@ -652,7 +656,9 @@ class BatchProcessor:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(self._process_job(job_id, invoice))
+            loop.run_until_complete(
+                self._process_job(job_id, invoice, stage_attempt=attempt)
+            )
             if attempt is not None and self.stage_orchestrator is not None:
                 job = self.jobs[job_id]
                 if job.status == JobStatus.ERROR:
@@ -800,14 +806,27 @@ class BatchProcessor:
         if self.job_repository is not None:
             self.job_repository.save_progress(job)
 
-    def _reset_extraction_progress(self, job: BatchJob) -> bool:
+    def _reset_extraction_progress(
+        self,
+        job: BatchJob,
+        *,
+        stage_attempt: StageAttempt | None = None,
+    ) -> bool:
         """Persist a retry reset even when counters move backward."""
 
         if self.job_repository is not None:
-            return self.job_repository.reset_extraction_progress(job)
+            return self.job_repository.reset_extraction_progress(
+                job, stage_attempt=stage_attempt
+            )
         return True
 
-    async def _process_job(self, job_id: str, invoice: UploadedInvoice):
+    async def _process_job(
+        self,
+        job_id: str,
+        invoice: UploadedInvoice,
+        *,
+        stage_attempt: StageAttempt | None = None,
+    ) -> None:
         """Main processing pipeline with progressive updates."""
         with self._lock:
             job = self.jobs[job_id]
@@ -1065,7 +1084,9 @@ class BatchProcessor:
                 job.processed_items = 0
                 job.total_items = len(raw_items)
                 job.processing_start_time = datetime.now()
-                if not self._reset_extraction_progress(job):
+                if not self._reset_extraction_progress(
+                    job, stage_attempt=stage_attempt
+                ):
                     persist_final = False
                     logger.info("Skipped stale extraction retry for terminal job %s", job_id)
                     return

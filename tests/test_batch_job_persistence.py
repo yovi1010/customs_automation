@@ -48,8 +48,11 @@ def test_processor_restart_automatically_relaunches_persisted_input(tmp_path):
         def start(self):
             self.target(*self.args)
 
-    async def no_provider_process(job_id, recovered_invoice):
+    async def no_provider_process(job_id, recovered_invoice, *, stage_attempt=None):
         assert recovered_invoice.raw_content == b"x"
+        assert stage_attempt is not None
+        assert stage_attempt.job_id == job_id
+        assert stage_attempt.stage == "packet_pipeline"
 
     restarted = BatchProcessor(job_repository=BatchJobRepository(tmp_path / "jobs.sqlite"))
     with (
