@@ -1500,6 +1500,9 @@ def _source_identity_sha256(line: NormalizedDeclarationLine) -> str:
     """Bind a processed row to its extracted content and document anchors."""
 
     payload = line.model_dump(mode="json", exclude={"line_id"})
+    classification_evidence = payload.get("classification_evidence")
+    if isinstance(classification_evidence, dict):
+        classification_evidence.pop("line_id", None)
     payload["description"] = " ".join(line.description.split())
     payload = _canonical_source_identity_value(payload)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))

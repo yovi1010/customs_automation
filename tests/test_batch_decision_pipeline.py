@@ -321,6 +321,27 @@ def test_source_identity_changes_for_each_persisted_extracted_field(
     assert _source_identity_sha256(changed) != _source_identity_sha256(line)
 
 
+def test_source_identity_ignores_normalized_line_ids() -> None:
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-001",
+        source_line_id="goods-001",
+        description="Synthetic pump",
+        classification_evidence=ClassificationEvidenceProfile(
+            line_id="decl-line-001"
+        ),
+    )
+    renumbered = line.model_copy(
+        update={
+            "line_id": "decl-line-002",
+            "classification_evidence": line.classification_evidence.model_copy(
+                update={"line_id": "decl-line-002"}
+            ),
+        }
+    )
+
+    assert _source_identity_sha256(renumbered) == _source_identity_sha256(line)
+
+
 def test_pipeline_does_not_promote_review_only_bill_of_lading_hs_code() -> None:
     """Audit-only B/L codes cannot replace a selected generic TARIC candidate."""
 
