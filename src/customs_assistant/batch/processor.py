@@ -1261,7 +1261,12 @@ class BatchProcessor:
                 job.error = str(e)
         finally:
             if self.job_repository is not None and persist_final:
-                self.job_repository.save(job)
+                if stage_attempt is None:
+                    self.job_repository.save(job)
+                elif self.stage_orchestrator is None:
+                    raise LeaseLostError("durable stage orchestrator is unavailable")
+                else:
+                    self.stage_orchestrator.save_job_with_lease(stage_attempt, job)
 
     async def _process_single_item(
         self,

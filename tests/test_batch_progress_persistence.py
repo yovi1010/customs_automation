@@ -434,6 +434,51 @@ async def test_cancelled_stale_processing_does_not_overwrite_newer_job_state(
 
 
 @pytest.mark.asyncio
+async def test_finished_stale_processing_cannot_persist_without_live_lease(
+    tmp_path,
+) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="stale-final", status=JobStatus.PROCESSING))
+    processor = BatchProcessor(job_repository=repository, requests_per_minute=999)
+    assert processor.stage_orchestrator is not None
+    stage = processor.stage_orchestrator.enqueue(
+        "stale-final", "packet_pipeline", {"input": "synthetic"}
+    )
+    stale_attempt = processor.stage_orchestrator.claim(
+        "stale-final",
+        "packet_pipeline",
+        stage.input_key,
+        "stale-worker",
+        lease_seconds=-1,
+    )
+    assert stale_attempt is not None
+    current_attempt = processor.stage_orchestrator.claim(
+        "stale-final", "packet_pipeline", stage.input_key, "current-worker"
+    )
+    assert current_attempt is not None
+    completed = repository["stale-final"]
+    completed.status = JobStatus.COMPLETE
+    repository.save(completed)
+
+    async def fail_extraction(*_args: object, **_kwargs: object):
+        raise RuntimeError("stale worker failure")
+
+    processor.extractor.extract_items = fail_extraction  # type: ignore[method-assign]
+    with pytest.raises(LeaseLostError):
+        await processor._process_job(
+            "stale-final",
+            UploadedInvoice(
+                filename="invoice.pdf", file_type="pdf", raw_content=b"synthetic"
+            ),
+            stage_attempt=stale_attempt,
+        )
+
+    persisted = repository["stale-final"]
+    assert persisted.status is JobStatus.COMPLETE
+    assert persisted.error is None
+
+
+@pytest.mark.asyncio
 async def test_recovered_legacy_extraction_rebuilds_partial_items_without_duplicates(tmp_path) -> None:
     repository = BatchJobRepository(tmp_path / "jobs.sqlite")
     repository.save(
