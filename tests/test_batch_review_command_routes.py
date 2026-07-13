@@ -11,6 +11,8 @@ from app.routes.batch_review_surface import (
     append_packet_review_command,
     build_packet_review_surface,
 )
+from customs_assistant.batch.decision_pipeline import _source_identity_sha256
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
     ReviewRevisionConflict,
@@ -569,3 +571,55 @@ def test_item_only_save_accepts_review_edit_bound_to_same_source_fingerprint(tmp
     persisted = repository["packet-1"].items[0]
     assert persisted.description == "Reviewer-corrected description"
     assert persisted.source_identity_sha256 == identity
+
+
+def test_item_only_save_rejects_stale_value_for_same_ordinal_source_row(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    stale_line = NormalizedDeclarationLine(
+        line_id="decl-line-001",
+        source_line_id="goods-001",
+        description="Synthetic pump",
+        value="10.00",
+        currency="EUR",
+    )
+    corrected_line = stale_line.model_copy(update={"value": "25.00"})
+    repository.save(
+        BatchJob(
+            job_id="packet-1",
+            items=[
+                ProcessedLineItem(
+                    line_number=1,
+                    line_id=corrected_line.line_id,
+                    source_line_id=corrected_line.source_line_id,
+                    source_identity_sha256=_source_identity_sha256(corrected_line),
+                    description=corrected_line.description,
+                    invoice_value=25.0,
+                    currency="EUR",
+                )
+            ],
+        )
+    )
+    stale = BatchJob(
+        job_id="packet-1",
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                line_id=stale_line.line_id,
+                source_line_id=stale_line.source_line_id,
+                source_identity_sha256=_source_identity_sha256(stale_line),
+                description=stale_line.description,
+                invoice_value=10.0,
+                currency="EUR",
+                additional_details="stale reviewer update",
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="identity changed"):
+        BatchProcessor(job_repository=repository).save_authorized_item(
+            stale, item_index=0
+        )
+
+    persisted = repository["packet-1"].items[0]
+    assert persisted.invoice_value == 25.0
+    assert persisted.additional_details is None

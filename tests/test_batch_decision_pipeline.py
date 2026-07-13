@@ -15,6 +15,7 @@ from customs_assistant.batch.decision_pipeline import (
     _provider_report,
     _lines_with_selected_classification,
     _processed_item_from_declaration,
+    _source_identity_sha256,
     _stage_identity,
 )
 from customs_assistant.batch.decision_trace import _selected_taric_code
@@ -288,6 +289,36 @@ def test_pipeline_preserves_source_hs_when_selected_candidate_is_placeholder() -
     assert len(item.source_identity_sha256) == 64
     assert item.reviewer_candidate_code == "0000000000"
     assert item.classification_candidate_confirmed is False
+
+
+@pytest.mark.parametrize(
+    ("update", "changed_value"),
+    [
+        ("quantity", 2.0),
+        ("value", "25.00"),
+        ("currency", "USD"),
+        ("unit", "kg"),
+        ("origin_country", "DE"),
+    ],
+)
+def test_source_identity_changes_for_each_persisted_extracted_field(
+    update: str,
+    changed_value: object,
+) -> None:
+    line = NormalizedDeclarationLine(
+        line_id="decl-line-001",
+        source_line_id="goods-001",
+        description="Synthetic pump",
+        quantity=1.0,
+        value="10.00",
+        currency="EUR",
+        unit="pcs",
+        origin_country="BG",
+    )
+
+    changed = line.model_copy(update={update: changed_value})
+
+    assert _source_identity_sha256(changed) != _source_identity_sha256(line)
 
 
 def test_pipeline_does_not_promote_review_only_bill_of_lading_hs_code() -> None:
