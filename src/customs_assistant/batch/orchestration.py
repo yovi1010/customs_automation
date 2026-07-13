@@ -218,6 +218,11 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 raise PermissionError("batch job is not accessible")
             persisted = BatchJob.model_validate_json(row["payload"])
             if (
+                persisted.status is not JobStatus.PROCESSING
+                and job.status is JobStatus.PROCESSING
+            ):
+                return False
+            if (
                 job.processed_items < persisted.processed_items
                 or job.total_items < persisted.total_items
             ):
@@ -255,8 +260,28 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             if row is None:
                 raise PermissionError("batch job is not accessible")
             persisted = BatchJob.model_validate_json(row["payload"])
-            if persisted.status is not JobStatus.PROCESSING:
+            retry_stage_running = False
+            if persisted.status is JobStatus.ERROR:
+                retry_stage_running = (
+                    c.execute(
+                        "SELECT 1 FROM stages WHERE job_id=? AND stage=? AND state=? "
+                        "AND lease_token IS NOT NULL AND lease_expires_at>?",
+                        (
+                            job.job_id,
+                            "packet_pipeline",
+                            StageState.RUNNING,
+                            _iso(_now()),
+                        ),
+                    ).fetchone()
+                    is not None
+                )
+            if (
+                persisted.status is not JobStatus.PROCESSING
+                and not retry_stage_running
+            ):
                 return False
+            persisted.status = JobStatus.PROCESSING
+            job.status = JobStatus.PROCESSING
             persisted.items = []
             persisted.processed_items = 0
             persisted.total_items = job.total_items
