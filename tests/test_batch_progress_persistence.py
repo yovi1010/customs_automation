@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
-from customs_assistant.batch.orchestration import BatchJobRepository
+from customs_assistant.batch.orchestration import BatchJobRepository, DurableStageOrchestrator
 from customs_assistant.batch.processor import BatchProcessor
 
 
@@ -166,6 +166,45 @@ def test_extraction_retry_reset_refuses_completed_persisted_job(tmp_path) -> Non
     assert persisted.status is JobStatus.COMPLETE
     assert persisted.processed_items == persisted.total_items == 1
     assert [item.description for item in persisted.items] == ["complete"]
+
+
+def test_equal_counter_checkpoint_cannot_regress_completed_job_to_processing(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(BatchJob(job_id="completed-zero", status=JobStatus.COMPLETE))
+
+    assert repository.save_progress(
+        BatchJob(job_id="completed-zero", status=JobStatus.PROCESSING)
+    ) is False
+    assert repository["completed-zero"].status is JobStatus.COMPLETE
+
+
+def test_claimed_retry_stage_allows_error_job_extraction_reset(tmp_path) -> None:
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repository.save(
+        BatchJob(
+            job_id="retry-error",
+            status=JobStatus.ERROR,
+            processed_items=1,
+            total_items=2,
+            items=[ProcessedLineItem(line_number=1, description="partial")],
+        )
+    )
+    orchestrator = DurableStageOrchestrator(repository)
+    stage = orchestrator.enqueue("retry-error", "packet_pipeline", {"input": "synthetic"})
+    attempt = orchestrator.claim(
+        "retry-error", "packet_pipeline", stage.input_key, "retry-worker"
+    )
+    assert attempt is not None
+    retry = repository["retry-error"]
+    retry.total_items = 3
+
+    assert repository.reset_extraction_progress(retry) is True
+
+    persisted = repository["retry-error"]
+    assert persisted.status is JobStatus.PROCESSING
+    assert persisted.items == []
+    assert persisted.processed_items == 0
+    assert persisted.total_items == 3
 
 
 @pytest.mark.asyncio
