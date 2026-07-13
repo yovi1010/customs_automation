@@ -800,17 +800,19 @@ class BatchProcessor:
         if self.job_repository is not None:
             self.job_repository.save_progress(job)
 
-    def _reset_extraction_progress(self, job: BatchJob) -> None:
+    def _reset_extraction_progress(self, job: BatchJob) -> bool:
         """Persist a retry reset even when counters move backward."""
 
         if self.job_repository is not None:
-            self.job_repository.reset_extraction_progress(job)
+            return self.job_repository.reset_extraction_progress(job)
+        return True
 
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
         """Main processing pipeline with progressive updates."""
         with self._lock:
             job = self.jobs[job_id]
         language = job.language
+        persist_final = True
 
         try:
             validation_report = invoice.document_validation_report
@@ -1063,7 +1065,10 @@ class BatchProcessor:
                 job.processed_items = 0
                 job.total_items = len(raw_items)
                 job.processing_start_time = datetime.now()
-                self._reset_extraction_progress(job)
+                if not self._reset_extraction_progress(job):
+                    persist_final = False
+                    logger.info("Skipped stale extraction retry for terminal job %s", job_id)
+                    return
             logger.info(f"Extracted {job.total_items} items")
 
             # Create initial ProcessedLineItems
@@ -1170,7 +1175,7 @@ class BatchProcessor:
                 job.status = JobStatus.ERROR
                 job.error = str(e)
         finally:
-            if self.job_repository is not None:
+            if self.job_repository is not None and persist_final:
                 self.job_repository.save(job)
 
     async def _process_single_item(

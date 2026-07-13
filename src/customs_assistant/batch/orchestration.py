@@ -14,7 +14,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from customs_assistant.batch.document_intelligence.review_commands import ReviewRevisionConflict
-from customs_assistant.batch.models import BatchJob
+from customs_assistant.batch.models import BatchJob, JobStatus
 
 
 class StageState(StrEnum):
@@ -243,7 +243,7 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             )
             return True
 
-    def reset_extraction_progress(self, job: BatchJob) -> None:
+    def reset_extraction_progress(self, job: BatchJob) -> bool:
         """Atomically persist a clean extraction-attempt boundary."""
 
         with self._connect() as c:
@@ -255,6 +255,8 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             if row is None:
                 raise PermissionError("batch job is not accessible")
             persisted = BatchJob.model_validate_json(row["payload"])
+            if persisted.status is not JobStatus.PROCESSING:
+                return False
             persisted.items = []
             persisted.processed_items = 0
             persisted.total_items = job.total_items
@@ -270,6 +272,7 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                     job.tenant_id,
                 ),
             )
+            return True
 
     def save_reviewed(self, job: BatchJob, *, expected_revision: int) -> None:
         """Atomically save a scoped review update based on an exact revision."""
