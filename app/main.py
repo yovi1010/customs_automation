@@ -5644,8 +5644,9 @@ def _build_bg415a_declaration_draft(job: BatchJob):
         normalized_lines=lines,
     )
     generated_at = datetime.datetime.now(datetime.UTC)
-    metadata_profile_data = (
-        _bg415a_metadata_profile_payload_for_job(job, generated_at=generated_at) or {}
+    metadata_profile_data = _bg415a_metadata_profile_payload_for_job(
+        job,
+        generated_at=generated_at,
     )
     mapping_context = _bg415a_mapping_context_for_job(job)
     rendered = _build_bg415a_draft_export(
@@ -5701,7 +5702,7 @@ def _build_bg415a_declaration_draft(job: BatchJob):
         owner_id=job.owner_id, tenant_id=job.tenant_id,
         packet_snapshot_id=packet.snapshot_id, packet_snapshot_sha256=packet.content_sha256,
         normalized_lines=lines,
-        metadata_profile_data=metadata_profile_data,
+        metadata_profile_data=metadata_profile_data or {},
         mapping_context=mapping_context, domain_readiness=readiness,
         required_domains=required, evidence_index=evidence,
         lineage=build_xml_lineage_manifest(
