@@ -14,7 +14,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from customs_assistant.batch.document_intelligence.review_commands import ReviewRevisionConflict
-from customs_assistant.batch.models import BatchJob, JobStatus
+from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem
 
 
 class StageState(StrEnum):
@@ -51,6 +51,40 @@ class StageAttempt(BaseModel):
 
 class LeaseLostError(RuntimeError):
     """A worker no longer owns a stage lease."""
+
+
+def _same_processed_source(persisted: ProcessedLineItem, incoming: ProcessedLineItem) -> bool:
+    """Compare content-bound identities, failing closed for legacy ordinal IDs."""
+
+    fingerprints = (
+        persisted.source_identity_sha256,
+        incoming.source_identity_sha256,
+    )
+    if any(fingerprints):
+        return fingerprints[0] is not None and fingerprints[0] == fingerprints[1]
+
+    def anchors(item: ProcessedLineItem) -> tuple[tuple[object, ...], ...]:
+        return tuple(
+            sorted(
+                (
+                    (
+                        evidence.source_document,
+                        evidence.page_number,
+                        evidence.table_id,
+                        evidence.row_number,
+                        evidence.line_number,
+                    )
+                    for evidence in item.source_provenance
+                ),
+                key=repr,
+            )
+        )
+
+    persisted_anchors = anchors(persisted)
+    incoming_anchors = anchors(incoming)
+    if persisted_anchors or incoming_anchors:
+        return persisted_anchors == incoming_anchors
+    return persisted.description == incoming.description
 
 
 class BatchJobRepository(MutableMapping[str, BatchJob]):
@@ -358,6 +392,10 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             if (
                 has_source_identity
                 and persisted_item.source_line_id != incoming_item.source_line_id
+            ):
+                raise ValueError("batch item identity changed")
+            if has_source_identity and not _same_processed_source(
+                persisted_item, incoming_item
             ):
                 raise ValueError("batch item identity changed")
             has_stable_identity = bool(persisted_item.line_id or incoming_item.line_id)
