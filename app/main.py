@@ -5644,10 +5644,14 @@ def _build_bg415a_declaration_draft(job: BatchJob):
         normalized_lines=lines,
     )
     generated_at = datetime.datetime.now(datetime.UTC)
+    metadata_profile_data = (
+        _bg415a_metadata_profile_payload_for_job(job, generated_at=generated_at) or {}
+    )
+    mapping_context = _bg415a_mapping_context_for_job(job)
     rendered = _build_bg415a_draft_export(
         batch_id=job.job_id, lines=lines,
-        metadata_profile_data=_bg415a_metadata_profile_payload_for_job(job),
-        mapping_context=_bg415a_mapping_context_for_job(job),
+        metadata_profile_data=metadata_profile_data,
+        mapping_context=mapping_context,
         acknowledge_review=True, generated_at=generated_at,
     )
     if rendered.xml_bytes is None:
@@ -5697,8 +5701,8 @@ def _build_bg415a_declaration_draft(job: BatchJob):
         owner_id=job.owner_id, tenant_id=job.tenant_id,
         packet_snapshot_id=packet.snapshot_id, packet_snapshot_sha256=packet.content_sha256,
         normalized_lines=lines,
-        metadata_profile_data=_bg415a_metadata_profile_payload_for_job(job) or {},
-        mapping_context=_bg415a_mapping_context_for_job(job), domain_readiness=readiness,
+        metadata_profile_data=metadata_profile_data,
+        mapping_context=mapping_context, domain_readiness=readiness,
         required_domains=required, evidence_index=evidence,
         lineage=build_xml_lineage_manifest(
             rendered.xml_bytes, evidence_index=evidence,
@@ -5882,7 +5886,11 @@ def _misv_release_activation_store():
     return MisvReleaseActivationStore(path)
 
 
-def _bg415a_metadata_profile_payload_for_job(job: BatchJob) -> Mapping[str, object] | None:
+def _bg415a_metadata_profile_payload_for_job(
+    job: BatchJob,
+    *,
+    generated_at: datetime.datetime | None = None,
+) -> Mapping[str, object] | None:
     """Return BG415A metadata derived from reviewed BATCH state."""
 
     from customs_assistant.misv.bg415a.job_adapter import (
@@ -5890,7 +5898,10 @@ def _bg415a_metadata_profile_payload_for_job(job: BatchJob) -> Mapping[str, obje
     )
 
 
-    return build_bg415a_metadata_profile_payload_for_job(job)
+    return build_bg415a_metadata_profile_payload_for_job(
+        job,
+        generated_at=generated_at,
+    )
 
 
 def _bg415a_mapping_context_for_job(job: BatchJob):

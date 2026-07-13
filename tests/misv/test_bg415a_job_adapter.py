@@ -145,6 +145,7 @@ def test_bg415a_setup_post_persists_attributable_field_audit(
 
 def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     bg415a_app_client: tuple[TestClient, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The production routes should export only after every durable review gate."""
     from datetime import UTC, datetime
@@ -247,6 +248,27 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     ]
     batch_processor.save_authorized_job(job)
 
+    import app.main as main_module
+
+    metadata_timestamps: list[datetime | None] = []
+
+    def build_metadata_once(
+        current_job: BatchJob,
+        *,
+        generated_at: datetime | None = None,
+    ) -> object:
+        metadata_timestamps.append(generated_at)
+        return build_bg415a_metadata_profile_payload_for_job(
+            current_job,
+            generated_at=generated_at,
+        )
+
+    monkeypatch.setattr(
+        main_module,
+        "_bg415a_metadata_profile_payload_for_job",
+        build_metadata_once,
+    )
+
     # Every authoritative review action below goes through the same public
     # command route used by the human review surface.
     for domain in ("classification", "origin", "valuation", "duty", "packet"):
@@ -262,6 +284,8 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
 
     created = client.post(f"/batch/export/{job.job_id}/xml/snapshots")
     assert created.status_code == 201, created.text
+    assert len(metadata_timestamps) == 1
+    assert metadata_timestamps[0] is not None
     draft = created.json()
     assert all(
         state["status"] == "ready"
