@@ -1499,16 +1499,31 @@ def _pending_processed_item_from_declaration(
 def _source_identity_sha256(line: NormalizedDeclarationLine) -> str:
     """Bind a processed row to its extracted content and document anchors."""
 
-    payload = {
-        "source_line_id": line.source_line_id,
-        "description": " ".join(line.description.split()),
-        "document_references": [
-            reference.to_provenance().model_dump(mode="json")
-            for reference in line.document_references
-        ],
-    }
+    payload = line.model_dump(mode="json", exclude={"line_id"})
+    classification_evidence = payload.get("classification_evidence")
+    if isinstance(classification_evidence, dict):
+        classification_evidence.pop("line_id", None)
+    payload["description"] = " ".join(line.description.split())
+    payload = _canonical_source_identity_value(payload)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _canonical_source_identity_value(value: object) -> object:
+    """Canonicalize unordered normalized-line evidence for stable hashing."""
+
+    if isinstance(value, dict):
+        return {
+            str(key): _canonical_source_identity_value(item)
+            for key, item in sorted(value.items())
+        }
+    if isinstance(value, list | tuple):
+        items = [_canonical_source_identity_value(item) for item in value]
+        return sorted(
+            items,
+            key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")),
+        )
+    return value
 
 
 def _apply_declaration_origin_to_item(
