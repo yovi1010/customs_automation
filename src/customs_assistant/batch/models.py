@@ -683,6 +683,7 @@ class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
     line_number: int
     line_id: str | None = None
+    source_line_id: str | None = None
     description: str
 
     # Classification
