@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
@@ -41,6 +42,11 @@ ADD_MEASURE_TYPES = ADD_CVD_MEASURE_TYPES
 PROHIBITION_MEASURE_TYPES = RESTRICTION_MEASURE_TYPES
 REGULATORY_MEASURE_TYPES = ADD_MEASURE_TYPES | QUOTA_MEASURE_TYPES | PROHIBITION_MEASURE_TYPES
 CUSTOMS_UNION_DUTY_MEASURE_TYPES = {106}
+THIRD_COUNTRY_DUTY_MEASURE_TYPES = {103}
+PREFERENCE_DUTY_MEASURE_TYPES = {104, 140, 141, 142, 143}
+SUSPENSION_DUTY_MEASURE_TYPES = {112, 117, 118, 119}
+QUOTA_DUTY_MEASURE_TYPES = QUOTA_MEASURE_TYPES | {115, 120, 121}
+TRADE_REMEDY_DUTY_MEASURE_TYPES = ADD_CVD_MEASURE_TYPES
 
 MEASURE_TYPE_LABELS: dict[int, str] = {
     552: "Anti-dumping duty",
@@ -124,6 +130,18 @@ class TaricFallbackReason(StrEnum):
     REQUEST_ERROR = "request_error"
 
 
+class TaricDutyMeasureKind(StrEnum):
+    """Legal role of a duty-bearing TARIC measure."""
+
+    BASE_DUTY = "base_duty"
+    PREFERENCE = "preference"
+    CUSTOMS_UNION = "customs_union"
+    QUOTA = "quota"
+    SUSPENSION = "suspension"
+    TRADE_REMEDY = "trade_remedy"
+    OTHER_DUTY = "other_duty"
+
+
 @dataclass(frozen=True)
 class DeclarabilityCheckResult:
     """Structured result for a TARIC declarability check.
@@ -199,6 +217,11 @@ class DutyResult:
     measure_risks: list[TaricMeasureRisk] = field(default_factory=list)
     duty_expression: DutyExpression | None = None
     selected_measure: "TaricDutyMeasure | None" = None
+    measure_evaluation: "TaricDutyMeasureEvaluation | None" = None
+    base_rate: float | None = None
+    effective_rate: float | None = None
+    reviewer_questions: list[str] = field(default_factory=list)
+    rate_is_final: bool = False
     fallbacks: list[TaricLookupFallback] = field(default_factory=list)
 
 
@@ -216,6 +239,10 @@ class TaricDutyMeasure:
     valid_from: str | None = None
     valid_to: str | None = None
     trade_movement_code: str | None = None
+    footnotes: tuple[str, ...] = ()
+    conditions: tuple[str, ...] = ()
+    quota_order_number: str | None = None
+    additional_code: str | None = None
 
     @property
     def is_customs_union_duty(self) -> bool:
@@ -226,6 +253,43 @@ class TaricDutyMeasure:
             self.measure_type_id in CUSTOMS_UNION_DUTY_MEASURE_TYPES
             or "customs union duty" in description
         )
+
+    @property
+    def kind(self) -> TaricDutyMeasureKind:
+        """Return the legal treatment family used by the selection engine."""
+
+        return _duty_measure_kind(self)
+
+
+@dataclass(frozen=True)
+class TaricDutyMeasureEvaluation:
+    """Order-independent audit result for all duty-bearing TARIC measures."""
+
+    measures: tuple[TaricDutyMeasure, ...] = ()
+    base_measure: TaricDutyMeasure | None = None
+    candidate_measure: TaricDutyMeasure | None = None
+    effective_measure: TaricDutyMeasure | None = None
+    applicable_treatments: tuple[TaricDutyMeasure, ...] = ()
+    conditional_measures: tuple[TaricDutyMeasure, ...] = ()
+    excluded_measures: tuple[TaricDutyMeasure, ...] = ()
+    trade_remedy_measures: tuple[TaricDutyMeasure, ...] = ()
+    reviewer_questions: tuple[str, ...] = ()
+    is_final: bool = False
+
+    @property
+    def base_rate(self) -> float | None:
+        """Return the third-country/base ad-valorem rate when available."""
+
+        return self.base_measure.duty_rate if self.base_measure is not None else None
+
+    @property
+    def effective_rate(self) -> float | None:
+        """Return the final effective ad-valorem rate when determined."""
+
+        if not self.is_final or self.effective_measure is None:
+            return None
+        return self.effective_measure.duty_rate
+
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
@@ -271,17 +335,24 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         reference_date: date | str | None = None,
+        condition_evidence: Mapping[str, bool] | None = None,
     ) -> float | None:
         """
         Fetch the applicable duty rate for a TARIC code and origin country.
         """
-        selected_measure = await self.get_selected_duty_measure(
+        evaluation = await self.get_duty_measure_evaluation(
             taric_code,
             origin_country,
             reference_date=reference_date,
+            condition_evidence=condition_evidence,
         )
-        if selected_measure is None:
+        if evaluation is None:
             return None
+        selected_measure = evaluation.effective_measure
+        if selected_measure is None:
+            selected_measure = evaluation.candidate_measure
+            if selected_measure is None or not selected_measure.requires_manual_calculation:
+                return None
         if selected_measure.duty_rate is not None:
             return selected_measure.duty_rate
         if selected_measure.requires_manual_calculation:
@@ -293,6 +364,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         reference_date: date | str | None = None,
+        condition_evidence: Mapping[str, bool] | None = None,
     ) -> TaricDutyMeasure | None:
         """Fetch and select the applicable official TARIC duty measure.
 
@@ -300,9 +372,37 @@ class TaricDutyService:
             taric_code: 10-digit TARIC code.
             origin_country: ISO 3166-1 alpha-2 country or accepted alias.
             reference_date: Optional TARIC reference date. Defaults to today.
+            condition_evidence: Explicit evidence for conditional duty measures.
 
         Returns:
             The selected duty measure, or ``None`` if no rate can be confirmed.
+        """
+
+        evaluation = await self.get_duty_measure_evaluation(
+            taric_code,
+            origin_country,
+            reference_date=reference_date,
+            condition_evidence=condition_evidence,
+        )
+        return evaluation.effective_measure if evaluation is not None else None
+
+    async def get_duty_measure_evaluation(
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
+        condition_evidence: Mapping[str, bool] | None = None,
+    ) -> TaricDutyMeasureEvaluation | None:
+        """Fetch and evaluate the complete official TARIC duty measure set.
+
+        Args:
+            taric_code: Exact declarable 10-digit TARIC code.
+            origin_country: ISO 3166-1 alpha-2 country or accepted alias.
+            reference_date: Legal effective date. Defaults to today.
+            condition_evidence: Explicit evidence for conditional measures.
+
+        Returns:
+            Full order-independent evaluation, or ``None`` on lookup failure.
         """
 
         if not taric_code or len(taric_code) < 10:
@@ -361,9 +461,12 @@ class TaricDutyService:
                         continue
 
                     response.raise_for_status()
-                    return self._parse_selected_duty_measure(
-                        response.text,
+                    measures = self._parse_duty_measures(response.text)
+                    return self.evaluate_duty_measures(
+                        measures,
                         origin_country=normalized_country,
+                        reference_date=reference_date,
+                        condition_evidence=condition_evidence,
                     )
 
                 except Exception as e:
@@ -380,6 +483,7 @@ class TaricDutyService:
         origin_country: str,
         language: str | None = None,
         reference_date: date | str | None = None,
+        condition_evidence: Mapping[str, bool] | None = None,
     ) -> DutyResult:
         """
         Fetch the applicable duty rate, duty expression, and regulatory warnings.
@@ -389,22 +493,34 @@ class TaricDutyService:
             origin_country: ISO 3166-1 alpha-2 country code.
             language: Optional UI language for user-facing TARIC source links.
             reference_date: Optional TARIC reference date. Defaults to today.
+            condition_evidence: Explicit evidence for conditional duty measures.
 
         Returns:
             DutyResult with rate, duty_expression, and warnings fields.
         """
         selected_measure: TaricDutyMeasure | None = None
+        measure_evaluation: TaricDutyMeasureEvaluation | None = None
         if self._uses_default_lookup_method("get_duty_rate"):
-            selected_measure = await self.get_selected_duty_measure(
+            measure_evaluation = await self.get_duty_measure_evaluation(
                 taric_code,
                 origin_country,
                 reference_date=reference_date,
+                condition_evidence=condition_evidence,
             )
-            if selected_measure is None:
+            selected_measure = (
+                measure_evaluation.effective_measure
+                if measure_evaluation is not None
+                else None
+            )
+            if measure_evaluation is None:
                 rate: float | None = None
-            elif selected_measure.duty_rate is not None:
-                rate = selected_measure.duty_rate
-            elif selected_measure.requires_manual_calculation:
+            elif measure_evaluation.effective_measure is not None:
+                rate = measure_evaluation.effective_rate
+            elif (
+                measure_evaluation.candidate_measure is not None
+                and measure_evaluation.candidate_measure.requires_manual_calculation
+            ):
+                selected_measure = measure_evaluation.candidate_measure
                 rate = -1.0
             else:
                 rate = None
@@ -480,6 +596,23 @@ class TaricDutyService:
             measure_risks=_warnings_to_measure_risks(warnings, code=taric_code),
             duty_expression=duty_expression,
             selected_measure=selected_measure,
+            measure_evaluation=measure_evaluation,
+            base_rate=measure_evaluation.base_rate if measure_evaluation is not None else None,
+            effective_rate=(
+                measure_evaluation.effective_rate
+                if measure_evaluation is not None
+                else rate
+            ),
+            reviewer_questions=(
+                list(measure_evaluation.reviewer_questions)
+                if measure_evaluation is not None
+                else []
+            ),
+            rate_is_final=(
+                measure_evaluation.is_final
+                if measure_evaluation is not None
+                else rate is not None
+            ),
             fallbacks=fallbacks,
         )
 
@@ -1276,10 +1409,19 @@ class TaricDutyService:
                    The caller should flag this for manual review rather than defaulting to 0%.
             None:  No duty rate could be found or parsed.
         """
-        selected = self._parse_selected_duty_measure(
-            xml_content,
-            origin_country=origin_country,
-        )
+        try:
+            evaluation = self.evaluate_duty_measures(
+                self._parse_duty_measures(xml_content),
+                origin_country=origin_country,
+            )
+        except Exception as e:
+            logger.error(f"Error parsing TARIC XML: {e}")
+            return None
+        selected = evaluation.effective_measure
+        if selected is None:
+            selected = evaluation.candidate_measure
+            if selected is None or not selected.requires_manual_calculation:
+                return None
         if selected is None:
             return None
         if selected.duty_rate is not None:
@@ -1370,9 +1512,147 @@ class TaricDutyService:
                         _find_text(measure, "trade_movement_code")
                         or _find_text(measure, "tradeMovementCode")
                     ),
+                    footnotes=_find_all_text(
+                        measure,
+                        "footnote",
+                        "footnoteCode",
+                        "footnoteDescription",
+                    ),
+                    conditions=_find_all_text(
+                        measure,
+                        "condition",
+                        "conditionCode",
+                        "conditionDescription",
+                    ),
+                    quota_order_number=(
+                        _find_text(measure, "quota_order_number")
+                        or _find_text(measure, "quotaOrderNumber")
+                    ),
+                    additional_code=(
+                        _find_text(measure, "additional_code")
+                        or _find_text(measure, "additionalCode")
+                    ),
                 )
             )
         return measures
+
+    def evaluate_duty_measures(
+        self,
+        measures: list[TaricDutyMeasure],
+        *,
+        origin_country: str | None = None,
+        reference_date: date | str | None = None,
+        condition_evidence: Mapping[str, bool] | None = None,
+    ) -> TaricDutyMeasureEvaluation:
+        """Evaluate all duty measures without relying on provider ordering.
+
+        Args:
+            measures: Parsed duty-bearing measures from one TARIC response.
+            origin_country: Country context submitted to TARIC.
+            reference_date: Legal effective date for measure validity.
+            condition_evidence: Explicit condition keys mapped to satisfied/failed.
+
+        Returns:
+            Full measure-set audit with base/effective rates and reviewer questions.
+        """
+
+        lookup_date = _coerce_reference_date(reference_date)
+        evidence = dict(condition_evidence or {})
+        ordered = tuple(sorted(measures, key=_duty_measure_sort_key))
+        in_scope: list[TaricDutyMeasure] = []
+        excluded: list[TaricDutyMeasure] = []
+        for measure in ordered:
+            if not _measure_is_valid_on(
+                measure, lookup_date
+            ) or not _measure_is_import_scope(measure):
+                excluded.append(measure)
+                continue
+            in_scope.append(measure)
+
+        base_candidates = [
+            measure
+            for measure in in_scope
+            if measure.kind
+            in {TaricDutyMeasureKind.BASE_DUTY, TaricDutyMeasureKind.OTHER_DUTY}
+        ]
+        base_measure = min(base_candidates, key=_base_measure_sort_key) if base_candidates else None
+        applicable_treatments: list[TaricDutyMeasure] = []
+        conditional_measures: list[TaricDutyMeasure] = []
+        trade_remedies: list[TaricDutyMeasure] = []
+        reviewer_questions: list[str] = []
+
+        for measure in in_scope:
+            if measure.kind is TaricDutyMeasureKind.TRADE_REMEDY:
+                trade_remedies.append(measure)
+            if measure.kind not in {
+                TaricDutyMeasureKind.PREFERENCE,
+                TaricDutyMeasureKind.CUSTOMS_UNION,
+                TaricDutyMeasureKind.QUOTA,
+                TaricDutyMeasureKind.SUSPENSION,
+                TaricDutyMeasureKind.TRADE_REMEDY,
+            }:
+                continue
+            required_conditions = _required_measure_conditions(measure)
+            if any(evidence.get(condition) is False for condition in required_conditions):
+                excluded.append(measure)
+                continue
+            missing_conditions = [
+                condition for condition in required_conditions if condition not in evidence
+            ]
+            if missing_conditions:
+                conditional_measures.append(measure)
+                reviewer_questions.extend(
+                    _condition_reviewer_question(measure, condition)
+                    for condition in missing_conditions
+                )
+                continue
+            if measure.kind is not TaricDutyMeasureKind.TRADE_REMEDY:
+                applicable_treatments.append(measure)
+
+        effective_candidates = [
+            measure
+            for measure in [base_measure, *applicable_treatments]
+            if measure is not None
+        ]
+        selected = (
+            min(effective_candidates, key=_effective_measure_sort_key)
+            if effective_candidates
+            else None
+        )
+        unresolved_rate_conditions = [
+            measure
+            for measure in conditional_measures
+            if _conditional_measure_can_change_outcome(measure, selected)
+        ]
+        if selected is None:
+            reviewer_questions.append("Confirm an applicable TARIC base or treatment measure.")
+        if selected is not None and selected.requires_manual_calculation:
+            reviewer_questions.append(
+                "Calculate the selected specific or compound TARIC duty expression manually."
+            )
+        is_final = bool(
+            selected is not None
+            and not unresolved_rate_conditions
+            and not selected.requires_manual_calculation
+        )
+        return TaricDutyMeasureEvaluation(
+            measures=ordered,
+            base_measure=base_measure,
+            candidate_measure=selected,
+            effective_measure=selected if is_final else None,
+            applicable_treatments=tuple(
+                sorted(applicable_treatments, key=_duty_measure_sort_key)
+            ),
+            conditional_measures=tuple(
+                sorted(conditional_measures, key=_duty_measure_sort_key)
+            ),
+            excluded_measures=tuple(sorted(set(excluded), key=_duty_measure_sort_key)),
+            trade_remedy_measures=tuple(
+                sorted(trade_remedies, key=_duty_measure_sort_key)
+            ),
+            reviewer_questions=tuple(dict.fromkeys(reviewer_questions)),
+            is_final=is_final,
+        )
 
     def _select_duty_measure(
         self,
@@ -1382,16 +1662,11 @@ class TaricDutyService:
     ) -> TaricDutyMeasure | None:
         """Select the applicable measure from parsed TARIC duty measures."""
 
-        if not measures:
-            return None
-
-        normalized_country = normalize_country_code(origin_country or "")
-        if normalized_country:
-            for measure in measures:
-                if measure.is_customs_union_duty:
-                    return measure
-
-        return measures[0]
+        evaluation = self.evaluate_duty_measures(
+            measures,
+            origin_country=origin_country,
+        )
+        return evaluation.effective_measure
 
     async def get_valid_children(
         self,
@@ -1558,6 +1833,138 @@ class TaricDutyService:
                 continue
             parts.append(cleaned)
         return ": ".join(parts)
+
+
+def _duty_measure_kind(measure: TaricDutyMeasure) -> TaricDutyMeasureKind:
+    """Classify a duty measure into a stable legal treatment family."""
+
+    measure_type_id = measure.measure_type_id
+    description = (measure.description or "").casefold()
+    if measure_type_id in TRADE_REMEDY_DUTY_MEASURE_TYPES or any(
+        token in description for token in ("anti-dumping", "countervailing")
+    ):
+        return TaricDutyMeasureKind.TRADE_REMEDY
+    if measure_type_id in CUSTOMS_UNION_DUTY_MEASURE_TYPES or "customs union" in description:
+        return TaricDutyMeasureKind.CUSTOMS_UNION
+    if measure_type_id in SUSPENSION_DUTY_MEASURE_TYPES or "suspension" in description:
+        return TaricDutyMeasureKind.SUSPENSION
+    if measure_type_id in QUOTA_DUTY_MEASURE_TYPES or "quota" in description:
+        return TaricDutyMeasureKind.QUOTA
+    if measure_type_id in PREFERENCE_DUTY_MEASURE_TYPES or any(
+        token in description for token in ("tariff preference", "preferential duty")
+    ):
+        return TaricDutyMeasureKind.PREFERENCE
+    if measure_type_id in THIRD_COUNTRY_DUTY_MEASURE_TYPES or "third country duty" in description:
+        return TaricDutyMeasureKind.BASE_DUTY
+    return TaricDutyMeasureKind.OTHER_DUTY
+
+
+def _duty_measure_sort_key(measure: TaricDutyMeasure) -> tuple[object, ...]:
+    """Return a deterministic key independent of provider response order."""
+
+    return (
+        measure.kind.value,
+        measure.measure_type_id if measure.measure_type_id is not None else 9999,
+        measure.duty_rate if measure.duty_rate is not None else float("inf"),
+        measure.regulation_id or "",
+        measure.valid_from or "",
+        measure.valid_to or "",
+        measure.description or "",
+        measure.duty_expression or "",
+        measure.conditions,
+        measure.footnotes,
+    )
+
+
+def _base_measure_sort_key(measure: TaricDutyMeasure) -> tuple[object, ...]:
+    """Prioritize the explicit third-country measure over unknown duties."""
+
+    return (
+        0 if measure.kind is TaricDutyMeasureKind.BASE_DUTY else 1,
+        *_duty_measure_sort_key(measure),
+    )
+
+
+def _effective_measure_sort_key(measure: TaricDutyMeasure) -> tuple[object, ...]:
+    """Select the lowest applicable rate with deterministic legal tie-breaks."""
+
+    kind_priority = {
+        TaricDutyMeasureKind.CUSTOMS_UNION: 0,
+        TaricDutyMeasureKind.PREFERENCE: 1,
+        TaricDutyMeasureKind.SUSPENSION: 2,
+        TaricDutyMeasureKind.QUOTA: 3,
+        TaricDutyMeasureKind.BASE_DUTY: 4,
+        TaricDutyMeasureKind.OTHER_DUTY: 5,
+    }
+    return (
+        1 if measure.requires_manual_calculation else 0,
+        measure.duty_rate if measure.duty_rate is not None else float("inf"),
+        kind_priority.get(measure.kind, 9),
+        *_duty_measure_sort_key(measure),
+    )
+
+
+def _required_measure_conditions(measure: TaricDutyMeasure) -> tuple[str, ...]:
+    """Return explicit or conservative implicit evidence conditions."""
+
+    if measure.conditions:
+        return measure.conditions
+    if measure.kind is TaricDutyMeasureKind.PREFERENCE:
+        return ("preference_proof",)
+    if measure.kind is TaricDutyMeasureKind.QUOTA:
+        return ("quota_eligibility",)
+    if measure.kind is TaricDutyMeasureKind.SUSPENSION:
+        return ("suspension_eligibility",)
+    return ()
+
+
+def _condition_reviewer_question(measure: TaricDutyMeasure, condition: str) -> str:
+    """Build a stable reviewer question for missing condition evidence."""
+
+    label = (measure.description or measure.kind.value).strip().lower()
+    return f"Confirm TARIC condition '{condition}' for {label}."
+
+
+def _conditional_measure_can_change_outcome(
+    measure: TaricDutyMeasure,
+    selected: TaricDutyMeasure | None,
+) -> bool:
+    """Return whether unresolved evidence can change the payable duty outcome."""
+
+    if measure.kind is TaricDutyMeasureKind.TRADE_REMEDY:
+        return True
+    if selected is None or measure.requires_manual_calculation:
+        return True
+    return measure.duty_rate != selected.duty_rate
+
+
+def _measure_is_import_scope(measure: TaricDutyMeasure) -> bool:
+    """Return whether a measure is applicable to import movement."""
+
+    movement = (measure.trade_movement_code or "I").strip().upper()
+    return movement in {"", "I", "IMPORT"}
+
+
+def _measure_is_valid_on(measure: TaricDutyMeasure, lookup_date: date) -> bool:
+    """Return whether the measure validity interval covers the lookup date."""
+
+    valid_from = _parse_measure_date(measure.valid_from)
+    valid_to = _parse_measure_date(measure.valid_to)
+    if valid_from is not None and lookup_date < valid_from:
+        return False
+    return not (valid_to is not None and lookup_date > valid_to)
+
+
+def _parse_measure_date(value: str | None) -> date | None:
+    """Parse common TARIC validity date representations."""
+
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
 
 
 def _resolve_measure_type_id(value: int | None, label: str | None) -> int | None:
@@ -1922,6 +2329,19 @@ def _find_text(node, tag_name: str) -> str | None:
         if elem.tag.endswith(tag_name) and elem.text:
             return elem.text.strip()
     return None
+
+
+def _find_all_text(node, *tag_names: str) -> tuple[str, ...]:
+    """Find and deduplicate all namespace-tolerant child text values."""
+
+    values: list[str] = []
+    for elem in node.iter():
+        if not elem.text or not any(elem.tag.endswith(tag_name) for tag_name in tag_names):
+            continue
+        value = elem.text.strip()
+        if value and value not in values:
+            values.append(value)
+    return tuple(values)
 
 
 def _find_int(node, tag_name: str) -> int | None:

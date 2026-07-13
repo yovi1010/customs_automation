@@ -94,7 +94,7 @@ def test_parse_selects_tr_customs_union_duty_before_third_country_duty() -> None
     assert measure.duty_rate == 0.0
 
 
-def test_parse_keeps_first_generic_duty_when_no_customs_union_measure_exists() -> None:
+def test_unresolved_suspensions_block_generic_base_duty_fallback() -> None:
     service = TaricDutyService()
     xml = TR_MEASURES_XML.replace(
         "<measure_type>106</measure_type>",
@@ -106,12 +106,24 @@ def test_parse_keeps_first_generic_duty_when_no_customs_union_measure_exists() -
         1,
     )
 
-    measure = service._parse_selected_duty_measure(xml, origin_country="US")
+    measures = service._parse_duty_measures(xml)
+    unresolved = service.evaluate_duty_measures(measures, origin_country="US")
 
-    assert measure is not None
-    assert measure.measure_type_id == 103
-    assert measure.description == "Third country duty"
-    assert measure.duty_rate == 6.5
+    assert unresolved.effective_measure is None
+    assert unresolved.effective_rate is None
+    assert len(unresolved.conditional_measures) == 2
+    assert len(unresolved.reviewer_questions) == 2
+    assert service._parse_duty_rate(xml, origin_country="US") is None
+
+    confirmed_ineligible = service.evaluate_duty_measures(
+        measures,
+        origin_country="US",
+        condition_evidence={"suspension_eligibility": False},
+    )
+
+    assert confirmed_ineligible.effective_measure is not None
+    assert confirmed_ineligible.effective_measure.measure_type_id == 103
+    assert confirmed_ineligible.effective_rate == 6.5
 
 
 @pytest.mark.asyncio
