@@ -90,10 +90,11 @@ class FakeExpansionProvider:
         code: str,
         *,
         language: str | None = None,
+        reference_date: date | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
         """Expand SET_1's source CN code to the expected TARIC code."""
 
-        _ = language
+        _ = language, reference_date
         self.codes.append(code)
         if code != "39012090":
             return []
@@ -121,10 +122,11 @@ class FailingExpansionProvider:
         code: str,
         *,
         language: str | None = None,
+        reference_date: date | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
         """Raise after recording the requested document CN."""
 
-        _ = language
+        _ = language, reference_date
         self.codes.append(code)
         raise OSError("TARIC expansion unavailable")
 
@@ -157,10 +159,12 @@ class FakeTaricRiskProvider:
         self,
         taric_code: str,
         origin_country: str,
+        *,
+        reference_date: date | str | None = None,
     ) -> DutyResult:
         """Return a synthetic zero-duty result for pipeline isolation."""
 
-        _ = taric_code, origin_country
+        _ = taric_code, origin_country, reference_date
         return DutyResult(rate=0.0)
 
 

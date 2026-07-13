@@ -1022,6 +1022,8 @@ class BatchJob(BaseModel):
     check_origin: bool = False
     target_market: str | None = None
     trade_agreement: str | None = None
+    customs_procedure: str | None = None
+    preference_claim: str | None = None
     manufacturing_location: str | None = None
     trade_direction: Literal["import", "export"] | None = None  # Defaults to "import" if None and check_origin is True (see classify_item)
 

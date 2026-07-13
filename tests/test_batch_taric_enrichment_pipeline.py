@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -27,10 +28,19 @@ from customs_assistant.batch.declaration_line_grouping import (
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine, normalize_declaration_lines
 from customs_assistant.batch.models import BatchJob
 from customs_assistant.batch.taric_enrichment import (
+    DeclarationTaricEnrichment,
+    DeclarationTaricLineContext,
     enrich_approved_declaration_taric_lines,
+    enrich_declaration_taric_line,
 )
-from customs_assistant.core.duty_service import DutyResult
-from customs_assistant.core.models import ConfidenceLevel, TaricMeasureRisk, ValuationResult
+from customs_assistant.core.duty_service import DutyResult, TaricDutyService
+from customs_assistant.core.models import (
+    ClassificationResult,
+    ConfidenceLevel,
+    TaricMeasureRisk,
+    ValuationResult,
+)
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from tests.batch_set1_helpers import (
     FakeClassifier,
     hostalen_classification_result,
@@ -46,10 +56,11 @@ class FakeExpansionProvider:
         code: str,
         *,
         language: str | None = None,
+        reference_date: date | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
         """Expand only the synthetic SET_1 8-digit CN code."""
 
-        _ = language
+        _ = language, reference_date
         if code != "39012090":
             return []
         return [
@@ -63,21 +74,75 @@ class FakeExpansionProvider:
         ]
 
 
+class HistoricalPhosphoricExpansionProvider:
+    """Synthetic dated corpus containing the SET_8 historical TARIC child."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, date | None]] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+        reference_date: date | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Resolve the historical child only for its legal effective date."""
+
+        _ = language, reference_date
+        self.calls.append((code, reference_date))
+        if code != "28092000" or reference_date != date(2020, 10, 2):
+            return []
+        return [
+            DocumentCodeCandidateExpansion(
+                source_code=code,
+                taric_code="2809200010",
+                description="Synthetic historical phosphoric acid TARIC child",
+                source_document="commercial_invoice.pdf",
+                confidence=0.95,
+            )
+        ]
+
+
+class CurrentOnlyExpansionProvider:
+    """Synthetic current-only corpus that cannot answer historical lookups."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, date | None]] = []
+
+    async def expand(
+        self,
+        code: str,
+        *,
+        language: str | None = None,
+        reference_date: date | None = None,
+    ) -> list[DocumentCodeCandidateExpansion]:
+        """Record the dated lookup and return no historical candidates."""
+
+        _ = language, reference_date
+        self.calls.append((code, reference_date))
+        return []
+
+
 class FakeTaricRiskProvider:
     """Fake TARIC provider that records calls and returns synthetic duty data."""
 
     def __init__(self, *, measure_risks: list[TaricMeasureRisk] | None = None) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.reference_dates: list[date | str | None] = []
         self.measure_risks = measure_risks or []
 
     async def get_duty_rate_with_warnings(
         self,
         taric_code: str,
         origin_country: str,
+        *,
+        reference_date: date | str | None = None,
     ) -> DutyResult:
         """Return synthetic TARIC duty and measure risks."""
 
         self.calls.append((taric_code, origin_country))
+        self.reference_dates.append(reference_date)
         return DutyResult(rate=6.5, measure_risks=list(self.measure_risks))
 
 
@@ -86,16 +151,80 @@ class FailingTaricRiskProvider:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.reference_dates: list[date | str | None] = []
 
     async def get_duty_rate_with_warnings(
         self,
         taric_code: str,
         origin_country: str,
+        *,
+        reference_date: date | str | None = None,
     ) -> DutyResult:
         """Raise after recording the attempted synthetic lookup."""
 
         self.calls.append((taric_code, origin_country))
+        self.reference_dates.append(reference_date)
         raise OSError("synthetic TARIC provider unavailable")
+
+
+class DateRequiredTaricRiskProvider:
+    """Provider fake that requires an explicit historical effective date."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, date | str | None]] = []
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        *,
+        reference_date: date | str | None = None,
+    ) -> DutyResult:
+        """Record the date-bearing request and return a synthetic result."""
+
+        if reference_date is None:
+            raise AssertionError("historical TARIC lookup requires reference_date")
+        self.calls.append((taric_code, origin_country, reference_date))
+        return DutyResult(rate=0.0)
+
+
+class OverrideDateTaricDutyService(TaricDutyService):
+    """TaricDutyService override fake used to verify date propagation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reference_dates: list[date | str | None] = []
+
+    async def get_duty_rate(
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
+    ) -> float | None:
+        """Record the effective date on the legacy override branch."""
+
+        _ = taric_code, origin_country
+        self.reference_dates.append(reference_date)
+        return 5.5
+
+    async def _fetch_regulatory_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        language: str | None = None,
+        reference_date: date | str | None = None,
+    ) -> list[object]:
+        _ = taric_code, origin_country, language, reference_date
+        return []
+
+    async def _fetch_duty_expression(
+        self,
+        taric_code: str,
+        origin_country: str,
+        reference_date: date | str | None = None,
+    ) -> None:
+        _ = taric_code, origin_country, reference_date
+        return None
 
 
 class FakeValuationProvider:
@@ -141,6 +270,174 @@ class NoDutyValuationProvider:
 
 
 @pytest.mark.asyncio
+async def test_taric_enrichment_forwards_effective_date_to_provider() -> None:
+    """The effective date in line context must reach the outgoing provider call."""
+
+    provider = DateRequiredTaricRiskProvider()
+    effective_date = date(2020, 10, 2)
+
+    enrichment = await enrich_declaration_taric_line(
+        DeclarationTaricLineContext(
+            line_id="set8-phosphoric-acid",
+            taric_code="2809200010",
+            origin_country="CN",
+            reference_date=effective_date,
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+        duty_service=provider,
+    )
+
+    assert provider.calls == [("2809200010", "CN", effective_date)]
+    assert enrichment.mfn_duty_rate == 0.0
+    assert enrichment.regulatory_context.audit_key == "2020-10-02/CN/BG/4000/none"
+
+
+@pytest.mark.asyncio
+async def test_taric_enrichment_blocks_incomplete_regulatory_context_without_call() -> None:
+    """Missing mandatory legal context must be reviewable and skip the provider."""
+
+    provider = DateRequiredTaricRiskProvider()
+    enrichment = await enrich_declaration_taric_line(
+        DeclarationTaricLineContext(
+            line_id="set8-missing-procedure",
+            taric_code="2809200010",
+            origin_country="CN",
+            reference_date=date(2020, 10, 2),
+            destination_country="BG",
+            preference="none",
+        ),
+        duty_service=provider,
+    )
+
+    assert provider.calls == []
+    assert enrichment.status == "not_checked"
+    assert enrichment.blocking_action_count == 1
+    assert "customs procedure" in enrichment.failure_reason
+
+
+def test_legacy_checked_enrichment_without_context_is_downgraded() -> None:
+    """Persisted legacy success records cannot remain checked without legal context."""
+
+    enrichment = DeclarationTaricEnrichment(
+        line_id="legacy-line",
+        taric_code="2809200010",
+        origin_country="CN",
+    )
+
+    assert enrichment.status == "not_checked"
+    assert enrichment.blocking_action_count == 1
+    assert "persisted audit record" in enrichment.failure_reason
+
+
+@pytest.mark.asyncio
+async def test_taric_duty_service_override_receives_reference_date() -> None:
+    """Custom duty-rate overrides must not silently fall back to current date."""
+
+    service = OverrideDateTaricDutyService()
+    effective_date = date(2020, 10, 2)
+
+    result = await service.get_duty_rate_with_warnings(
+        "2809200010",
+        "CN",
+        reference_date=effective_date,
+    )
+
+    assert service.reference_dates == [effective_date]
+    assert result.rate == 5.5
+
+
+@pytest.mark.asyncio
+async def test_historical_phosphoric_code_uses_dated_declarable_child() -> None:
+    """SET_8 date/CN context must promote historical TARIC child 2809200010."""
+
+    provider = HistoricalPhosphoricExpansionProvider()
+    effective_date = date(2020, 10, 2)
+    line = NormalizedDeclarationLine(
+        line_id="set8-phosphoric-acid",
+        source_line_id="set8-invoice-line-1",
+        description="Phosphoric acid",
+        hs_code="28092000",
+        origin_country="CN",
+    )
+    result = ClassificationResult(
+        taric_code="2809200000",
+        taric_code_formatted="2809.20.00.00",
+        description="Generic phosphoric acid candidate",
+        confidence=ConfidenceLevel.HIGH,
+        confidence_reasoning="Synthetic generic model result.",
+        reasoning="The product is phosphoric acid under heading 2809.",
+    )
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=FakeClassifier(result),
+        document_code_expansion_provider=provider,
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=effective_date,
+            origin_country="CN",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+    )
+
+    assert provider.calls == [("28092000", effective_date)]
+    assert next(candidate.taric_code for candidate in workbench.candidates if candidate.selected) == (
+        "2809200010"
+    )
+    assert workbench.regulatory_context.audit_key == "2020-10-02/CN/BG/4000/none"
+    assert "historical_nomenclature_not_checked" not in {
+        action.action_id for action in workbench.review_actions
+    }
+
+
+@pytest.mark.asyncio
+async def test_current_only_corpus_blocks_historical_generic_candidate() -> None:
+    """A current-only corpus must not silently approve a historical generic code."""
+
+    provider = CurrentOnlyExpansionProvider()
+    effective_date = date(2020, 10, 2)
+    line = NormalizedDeclarationLine(
+        line_id="set8-current-only-corpus",
+        source_line_id="set8-invoice-line-1",
+        description="Phosphoric acid",
+        hs_code="28092000",
+        origin_country="CN",
+    )
+    result = ClassificationResult(
+        taric_code="2809200000",
+        taric_code_formatted="2809.20.00.00",
+        description="Current generic candidate",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Generic heading-level result from a current-only corpus.",
+    )
+
+    workbench = await classify_declaration_line(
+        line,
+        classifier=FakeClassifier(result),
+        document_code_expansion_provider=provider,
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=effective_date,
+            origin_country="CN",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+    )
+
+    assert provider.calls == [("28092000", effective_date)]
+    action = next(
+        action
+        for action in workbench.review_actions
+        if action.action_id == "historical_nomenclature_not_checked"
+    )
+    assert action.blocking is True
+    assert workbench.can_advance_to_taric_enrichment is False
+
+
+@pytest.mark.asyncio
 async def test_fake_provider_enriches_approved_line_context() -> None:
     """Approved declaration classification lines call the injected TARIC provider."""
 
@@ -152,6 +449,9 @@ async def test_fake_provider_enriches_approved_line_context() -> None:
         [approved],
         duty_service=provider,
         reference_date="2024-02-09",
+        destination_country="BG",
+        customs_procedure="4000",
+        preference="none",
     )
 
     assert provider.calls == [("3901209000", "DE")]
@@ -195,6 +495,10 @@ async def test_provisional_enrichment_runs_for_pending_selected_candidate() -> N
         [line],
         [pending],
         duty_service=provider,
+        reference_date="2024-02-09",
+        destination_country="BG",
+        customs_procedure="4000",
+        preference="none",
         include_provisional=True,
     )
     groups = group_declaration_lines_for_review([line], [pending])
@@ -308,6 +612,10 @@ async def test_provider_failure_becomes_needs_review_not_success() -> None:
         [line],
         [approved],
         duty_service=provider,
+        reference_date="2024-02-09",
+        destination_country="BG",
+        customs_procedure="4000",
+        preference="none",
     )
     groups = group_declaration_lines_for_review([line], [approved])
     statuses = build_group_taric_enrichment_statuses(groups, enrichments)
@@ -339,11 +647,12 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
         *,
         classifier: object | None = None,
         document_code_expansion_provider: object | None = None,
+        regulatory_context: TaricRegulatoryContext | None = None,
         language: str = "en",
     ) -> list[DeclarationClassificationWorkbench]:
         """Return the approved synthetic workbench in pipeline line order."""
 
-        _ = classifier, document_code_expansion_provider, language
+        _ = classifier, document_code_expansion_provider, regulatory_context, language
         assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
@@ -353,7 +662,12 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
         fake_classify_declaration_line_groups,
     )
 
-    job = BatchJob(job_id="taric-enrichment-pipeline", document_bundle=bundle)
+    job = BatchJob(
+        job_id="taric-enrichment-pipeline",
+        document_bundle=bundle,
+        customs_procedure="4000",
+        preference_claim="none",
+    )
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
         job=job,
         document_bundle=bundle,
@@ -386,11 +700,12 @@ async def test_pipeline_backfills_item_duty_rate_from_taric_enrichment(
         *,
         classifier: object | None = None,
         document_code_expansion_provider: object | None = None,
+        regulatory_context: TaricRegulatoryContext | None = None,
         language: str = "en",
     ) -> list[DeclarationClassificationWorkbench]:
         """Return the approved synthetic workbench in pipeline line order."""
 
-        _ = classifier, document_code_expansion_provider, language
+        _ = classifier, document_code_expansion_provider, regulatory_context, language
         assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
@@ -401,7 +716,12 @@ async def test_pipeline_backfills_item_duty_rate_from_taric_enrichment(
     )
 
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
-        job=BatchJob(job_id="taric-duty-backfill", document_bundle=bundle),
+        job=BatchJob(
+            job_id="taric-duty-backfill",
+            document_bundle=bundle,
+            customs_procedure="4000",
+            preference_claim="none",
+        ),
         document_bundle=bundle,
         valuation_provider=NoDutyValuationProvider(),
     )
@@ -430,11 +750,12 @@ async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
         *,
         classifier: object | None = None,
         document_code_expansion_provider: object | None = None,
+        regulatory_context: TaricRegulatoryContext | None = None,
         language: str = "en",
     ) -> list[DeclarationClassificationWorkbench]:
         """Return the approved synthetic workbench in pipeline line order."""
 
-        _ = classifier, document_code_expansion_provider, language
+        _ = classifier, document_code_expansion_provider, regulatory_context, language
         assert [line.line_id for group in supplied_groups for line in group.lines] == [approved.line_id]
         return [approved]
 
@@ -445,7 +766,12 @@ async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
     )
 
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
-        job=BatchJob(job_id="taric-failure-pipeline", document_bundle=bundle),
+        job=BatchJob(
+            job_id="taric-failure-pipeline",
+            document_bundle=bundle,
+            customs_procedure="4000",
+            preference_claim="none",
+        ),
         document_bundle=bundle,
         valuation_provider=FakeValuationProvider(),
     )

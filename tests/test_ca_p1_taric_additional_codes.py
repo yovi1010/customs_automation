@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 from fasthtml.core import to_xml
 from pydantic import ValidationError
@@ -104,7 +106,14 @@ class _FakeDutyService:
     def __init__(self, result: DutyResult) -> None:
         self.result = result
 
-    async def get_duty_rate_with_warnings(self, taric_code: str, origin_country: str) -> DutyResult:
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        *,
+        reference_date: date | str | None = None,
+    ) -> DutyResult:
+        _ = taric_code, origin_country, reference_date
         return self.result
 
 
@@ -115,6 +124,10 @@ async def test_missing_required_additional_code_blocks_declaration_enrichment() 
             line_id="line-1",
             taric_code="7318150000",
             origin_country="CN",
+            reference_date=date(2024, 1, 15),
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
         ),
         duty_service=_FakeDutyService(
             DutyResult(

@@ -5,6 +5,8 @@
     "check_origin": "true",
     "trade_direction": "import",
     "target_market": "BG",
+    "customs_procedure": "4000",
+    "preference_claim": "none",
     "manufacturing_location": "China"
   },
   "documents": [

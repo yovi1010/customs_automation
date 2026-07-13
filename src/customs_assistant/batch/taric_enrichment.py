@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Sequence  # noqa: TC003
 from datetime import date  # noqa: TC003
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationDecisionStatus,
@@ -17,6 +17,7 @@ from customs_assistant.batch.declaration_classification import (
 from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
 from customs_assistant.core.duty_service import DutyResult, TaricDutyService
 from customs_assistant.core.models import ReviewFieldKey, TaricAdditionalCode, TaricMeasureRisk
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ class DeclarationTaricLineContext(BaseModel):
         taric_code: Approved TARIC/CN/HS code.
         origin_country: Origin or geographical context.
         reference_date: Date used to evaluate validity.
+        regulatory_context: Complete date/origin/destination/procedure/preference context.
         additional_code: Reviewer-supplied additional TARIC code.
         additional_codes: Reviewer-supplied additional TARIC code contracts.
         preferential_agreements: Potential preferential agreements to review.
@@ -43,11 +45,33 @@ class DeclarationTaricLineContext(BaseModel):
     taric_code: str
     origin_country: str | None = None
     reference_date: date | str | None = None
+    destination_country: str | None = None
+    customs_procedure: str | None = None
+    preference: str | None = None
+    regulatory_context: TaricRegulatoryContext | None = None
     additional_code: str | None = None
     additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     preferential_agreements: list[str] = Field(default_factory=list)
     classification_approved: bool = True
     alternative_candidate_codes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def build_regulatory_context(self) -> DeclarationTaricLineContext:
+        """Build the shared context while preserving legacy constructor fields."""
+
+        if self.regulatory_context is None:
+            self.regulatory_context = TaricRegulatoryContext.model_validate(
+                {
+                    "effective_date": self.reference_date,
+                    "origin_country": self.origin_country,
+                    "destination_country": self.destination_country,
+                    "customs_procedure": self.customs_procedure,
+                    "preference": self.preference,
+                }
+            )
+        self.origin_country = self.regulatory_context.origin_country
+        self.reference_date = self.regulatory_context.effective_date
+        return self
 
 
 class DeclarationTaricReviewAction(BaseModel):
@@ -97,6 +121,7 @@ class DeclarationTaricEnrichment(BaseModel):
         line_id: Declaration line identifier.
         taric_code: Approved TARIC/CN/HS code.
         origin_country: Origin or geographical context.
+        regulatory_context: Date-bound legal context used for the lookup.
         mfn_duty_rate: MFN duty rate from duty lookup, when available.
         duty_expression: Parsed duty expression when available.
         measure_risks: Structured TARIC measure risks.
@@ -113,6 +138,7 @@ class DeclarationTaricEnrichment(BaseModel):
     line_id: str
     taric_code: str
     origin_country: str | None = None
+    regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
     mfn_duty_rate: float | None = None
     duty_expression: DutyExpression | None = None
     measure_risks: list[TaricMeasureRisk] = Field(default_factory=list)
@@ -121,9 +147,40 @@ class DeclarationTaricEnrichment(BaseModel):
     review_actions: list[DeclarationTaricReviewAction] = Field(default_factory=list)
     blocking_action_count: int = 0
     regulatory_summary: str = ""
-    status: Literal["checked", "provisional_not_approved", "lookup_failed"] = "checked"
+    status: Literal["checked", "provisional_not_approved", "not_checked", "lookup_failed"] = "checked"
     failure_reason: str = ""
     alternative_candidate_codes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def reject_success_without_regulatory_context(self) -> DeclarationTaricEnrichment:
+        """Downgrade legacy success records that lack mandatory legal context."""
+
+        if self.status not in {"checked", "provisional_not_approved"}:
+            return self
+        missing_inputs = self.regulatory_context.missing_required_inputs()
+        if not missing_inputs:
+            return self
+        missing_labels = ", ".join(item.replace("_", " ") for item in missing_inputs)
+        reason = (
+            "TARIC/NTM enrichment was not checked because the persisted audit record "
+            f"is missing mandatory regulatory context: {missing_labels}."
+        )
+        self.status = "not_checked"
+        self.failure_reason = self.failure_reason or reason
+        self.regulatory_summary = self.regulatory_summary or reason
+        if not any(action.category == "taric_regulatory_context_missing" for action in self.review_actions):
+            self.review_actions.append(
+                DeclarationTaricReviewAction(
+                    action_id=f"taric_enrichment:missing_context:{self.line_id}",
+                    label="Complete TARIC regulatory context",
+                    category="taric_regulatory_context_missing",
+                    field_key="manual_signoff",
+                    blocking=True,
+                    reason=reason,
+                )
+            )
+        self.blocking_action_count = sum(1 for action in self.review_actions if action.blocking)
+        return self
 
 
 class DeclarationTaricRiskProvider(Protocol):
@@ -133,12 +190,15 @@ class DeclarationTaricRiskProvider(Protocol):
         self,
         taric_code: str,
         origin_country: str,
+        *,
+        reference_date: date | str | None = None,
     ) -> DutyResult:
         """Fetch duty/risk result for one TARIC context.
 
         Args:
             taric_code: TARIC/CN/HS code.
             origin_country: Origin country or empty string.
+            reference_date: Effective date for the legal lookup.
 
         Returns:
             Duty result with structured measure risks.
@@ -151,6 +211,9 @@ async def enrich_approved_declaration_taric_lines(
     *,
     duty_service: DeclarationTaricRiskProvider | None = None,
     reference_date: date | str | None = None,
+    destination_country: str | None = None,
+    customs_procedure: str | None = None,
+    preference: str | None = None,
     preferential_agreements: Sequence[str] | None = None,
     include_provisional: bool = False,
 ) -> list[DeclarationTaricEnrichment]:
@@ -162,6 +225,9 @@ async def enrich_approved_declaration_taric_lines(
         duty_service: Optional async duty/risk provider. Defaults per line to
             ``enrich_declaration_taric_line`` runtime behavior.
         reference_date: Date used for TARIC validity context when supplied.
+        destination_country: Import destination/member-state context.
+        customs_procedure: Customs procedure or procedure-code context.
+        preference: Explicit preference claim or ``none``.
         preferential_agreements: Optional declaration-level preference context.
         include_provisional: When true, enrich selected pending candidates for
             review-only visibility before classification approval.
@@ -175,6 +241,9 @@ async def enrich_approved_declaration_taric_lines(
         lines,
         classification_workbenches,
         reference_date=reference_date,
+        destination_country=destination_country,
+        customs_procedure=customs_procedure,
+        preference=preference,
         preferential_agreements=preferential_agreements or [],
         include_provisional=include_provisional,
     )
@@ -209,9 +278,14 @@ async def enrich_declaration_taric_line(
     """
 
     service = duty_service or TaricDutyService()
+    regulatory_context = context.regulatory_context or TaricRegulatoryContext()
+    missing_inputs = regulatory_context.missing_required_inputs()
+    if missing_inputs:
+        return _regulatory_context_not_checked(context, missing_inputs)
     result = await service.get_duty_rate_with_warnings(
         context.taric_code,
         context.origin_country or "",
+        reference_date=regulatory_context.effective_date,
     )
     risks = list(result.measure_risks)
     additional_codes = _additional_codes_from_context_and_risks(context, risks)
@@ -226,6 +300,7 @@ async def enrich_declaration_taric_line(
         line_id=context.line_id,
         taric_code=context.taric_code,
         origin_country=context.origin_country,
+        regulatory_context=regulatory_context,
         mfn_duty_rate=result.rate,
         duty_expression=result.duty_expression,
         measure_risks=risks,
@@ -250,6 +325,9 @@ def _taric_line_contexts(
     classification_workbenches: Sequence[DeclarationClassificationWorkbench],
     *,
     reference_date: date | str | None,
+    destination_country: str | None,
+    customs_procedure: str | None,
+    preference: str | None,
     preferential_agreements: Sequence[str],
     include_provisional: bool,
 ) -> list[DeclarationTaricLineContext]:
@@ -275,6 +353,9 @@ def _taric_line_contexts(
                 taric_code=taric_code,
                 origin_country=line.origin_country or workbench.origin_country,
                 reference_date=reference_date,
+                destination_country=destination_country,
+                customs_procedure=customs_procedure,
+                preference=preference,
                 preferential_agreements=list(preferential_agreements),
                 classification_approved=classification_approved,
                 alternative_candidate_codes=_alternative_candidate_codes(
@@ -315,6 +396,7 @@ def _failed_taric_enrichment(
         line_id=context.line_id,
         taric_code=context.taric_code,
         origin_country=context.origin_country,
+        regulatory_context=context.regulatory_context or TaricRegulatoryContext(),
         review_actions=[
             DeclarationTaricReviewAction(
                 action_id=f"taric_enrichment:not_checked:{context.line_id}",
@@ -328,6 +410,40 @@ def _failed_taric_enrichment(
         blocking_action_count=1 if blocking else 0,
         regulatory_summary=reason,
         status="lookup_failed",
+        failure_reason=reason,
+        alternative_candidate_codes=list(context.alternative_candidate_codes),
+    )
+
+
+def _regulatory_context_not_checked(
+    context: DeclarationTaricLineContext,
+    missing_inputs: Sequence[str],
+) -> DeclarationTaricEnrichment:
+    regulatory_context = context.regulatory_context or TaricRegulatoryContext()
+    missing_labels = ", ".join(input_name.replace("_", " ") for input_name in missing_inputs)
+    reason = (
+        "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: "
+        f"{missing_labels}."
+    )
+    blocking = context.classification_approved
+    return DeclarationTaricEnrichment(
+        line_id=context.line_id,
+        taric_code=context.taric_code,
+        origin_country=context.origin_country,
+        regulatory_context=regulatory_context,
+        review_actions=[
+            DeclarationTaricReviewAction(
+                action_id=f"taric_enrichment:missing_context:{context.line_id}",
+                label="Complete TARIC regulatory context",
+                category="taric_regulatory_context_missing",
+                field_key="manual_signoff",
+                blocking=blocking,
+                reason=reason,
+            )
+        ],
+        blocking_action_count=1 if blocking else 0,
+        regulatory_summary=reason,
+        status="not_checked",
         failure_reason=reason,
         alternative_candidate_codes=list(context.alternative_candidate_codes),
     )

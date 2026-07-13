@@ -51,6 +51,7 @@ from customs_assistant.core.audit_evidence import (
     build_audit_evidence_pack,
 )
 from customs_assistant.core.models import Citation, OriginClaimEvidencePack, ReviewerOverride
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationReviewerOverride
 
 DECIDED_AT = datetime(2026, 5, 22, 9, 30, tzinfo=UTC)
@@ -103,6 +104,15 @@ def _taric() -> DeclarationTaricEnrichment:
         line_id="decl-line-001",
         taric_code="8504409090",
         origin_country="VN",
+        regulatory_context=TaricRegulatoryContext.model_validate(
+            {
+                "effective_date": "2024-01-15",
+                "origin_country": "VN",
+                "destination_country": "BG",
+                "customs_procedure": "4000",
+                "preference": "evfta",
+            }
+        ),
         mfn_duty_rate=2.7,
         regulatory_summary="No blocking TARIC actions.",
     )

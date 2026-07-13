@@ -409,7 +409,11 @@ class TaricDutyService:
             else:
                 rate = None
         else:
-            rate = await self.get_duty_rate(taric_code, origin_country)
+            rate = await self.get_duty_rate(
+                taric_code,
+                origin_country,
+                reference_date=reference_date,
+            )
 
         warnings: list[RegulatoryWarning] = []
         duty_expression: DutyExpression | None = None
@@ -431,6 +435,7 @@ class TaricDutyService:
                         taric_code,
                         origin_country,
                         language,
+                        reference_date=reference_date,
                     )
             except Exception as e:
                 logger.warning(f"Failed to fetch regulatory warnings for {taric_code}: {e}")
@@ -453,7 +458,11 @@ class TaricDutyService:
                     duty_expression = expression_result.duty_expression
                     fallbacks.extend(expression_result.fallbacks)
                 else:
-                    duty_expression = await self._fetch_duty_expression(taric_code, origin_country)
+                    duty_expression = await self._fetch_duty_expression(
+                        taric_code,
+                        origin_country,
+                        reference_date=reference_date,
+                    )
             except Exception as e:
                 logger.warning(f"Failed to fetch duty expression for {taric_code}: {e}")
                 fallbacks.append(
@@ -1391,6 +1400,7 @@ class TaricDutyService:
         language: str | None = None,
         include_ancestor_descriptions: bool = False,
         validate_declarability: bool = False,
+        reference_date: date | str | None = None,
     ) -> list[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
@@ -1404,10 +1414,21 @@ class TaricDutyService:
             validate_declarability: When true, confirm each candidate through the
                 live TARIC declarability service. The default stays local-only so
                 UI classification flows are not blocked by network availability.
+            reference_date: Legal effective date for the nomenclature lookup.
 
         Returns:
             List of local leaf 10-digit TARIC codes under the prefix.
         """
+        lookup_date = _coerce_reference_date(reference_date)
+        if reference_date is not None and lookup_date != date.today():
+            logger.warning(
+                "Date-specific nomenclature is unavailable in the current-only TARIC cache "
+                "for prefix %s on %s",
+                prefix,
+                lookup_date.isoformat(),
+            )
+            return []
+
         chapter = prefix[:2]
         language_code = taric_web_language(language)
         cache_file = TARIC_CACHE_DIR / f"{chapter}_{language_code}.json"
@@ -1427,7 +1448,7 @@ class TaricDutyService:
             data = await asyncio.to_thread(read_json)
 
             # Find all 10-digit codes starting with prefix
-            valid_codes = []
+            valid_codes: list[tuple[str, str]] = []
             self._extract_codes_recursive(
                 data,
                 prefix,
@@ -1445,7 +1466,9 @@ class TaricDutyService:
             # Parallelize validation using gather
             async def validate(item):
                 code = item[0]
-                if len(code) == 10 and await self.check_declarable(code):
+                if len(code) == 10 and (
+                    await self.check_declarable_status(code, reference_date=lookup_date)
+                ).is_declarable:
                     return item
                 return None
 

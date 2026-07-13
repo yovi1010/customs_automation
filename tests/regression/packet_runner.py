@@ -9,6 +9,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from datetime import date  # noqa: TC003
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -202,9 +203,11 @@ class _ReplayDocumentCodeExpansionProvider:
         code: str,
         *,
         language: str | None = None,
+        reference_date: date | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
         """Return no live TARIC expansions in offline regression runs."""
 
+        _ = code, language, reference_date
         return []
 
 
@@ -252,9 +255,12 @@ class _ReplayTaricRiskProvider:
         self,
         taric_code: str,
         origin_country: str,
+        *,
+        reference_date: date | str | None = None,
     ) -> DutyResult:
         """Return the saved TARIC risk response for approved-line enrichment."""
 
+        _ = reference_date
         key = (_digits(taric_code), (origin_country or "").upper())
         fallback = (_digits(taric_code), "")
         decision = self._by_key.get(key) or self._by_key.get(fallback)
@@ -341,6 +347,8 @@ async def run_packet_regression(
     job.target_market = _string_or_none(origin_config.get("target_market"))
     job.trade_agreement = _string_or_none(origin_config.get("trade_agreement"))
     job.manufacturing_location = _string_or_none(origin_config.get("manufacturing_location"))
+    job.customs_procedure = _string_or_none(manifest.origin_config.get("customs_procedure"))
+    job.preference_claim = _string_or_none(manifest.origin_config.get("preference_claim"))
     processor.jobs[job_id] = job
     await processor._process_job(job_id, invoice)
     completed = processor.jobs[job_id].model_copy(deep=True)

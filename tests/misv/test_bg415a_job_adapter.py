@@ -8,6 +8,7 @@ from starlette.testclient import TestClient
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.models import BatchJob, JobStatus
 from customs_assistant.core.config import get_config, set_config
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.misv.bg415a.export_service import _build_bg415a_draft_export
 from customs_assistant.misv.bg415a.export_state import (
     Bg415AExportJobState,
@@ -244,7 +245,20 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     )
     line = job.normalized_declaration_lines[0]
     job.declaration_taric_enrichments = [
-        DeclarationTaricEnrichment(line_id=line.line_id, taric_code=line.hs_code or "8413910090")
+        DeclarationTaricEnrichment(
+            line_id=line.line_id,
+            taric_code=line.hs_code or "8413910090",
+            origin_country=line.origin_country or "US",
+            regulatory_context=TaricRegulatoryContext.model_validate(
+                {
+                    "effective_date": "2024-01-15",
+                    "origin_country": line.origin_country or "US",
+                    "destination_country": "BG",
+                    "customs_procedure": "4000",
+                    "preference": "none",
+                }
+            ),
+        )
     ]
     batch_processor.save_authorized_job(job)
 

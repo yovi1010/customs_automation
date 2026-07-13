@@ -94,6 +94,7 @@ from customs_assistant.core.models import (
     OriginEvidence,
     ValuationResult,
 )
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationWorksheet  # noqa: TC001
 
 if TYPE_CHECKING:
@@ -349,6 +350,12 @@ class BatchDecisionPipeline:
                 classification_groups,
                 classifier=effective_classifier,
                 document_code_expansion_provider=document_code_expansion_provider,
+                regulatory_context=TaricRegulatoryContext(
+                    effective_date=job.invoice_date,
+                    destination_country=_taric_destination_country(job, document_bundle),
+                    customs_procedure=job.customs_procedure,
+                    preference=job.preference_claim or job.trade_agreement,
+                ),
                 language=language,
             )
             if lines
@@ -396,6 +403,7 @@ class BatchDecisionPipeline:
             classified_lines,
             workbenches=workbenches,
             job=job,
+            bundle=document_bundle,
             taric_risk_provider=taric_risk_provider,
         )
         self._apply_taric_enrichments_to_items(processed_items, taric_enrichments)
@@ -542,6 +550,7 @@ class BatchDecisionPipeline:
         *,
         workbenches: list[DeclarationClassificationWorkbench],
         job: BatchJob,
+        bundle: DocumentBundle,
         taric_risk_provider: DeclarationTaricRiskProvider | None,
     ) -> list[DeclarationTaricEnrichment]:
         provider = taric_risk_provider or self.default_taric_risk_provider
@@ -551,6 +560,9 @@ class BatchDecisionPipeline:
             workbenches,
             duty_service=provider,
             reference_date=job.invoice_date,
+            destination_country=_taric_destination_country(job, bundle),
+            customs_procedure=job.customs_procedure,
+            preference=job.preference_claim or job.trade_agreement,
             preferential_agreements=preferential_agreements,
             include_provisional=True,
         )
@@ -1160,6 +1172,17 @@ def _origin_context_from_line(
         proof_evidence=proof_evidence,
         movement_evidence=movement_evidence,
     )
+
+
+def _taric_destination_country(job: BatchJob, bundle: DocumentBundle) -> str | None:
+    """Return the explicit import destination used for TARIC context."""
+
+    destination_fact = _fact_text(bundle.declaration_facts.countries.destination_country)
+    for candidate in (job.target_market, destination_fact):
+        normalized = normalize_country_code(candidate or "")
+        if normalized:
+            return normalized
+    return None
 
 
 def _origin_proof_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvidence]:

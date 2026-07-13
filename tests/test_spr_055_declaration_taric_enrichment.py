@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from customs_assistant.batch.taric_enrichment import (
@@ -30,9 +32,12 @@ class FakeDutyService:
         self,
         taric_code: str,
         origin_country: str,
+        *,
+        reference_date: date | str | None = None,
     ) -> DutyResult:
         """Return the configured duty result and record the call."""
 
+        _ = reference_date
         self.calls.append((taric_code, origin_country))
         return self.result
 
@@ -67,6 +72,10 @@ async def test_enrichment_surfaces_add_cvd_and_additional_code_actions() -> None
             line_id="decl-line-001",
             taric_code="7318150000",
             origin_country="CN",
+            reference_date=date(2024, 1, 15),
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
         ),
         duty_service=service,
     )
@@ -120,6 +129,10 @@ async def test_enrichment_surfaces_quota_and_licence_certificate_actions() -> No
             line_id="decl-line-002",
             taric_code="0202300000",
             origin_country="BR",
+            reference_date=date(2024, 1, 15),
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
         ),
         duty_service=service,
     )
@@ -162,6 +175,10 @@ async def test_enrichment_blocks_prohibitions_and_surfaces_preferences() -> None
             line_id="decl-line-003",
             taric_code="8507600000",
             origin_country="KR",
+            reference_date=date(2024, 1, 15),
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="EU-Korea FTA",
             preferential_agreements=["EU-Korea FTA"],
         ),
         duty_service=service,

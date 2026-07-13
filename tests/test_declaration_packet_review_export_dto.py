@@ -44,6 +44,7 @@ from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricReviewAction,
 )
 from customs_assistant.core.models import ConfidenceLevel, TaricMeasureRisk
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
 FIXED_TIMESTAMP = datetime(2026, 6, 27, 9, 30, tzinfo=UTC)
 
@@ -307,6 +308,15 @@ def _enrichment(
         line_id=line_id,
         taric_code="3901209000",
         origin_country="TR",
+        regulatory_context=TaricRegulatoryContext.model_validate(
+            {
+                "effective_date": "2024-01-15",
+                "origin_country": "TR",
+                "destination_country": "BG",
+                "customs_procedure": "4000",
+                "preference": "customs_union",
+            }
+        ),
         measure_risks=measure_risks or [],
         review_actions=review_actions or [],
         regulatory_summary=regulatory_summary,

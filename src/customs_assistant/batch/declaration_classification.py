@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
@@ -23,6 +23,7 @@ from customs_assistant.classification.attribute_schema import (
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, Item
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -169,12 +170,14 @@ class DeclarationDocumentCodeExpansionProvider(Protocol):
         code: str,
         *,
         language: str | None = None,
+        reference_date: date | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
         """Expand a document-supplied code to candidate TARIC codes.
 
         Args:
             code: Document-supplied HS/CN/TARIC code.
             language: Optional UI language for official descriptions.
+            reference_date: Legal effective date for the nomenclature lookup.
 
         Returns:
             Expanded candidate TARIC codes.
@@ -206,19 +209,30 @@ class TaricDocumentCodeExpansionProvider:
         code: str,
         *,
         language: str | None = None,
+        reference_date: date | None = None,
     ) -> list[DocumentCodeCandidateExpansion]:
         """Expand 6-digit HS or 8-digit CN codes to valid 10-digit TARIC candidates."""
 
         digits = _digits(code)
         if len(digits) not in {6, 8}:
             return []
-        children = await self.duty_service.get_valid_children(
-            digits,
-            max_results=20,
-            language=language,
-            include_ancestor_descriptions=True,
-            validate_declarability=self.include_live_declarability_validation,
-        )
+        if reference_date is None:
+            children = await self.duty_service.get_valid_children(
+                digits,
+                max_results=20,
+                language=language,
+                include_ancestor_descriptions=True,
+                validate_declarability=self.include_live_declarability_validation,
+            )
+        else:
+            children = await self.duty_service.get_valid_children(
+                digits,
+                max_results=20,
+                language=language,
+                include_ancestor_descriptions=True,
+                validate_declarability=self.include_live_declarability_validation,
+                reference_date=reference_date,
+            )
         expansions = [
             DocumentCodeCandidateExpansion(
                 source_code=digits,
@@ -376,6 +390,7 @@ class DeclarationClassificationWorkbench(BaseModel):
     classification_group_member_line_ids: list[str] = Field(default_factory=list)
     classification_representative_line_id: str | None = None
     classification_group_review_reasons: list[str] = Field(default_factory=list)
+    regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
     candidate_comparison: DeclarationClassificationComparison = Field(
         default_factory=DeclarationClassificationComparison
     )
@@ -406,6 +421,7 @@ async def classify_declaration_line(
     *,
     classifier: DeclarationClassificationProvider | None = None,
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
+    regulatory_context: TaricRegulatoryContext | None = None,
     language: str = "en",
 ) -> DeclarationClassificationWorkbench:
     """Classify one normalized declaration line for reviewer approval.
@@ -414,6 +430,7 @@ async def classify_declaration_line(
         line: Normalized declaration line.
         classifier: Optional async classifier provider. Defaults to TARICClassifier.
         document_code_expansion_provider: Optional provider for expanding document CN codes.
+        regulatory_context: Date-bound legal context for nomenclature expansion.
         language: Output language for classification.
 
     Returns:
@@ -421,6 +438,7 @@ async def classify_declaration_line(
     """
 
     provider = classifier or TARICClassifier()
+    line_regulatory_context = _line_regulatory_context(line, regulatory_context)
     source_codes = _source_codes_for_line(line)
     logger.info(
         "classification.normalized_line_id line_id=%s document_hs_cn_codes=%s",
@@ -431,6 +449,7 @@ async def classify_declaration_line(
         line,
         document_code_expansion_provider,
         language=language,
+        reference_date=line_regulatory_context.effective_date,
     )
     dossier = build_classification_evidence_dossier(
         line,
@@ -442,6 +461,7 @@ async def classify_declaration_line(
         result,
         document_code_expansions=expansions,
         classification_evidence_dossier=dossier,
+        regulatory_context=line_regulatory_context,
     )
 
 
@@ -450,6 +470,7 @@ async def classify_declaration_lines(
     *,
     classifier: DeclarationClassificationProvider | None = None,
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
+    regulatory_context: TaricRegulatoryContext | None = None,
     language: str = "en",
 ) -> list[DeclarationClassificationWorkbench]:
     """Classify declaration lines concurrently for reviewer workbench use.
@@ -458,6 +479,7 @@ async def classify_declaration_lines(
         lines: Normalized declaration lines.
         classifier: Optional async classifier provider. Defaults to TARICClassifier.
         document_code_expansion_provider: Optional provider for expanding document CN codes.
+        regulatory_context: Shared date-bound legal context for the lines.
         language: Output language for classification.
 
     Returns:
@@ -471,6 +493,7 @@ async def classify_declaration_lines(
                 line,
                 classifier=provider,
                 document_code_expansion_provider=document_code_expansion_provider,
+                regulatory_context=regulatory_context,
                 language=language,
             )
             for line in lines
@@ -483,6 +506,7 @@ async def classify_declaration_line_groups(
     *,
     classifier: DeclarationClassificationProvider | None = None,
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None = None,
+    regulatory_context: TaricRegulatoryContext | None = None,
     language: str = "en",
 ) -> list[DeclarationClassificationWorkbench]:
     """Classify each product-candidate group once and distribute its result.
@@ -491,6 +515,7 @@ async def classify_declaration_line_groups(
         groups: Deterministic product groups created before classification.
         classifier: Optional async classifier provider. Defaults to TARICClassifier.
         document_code_expansion_provider: Optional document-code expansion provider.
+        regulatory_context: Shared date-bound legal context for product groups.
         language: Output language for classification.
 
     Returns:
@@ -505,6 +530,7 @@ async def classify_declaration_line_groups(
                 group,
                 classifier=provider,
                 document_code_expansion_provider=document_code_expansion_provider,
+                regulatory_context=regulatory_context,
                 language=language,
             )
             for group in groups
@@ -518,6 +544,7 @@ async def _classify_declaration_line_group(
     *,
     classifier: DeclarationClassificationProvider,
     document_code_expansion_provider: DeclarationDocumentCodeExpansionProvider | None,
+    regulatory_context: TaricRegulatoryContext | None,
     language: str,
 ) -> list[DeclarationClassificationWorkbench]:
     representative = next(
@@ -543,10 +570,12 @@ async def _classify_declaration_line_group(
         len(group.lines),
         _join_codes(source_codes),
     )
+    group_regulatory_context = _line_regulatory_context(representative, regulatory_context)
     expansions = await _expand_document_codes(
         source_codes,
         document_code_expansion_provider,
         language=language,
+        reference_date=group_regulatory_context.effective_date,
         scope_id=group.group_id,
     )
     dossier = build_group_classification_evidence_dossier(
@@ -561,6 +590,7 @@ async def _classify_declaration_line_group(
         result,
         document_code_expansions=expansions,
         classification_evidence_dossier=dossier,
+        regulatory_context=group_regulatory_context,
     )
     return [
         base_workbench.model_copy(
@@ -588,6 +618,7 @@ def build_declaration_classification_workbench(
     decision: DeclarationClassificationDecision | None = None,
     document_code_expansions: list[DocumentCodeCandidateExpansion] | None = None,
     classification_evidence_dossier: ClassificationEvidenceDossier | None = None,
+    regulatory_context: TaricRegulatoryContext | None = None,
 ) -> DeclarationClassificationWorkbench:
     """Build reviewer workbench state from a classification result.
 
@@ -597,6 +628,7 @@ def build_declaration_classification_workbench(
         decision: Existing reviewer decision, if any.
         document_code_expansions: Optional expanded candidates from source-document codes.
         classification_evidence_dossier: Optional source-weighted prompt dossier.
+        regulatory_context: Date-bound legal context used for expansion.
 
     Returns:
         Workbench state with candidates, legal context, and review gates.
@@ -616,6 +648,24 @@ def build_declaration_classification_workbench(
         selected_code=selected_code,
     )
     review_actions = _review_actions(line, result, candidates, decision_record)
+    context = _line_regulatory_context(line, regulatory_context)
+    if _historical_nomenclature_not_checked(
+        line,
+        reference_date=context.effective_date,
+        document_code_expansions=document_code_expansions or [],
+    ):
+        assert context.effective_date is not None
+        review_actions.append(
+            DeclarationClassificationReviewAction(
+                action_id="historical_nomenclature_not_checked",
+                label="Check historical nomenclature",
+                reason=(
+                    "The document-supplied HS/CN code was not expanded against "
+                    f"the nomenclature effective on {context.effective_date.isoformat()}. "
+                    "A current or generic code cannot replace the historical declarable child."
+                ),
+            )
+        )
     if _candidate_comparison_incomplete(comparison):
         review_actions.append(
             DeclarationClassificationReviewAction(
@@ -646,6 +696,7 @@ def build_declaration_classification_workbench(
         bti_references=_bti_references(result),
         ecj_references=_ecj_references(result),
         classification_evidence_dossier=classification_evidence_dossier,
+        regulatory_context=context,
         candidate_comparison=comparison,
         chapter_attribute_prompts=_chapter_attribute_prompts(selected_code),
         clarification_required=result.needs_clarification,
@@ -1302,17 +1353,51 @@ def _first_reference_source(line: NormalizedDeclarationLine) -> str:
     return ""
 
 
+def _line_regulatory_context(
+    line: NormalizedDeclarationLine,
+    context: TaricRegulatoryContext | None,
+) -> TaricRegulatoryContext:
+    """Bind shared regulatory context to a line's evidence-backed origin."""
+
+    base = context or TaricRegulatoryContext()
+    return base.model_copy(
+        update={"origin_country": line.origin_country or base.origin_country},
+        deep=True,
+    )
+
+
+def _historical_nomenclature_not_checked(
+    line: NormalizedDeclarationLine,
+    *,
+    reference_date: date | None,
+    document_code_expansions: list[DocumentCodeCandidateExpansion],
+) -> bool:
+    """Return whether a historical source code lacks dated child expansion."""
+
+    if reference_date is None or reference_date >= date.today():
+        return False
+    source_codes = {
+        digits
+        for code in _source_codes_for_line(line)
+        if len(digits := _digits(code)) in {6, 8}
+    }
+    expanded_sources = {_digits(expansion.source_code) for expansion in document_code_expansions}
+    return bool(source_codes - expanded_sources)
+
+
 async def _expand_document_codes_for_workbench(
     line: NormalizedDeclarationLine,
     provider: DeclarationDocumentCodeExpansionProvider | None,
     *,
     language: str | None,
+    reference_date: date | None,
 ) -> list[DocumentCodeCandidateExpansion]:
     return await _expand_document_codes(
         _source_codes_for_line(line),
         provider,
         language=language,
         scope_id=line.line_id,
+        reference_date=reference_date,
     )
 
 
@@ -1322,6 +1407,7 @@ async def _expand_document_codes(
     *,
     language: str | None,
     scope_id: str,
+    reference_date: date | None,
 ) -> list[DocumentCodeCandidateExpansion]:
     if provider is None:
         return []
@@ -1332,7 +1418,14 @@ async def _expand_document_codes(
         if len(digits) not in {6, 8}:
             continue
         try:
-            code_expansions = await provider.expand(digits, language=language)
+            if reference_date is None:
+                code_expansions = await provider.expand(digits, language=language)
+            else:
+                code_expansions = await provider.expand(
+                    digits,
+                    language=language,
+                    reference_date=reference_date,
+                )
         except Exception as exc:
             logger.info(
                 "classification.document_code_expansion input=%s output=(error)",
