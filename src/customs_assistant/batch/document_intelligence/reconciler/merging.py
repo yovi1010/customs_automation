@@ -1743,6 +1743,12 @@ class ReconcilerMergingMixin:
         medium_score = (
             int(bool(party_overlap)) + int(bool(date_overlap)) + int(bool(shared_goods)) + int(bool(shared_quantities))
         )
+        same_invoice_representation = (
+            primary_record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and support_record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and bool(shared_refs)
+            and bool(party_overlap or date_overlap or shared_goods or same_parent_bundle)
+        )
 
         reasons: list[str] = []
         evidence: list[EvidenceProvenance] = []
@@ -1762,6 +1768,8 @@ class ReconcilerMergingMixin:
             reasons.append("matching document date")
         if same_parent_bundle:
             reasons.append("same bundled upload")
+        if same_invoice_representation:
+            reasons.append("matching commercial invoice representation")
 
         has_strong_link = bool(shared_refs or shared_ids or same_parent_bundle)
         has_medium_link = medium_score >= 2 and not product_mismatch
@@ -1771,11 +1779,12 @@ class ReconcilerMergingMixin:
         )
         if (has_strong_link or has_medium_link or has_current_origin_proof) and not product_mismatch:
             applicability = DocumentLinkApplicability.LINKED
-            relation = (
-                "supports_primary_origin_document"
-                if has_current_origin_proof and not (has_strong_link or has_medium_link)
-                else "supports_primary_goods_document"
-            )
+            if same_invoice_representation:
+                relation = "represents_same_invoice_transaction"
+            elif has_current_origin_proof and not (has_strong_link or has_medium_link):
+                relation = "supports_primary_origin_document"
+            else:
+                relation = "supports_primary_goods_document"
             confidence = min(
                 0.95,
                 max(

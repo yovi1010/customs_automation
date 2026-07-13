@@ -1550,21 +1550,80 @@ def _field_summary_lines_from_mapping(fields: dict[str, object]) -> list[str]:
     return summary_parts
 
 
-def _review_state_from_form(form) -> dict[int, dict[str, object]]:
-    """Return document-scoped structured review fields posted by the UI."""
+def _stored_review_state(files: list[object]) -> dict[int, dict[str, object]]:
+    """Return durable document-review corrections for uploaded files."""
 
+    state: dict[int, dict[str, object]] = {}
+    for row in files:
+        file_id = _batch_row_id(row)
+        raw_state = _batch_row_value(row, "review_state_json", "")
+        if file_id is None or not raw_state:
+            continue
+        try:
+            parsed = json.loads(str(raw_state))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        state[file_id] = {
+            str(key): value
+            for key, value in parsed.items()
+            if isinstance(key, str) and isinstance(value, (str, int, float, bool))
+        }
+    return state
+
+
+def _persist_review_state(
+    session_id: str,
+    files: list[object],
+    state: dict[int, dict[str, object]],
+) -> set[int]:
+    """Persist changed reviewer corrections and invalidate derived document caches."""
+
+    stored = _stored_review_state(files)
+    changed_ids: set[int] = set()
+    session_file_ids = {
+        file_id
+        for row in files
+        if (file_id := _batch_row_id(row)) is not None
+        and str(_batch_row_value(row, "session_id", "") or "") == session_id
+    }
+    for file_id, fields in state.items():
+        if file_id not in session_file_ids or stored.get(file_id) == fields:
+            continue
+        batch_files.update(
+            {
+                "review_state_json": json.dumps(
+                    fields,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            },
+            file_id,
+        )
+        _document_bundle_cache.pop(file_id, None)
+        changed_ids.add(file_id)
+    return changed_ids
+
+
+def _review_state_from_form(
+    form,
+    files: list[object] | None = None,
+) -> dict[int, dict[str, object]]:
+    """Return durable corrections merged with document-scoped form fields."""
+
+    state = _stored_review_state(files or [])
     raw_state = _form_text(form, "field_review_state_json")
     if raw_state is None:
-        return {}
+        return state
     try:
         parsed = json.loads(raw_state)
     except json.JSONDecodeError:
         logger.warning("Ignoring malformed batch OCR review state JSON")
-        return {}
+        return state
     if not isinstance(parsed, dict):
-        return {}
+        return state
 
-    state: dict[int, dict[str, object]] = {}
     for raw_file_id, raw_fields in parsed.items():
         try:
             file_id = int(raw_file_id)
@@ -2268,7 +2327,7 @@ def _build_verified_documents_context(
             None,
     )
     submitted_summary = _form_summary_lines(form)
-    review_state = _review_state_from_form(form)
+    review_state = _review_state_from_form(form, files)
     if ocr_page_text_cache is not None and triage_cache is not None:
         document_inputs, _segment_text_by_filename = _segment_inputs_from_verified_context(
             files,
@@ -2502,13 +2561,28 @@ def _primary_verified_invoice_text(
         if scoped_file_sections:
             return "\n\n".join(scoped_file_sections)
 
-    user_primary = next(
-        (file_record for file_record in files if file_record.get("is_primary")),
-        None,
-    )
-    if user_primary is None:
-        return ""
-    return verified_primary_context(user_primary)
+    reviewed_primary_files = []
+    for file_record in files:
+        file_id = int(file_record["id"])
+        fields = (review_state or {}).get(file_id, {})
+        reviewed_type = _document_type_from_review_value(
+            str(fields.get("field_document_type") or "")
+        )
+        reviewed_role = _document_role_from_review_value(
+            str(fields.get("field_document_role") or "")
+        )
+        review_confirmed = _review_confirmation_truthy(
+            fields.get("field_document_review_confirmed")
+        ) or _review_confirmation_truthy(fields.get("field_goods_candidates_reviewed"))
+        if (
+            reviewed_type == DocumentType.COMMERCIAL_INVOICE
+            and reviewed_role == DocumentRole.PRIMARY_GOODS_INVOICE
+            and review_confirmed
+        ):
+            reviewed_primary_files.append(file_record)
+    if len(reviewed_primary_files) == 1:
+        return verified_primary_context(reviewed_primary_files[0])
+    return ""
 
 
 def _linked_supporting_verified_text(
@@ -2590,6 +2664,48 @@ def _shipment_has_confirmed_primary_invoice(bundle: DocumentBundle) -> bool:
         and document.role.value == "primary_goods_invoice"
         and document.filename == bundle.primary_goods_document
         for document in bundle.documents
+    )
+
+
+def _resolved_primary_batch_file(
+    files: list[object],
+    bundle: DocumentBundle,
+) -> object | None:
+    """Resolve the reviewed primary invoice back to its immutable upload row."""
+
+    if not _shipment_has_confirmed_primary_invoice(bundle):
+        return None
+    primary_record = next(
+        (
+            document
+            for document in bundle.documents
+            if document.filename == bundle.primary_goods_document
+            and document.document_type == DocumentType.COMMERCIAL_INVOICE
+            and document.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        ),
+        None,
+    )
+    if primary_record is None:
+        return None
+    if primary_record.source_file_id is not None:
+        matched = next(
+            (
+                row
+                for row in files
+                if _batch_row_id(row) == primary_record.source_file_id
+            ),
+            None,
+        )
+        if matched is not None:
+            return matched
+    source_filename = primary_record.parent_filename or primary_record.filename
+    return next(
+        (
+            row
+            for row in files
+            if str(_batch_row_value(row, "filename", "")) == source_filename
+        ),
+        None,
     )
 
 
@@ -4558,11 +4674,10 @@ async def post(files: list[UploadFile], session):
                     upload_sequence=upload_sequence,
                 )
                 current_session_bytes += validated.size_bytes
-                is_first = len(existing) == 0
                 batch_files.insert(
                     filename=validated.filename,
                     content=validated.content,
-                    is_primary=is_first,
+                    is_primary=False,
                     session_id=session_id,
                     checksum_sha256=intake_record.checksum_sha256,
                     source_type=intake_record.source_type,
@@ -4573,6 +4688,7 @@ async def post(files: list[UploadFile], session):
                     size_bytes=intake_record.size_bytes,
                     storage_uri=intake_record.storage_uri or "",
                     immutable_lineage_json=intake_record.lineage_json(),
+                    review_state_json="",
                 )
                 existing.append({"filename": validated.filename, "content": validated.content})
                 if validated_key is not None:
@@ -4610,11 +4726,6 @@ def delete(id: int, session):
     _session_file_map.pop(id, None)
     safe_delete(batch_files, session_id, ("id = ?", [id]))
     remaining = list(get_session_batch_files(session_id))
-    primary_reassigned = False
-    if remaining and not any(f["is_primary"] for f in remaining):
-        batch_files.update({"is_primary": True}, remaining[0]["id"])
-        primary_reassigned = True
-        remaining = list(get_session_batch_files(session_id))
     if not remaining:
         _emit_broker_event(
             build_broker_workflow_event(
@@ -4629,7 +4740,7 @@ def delete(id: int, session):
         )
 
     fragments: list[object] = [FileQueueSummary(remaining, oob=True)]
-    if deleted_was_primary or primary_reassigned:
+    if deleted_was_primary:
         fragments.append(FileQueueItemsList(session_id=session_id, files=remaining, oob=True))
     return Div(*fragments)
 
@@ -4650,7 +4761,8 @@ async def post(request, session):
         if not files:
             return t("batch.empty_queue")
 
-        primary_file = next((f for f in files if f["is_primary"]), files[0])
+        selected_primary_file = next((f for f in files if f["is_primary"]), None)
+        primary_file = selected_primary_file or files[0]
 
         ext = primary_file["filename"].split(".")[-1].lower()
         needs_ocr = _batch_file_is_ocr_supported(primary_file)
@@ -4658,6 +4770,11 @@ async def post(request, session):
         session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
         if needs_ocr:
             return _ocr_loading_container_for_files(files)
+        if selected_primary_file is None:
+            return ErrorState(
+                t("batch.main_commercial_invoice_required"),
+                "primary-invoice-unresolved",
+            )
 
         invoice = UploadedInvoice(
             filename=primary_file["filename"],
@@ -4732,6 +4849,7 @@ async def get(session):
         evidence_bundle=_document_bundle_cache.get(int(primary_file["id"])),
         triage_result=_triage_cache.get(int(primary_file["id"])),
         page_results=_ocr_page_result_cache.get(int(primary_file["id"])),
+        review_state=_stored_review_state(files),
     )
 
 
@@ -4749,7 +4867,6 @@ async def post(request, session):
 
     files = list(get_session_batch_files(session_id))
     primary_file = next((f for f in files if f["is_primary"]), files[0])
-    ext = primary_file["filename"].split(".")[-1].lower()
     active_file_id_hint = _active_document_id_from_form(form)
     active_file_for_triage = next(
         (
@@ -4783,7 +4900,8 @@ async def post(request, session):
                 _ocr_page_text_cache.get(file_id),
                 session_id,
             )
-    review_state = _review_state_from_form(form)
+    review_state = _review_state_from_form(form, files)
+    _persist_review_state(session_id, files, review_state)
     pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
     confirmed_review_ids = _confirmed_ocr_review_file_ids(files, form, review_state)
     if pending_review_ids:
@@ -4817,6 +4935,7 @@ async def post(request, session):
             page_results=_ocr_page_result_cache.get(int(target_file_id)),
             warning_message=warning,
             confirmed_file_ids=set(confirmed_review_ids),
+            review_state=review_state,
         )
     _context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
         files,
@@ -4853,6 +4972,23 @@ async def post(request, session):
             validation_report=validation_report,
             warning_message=blocking_message,
             confirmed_file_ids=set(confirmed_review_ids),
+            review_state=review_state,
+        )
+
+    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
+    if resolved_primary_file is None:
+        active_file_id_for_panel = active_file_id or int(primary_file["id"])
+        return OcrVerificationPanel(
+            active_file_id_for_panel,
+            extracted_text=ocr_text,
+            session_id=session_id,
+            evidence_bundle=_document_bundle_cache.get(active_file_id_for_panel),
+            triage_result=_triage_cache.get(active_file_id_for_panel),
+            page_results=_ocr_page_result_cache.get(active_file_id_for_panel),
+            validation_report=validation_report,
+            warning_message=t("batch.main_commercial_invoice_required"),
+            confirmed_file_ids=set(confirmed_review_ids),
+            review_state=review_state,
         )
 
     primary_extraction_text = _primary_verified_invoice_text(
@@ -4861,7 +4997,7 @@ async def post(request, session):
         active_ocr_text=ocr_text,
         ocr_cache=_ocr_cache,
         shipment_bundle=shipment_bundle,
-        review_state=_review_state_from_form(form),
+        review_state=review_state,
         submitted_summary=_form_summary_lines(form),
         ocr_page_text_cache=_ocr_page_text_cache,
         ocr_page_result_cache=_ocr_page_result_cache,
@@ -4877,13 +5013,21 @@ async def post(request, session):
         ocr_page_text_cache=_ocr_page_text_cache,
         ocr_page_result_cache=_ocr_page_result_cache,
         triage_cache=_triage_cache,
-        review_state=_review_state_from_form(form),
+        review_state=review_state,
         form=form,
     )
+    resolved_filename = str(
+        shipment_bundle.primary_goods_document
+        or _batch_row_value(resolved_primary_file, "filename", "")
+    )
+    resolved_source_filename = str(
+        _batch_row_value(resolved_primary_file, "filename", resolved_filename)
+    )
+    ext = resolved_source_filename.rsplit(".", 1)[-1].lower()
     invoice = UploadedInvoice(
-        filename=primary_file["filename"],
+        filename=resolved_filename,
         file_type=ext,
-        raw_content=primary_file["content"],
+        raw_content=_batch_file_content(resolved_primary_file),
         additional_context=primary_extraction_text,
         supporting_docs_context=linked_support_context_text,
         supporting_context=SupportingDocContext.model_validate(
@@ -4954,6 +5098,8 @@ async def post(request, session):
         _session_file_map[file_id] = session.get("session_id") or ""
     session_id = session.get("session_id") or ""
     session_files = list(get_session_batch_files(session_id))
+    review_state = _review_state_from_form(form, session_files)
+    _persist_review_state(session_id, session_files, review_state)
     active_file_record = (
         next(
             (
@@ -4992,9 +5138,15 @@ async def post(request, session):
     session_id = session.get("session_id") or ""
     if file_id is None:
         return Response(status_code=204)
-    active_file = _get_session_batch_file(session_id, file_id)
+    files = list(get_session_batch_files(session_id))
+    active_file = next(
+        (row for row in files if _batch_row_id(row) == file_id),
+        None,
+    )
     if not active_file:
         return Response(status_code=404)
+    review_state = _review_state_from_form(form, files)
+    _persist_review_state(session_id, files, review_state)
     raw_text = (
         _form_text(form, "ocr_text_raw")
         or _form_text(form, "ocr_text")
@@ -5036,6 +5188,7 @@ async def get(file_id: int, session):
             and _batch_row_id(file_record) != file_id
             for file_record in files
         ),
+        review_state=_stored_review_state(files),
     )
 
 

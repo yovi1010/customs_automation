@@ -272,6 +272,7 @@ if batch_files not in db.t:
         size_bytes=int,
         storage_uri=str,
         immutable_lineage_json=str,
+        review_state_json=str,
         pk="id",
     )
 else:
@@ -290,6 +291,7 @@ else:
             "size_bytes": "INTEGER",
             "storage_uri": "TEXT",
             "immutable_lineage_json": "TEXT",
+            "review_state_json": "TEXT",
         }.items():
             if column_name not in cols:
                 _add_batch_file_column(column_name, column_type)
@@ -7938,6 +7940,7 @@ def OcrTextPanel(
     validation_report: DocumentValidationReport | None = None,
     file_is_primary: bool = False,
     primary_file_selected_elsewhere: bool = False,
+    review_state: dict[int, dict[str, object]] | None = None,
 ) -> object:
     """Render the structured OCR review panel.
 
@@ -7946,6 +7949,16 @@ def OcrTextPanel(
     """
 
     normalized_text = normalize_ocr_review_text(ocr_text or "")
+    initial_review_state = json.dumps(
+        {str(key): value for key, value in (review_state or {}).items()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    initial_review_state = (
+        initial_review_state.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
     text_editor_script = f"""
 (function() {{
     var preview = document.getElementById('ocr-markdown-preview');
@@ -7954,7 +7967,7 @@ def OcrTextPanel(
     var fileIdInput = document.getElementById('document-file-id');
     var evidenceTimer = null;
     var draftTimer = null;
-    window.__batchReviewFieldCache = window.__batchReviewFieldCache || {{}};
+    window.__batchReviewFieldCache = window.__batchReviewFieldCache || {initial_review_state};
     window.__batchVerifyMode = window.__batchVerifyMode || 'side-by-side';
     window.__batchOcrReviewEditorLabels = {{
         description: {json.dumps(t("batch.goods_description"))},
@@ -8879,7 +8892,7 @@ def OcrTextPanel(
             aria_hidden="true",
         ),
         Textarea(
-            "",
+            initial_review_state,
             name="field_review_state_json",
             id="field-review-state-json",
             style="display:none;",
@@ -13594,6 +13607,7 @@ def OcrVerificationPanel(
     validation_report: DocumentValidationReport | None = None,
     warning_message: str | None = None,
     confirmed_file_ids: set[int] | None = None,
+    review_state: dict[int, dict[str, object]] | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -13610,6 +13624,12 @@ def OcrVerificationPanel(
     active_file = next((f for f in files if f["id"] == active_file_id), files[0])
     active_index = files.index(active_file)
     confirmed_ids = set(confirmed_file_ids or set())
+    confirmed_ids.update(
+        file_id
+        for file_id, fields in (review_state or {}).items()
+        if str(fields.get("field_document_review_confirmed", "")).strip().casefold()
+        in {"1", "true", "yes", "on", "confirmed"}
+    )
     active_file_is_primary = bool(active_file.get("is_primary"))
     primary_file_selected_elsewhere = any(
         bool(file_record.get("is_primary"))
@@ -14151,6 +14171,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     validation_report=validation_report,
                     file_is_primary=active_file_is_primary,
                     primary_file_selected_elsewhere=primary_file_selected_elsewhere,
+                    review_state=review_state,
                 ),
                 cls="verification-split",
                 id="verification-split",

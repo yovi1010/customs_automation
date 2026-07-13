@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 from starlette.testclient import TestClient
 
 import app.main as app_main
 from app.uploads.validate import ValidatedUpload
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class FakeBatchFiles:
@@ -36,6 +39,12 @@ class FakeBatchFiles:
         self.next_id += 1
         self.rows.append(row)
         return row
+
+    def update(self, values: dict[str, object], row_id: int) -> None:
+        """Update one fake row by primary key."""
+
+        row = next(item for item in self.rows if item["id"] == row_id)
+        row.update(values)
 
 
 @pytest.fixture()
@@ -159,5 +168,36 @@ def test_batch_upload_allows_same_filename_when_content_differs(
         "inv_1.pdf",
         "inv_1.pdf",
     ]
-    assert fake_upload_table.rows[0]["is_primary"] is True
+    assert fake_upload_table.rows[0]["is_primary"] is False
     assert fake_upload_table.rows[1]["is_primary"] is False
+
+
+def test_deleting_reviewed_primary_does_not_promote_next_archive_entry(
+    fake_upload_table: FakeBatchFiles,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deleting a reviewed choice returns the packet to unresolved state."""
+
+    def fake_safe_delete(_table, _session_id: str, where) -> None:
+        deleted_id = int(where[1][0])
+        fake_upload_table.rows = [
+            row for row in fake_upload_table.rows if row["id"] != deleted_id
+        ]
+
+    monkeypatch.setattr(app_main, "safe_delete", fake_safe_delete)
+    client = TestClient(app_main.app)
+    client.post(
+        "/batch/upload",
+        files=[
+            ("files", ("invoice.pdf", b"invoice", "application/pdf")),
+            ("files", ("packing.pdf", b"packing", "application/pdf")),
+        ],
+    )
+    fake_upload_table.rows[0]["is_primary"] = True
+
+    response = client.delete("/batch/file/1/delete")
+
+    assert response.status_code == 200
+    assert len(fake_upload_table.rows) == 1
+    assert fake_upload_table.rows[0]["filename"] == "packing.pdf"
+    assert fake_upload_table.rows[0]["is_primary"] is False
