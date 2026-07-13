@@ -559,6 +559,28 @@ class DurableStageOrchestrator:
         self._update(a, "lease_expires_at=?", (_iso(_now() + timedelta(seconds=lease_seconds)),))
         return self.get(a.job_id, a.stage, a.input_key)
 
+    def save_job_with_lease(self, a: StageAttempt, job: BatchJob) -> None:
+        """Persist a final job payload only while the exact stage lease is live."""
+
+        if job.job_id != a.job_id:
+            raise ValueError("stage attempt does not belong to batch job")
+        with self.repository._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            self._owner(c, a)
+            updated = c.execute(
+                "UPDATE batch_jobs SET payload=?,updated_at=? "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (
+                    job.model_dump_json(exclude_none=False),
+                    _iso(_now()),
+                    job.job_id,
+                    job.owner_id,
+                    job.tenant_id,
+                ),
+            )
+            if not updated.rowcount:
+                raise PermissionError("batch job is not accessible")
+
     def commit(self, a: StageAttempt, output: object, *, job: BatchJob | None = None) -> StageAttempt:
         payload = _canon(output)
         digest = hashlib.sha256(payload).hexdigest()
