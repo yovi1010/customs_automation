@@ -282,7 +282,12 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             )
             return True
 
-    def reset_extraction_progress(self, job: BatchJob) -> bool:
+    def reset_extraction_progress(
+        self,
+        job: BatchJob,
+        *,
+        stage_attempt: StageAttempt | None = None,
+    ) -> bool:
         """Atomically persist a clean extraction-attempt boundary."""
 
         with self._connect() as c:
@@ -294,28 +299,35 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             if row is None:
                 raise PermissionError("batch job is not accessible")
             persisted = BatchJob.model_validate_json(row["payload"])
-            retry_stage_running = False
-            if persisted.status is JobStatus.ERROR:
-                retry_stage_running = (
-                    c.execute(
-                        "SELECT 1 FROM stages WHERE job_id=? AND stage=? AND state=? "
-                        "AND lease_token IS NOT NULL AND lease_expires_at>?",
+            if persisted.status not in {JobStatus.PROCESSING, JobStatus.ERROR}:
+                return False
+            if stage_attempt is not None:
+                owns_live_lease = (
+                    stage_attempt.job_id == job.job_id
+                    and stage_attempt.stage == "packet_pipeline"
+                    and stage_attempt.lease_token is not None
+                    and c.execute(
+                        "SELECT 1 FROM stages WHERE job_id=? AND stage=? AND input_key=? "
+                        "AND state=? AND lease_token=? AND lease_expires_at>?",
                         (
-                            job.job_id,
-                            "packet_pipeline",
+                            stage_attempt.job_id,
+                            stage_attempt.stage,
+                            stage_attempt.input_key,
                             StageState.RUNNING,
+                            stage_attempt.lease_token,
                             _iso(_now()),
                         ),
                     ).fetchone()
                     is not None
                 )
-            if (
-                persisted.status is not JobStatus.PROCESSING
-                and not retry_stage_running
-            ):
+                if not owns_live_lease:
+                    return False
+            elif persisted.status is JobStatus.ERROR:
                 return False
             persisted.status = JobStatus.PROCESSING
+            persisted.error = None
             job.status = JobStatus.PROCESSING
+            job.error = None
             persisted.items = []
             persisted.processed_items = 0
             persisted.total_items = job.total_items
