@@ -7413,7 +7413,12 @@ def _build_review_grid_script(
             }}
             gridApi.flashCells({{ rowNodes: [rowNode] }});
         }} else if (typeof gridApi.applyTransaction === 'function') {{
-            gridApi.applyTransaction({{ update: [rowData] }});
+            const transaction = gridApi.applyTransaction({{ add: [rowData] }});
+            if (typeof gridApi.hideOverlay === 'function') gridApi.hideOverlay();
+            const addedNode = transaction && Array.isArray(transaction.add)
+                ? transaction.add[0]
+                : null;
+            if (addedNode) gridApi.flashCells({{ rowNodes: [addedNode] }});
         }}
         if (typeof gridApi.refreshCells === 'function') {{
             gridApi.refreshCells({{ force: true }});
@@ -15366,6 +15371,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             "workflow_processing": t("batch.workflow_processing"),
             "processing_progress": t("batch.processing_data_progress"),
             "processing_items": t("batch.processing_items"),
+            "stream_recovery": t("batch.stream_recovery"),
             "manufacturer_label": t("batch.manufacturer_label"),
             "additional_taric_code_label": t("batch.additional_taric_code_label"),
             "proof_licence_present_label": t("batch.proof_licence_present_label"),
@@ -15392,6 +15398,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
     let eventSource = null;
     let reconnectAttempts = 0;
+    let lastItemCursor = 0;
+    let pollingFallbackTimer = null;
+    const deliveredItemEventIds = new Set();
     const maxReconnectAttempts = 5;
 
     function formatTaricDisplay(value) {{
@@ -15641,64 +15650,86 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         return reasons;
     }}
 
+    function pollBatchProgress() {{
+        const poller = document.getElementById('progress-poller');
+        if (!poller) {{
+            if (pollingFallbackTimer) clearInterval(pollingFallbackTimer);
+            pollingFallbackTimer = null;
+            return;
+        }}
+        if (!window.htmx || typeof window.htmx.ajax !== 'function') return;
+        window.htmx.ajax('GET', `/batch/progress/${{jobId}}`, {{
+            target: '#progress-poller',
+            swap: 'outerHTML'
+        }});
+    }}
+
+    function activatePollingFallback() {{
+        if (eventSource) eventSource.close();
+        const recovery = document.getElementById('batch-stream-recovery');
+        if (recovery) {{
+            recovery.textContent = sseI18n.stream_recovery;
+            recovery.classList.remove('d-none');
+        }}
+        pollBatchProgress();
+        if (!pollingFallbackTimer) {{
+            pollingFallbackTimer = window.setInterval(pollBatchProgress, 1000);
+        }}
+    }}
+
     function connectSSE() {{
-        eventSource = new EventSource(`/batch/stream/${{jobId}}`);
+        eventSource = new EventSource(`/batch/stream/${{jobId}}?cursor=${{lastItemCursor}}`);
 
         eventSource.addEventListener('item', function(e) {{
             const data = JSON.parse(e.data);
             const item = data.item;
             const index = data.index;
+            const cursor = Number(data.cursor || e.lastEventId || (index + 1));
+            const eventId = String(e.lastEventId || cursor);
+            if (deliveredItemEventIds.has(eventId)) return;
+            deliveredItemEventIds.add(eventId);
+            if (Number.isFinite(cursor)) lastItemCursor = Math.max(lastItemCursor, cursor);
 
-            // Update AG Grid row data using the API
-            if (window.reviewGridApi) {{
-                const rowNode = window.reviewGridApi.getRowNode(index.toString());
-                if (rowNode) {{
-                    const regulatoryState = regulatoryReviewState(item);
-                    const classificationBlocked = classificationConfirmationMissing(item);
-                    const queueState = reviewQueueState(item, regulatoryState);
-                    const workflowStateValue = workflowState(item, queueState);
-                    const reviewReasons = reviewReasonLabels(item, queueState);
-                    const intermediateBlocked = intermediateTaricBlocked(item);
-                    const approvalMissing = queueState.approvalStatus === 'processing'
-                        ? sseI18n.workflow_processing
-                        : [regulatoryState.missing, classificationBlocked ? sseI18n.classification_confirmation_label : '', intermediateBlocked ? sseI18n.intermediate_taric_blocker : ''].filter(Boolean).join('; ');
-                    // Prepare the row data
-                    const rowData = {{
-                        select: intermediateBlocked ? false : (item.approved || false),
-                        description: item.description || '',
-                        taric_code: classificationCodeDisplay(item.taric_code || ''),
-                        taric_code_raw: item.taric_code || '',
-                        clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
-                        classification_confidence: classificationConfidenceState(item),
-                        regulatory_review: regulatoryState.status,
-                        approval_blocked: regulatoryState.blocked || classificationBlocked || intermediateBlocked || queueState.approvalStatus === 'processing',
-                        approval_missing: approvalMissing,
-                        review_issue_labels: queueState.issueLabels,
-                        review_reason_labels: reviewReasons,
-                        review_reason_summary: reviewReasons.join(' • '),
-                        workflow_key: workflowStateValue.key,
-                        workflow_label: workflowStateValue.label,
-                        origin_country: item.origin_country || '—',
-                        invoice_value: item.invoice_value,
-                        currency: item.currency,
-                        customs_value: item.customs_value,
-                        invoice_value_display: item.invoice_value_display || '—',
-                        customs_value_display: item.customs_value_display || '—',
-                        duty_amount: item.duty_amount,
-                        duty_amount_display: item.duty_amount_display || '—',
-                        approved: intermediateBlocked ? false : (item.approved || false),
-                        idx: index
-                    }};
+            const regulatoryState = regulatoryReviewState(item);
+            const classificationBlocked = classificationConfirmationMissing(item);
+            const queueState = reviewQueueState(item, regulatoryState);
+            const workflowStateValue = workflowState(item, queueState);
+            const reviewReasons = reviewReasonLabels(item, queueState);
+            const intermediateBlocked = intermediateTaricBlocked(item);
+            const approvalMissing = queueState.approvalStatus === 'processing'
+                ? sseI18n.workflow_processing
+                : [regulatoryState.missing, classificationBlocked ? sseI18n.classification_confirmation_label : '', intermediateBlocked ? sseI18n.intermediate_taric_blocker : ''].filter(Boolean).join('; ');
+            const rowData = {{
+                select: intermediateBlocked ? false : (item.approved || false),
+                description: item.description || '',
+                taric_code: classificationCodeDisplay(item.taric_code || ''),
+                taric_code_raw: item.taric_code || '',
+                clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
+                classification_confidence: classificationConfidenceState(item),
+                regulatory_review: regulatoryState.status,
+                approval_blocked: regulatoryState.blocked || classificationBlocked || intermediateBlocked || queueState.approvalStatus === 'processing',
+                approval_missing: approvalMissing,
+                review_issue_labels: queueState.issueLabels,
+                review_reason_labels: reviewReasons,
+                review_reason_summary: reviewReasons.join(' • '),
+                workflow_key: workflowStateValue.key,
+                workflow_label: workflowStateValue.label,
+                origin_country: item.origin_country || '—',
+                invoice_value: item.invoice_value,
+                currency: item.currency,
+                customs_value: item.customs_value,
+                invoice_value_display: item.invoice_value_display || '—',
+                customs_value_display: item.customs_value_display || '—',
+                duty_amount: item.duty_amount,
+                duty_amount_display: item.duty_amount_display || '—',
+                approved: intermediateBlocked ? false : (item.approved || false),
+                idx: index
+            }};
 
-                    // Update the row
-                    rowNode.setData(rowData);
-
-                    // Flash the row for visual feedback
-                    window.reviewGridApi.flashCells({{ rowNodes: [rowNode] }});
-                    if (window.refreshOpenBatchItemDetails) {{
-                        window.refreshOpenBatchItemDetails(index);
-                    }}
-                }}
+            if (window.applyBatchReviewRowPayloads) {{
+                window.applyBatchReviewRowPayloads(rowData);
+            }} else {{
+                window.__pendingBatchReviewRows = (window.__pendingBatchReviewRows || []).concat([rowData]);
             }}
         }});
 
@@ -15737,6 +15768,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
         eventSource.addEventListener('complete', function(e) {{
             eventSource.close();
+            if (pollingFallbackTimer) clearInterval(pollingFallbackTimer);
+            pollingFallbackTimer = null;
             // Swap just the review table via htmx to show the complete state with export buttons
             htmx.ajax('GET', `/batch/review/${{jobId}}`, {{
                 target: '#review-table-container',
@@ -15753,6 +15786,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
                 reconnectAttempts++;
                 setTimeout(connectSSE, delay);
+            }} else {{
+                activatePollingFallback();
             }}
         }});
     }}
@@ -15765,6 +15800,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         if (eventSource) {{
             eventSource.close();
         }}
+        if (pollingFallbackTimer) clearInterval(pollingFallbackTimer);
     }});
 }})();
 """) if is_processing else None
@@ -15775,6 +15811,13 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         PacketReviewSummaryPanel(job),
         Div(id="batch-inline-action-bar", cls="vibe-batch-inline-action-bar-shell"),
         Div(id="batch-review-row-payloads", hidden=True),
+        Div(
+            t("batch.stream_recovery"),
+            id="batch-stream-recovery",
+            cls="alert alert-warning d-none mx-3 mt-3 mb-0",
+            role="status",
+            aria_live="polite",
+        ) if is_processing else None,
         Div(
             Div(
                 Div(

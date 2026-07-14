@@ -218,6 +218,15 @@ from customs_assistant.batch.models import (
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_artifacts import OcrArtifactStore, canonicalize_layout_artifact
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
+from customs_assistant.batch.sse_events import (
+    BatchCompleteSseEvent,
+    BatchErrorSseEvent,
+    BatchItemSseEvent,
+    BatchProgressSseEvent,
+    encode_batch_sse_event,
+    json_safe_model_payload,
+    resolve_batch_sse_cursor,
+)
 from customs_assistant.audit_pack import build_batch_audit_pack_export
 from customs_assistant.declaration.compliance import (
     DeclarationComplianceProfile,
@@ -5864,7 +5873,7 @@ def get(job_id: str, session=None):
 
 
 @rt("/batch/stream/{job_id}")
-async def get(job_id: str, session=None):
+async def get(request, job_id: str, cursor: int = 0, session=None):
     """
     SSE endpoint for real-time progressive loading of processed items.
     
@@ -5878,21 +5887,34 @@ async def get(job_id: str, session=None):
     if not job:
         return ""
 
+    resume_cursor = resolve_batch_sse_cursor(
+        cursor,
+        request.headers.get("last-event-id"),
+    )
+
     async def event_stream():
         """Generate SSE events as items are processed."""
-        last_processed_count = 0
-        last_items_count = 0
+        last_processed_count = job.processed_items
+        last_items_count = min(resume_cursor, len(job.items))
         current_job: BatchJob | None = job
 
         try:
             # Send initial state
-            initial_progress = {
-                'processed': current_job.processed_items,
-                'total': current_job.total_items,
-                'status': current_job.status.value,
-                'eta_seconds': None
-            }
-            yield f"event: progress\ndata: {json.dumps(initial_progress)}\n\n"
+            initial_percent = min(
+                100,
+                int(
+                    (current_job.processed_items / max(current_job.total_items, 1)) * 100
+                ),
+            )
+            yield encode_batch_sse_event(
+                BatchProgressSseEvent(
+                    processed=current_job.processed_items,
+                    total=current_job.total_items,
+                    percent=initial_percent,
+                    status=current_job.status,
+                    eta_seconds=None,
+                )
+            )
 
             while True:
                 current_job = _authorized_batch_job(job_id, session)
@@ -5900,7 +5922,7 @@ async def get(job_id: str, session=None):
                     user_msg, _ = friendly_error(
                         RuntimeError("Job not found"), extra_context="/batch/stream/{job_id}"
                     )
-                    yield f"event: error\ndata: {json.dumps({'message': user_msg})}\n\n"
+                    yield encode_batch_sse_event(BatchErrorSseEvent(message=user_msg))
                     break
 
                 # Check for new items
@@ -5911,7 +5933,7 @@ async def get(job_id: str, session=None):
                 if len(current_items) > last_items_count:
                     for i in range(last_items_count, len(current_items)):
                         item = current_items[i]
-                        item_dict = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+                        item_dict = json_safe_model_payload(item)
                         item_dict.update(_review_grid_money_payload(item_dict))
                         try:
                             rows = _build_review_rows(job_id, [item])
@@ -5921,26 +5943,38 @@ async def get(job_id: str, session=None):
                                 row_exc, extra_context="/batch/stream/{job_id} _build_review_rows"
                             )
                             row_html = f"<tr><td colspan='99'>{user_msg}</td></tr>"
-                        yield f"event: item\ndata: {json.dumps({'index': i, 'item': item_dict, 'html': row_html})}\n\n"
+                        item_event = BatchItemSseEvent(
+                            cursor=i + 1,
+                            index=i,
+                            item=item_dict,
+                            html=row_html,
+                        )
+                        yield encode_batch_sse_event(item_event, event_id=item_event.cursor)
                     last_items_count = len(current_items)
 
                 # Send progress update if changed
                 if current_processed != last_processed_count:
-                    progress_pct = int((current_processed / max(current_job.total_items, 1)) * 100)
+                    progress_pct = min(
+                        100,
+                        int((current_processed / max(current_job.total_items, 1)) * 100),
+                    )
 
                     # Calculate ETA
                     eta_seconds = None
                     if current_job.estimated_completion_time:
-                        eta_seconds = max(0, int((current_job.estimated_completion_time - datetime.datetime.now()).total_seconds()))
+                        estimate = current_job.estimated_completion_time
+                        now = datetime.datetime.now(tz=estimate.tzinfo)
+                        eta_seconds = max(0, int((estimate - now).total_seconds()))
 
-                    progress_data = {
-                        'processed': current_processed,
-                        'total': current_job.total_items,
-                        'percent': progress_pct,
-                        'status': current_job.status.value,
-                        'eta_seconds': eta_seconds
-                    }
-                    yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
+                    yield encode_batch_sse_event(
+                        BatchProgressSseEvent(
+                            processed=current_processed,
+                            total=current_job.total_items,
+                            percent=progress_pct,
+                            status=current_job.status,
+                            eta_seconds=eta_seconds,
+                        )
+                    )
                     last_processed_count = current_processed
 
                 # Check completion
@@ -5949,14 +5983,20 @@ async def get(job_id: str, session=None):
                     JobStatus.BLOCKED_BEFORE_DECISION,
                     JobStatus.ERROR,
                 ]:
-                    yield f"event: complete\ndata: {json.dumps({'status': current_job.status.value, 'total': current_job.total_items, 'processed': current_job.processed_items})}\n\n"
+                    yield encode_batch_sse_event(
+                        BatchCompleteSseEvent(
+                            status=current_job.status,
+                            total=current_job.total_items,
+                            processed=current_job.processed_items,
+                        )
+                    )
                     break
 
                 # Wait before checking again
                 await asyncio.sleep(0.5)
         except Exception as e:
             user_msg, _ = friendly_error(e, extra_context="/batch/stream/{job_id}")
-            yield f"event: error\ndata: {json.dumps({'message': user_msg})}\n\n"
+            yield encode_batch_sse_event(BatchErrorSseEvent(message=user_msg))
 
     return StreamingResponse(
         event_stream(),

@@ -523,6 +523,7 @@
         "processing_documents": "Processing documents...",
         "processing_progress": "Processed {processed} of {total} items.",
         "processing_data_progress": "Processing data: {processed} of {total} items...",
+        "stream_recovery": "Live updates were interrupted. Continuing with automatic polling; no completed lines will be lost.",
         "processing_items": "Processing Items",
         "no_items": "No items",
         "empty_queue": "No files in queue",

@@ -2361,7 +2361,7 @@ def test_progressive_review_table_processing_script_renders_progress_placeholder
 
     html = to_xml(ProgressiveReviewTable("batch-processing", job))
 
-    assert "new EventSource(`/batch/stream/${jobId}`)" in html
+    assert "new EventSource(`/batch/stream/${jobId}?cursor=${lastItemCursor}`)" in html
     assert ".replace('{processed}', processed)" in html
     assert ".replace('{total}', total)" in html
 
