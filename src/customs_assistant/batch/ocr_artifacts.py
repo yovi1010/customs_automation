@@ -170,8 +170,13 @@ class OcrArtifactStore:
             artifact = artifact.model_copy(update={"artifact_id": artifact_content_hash(artifact)})
         return artifact
 
-    def find_by_source_sha256(self, source_sha256: str) -> OcrLayoutArtifact | None:
-        """Return the newest valid artifact for a source document hash."""
+    def find_by_source_sha256(
+        self,
+        source_sha256: str,
+        *,
+        provider_config_version: str | None = None,
+    ) -> OcrLayoutArtifact | None:
+        """Return the newest valid artifact for a source hash and routing version."""
 
         if not self.root.exists():
             return None
@@ -181,6 +186,9 @@ class OcrArtifactStore:
                 artifact = self.load(path.stem)
             except (OSError, ValueError, json.JSONDecodeError):
                 continue
-            if artifact.source_sha256 == source_sha256:
+            if artifact.source_sha256 == source_sha256 and (
+                provider_config_version is None
+                or artifact.provider_config_version == provider_config_version
+            ):
                 matches.append((artifact.created_at, artifact))
         return max(matches, key=lambda item: item[0])[1] if matches else None

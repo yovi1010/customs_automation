@@ -64,6 +64,10 @@ from customs_assistant.batch.models import (
     determine_regulatory_review_fields,
 )
 from customs_assistant.batch.ocr_quality import OcrPageResult
+from customs_assistant.batch.sse_events import (
+    OcrExecutionStatus,
+    OcrFileExecutionState,
+)
 from customs_assistant.batch.review_queue import (
     BatchReviewQueueRow,
     ReviewQueueApprovalStatus,
@@ -150,7 +154,14 @@ class PacketFieldConflictView:
     choices: tuple[PacketConflictChoice, ...]
 
 
-OcrProgressStatus = Literal["completed", "processing", "queued"]
+OcrProgressStatus = Literal[
+    "completed",
+    "processing",
+    "queued",
+    "retrying",
+    "failed",
+    "timed_out",
+]
 
 
 @dataclass(frozen=True)
@@ -13927,6 +13938,7 @@ def OcrVerificationPanel(
     warning_message: str | None = None,
     confirmed_file_ids: set[int] | None = None,
     review_state: dict[int, dict[str, object]] | None = None,
+    batch_confirmable_file_ids: set[int] | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -13940,7 +13952,9 @@ def OcrVerificationPanel(
         return Div("No files to verify")
 
     # Get the active file
-    active_file = next((f for f in files if f["id"] == active_file_id), files[0])
+    active_file = next((f for f in files if f["id"] == active_file_id), None)
+    if active_file is None:
+        return Div("File not found", cls="alert alert-danger")
     active_index = files.index(active_file)
     confirmed_ids = set(confirmed_file_ids or set())
     confirmed_ids.update(
@@ -14464,6 +14478,20 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         onclick="return window.handleBatchOcrReviewSubmit ? window.handleBatchOcrReviewSubmit(event) : true",
                         cls="vibe-btn-action fw-semibold",
                     ),
+                    Button(
+                        I(cls="bi bi-check2-all me-2"),
+                        t("ocr.confirm_safe_supporting").format(
+                            count=len(batch_confirmable_file_ids or set())
+                        ),
+                        type="button",
+                        cls="btn btn-outline-primary",
+                        hx_post="/batch/ocr/confirm-safe-supporting",
+                        hx_target="#batch-view",
+                        hx_swap="innerHTML",
+                        title=t("ocr.confirm_safe_supporting_help"),
+                    )
+                    if batch_confirmable_file_ids
+                    else None,
                     cls="vibe-verify-sticky-header",
                 ),
                 cls="verification-header",
@@ -14501,14 +14529,6 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             onsubmit="return window.handleBatchOcrReviewSubmit ? window.handleBatchOcrReviewSubmit(event) : true",
             cls="verification-container animate-in workflow-content",
             id="verification-container",
-        ),
-        # Pre-warm the server-side OCR cache for non-active files in the background.
-        Script(
-            "(function(){var ids=["
-            + ",".join(str(f["id"]) for f in files if f["id"] != active_file_id)
-            + "];function warm(i){if(i>=Math.min(ids.length,2))return;"
-            + "setTimeout(function(){fetch('/batch/verify/'+ids[i],{priority:'low'}).catch(function(){}).finally(function(){warm(i+1);});},700);}"
-            + "warm(0);})();"
         ),
         Script(
             "(function(){"
@@ -14548,6 +14568,7 @@ def _ocr_progress_file_views(
     files: Sequence[object],
     completed_file_ids: set[int],
     current_file_id: int | None,
+    execution_states: dict[int, OcrFileExecutionState] | None = None,
 ) -> tuple[OcrProgressFileView, ...]:
     """Build file rows for the determinate OCR progress card."""
 
@@ -14565,7 +14586,18 @@ def _ocr_progress_file_views(
         if file_id is None:
             continue
         filename = str(_file_record_value(file_record, "filename", "") or "")
-        if file_id in completed_file_ids:
+        execution_state = (execution_states or {}).get(file_id)
+        if execution_state is not None:
+            state_mapping: dict[OcrExecutionStatus, OcrProgressStatus] = {
+                OcrExecutionStatus.QUEUED: "queued",
+                OcrExecutionStatus.RUNNING: "processing",
+                OcrExecutionStatus.RETRYING: "retrying",
+                OcrExecutionStatus.COMPLETED: "completed",
+                OcrExecutionStatus.FAILED: "failed",
+                OcrExecutionStatus.TIMED_OUT: "timed_out",
+            }
+            status = state_mapping[execution_state.status]
+        elif file_id in completed_file_ids:
             status: OcrProgressStatus = "completed"
         elif file_id == active_file_id:
             status = "processing"
@@ -14614,6 +14646,15 @@ def _ocr_progress_file_row(file_view: OcrProgressFileView) -> object:
     elif file_view.status == "processing":
         marker = Span(cls="vibe-ocr-progress-mini-spinner", aria_hidden="true")
         status_label = t("ocr.progress_status_scanning")
+    elif file_view.status == "retrying":
+        marker = I(cls="bi bi-arrow-repeat", aria_hidden="true")
+        status_label = t("ocr.progress_status_retrying")
+    elif file_view.status == "failed":
+        marker = I(cls="bi bi-exclamation-triangle", aria_hidden="true")
+        status_label = t("ocr.progress_status_failed")
+    elif file_view.status == "timed_out":
+        marker = I(cls="bi bi-clock-history", aria_hidden="true")
+        status_label = t("ocr.progress_status_timed_out")
     else:
         marker = Span(cls="vibe-ocr-progress-dot", aria_hidden="true")
         status_label = t("ocr.progress_status_queued")
@@ -14626,6 +14667,7 @@ def _ocr_progress_file_row(file_view: OcrProgressFileView) -> object:
         ),
         Span(status_label, cls="vibe-ocr-progress-file-status"),
         cls=f"vibe-ocr-progress-file is-{file_view.status}",
+        data_ocr_progress_file_id=str(file_view.file_id),
     )
 
 
@@ -14633,6 +14675,7 @@ def OcrLoadingContainer(
     files: Sequence[object] | None = None,
     completed_file_ids: set[int] | None = None,
     current_file_id: int | None = None,
+    execution_states: dict[int, OcrFileExecutionState] | None = None,
 ) -> object:
     """Render the determinate OCR queue loader.
 
@@ -14649,6 +14692,7 @@ def OcrLoadingContainer(
         tuple(files or ()),
         completed_file_ids or set(),
         current_file_id,
+        execution_states,
     )
     visible_file_views = _visible_ocr_progress_files(file_views)
     total_files = len(file_views)
@@ -14666,18 +14710,28 @@ def OcrLoadingContainer(
         if total_files
         else t("ocr.progress_pending")
     )
+    progress_labels_json = json.dumps(
+        {
+            "queued": t("ocr.progress_status_queued"),
+            "running": t("ocr.progress_status_scanning"),
+            "retrying": t("ocr.progress_status_retrying"),
+            "completed": t("ocr.progress_status_extracted"),
+            "failed": t("ocr.progress_status_failed"),
+            "timed_out": t("ocr.progress_status_timed_out"),
+        }
+    )
 
     return (
         Div(
             Div(
                 H2(title, cls="vibe-ocr-progress-title"),
                 Div(
-                    Span(counter, cls="vibe-ocr-progress-counter"),
-                    Span(f"{progress_pct}%", cls="vibe-ocr-progress-percent"),
+                    Span(counter, cls="vibe-ocr-progress-counter", id="ocr-progress-counter"),
+                    Span(f"{progress_pct}%", cls="vibe-ocr-progress-percent", id="ocr-progress-percent"),
                     cls="vibe-ocr-progress-meta",
                 ),
                 Div(
-                    Div(cls="vibe-ocr-progress-fill", style=f"width: {progress_pct}%"),
+                    Div(cls="vibe-ocr-progress-fill", style=f"width: {progress_pct}%", id="ocr-progress-fill"),
                     cls="vibe-ocr-progress-track",
                     role="progressbar",
                     aria_valuemin="0",
@@ -14694,12 +14748,78 @@ def OcrLoadingContainer(
                 cls="vibe-ocr-progress-card",
                 aria_live="polite",
             ),
+            Div(
+                Button(
+                    t("btn.try_again"),
+                    type="button",
+                    cls="btn btn-primary",
+                    hx_post="/batch/ocr/retry",
+                    hx_target="#batch-view",
+                    hx_swap="innerHTML",
+                ),
+                Button(
+                    t("ocr.continue_manual_review"),
+                    type="button",
+                    cls="btn btn-outline-secondary",
+                    hx_get="/batch/ocr/run",
+                    hx_target="#batch-view",
+                    hx_swap="innerHTML",
+                ),
+                id="ocr-progress-failure-actions",
+                cls="d-none justify-content-center gap-2 mt-3",
+            ),
             id="upload-progress-container",
-            hx_get="/batch/ocr/run",
-            hx_trigger="every 1s",
             hx_target="#batch-view",
             hx_swap="innerHTML",
             hx_sync="this:drop",
+        ),
+        Script(
+            """
+(function() {
+    if (window.__batchOcrEventSource) window.__batchOcrEventSource.close();
+    var source = new EventSource('/batch/ocr/events');
+    window.__batchOcrEventSource = source;
+    var labels = __OCR_PROGRESS_LABELS__;
+    function uiStatus(status) {
+        if (status === 'running') return 'processing';
+        return status;
+    }
+    source.addEventListener('ocr_progress', function(event) {
+        var data = JSON.parse(event.data || '{}');
+        var counter = document.getElementById('ocr-progress-counter');
+        var percent = document.getElementById('ocr-progress-percent');
+        var fill = document.getElementById('ocr-progress-fill');
+        if (counter) counter.textContent = String(data.completed || 0) + ' / ' + String(data.total || 0);
+        if (percent) percent.textContent = String(data.percent || 0) + '%';
+        if (fill) fill.style.width = String(data.percent || 0) + '%';
+        (data.files || []).forEach(function(fileState) {
+            var row = document.querySelector('[data-ocr-progress-file-id="' + fileState.file_id + '"]');
+            if (!row) return;
+            row.className = 'vibe-ocr-progress-file is-' + uiStatus(fileState.status);
+            var statusLabel = row.querySelector('.vibe-ocr-progress-file-status');
+            if (statusLabel) statusLabel.textContent = labels[fileState.status] || fileState.status;
+        });
+        if (!data.terminal) return;
+        source.close();
+        if (data.has_failures) {
+            var actions = document.getElementById('ocr-progress-failure-actions');
+            if (actions) actions.className = 'd-flex justify-content-center gap-2 mt-3';
+            return;
+        }
+        fetch('/batch/ocr/run', {headers: {'HX-Request': 'true'}})
+            .then(function(response) { return response.text(); })
+            .then(function(html) {
+                var target = document.getElementById('batch-view');
+                if (target) target.innerHTML = html;
+                if (window.htmx && target) window.htmx.process(target);
+            });
+    });
+    source.onerror = function() {
+        if (source.readyState === EventSource.CLOSED) source.close();
+    };
+})();
+"""
+            .replace("__OCR_PROGRESS_LABELS__", progress_labels_json)
         ),
         Template(WorkflowHeader("verify")),
     )
@@ -15169,6 +15289,29 @@ def FileQueueSummary(files: list[object], *, oob: bool = False) -> object:
     )
 
 
+def BatchSubmitButton(files: list[object], *, oob: bool = False) -> object:
+    """Render the packet start button gated by explicit primary selection."""
+
+    primary_selected = any(bool(_file_record_value(row, "is_primary", False)) for row in files)
+    return Button(
+        t("upload.start_processing"),
+        I(cls="bi bi-arrow-right ms-2"),
+        id="batch-submit-btn",
+        cls="vibe-btn-primary mt-4 ms-auto",
+        style="height: 40px; padding: 8px 16px; font-size: 14px; font-weight: 500; width: auto !important;",
+        disabled=not primary_selected,
+        title=(
+            None
+            if primary_selected
+            else t("batch.main_commercial_invoice_required")
+        ),
+        hx_post="/batch/process",
+        hx_target="#batch-view",
+        hx_include="#batch-context-input, #batch-origin-controls input, #batch-origin-controls select",
+        hx_swap_oob="outerHTML:#batch-submit-btn" if oob else None,
+    )
+
+
 def UploadGuidanceCard() -> object:
     """Render a compact upload helper to reduce empty landing space."""
 
@@ -15203,8 +15346,6 @@ def UploadGuidanceCard() -> object:
 def FileQueueList(session_id: str = "", trade_direction: str = "import"):
     """Component rendering the entire queue of uploaded files."""
     files = list(get_session_batch_files(session_id or "legacy"))
-    submit_disabled = len(files) == 0
-
     if not files:
         return Div(id="file-queue-container")
 
@@ -15229,17 +15370,7 @@ def FileQueueList(session_id: str = "", trade_direction: str = "import"):
                     ),
                     BatchOriginControls(trade_direction=trade_direction),
                     Div(
-                        Button(
-                            t("upload.start_processing"),
-                            I(cls="bi bi-arrow-right ms-2"),
-                            id="batch-submit-btn",
-                            cls="vibe-btn-primary mt-4 ms-auto",
-                            style="height: 40px; padding: 8px 16px; font-size: 14px; font-weight: 500; width: auto !important;",
-                            disabled=submit_disabled,
-                            hx_post="/batch/process",
-                            hx_target="#batch-view",
-                            hx_include="#batch-context-input, #batch-origin-controls input, #batch-origin-controls select",
-                        ),
+                        BatchSubmitButton(files),
                         cls="d-flex",
                     ),
                     cls="p-4 bg-slate-50/50 border-top mt-0",
@@ -15256,12 +15387,14 @@ def FileQueueItemsList(
     session_id: str = "",
     files: list[object] | None = None,
     oob: bool = False,
+    include_submit_oob: bool = False,
 ) -> object:
     """Render only the uploaded-file rows for low-disruption queue updates."""
 
     queue_files = files if files is not None else list(get_session_batch_files(session_id or "legacy"))
     return Div(
         *[FileQueueItem(f) for f in queue_files],
+        BatchSubmitButton(queue_files, oob=True) if include_submit_oob else None,
         id="file-queue-list",
         hx_swap_oob="outerHTML:#file-queue-list" if oob else None,
     )

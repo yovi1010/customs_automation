@@ -132,15 +132,18 @@ def test_ocr_queue_progress_prioritizes_primary_and_cache_state(monkeypatch) -> 
     ]
     touched_ids = [31, 32, 34]
     previous_cache = {file_id: app_main._ocr_cache.get(file_id) for file_id in touched_ids}
+    previous_verified = set(app_main._ocr_verified_file_ids)
     try:
         for file_id in touched_ids:
             app_main._ocr_cache.pop(file_id, None)
+            app_main._ocr_verified_file_ids.discard(file_id)
 
         ordered = app_main._ordered_ocr_batch_files(files)
         assert [row["id"] for row in ordered] == [32, 31, 34]
         assert app_main._next_ocr_batch_file(ordered) == files[1]
 
         app_main._ocr_cache[32] = "COMMERCIAL INVOICE"
+        app_main._ocr_verified_file_ids.add(32)
         assert app_main._ocr_completed_file_ids(ordered) == {32}
         assert app_main._next_ocr_batch_file(ordered) == files[0]
     finally:
@@ -148,6 +151,8 @@ def test_ocr_queue_progress_prioritizes_primary_and_cache_state(monkeypatch) -> 
             app_main._ocr_cache.pop(file_id, None)
             if previous_cache[file_id] is not None:
                 app_main._ocr_cache[file_id] = previous_cache[file_id] or ""
+        app_main._ocr_verified_file_ids.clear()
+        app_main._ocr_verified_file_ids.update(previous_verified)
 
 
 def test_ocr_polling_returns_progress_without_waiting_for_ocr(monkeypatch) -> None:
@@ -305,15 +310,15 @@ def test_pdf_zoom_remeasures_visible_container_before_rendering() -> None:
     assert "max-width: none !important;" in css
 
 
-def test_ocr_review_prewarm_is_throttled() -> None:
-    """Background prewarm should not burst all document/PDF requests at once."""
+def test_ocr_review_has_no_background_verify_request_path() -> None:
+    """The bounded server queue is the only OCR preload execution path."""
 
     route_source = (
         ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
     ).read_text(encoding="utf-8")
 
-    assert "Math.min(ids.length,2)" in route_source
-    assert "function warm(i)" in route_source
+    assert "fetch('/batch/verify/'" not in route_source
+    assert "new EventSource('/batch/ocr/events')" in route_source
     assert "fetch('/batch/file/'+id+'/stream'" not in route_source
 
 

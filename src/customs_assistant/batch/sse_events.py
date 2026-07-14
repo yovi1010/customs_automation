@@ -1,5 +1,6 @@
 """Typed server-sent event contracts for progressive BATCH review."""
 
+from enum import StrEnum
 from typing import ClassVar
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
@@ -84,6 +85,40 @@ class BatchErrorSseEvent(BatchSseEvent):
 
     event_name: ClassVar[str] = "error"
     message: str
+
+
+class OcrExecutionStatus(StrEnum):
+    """Reviewable execution state for one packet OCR file."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    RETRYING = "retrying"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+
+
+class OcrFileExecutionState(BaseModel):
+    """PII-safe OCR execution state exposed to the packet progress channel."""
+
+    file_id: int = Field(ge=1)
+    status: OcrExecutionStatus = OcrExecutionStatus.QUEUED
+    attempts: int = Field(default=0, ge=0)
+    max_attempts: int = Field(default=2, ge=1)
+    error_category: str = ""
+    cache_hit: bool = False
+
+
+class OcrProgressSseEvent(BatchSseEvent):
+    """Whole-packet OCR state emitted through one progress connection."""
+
+    event_name: ClassVar[str] = "ocr_progress"
+    files: list[OcrFileExecutionState] = Field(default_factory=list)
+    completed: int = Field(ge=0)
+    total: int = Field(ge=0)
+    percent: int = Field(ge=0, le=100)
+    terminal: bool = False
+    has_failures: bool = False
 
 
 def encode_batch_sse_event(

@@ -843,6 +843,48 @@ class CustomsConfig(BaseModel):
         ge=0.0,
         le=1.0,
     )
+    ocr_queue_max_concurrency: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_OCR_QUEUE_MAX_CONCURRENCY", 3),
+        ge=1,
+        le=16,
+    )
+    ocr_queue_max_depth: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_OCR_QUEUE_MAX_DEPTH", 12),
+        ge=1,
+        le=1000,
+    )
+    ocr_file_timeout_seconds: float = Field(
+        default_factory=lambda: _env_float("CUSTOMS_OCR_FILE_TIMEOUT_SECONDS", 120.0),
+        gt=0.0,
+    )
+    ocr_file_retry_attempts: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_OCR_FILE_RETRY_ATTEMPTS", 2),
+        ge=1,
+        le=5,
+    )
+    ocr_file_retry_backoff_seconds: float = Field(
+        default_factory=lambda: _env_float(
+            "CUSTOMS_OCR_FILE_RETRY_BACKOFF_SECONDS",
+            0.5,
+        ),
+        ge=0.0,
+        le=30.0,
+    )
+    ocr_provider_config_version: str = Field(
+        default_factory=lambda: os.getenv(
+            "CUSTOMS_OCR_PROVIDER_CONFIG_VERSION",
+            "batch-preview-v2:mistral-ocr-latest:html",
+        ),
+        min_length=1,
+    )
+    ocr_safe_supporting_confidence_threshold: float = Field(
+        default_factory=lambda: _env_float(
+            "CUSTOMS_OCR_SAFE_SUPPORTING_CONFIDENCE_THRESHOLD",
+            0.9,
+        ),
+        ge=0.0,
+        le=1.0,
+    )
 
     # Mistral API Key (for OCR)
     mistral_api_key: str | None = Field(

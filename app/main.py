@@ -103,6 +103,7 @@ from app.routes.batch_review_surface import (
     build_packet_review_surface,
 )
 from app.pages.batch.fasthtml_routes import (
+    BatchSubmitButton,
     DocumentEvidencePanel,
     FileQueueItemsList,
     FileQueueList,
@@ -181,6 +182,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationEngine,
     DocumentValidationReport,
     DocumentType,
+    FieldVerificationVerdict,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
     ReviewFieldCorrection,
@@ -217,12 +219,16 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_artifacts import OcrArtifactStore, canonicalize_layout_artifact
+from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
 from customs_assistant.batch.sse_events import (
     BatchCompleteSseEvent,
     BatchErrorSseEvent,
     BatchItemSseEvent,
     BatchProgressSseEvent,
+    OcrExecutionStatus,
+    OcrFileExecutionState,
+    OcrProgressSseEvent,
     encode_batch_sse_event,
     json_safe_model_payload,
     resolve_batch_sse_cursor,
@@ -239,6 +245,7 @@ from customs_assistant.core.declaration_intake import (
     declaration_upload_actor,
 )
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.config import get_settings
 from customs_assistant.core.logging_config import setup_logging
 from customs_assistant.core.log_safety import safe_artifact_dir
 from customs_assistant.core.models import (
@@ -1473,7 +1480,36 @@ _ocr_layout_artifact_store = OcrArtifactStore(safe_artifact_dir("ocr_layout"))
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _document_bundle_cache: dict[int, DocumentBundle] = {}
 _session_file_map: dict[int, str] = {}
-_ocr_task_cache: dict[int, asyncio.Task[str]] = {}
+_ocr_task_cache: dict[int, asyncio.Future[str]] = {}
+_ocr_execution_state: dict[int, OcrFileExecutionState] = {}
+_ocr_failure_text_cache: dict[int, str] = {}
+_ocr_verified_file_ids: set[int] = set()
+_ocr_cancelled_file_ids: set[int] = set()
+_document_enrichment_complete_ids: set[int] = set()
+_ocr_queues: dict[asyncio.AbstractEventLoop, BoundedOcrQueue] = {}
+_ocr_event_sequence: dict[str, int] = {}
+
+
+@dataclass(frozen=True)
+class _OcrPreviewCacheEntry:
+    """Owner-scoped content-addressed OCR result safe for file-ID rehydration."""
+
+    text: str
+    page_texts: tuple[str, ...] = ()
+    page_results: tuple[OcrPageResult, ...] = ()
+    layout_artifact: OcrLayoutArtifact | None = None
+
+
+@dataclass
+class _SharedOcrPreviewTask:
+    """One content-addressed provider task and its active waiter count."""
+
+    task: asyncio.Task[OcrResult]
+    waiters: int = 0
+
+
+_ocr_content_cache: dict[tuple[str, str, str], _OcrPreviewCacheEntry] = {}
+_ocr_content_inflight: dict[tuple[str, str, str], _SharedOcrPreviewTask] = {}
 _BATCH_ORIGIN_CONFIG_SESSION_KEY = "batch_origin_config"
 _BATCH_REGULATORY_CONTEXT_SESSION_KEY = "batch_regulatory_context"
 _BATCH_REGULATORY_FORM_FIELDS = (
@@ -1522,7 +1558,21 @@ def _clear_session_ocr_cache(session_id: str):
         _ocr_layout_artifact_cache.pop(fid, None)
         _triage_cache.pop(fid, None)
         _document_bundle_cache.pop(fid, None)
+        _ocr_execution_state.pop(fid, None)
+        _ocr_failure_text_cache.pop(fid, None)
+        _ocr_verified_file_ids.discard(fid)
+        _ocr_cancelled_file_ids.add(fid)
+        _document_enrichment_complete_ids.discard(fid)
+        for queue in _ocr_queues.values():
+            queue.cancel(fid)
         _session_file_map.pop(fid, None)
+    for key in [key for key in _ocr_content_cache if key[0] == session_id]:
+        _ocr_content_cache.pop(key, None)
+    for key in [key for key in _ocr_content_inflight if key[0] == session_id]:
+        shared = _ocr_content_inflight.pop(key, None)
+        if shared is not None and not shared.task.done():
+            shared.task.cancel()
+    _ocr_event_sequence.pop(session_id, None)
 
 
 def _form_text(form, key: str) -> str | None:
@@ -1711,6 +1761,8 @@ def _persist_review_state(
         else:
             batch_files.update(values, file_id)
         _document_bundle_cache.pop(file_id, None)
+        _document_enrichment_complete_ids.discard(file_id)
+        _ocr_verified_file_ids.discard(file_id)
         changed_ids.add(file_id)
     return changed_ids
 
@@ -1832,11 +1884,18 @@ def _inputs_with_reviewed_goods(
         if document_input.confirmed_document_type == DocumentType.COMMERCIAL_INVOICE
     ]
     if not eligible_indexes:
-        return inputs
-    target_index = next(
-        (index for index in eligible_indexes if inputs[index].is_primary),
-        eligible_indexes[0],
-    )
+        raise _ReviewedGoodsPrimaryBindingError(
+            "Reviewer-confirmed goods require a commercial invoice segment."
+        )
+    primary_indexes = [
+        index for index in eligible_indexes if inputs[index].is_primary
+    ]
+    if len(primary_indexes) != 1:
+        raise _ReviewedGoodsPrimaryBindingError(
+            "Reviewer-confirmed goods require exactly one primary commercial "
+            "invoice segment."
+        )
+    target_index = next(iter(primary_indexes))
     target = inputs[target_index]
     updated = list(inputs)
     updated[target_index] = target.model_copy(
@@ -1891,6 +1950,110 @@ def _confirmed_ocr_review_file_ids(
         for file_record in files
         if int(file_record["id"]) not in pending_ids
     ]
+
+
+def _safe_supporting_document_for_batch_confirmation(row: object) -> bool:
+    """Return whether one non-primary document has no material review exception."""
+
+    if bool(_batch_row_value(row, "is_primary", False)):
+        return False
+    file_id = _batch_row_id(row)
+    if file_id is None:
+        return False
+    threshold = get_settings().ocr_safe_supporting_confidence_threshold
+    triage = _triage_cache.get(file_id)
+    bundle = _document_bundle_cache.get(file_id)
+    if (
+        triage is None
+        or bundle is None
+        or file_id not in _document_enrichment_complete_ids
+        or triage.needs_human_review
+        or triage.warnings
+    ):
+        return False
+    decisions = [*triage.page_decisions, *triage.groups]
+    if not decisions or any(
+        decision.confidence < threshold
+        or decision.needs_human_review
+        or decision.document_type == DocumentType.UNKNOWN
+        or decision.role
+        not in {
+            DocumentRole.SUPPORTING_TRANSPORT,
+            DocumentRole.SUPPORTING_ORIGIN,
+            DocumentRole.SUPPORTING_PACKING,
+            DocumentRole.SUPPORTING_VALUATION,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        }
+        or decision.missing_signals
+        or decision.triage_disagreement_scope
+        for decision in decisions
+    ):
+        return False
+    source_records = [
+        record
+        for record in bundle.documents
+        if record.source_file_id == file_id
+        or record.filename == str(_batch_row_value(row, "filename", ""))
+    ]
+    if not source_records or any(
+        record.confidence < threshold
+        or record.document_type == DocumentType.UNKNOWN
+        or record.role == DocumentRole.UNKNOWN
+        or record.warnings
+        or record.quality_warnings
+        or record.triage_disagreement_scope
+        for record in source_records
+    ):
+        return False
+    page_results = _ocr_page_result_cache.get(file_id, [])
+    artifact = _ocr_layout_artifact_cache.get(file_id)
+    quality_threshold = min(
+        threshold,
+        get_settings().ocr_fallback_confidence_threshold,
+    )
+    if page_results:
+        if any(
+            page.issues or page.quality_score < quality_threshold
+            for page in page_results
+        ):
+            return False
+    elif (
+        artifact is None
+        or artifact.confidence < quality_threshold
+        or artifact.extraction_warnings
+    ):
+        return False
+    if bundle.conflicts or bundle.confirmation_requests or bundle.missing_information:
+        return False
+    if not bundle.field_verifications or any(
+        not verification.results for verification in bundle.field_verifications
+    ):
+        return False
+    for verification in bundle.field_verifications:
+        if verification.review_issues or any(
+            result.verdict != FieldVerificationVerdict.CONFIRMED
+            or result.needs_human_review
+            for result in verification.results
+        ):
+            return False
+    return True
+
+
+def _batch_confirmable_supporting_file_ids(
+    files: list[object],
+    review_state: dict[int, dict[str, object]],
+) -> set[int]:
+    """Return safe support IDs still awaiting explicit reviewer confirmation."""
+
+    return {
+        file_id
+        for row in files
+        if (file_id := _batch_row_id(row)) is not None
+        and not _review_confirmation_truthy(
+            review_state.get(file_id, {}).get("field_document_review_confirmed")
+        )
+        and _safe_supporting_document_for_batch_confirmation(row)
+    }
 
 
 def _segment_review_fields_for_file(
@@ -3997,6 +4160,19 @@ def _batch_file_is_ocr_supported(row: object) -> bool:
     return _batch_file_extension(row) in {"pdf", "png", "jpg", "jpeg"}
 
 
+def _explicit_primary_batch_file(files: list[object]) -> object | None:
+    """Return the reviewer-selected primary upload without inference or fallback."""
+
+    return next(
+        (
+            row
+            for row in files
+            if bool(_batch_row_value(row, "is_primary", False))
+        ),
+        None,
+    )
+
+
 def _ordered_ocr_batch_files(files: list[object]) -> list[object]:
     """Return OCR-supported files with the primary document first.
 
@@ -4030,7 +4206,12 @@ def _ocr_completed_file_ids(files: list[object]) -> set[int]:
     completed_ids: set[int] = set()
     for row in files:
         file_id = _batch_row_id(row)
-        if file_id is not None and file_id in _ocr_cache:
+        state = _ocr_execution_state.get(file_id or -1)
+        if file_id is not None and (
+            state is not None and state.status == OcrExecutionStatus.COMPLETED
+        ):
+            completed_ids.add(file_id)
+        elif file_id is not None and file_id in _ocr_verified_file_ids and state is None:
             completed_ids.add(file_id)
     return completed_ids
 
@@ -4069,6 +4250,12 @@ def _ocr_loading_container_for_files(files: list[object]) -> object:
         files=ordered_files,
         completed_file_ids=_ocr_completed_file_ids(ordered_files),
         current_file_id=_batch_row_id(next_file) if next_file is not None else None,
+        execution_states={
+            file_id: state
+            for row in ordered_files
+            if (file_id := _batch_row_id(row)) is not None
+            and (state := _ocr_execution_state.get(file_id)) is not None
+        },
     )
 
 
@@ -4081,23 +4268,52 @@ def _cache_ocr_failure_text(row: object, session_id: str, exc: Exception) -> str
         exc: Exception raised by OCR or document triage.
 
     Returns:
-        User-facing fallback text stored in the OCR cache.
+        User-facing fallback text stored separately from successful OCR.
     """
 
     user_msg, _ = friendly_error(exc, extra_context="/batch/ocr/run")
     fallback_text = f"{user_msg}\n\n{t('ocr.manual_review_fallback')}"
     file_id = _batch_row_id(row)
     if file_id is not None:
-        _ocr_cache[file_id] = fallback_text
+        _ocr_failure_text_cache[file_id] = fallback_text
         _session_file_map[file_id] = session_id
     return fallback_text
+
+
+def _record_ocr_execution_state(state: OcrFileExecutionState) -> None:
+    """Persist one PII-safe OCR state transition and advance its session cursor."""
+
+    _ocr_execution_state[state.file_id] = state.model_copy(deep=True)
+    session_id = _session_file_map.get(state.file_id)
+    if session_id:
+        _ocr_event_sequence[session_id] = _ocr_event_sequence.get(session_id, 0) + 1
+
+
+def _ocr_queue_for_running_loop() -> BoundedOcrQueue:
+    """Return the bounded OCR queue owned by the current event loop."""
+
+    loop = asyncio.get_running_loop()
+    queue = _ocr_queues.get(loop)
+    if queue is not None:
+        return queue
+    settings = get_settings()
+    queue = BoundedOcrQueue(
+        max_concurrency=settings.ocr_queue_max_concurrency,
+        max_queue_depth=settings.ocr_queue_max_depth,
+        timeout_seconds=settings.ocr_file_timeout_seconds,
+        max_attempts=settings.ocr_file_retry_attempts,
+        retry_backoff_seconds=settings.ocr_file_retry_backoff_seconds,
+        state_callback=_record_ocr_execution_state,
+    )
+    _ocr_queues[loop] = queue
+    return queue
 
 
 def _finalize_ocr_batch_file_task(
     file_id: int,
     row: object,
     session_id: str,
-    task: asyncio.Task[str],
+    task: asyncio.Future[str],
 ) -> None:
     """Finalize an asynchronous OCR preload task.
 
@@ -4119,10 +4335,24 @@ def _finalize_ocr_batch_file_task(
         logger.info("Document OCR preloading cancelled for file_id=%s", file_id)
         return
     except Exception as exc:
-        logger.warning("Document OCR preloading failed: %s", exc)
+        logger.warning(
+            "Document OCR preloading failed; error_type=%s",
+            exc.__class__.__name__,
+        )
         _cache_ocr_failure_text(row, session_id, exc)
         return
-    if file_id not in _ocr_cache:
+    state = _ocr_execution_state.get(file_id)
+    if state is not None and state.status in {
+        OcrExecutionStatus.FAILED,
+        OcrExecutionStatus.TIMED_OUT,
+    }:
+        _cache_ocr_failure_text(
+            row,
+            session_id,
+            RuntimeError("OCR verification requires manual review."),
+        )
+        return
+    if text_data and file_id not in _ocr_cache:
         _ocr_cache[file_id] = text_data
         _session_file_map[file_id] = session_id
 
@@ -4130,7 +4360,7 @@ def _finalize_ocr_batch_file_task(
 def _start_ocr_batch_file_task(
     row: object,
     session_id: str,
-) -> asyncio.Task[str] | None:
+) -> asyncio.Future[str] | None:
     """Start OCR for one batch file without blocking the polling request.
 
     Args:
@@ -4147,16 +4377,35 @@ def _start_ocr_batch_file_task(
     file_id = _batch_row_id(row)
     if file_id is None:
         raise ValueError("Batch file row has no valid id.")
-    if file_id in _ocr_cache:
+    _ocr_cancelled_file_ids.discard(file_id)
+    if file_id in _ocr_verified_file_ids:
+        _record_ocr_execution_state(
+            OcrFileExecutionState(
+                file_id=file_id,
+                status=OcrExecutionStatus.COMPLETED,
+                attempts=0,
+                max_attempts=get_settings().ocr_file_retry_attempts,
+                cache_hit=True,
+            )
+        )
         return None
     existing_task = _ocr_task_cache.get(file_id)
     if existing_task is not None and not existing_task.done():
         return existing_task
-    _ocr_task_cache.pop(file_id, None)
     _session_file_map[file_id] = session_id
-    task = asyncio.create_task(_ocr_and_triage_batch_file(row, session_id))
-    _ocr_task_cache[file_id] = task
-    task.add_done_callback(
+    queue = _ocr_queue_for_running_loop()
+    queue.reset(file_id)
+    submitted = queue.submit_many(
+        [
+            OcrQueueRequest(
+                file_id=file_id,
+                operation=lambda: _ocr_and_triage_batch_file(row, session_id),
+            )
+        ]
+    )
+    future = submitted[file_id]
+    _ocr_task_cache[file_id] = future
+    future.add_done_callback(
         lambda completed_task: _finalize_ocr_batch_file_task(
             file_id,
             row,
@@ -4164,7 +4413,93 @@ def _start_ocr_batch_file_task(
             completed_task,
         )
     )
-    return task
+    return future
+
+
+def _start_ocr_batch_tasks(
+    files: list[object],
+    session_id: str,
+    *,
+    retry_failed: bool = False,
+) -> dict[int, asyncio.Future[str]]:
+    """Submit all supported packet files through one bounded, coalescing queue."""
+
+    queue = _ocr_queue_for_running_loop()
+    requests: list[OcrQueueRequest] = []
+    rows_by_id: dict[int, object] = {}
+    for row in _ordered_ocr_batch_files(files):
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        _ocr_cancelled_file_ids.discard(file_id)
+        _session_file_map[file_id] = session_id
+        state = _ocr_execution_state.get(file_id)
+        if state is not None and state.status in {
+            OcrExecutionStatus.FAILED,
+            OcrExecutionStatus.TIMED_OUT,
+        }:
+            if not retry_failed:
+                continue
+            queue.reset(file_id)
+            _ocr_failure_text_cache.pop(file_id, None)
+            _ocr_verified_file_ids.discard(file_id)
+        elif state is not None:
+            continue
+        if file_id in _ocr_verified_file_ids:
+            _record_ocr_execution_state(
+                OcrFileExecutionState(
+                    file_id=file_id,
+                    status=OcrExecutionStatus.COMPLETED,
+                    attempts=0,
+                    max_attempts=get_settings().ocr_file_retry_attempts,
+                    cache_hit=True,
+                )
+            )
+            continue
+        queue.reset(file_id)
+        rows_by_id[file_id] = row
+        requests.append(
+            OcrQueueRequest(
+                file_id=file_id,
+                operation=lambda source=row: _ocr_and_triage_batch_file(
+                    source,
+                    session_id,
+                ),
+            )
+        )
+    submitted = queue.submit_many(requests)
+    for file_id, future in submitted.items():
+        row = rows_by_id[file_id]
+        _ocr_task_cache[file_id] = future
+        future.add_done_callback(
+            lambda completed, fid=file_id, source=row: _finalize_ocr_batch_file_task(
+                fid,
+                source,
+                session_id,
+                completed,
+            )
+        )
+    return submitted
+
+
+def _ocr_packet_is_terminal(files: list[object]) -> bool:
+    """Return whether every supported file reached a terminal OCR state."""
+
+    file_ids = [
+        file_id
+        for row in _ordered_ocr_batch_files(files)
+        if (file_id := _batch_row_id(row)) is not None
+    ]
+    return bool(file_ids) and all(
+        (state := _ocr_execution_state.get(file_id)) is not None
+        and state.status
+        in {
+            OcrExecutionStatus.COMPLETED,
+            OcrExecutionStatus.FAILED,
+            OcrExecutionStatus.TIMED_OUT,
+        }
+        for file_id in file_ids
+    )
 
 
 def _emit_broker_event(event: BrokerWorkflowEvent) -> None:
@@ -4564,6 +4899,10 @@ class _PacketFinalizationStopped(RuntimeError):
     """Signal that a finalization stage already recorded a reviewable blocker."""
 
 
+class _ReviewedGoodsPrimaryBindingError(ValueError):
+    """Signal that reviewed goods cannot bind to one explicit primary segment."""
+
+
 def _confirmed_packet_hash(
     files: list[object],
     form: Mapping[str, object],
@@ -4647,6 +4986,18 @@ async def _run_packet_finalization_stage(
             ),
         )
         raise _PacketFinalizationStopped from None
+    except _ReviewedGoodsPrimaryBindingError:
+        safe_message = (
+            "Reviewer-confirmed goods could not be linked. Mark exactly one "
+            "commercial invoice segment as primary, then retry."
+        )
+        batch_processor.mark_packet_finalization_blocked(
+            request.job_id,
+            stage=stage,
+            status=PacketFinalizationStatus.FAILED,
+            safe_message=safe_message,
+        )
+        raise _PacketFinalizationStopped from None
     except Exception as exc:
         logger.warning(
             "Packet finalization stage failed",
@@ -4714,9 +5065,8 @@ def _build_finalized_uploaded_invoice(
     review_state = _review_state_from_form(request.form, files)
     resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
     if resolved_primary_file is None:
-        resolved_primary_file = next(
-            (row for row in files if bool(_batch_row_value(row, "is_primary", False))),
-            files[0],
+        raise ValueError(
+            "The reviewed packet has no resolved primary commercial invoice."
         )
     primary_extraction_text = _primary_verified_invoice_text(
         files,
@@ -4962,10 +5312,107 @@ async def _build_review_document_bundle(
             file_id,
             exc.__class__.__name__,
         )
-        bundle = base_bundle
+        bundle = base_bundle.model_copy(
+            update={
+                "missing_information": [
+                    *base_bundle.missing_information,
+                    "Document object enrichment was not checked; manual review is required.",
+                ]
+            }
+        )
+        _document_enrichment_complete_ids.discard(file_id)
+    else:
+        if cache:
+            _document_enrichment_complete_ids.add(file_id)
     if cache:
         _document_bundle_cache[file_id] = bundle
     return bundle
+
+
+def _ocr_provider_config_version() -> str:
+    """Return the application-controlled OCR routing/provider cache version."""
+
+    return get_settings().ocr_provider_config_version
+
+
+def _ocr_content_cache_key(row: object, session_id: str) -> tuple[str, str, str]:
+    """Return an owner-scoped content/provider cache key for one upload."""
+
+    return (
+        session_id,
+        hashlib.sha256(_batch_file_content(row)).hexdigest(),
+        _ocr_provider_config_version(),
+    )
+
+
+def _rehydrate_ocr_preview_cache(
+    file_id: int,
+    entry: _OcrPreviewCacheEntry,
+    session_id: str,
+) -> None:
+    """Populate file-ID caches from an immutable content-addressed OCR entry."""
+
+    _ocr_cache[file_id] = entry.text
+    _ocr_page_text_cache[file_id] = list(entry.page_texts)
+    _ocr_page_result_cache[file_id] = [
+        page.model_copy(deep=True) for page in entry.page_results
+    ]
+    if entry.layout_artifact is not None:
+        _ocr_layout_artifact_cache[file_id] = entry.layout_artifact.model_copy(
+            deep=True
+        )
+    _session_file_map[file_id] = session_id
+
+
+def _finalize_shared_ocr_preview_task(
+    key: tuple[str, str, str],
+    shared: _SharedOcrPreviewTask,
+) -> None:
+    """Remove one content single-flight task and consume terminal exceptions."""
+
+    task = shared.task
+    if _ocr_content_inflight.get(key) is shared:
+        _ocr_content_inflight.pop(key, None)
+    if not task.cancelled():
+        task.exception()
+
+
+async def _shared_ocr_preview_result(
+    row: object,
+    key: tuple[str, str, str],
+) -> OcrResult:
+    """Coalesce concurrent OCR calls for identical owner/content/version input."""
+
+    shared = _ocr_content_inflight.get(key)
+    if shared is None:
+        task = asyncio.create_task(
+            DocumentExtractor().extract_ocr_preview_result(
+                _batch_file_content(row),
+                file_type=_batch_file_extension(row),
+                mime_type=_batch_file_mime_type(row),
+            )
+        )
+        shared = _SharedOcrPreviewTask(task=task)
+        _ocr_content_inflight[key] = shared
+        task.add_done_callback(
+            lambda _completed: _finalize_shared_ocr_preview_task(key, shared)
+        )
+    shared.waiters += 1
+    try:
+        return await asyncio.shield(shared.task)
+    finally:
+        shared.waiters -= 1
+        if shared.waiters == 0 and not shared.task.done():
+            if _ocr_content_inflight.get(key) is shared:
+                _ocr_content_inflight.pop(key, None)
+            shared.task.cancel()
+
+
+def _raise_if_ocr_file_cancelled(file_id: int) -> None:
+    """Stop a deleted/reset file before it can repopulate runtime caches."""
+
+    if file_id in _ocr_cancelled_file_ids:
+        raise asyncio.CancelledError
 
 
 async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
@@ -4983,13 +5430,17 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     filename = str(_batch_row_value(row, "filename", "") or "")
     if file_id is None:
         raise ValueError("Batch file row has no valid id.")
+    _raise_if_ocr_file_cancelled(file_id)
     if not _batch_file_is_ocr_supported(row):
         return t("batch.file_type_preview_unavailable")
     if file_id in _ocr_cache:
         text_data = _ocr_cache[file_id]
         if file_id not in _ocr_layout_artifact_cache:
             source_hash = hashlib.sha256(_batch_file_content(row)).hexdigest()
-            persisted_artifact = _ocr_layout_artifact_store.find_by_source_sha256(source_hash)
+            persisted_artifact = _ocr_layout_artifact_store.find_by_source_sha256(
+                source_hash,
+                provider_config_version=_ocr_provider_config_version(),
+            )
             if persisted_artifact is not None:
                 _ocr_layout_artifact_cache[file_id] = persisted_artifact
         if file_id not in _triage_cache:
@@ -4999,6 +5450,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
                 _ocr_page_text_cache.get(file_id) or None,
                 session_id,
             )
+            _raise_if_ocr_file_cancelled(file_id)
         if file_id not in _document_bundle_cache:
             await _build_review_document_bundle(
                 file_id=file_id,
@@ -5006,27 +5458,56 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
                 text_data=text_data,
                 source_type="ocr_cache",
             )
+            _raise_if_ocr_file_cancelled(file_id)
+        _ocr_verified_file_ids.add(file_id)
         return text_data
 
-    ext = _batch_file_extension(row)
-    ocr_result = await DocumentExtractor().extract_ocr_preview_result(
-        _batch_file_content(row),
-        file_type=ext,
-        mime_type=_batch_file_mime_type(row),
-    )
+    content_cache_key = _ocr_content_cache_key(row, session_id)
+    cached_preview = _ocr_content_cache.get(content_cache_key)
+    if cached_preview is None:
+        persisted_artifact = _ocr_layout_artifact_store.find_by_source_sha256(
+            content_cache_key[1],
+            provider_config_version=content_cache_key[2],
+        )
+        if persisted_artifact is not None and persisted_artifact.normalized_text.strip():
+            cached_preview = _OcrPreviewCacheEntry(
+                text=persisted_artifact.normalized_text,
+                layout_artifact=persisted_artifact,
+            )
+            _ocr_content_cache[content_cache_key] = cached_preview
+    if cached_preview is not None:
+        _raise_if_ocr_file_cancelled(file_id)
+        _rehydrate_ocr_preview_cache(file_id, cached_preview, session_id)
+        await _triage_ocr_text_for_file(
+            row,
+            cached_preview.text,
+            list(cached_preview.page_texts) or None,
+            session_id,
+        )
+        _raise_if_ocr_file_cancelled(file_id)
+        await _build_review_document_bundle(
+            file_id=file_id,
+            filename=filename,
+            text_data=cached_preview.text,
+            source_type="content_cache",
+        )
+        _raise_if_ocr_file_cancelled(file_id)
+        _ocr_verified_file_ids.add(file_id)
+        return cached_preview.text
+
+    ocr_result = await _shared_ocr_preview_result(row, content_cache_key)
+    _raise_if_ocr_file_cancelled(file_id)
     text_data = ocr_result.text
     if not text_data.strip():
         logger.warning(
-            "OCR verification preview could not extract text for file_id=%s: %s",
+            "OCR verification preview could not extract text for file_id=%s",
             file_id,
-            ocr_result.error or "no_text_extracted",
         )
-        return _ocr_preview_unavailable_text(ocr_result)
+        raise RuntimeError(ocr_result.error or "no_text_extracted")
     if not ocr_result.success:
         logger.warning(
-            "OCR verification preview requires review for file_id=%s: %s",
+            "OCR verification preview requires review for file_id=%s",
             file_id,
-            ocr_result.error or "manual_review_required",
         )
 
     _ocr_cache[file_id] = text_data
@@ -5037,17 +5518,24 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     _ocr_page_text_cache[file_id] = page_texts
     _ocr_page_result_cache[file_id] = page_results
     if ocr_result.layout_artifact is not None:
-        provider_version = str(
-            ocr_result.layout_artifact.provider_metadata.get("model", "")
-        )
         canonical_artifact = canonicalize_layout_artifact(
             ocr_result.layout_artifact,
             source_content=_batch_file_content(row),
             run_id=f"batch-file-{file_id}-ocr",
-            provider_config_version=provider_version,
+            provider_config_version=_ocr_provider_config_version(),
         )
         _ocr_layout_artifact_store.save(canonical_artifact)
         _ocr_layout_artifact_cache[file_id] = canonical_artifact
+    _ocr_content_cache[content_cache_key] = _OcrPreviewCacheEntry(
+        text=text_data,
+        page_texts=tuple(page_texts),
+        page_results=tuple(page.model_copy(deep=True) for page in page_results),
+        layout_artifact=(
+            _ocr_layout_artifact_cache[file_id].model_copy(deep=True)
+            if file_id in _ocr_layout_artifact_cache
+            else None
+        ),
+    )
     _session_file_map[file_id] = session_id
     await _triage_ocr_text_for_file(
         row,
@@ -5055,12 +5543,15 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         page_texts or None,
         session_id,
     )
+    _raise_if_ocr_file_cancelled(file_id)
     await _build_review_document_bundle(
         file_id=file_id,
         filename=filename,
         text_data=text_data,
         source_type=ocr_result.source or "ocr",
     )
+    _raise_if_ocr_file_cancelled(file_id)
+    _ocr_verified_file_ids.add(file_id)
     return text_data
 
 
@@ -5185,6 +5676,13 @@ def delete(id: int, session):
     _ocr_layout_artifact_cache.pop(id, None)
     _triage_cache.pop(id, None)
     _document_bundle_cache.pop(id, None)
+    _ocr_execution_state.pop(id, None)
+    _ocr_failure_text_cache.pop(id, None)
+    _ocr_verified_file_ids.discard(id)
+    _ocr_cancelled_file_ids.add(id)
+    _document_enrichment_complete_ids.discard(id)
+    for queue in _ocr_queues.values():
+        queue.cancel(id)
     _session_file_map.pop(id, None)
     scoped_delete = getattr(batch_files, "delete_for_owner", None)
     if callable(scoped_delete):
@@ -5205,7 +5703,10 @@ def delete(id: int, session):
             Div(id="file-queue-container", hx_swap_oob="outerHTML:#file-queue-container")
         )
 
-    fragments: list[object] = [FileQueueSummary(remaining, oob=True)]
+    fragments: list[object] = [
+        FileQueueSummary(remaining, oob=True),
+        BatchSubmitButton(remaining, oob=True),
+    ]
     if deleted_was_primary:
         fragments.append(FileQueueItemsList(session_id=session_id, files=remaining, oob=True))
     return Div(*fragments)
@@ -5214,8 +5715,14 @@ def delete(id: int, session):
 @rt("/batch/file/{id}/primary")
 def post(id: int, session):
     session_id = session.get("session_id") or ""
-    _set_primary_batch_file(session_id, id)
-    return FileQueueItemsList(session_id=session_id)
+    if not _set_primary_batch_file(session_id, id):
+        return PlainTextResponse("Not found", status_code=404)
+    files = list(get_session_batch_files(session_id))
+    return FileQueueItemsList(
+        session_id=session_id,
+        files=files,
+        include_submit_oob=True,
+    )
 
 
 @rt("/batch/process")
@@ -5227,8 +5734,12 @@ async def post(request, session):
         if not files:
             return t("batch.empty_queue")
 
-        selected_primary_file = next((f for f in files if f["is_primary"]), None)
-        primary_file = selected_primary_file or files[0]
+        primary_file = _explicit_primary_batch_file(files)
+        if primary_file is None:
+            return ErrorState(
+                t("batch.main_commercial_invoice_required"),
+                "primary-invoice-unresolved",
+            )
 
         ext = primary_file["filename"].split(".")[-1].lower()
         needs_ocr = _batch_file_is_ocr_supported(primary_file)
@@ -5239,12 +5750,8 @@ async def post(request, session):
             mode="json"
         )
         if needs_ocr:
+            _start_ocr_batch_tasks(files, session_id)
             return _ocr_loading_container_for_files(files)
-        if selected_primary_file is None:
-            return ErrorState(
-                t("batch.main_commercial_invoice_required"),
-                "primary-invoice-unresolved",
-            )
 
         invoice = UploadedInvoice(
             filename=primary_file["filename"],
@@ -5282,37 +5789,29 @@ async def get(session):
     files = list(get_session_batch_files(session_id))
     if not files:
         return t("batch.empty_queue")
+    primary_file = _explicit_primary_batch_file(files)
+    if primary_file is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
     ordered_ocr_files = _ordered_ocr_batch_files(files)
     if not ordered_ocr_files:
         return t("batch.empty_queue")
-    primary_file = next(
-        (f for f in ordered_ocr_files if bool(_batch_row_value(f, "is_primary", False))),
-        ordered_ocr_files[0],
-    )
-
-    next_file = _next_ocr_batch_file(ordered_ocr_files)
-    if next_file is not None:
-        try:
-            _start_ocr_batch_file_task(next_file, session_id)
-        except Exception as preload_exc:
-            logger.warning(
-                "Document OCR preloading failed: %s",
-                preload_exc,
-            )
-            _cache_ocr_failure_text(next_file, session_id, preload_exc)
-
-        if _next_ocr_batch_file(ordered_ocr_files) is not None:
-            return _ocr_loading_container_for_files(files)
+    if not any(
+        _batch_row_id(row) in _ocr_execution_state for row in ordered_ocr_files
+    ):
+        _start_ocr_batch_tasks(files, session_id)
+    if not _ocr_packet_is_terminal(files):
+        return _ocr_loading_container_for_files(files)
 
     primary_id = _batch_row_id(primary_file)
-    text_data = _ocr_cache.get(primary_id or -1, "")
-    if not text_data:
-        try:
-            text_data = await _ocr_and_triage_batch_file(primary_file, session_id)
-        except Exception as exc:
-            logger.warning("Primary OCR verification failed: %s", exc)
-            text_data = _cache_ocr_failure_text(primary_file, session_id, exc)
+    text_data = _ocr_cache.get(primary_id or -1, "") or _ocr_failure_text_cache.get(
+        primary_id or -1,
+        t("ocr.manual_review_fallback"),
+    )
 
+    review_state = _stored_review_state(files)
     return OcrVerificationPanel(
         primary_file["id"],
         extracted_text=text_data,
@@ -5320,7 +5819,164 @@ async def get(session):
         evidence_bundle=_document_bundle_cache.get(int(primary_file["id"])),
         triage_result=_triage_cache.get(int(primary_file["id"])),
         page_results=_ocr_page_result_cache.get(int(primary_file["id"])),
-        review_state=_stored_review_state(files),
+        review_state=review_state,
+        batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
+            files,
+            review_state,
+        ),
+    )
+
+
+@rt("/batch/ocr/retry")
+async def post(session):
+    """Explicitly retry only packet files with failed or timed-out OCR."""
+
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
+    if _explicit_primary_batch_file(files) is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
+    _start_ocr_batch_tasks(files, session_id, retry_failed=True)
+    return _ocr_loading_container_for_files(files)
+
+
+@rt("/batch/ocr/confirm-safe-supporting")
+async def post(request, session):
+    """Apply an explicit reviewer confirmation to currently safe support files."""
+
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
+    primary_file = _explicit_primary_batch_file(files)
+    if primary_file is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
+    form = await request.form()
+    review_state = _review_state_from_form(form, files)
+    eligible_ids = _batch_confirmable_supporting_file_ids(files, review_state)
+    if not eligible_ids:
+        return PlainTextResponse(
+            t("ocr.no_safe_supporting_documents"),
+            status_code=409,
+        )
+    confirmed_at = datetime.datetime.now(datetime.UTC).isoformat()
+    for file_id in eligible_ids:
+        fields = dict(review_state.get(file_id, {}))
+        fields.update(
+            {
+                "field_document_review_confirmed": "true",
+                "field_document_review_confirmation_mode": "safe_supporting_batch",
+                "field_document_review_confirmation_actor": "reviewer",
+                "field_document_review_confirmation_at": confirmed_at,
+            }
+        )
+        review_state[file_id] = fields
+    _persist_review_state(session_id, files, review_state)
+    active_file_id = _active_document_id_from_form(form)
+    active_file = next(
+        (row for row in files if _batch_row_id(row) == active_file_id),
+        primary_file,
+    )
+    resolved_active_id = _batch_row_id(active_file)
+    if resolved_active_id is None:
+        return PlainTextResponse("File not found", status_code=404)
+    text_data = _ocr_cache.get(
+        resolved_active_id,
+        _ocr_failure_text_cache.get(
+            resolved_active_id,
+            t("ocr.manual_review_fallback"),
+        ),
+    )
+    return OcrVerificationPanel(
+        resolved_active_id,
+        extracted_text=text_data,
+        session_id=session_id,
+        evidence_bundle=_document_bundle_cache.get(resolved_active_id),
+        triage_result=_triage_cache.get(resolved_active_id),
+        page_results=_ocr_page_result_cache.get(resolved_active_id),
+        confirmed_file_ids=_confirmed_ocr_review_file_ids(
+            files,
+            form,
+            review_state,
+        ),
+        review_state=review_state,
+        batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
+            files,
+            review_state,
+        ),
+    )
+
+
+def _ocr_progress_event(files: list[object]) -> OcrProgressSseEvent:
+    """Build one whole-packet, PII-safe OCR progress snapshot."""
+
+    states = [
+        state.model_copy(deep=True)
+        for row in _ordered_ocr_batch_files(files)
+        if (file_id := _batch_row_id(row)) is not None
+        and (state := _ocr_execution_state.get(file_id)) is not None
+    ]
+    terminal_statuses = {
+        OcrExecutionStatus.COMPLETED,
+        OcrExecutionStatus.FAILED,
+        OcrExecutionStatus.TIMED_OUT,
+    }
+    terminal_count = sum(state.status in terminal_statuses for state in states)
+    completed_count = sum(
+        state.status == OcrExecutionStatus.COMPLETED for state in states
+    )
+    total = len(_ordered_ocr_batch_files(files))
+    has_failures = any(
+        state.status in {OcrExecutionStatus.FAILED, OcrExecutionStatus.TIMED_OUT}
+        for state in states
+    )
+    return OcrProgressSseEvent(
+        files=states,
+        completed=completed_count,
+        total=total,
+        percent=round((terminal_count / total) * 100) if total else 0,
+        terminal=bool(total) and terminal_count == total,
+        has_failures=has_failures,
+    )
+
+
+@rt("/batch/ocr/events")
+async def get(request, session):
+    """Stream all authorized packet OCR transitions through one connection."""
+
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
+    if _explicit_primary_batch_file(files) is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
+
+    async def event_stream():
+        last_sequence = -1
+        while True:
+            if await request.is_disconnected():
+                break
+            sequence = _ocr_event_sequence.get(session_id, 0)
+            event = _ocr_progress_event(files)
+            if sequence != last_sequence:
+                yield encode_batch_sse_event(event, event_id=sequence)
+                last_sequence = sequence
+            if event.terminal:
+                break
+            await asyncio.sleep(0.2)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -5330,6 +5986,15 @@ async def post(request, session):
 
     session_id = session.get("session_id") or ""
     form = await request.form()
+    files = list(get_session_batch_files(session_id))
+    if not files:
+        return PlainTextResponse(t("batch.empty_queue"), status_code=400)
+    primary_file = _explicit_primary_batch_file(files)
+    if primary_file is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
     ocr_text = normalize_ocr_review_text(str(form.get("ocr_text", "")))
     stored_origin_config = session.get(_BATCH_ORIGIN_CONFIG_SESSION_KEY)
     stored_regulatory_context = session.get(_BATCH_REGULATORY_CONTEXT_SESSION_KEY)
@@ -5346,10 +6011,6 @@ async def post(request, session):
         ),
     )
 
-    files = list(get_session_batch_files(session_id))
-    if not files:
-        return PlainTextResponse(t("batch.empty_queue"), status_code=400)
-    primary_file = next((f for f in files if f["is_primary"]), files[0])
     active_file_id = _active_document_id_from_form(form)
     if active_file_id is not None:
         previous_text = _ocr_cache.get(active_file_id)
@@ -5357,6 +6018,8 @@ async def post(request, session):
         if previous_text is not None and previous_text != ocr_text:
             _persist_review_override_page_cache(active_file_id, ocr_text)
         _document_bundle_cache.pop(active_file_id, None)
+        _document_enrichment_complete_ids.discard(active_file_id)
+        _ocr_verified_file_ids.discard(active_file_id)
         _session_file_map[active_file_id] = session_id
     review_state = _review_state_from_form(form, files)
     _persist_review_state(session_id, files, review_state)
@@ -5368,21 +6031,14 @@ async def post(request, session):
             if active_file_id in pending_review_ids
             else pending_review_ids[0]
         )
-        target_file = next(
-            (
-                file_record
-                for file_record in files
-                if int(file_record["id"]) == int(target_file_id)
-            ),
-            primary_file,
+        target_text = (
+            ocr_text
+            if target_file_id == active_file_id
+            else _ocr_cache.get(target_file_id, "")
+        ) or _ocr_failure_text_cache.get(
+            target_file_id,
+            t("ocr.manual_review_fallback"),
         )
-        target_text = ocr_text if target_file_id == active_file_id else _ocr_cache.get(target_file_id, "")
-        if not target_text:
-            try:
-                target_text = await _ocr_and_triage_batch_file(target_file, session_id)
-            except Exception as exc:
-                logger.warning("Pending OCR verification reload failed: %s", exc)
-                target_text = _cache_ocr_failure_text(target_file, session_id, exc)
         warning = t("ocr.pending_review_warning").format(count=len(pending_review_ids))
         return OcrVerificationPanel(
             int(target_file_id),
@@ -5394,6 +6050,10 @@ async def post(request, session):
             warning_message=warning,
             confirmed_file_ids=set(confirmed_review_ids),
             review_state=review_state,
+            batch_confirmable_file_ids=_batch_confirmable_supporting_file_ids(
+                files,
+                review_state,
+            ),
         )
 
     form_snapshot = {str(key): form.get(key) for key in form.keys()}
@@ -5445,13 +6105,18 @@ async def post(request, session):
 async def post(request, session):
     """Return refreshed document evidence for edited OCR text."""
 
+    session_id = session.get("session_id") or ""
+    session_files = list(get_session_batch_files(session_id))
+    if _explicit_primary_batch_file(session_files) is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
     form = await request.form()
     ocr_text = normalize_ocr_review_text(
-        (
         _form_text(form, "ocr_text")
         or _form_text(form, "ocr_text_raw")
         or ""
-        )
     )
     filename = _form_text(form, "document_filename") or ""
     file_id = _active_document_id_from_form(form)
@@ -5482,8 +6147,8 @@ async def post(request, session):
         _ocr_cache[file_id] = ocr_text
         _persist_review_override_page_cache(file_id, ocr_text)
         _session_file_map[file_id] = session.get("session_id") or ""
-    session_id = session.get("session_id") or ""
-    session_files = list(get_session_batch_files(session_id))
+        if file_id in _document_enrichment_complete_ids:
+            _ocr_verified_file_ids.add(file_id)
     review_state = _review_state_from_form(form, session_files)
     _persist_review_state(session_id, session_files, review_state)
     active_file_record = (
@@ -5519,12 +6184,17 @@ async def post(request, session):
 async def post(request, session):
     """Persist the latest OCR draft for the active verification document."""
 
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
+    if _explicit_primary_batch_file(files) is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
     form = await request.form()
     file_id = _active_document_id_from_form(form)
-    session_id = session.get("session_id") or ""
     if file_id is None:
         return Response(status_code=204)
-    files = list(get_session_batch_files(session_id))
     active_file = next(
         (row for row in files if _batch_row_id(row) == file_id),
         None,
@@ -5541,6 +6211,9 @@ async def post(request, session):
     _ocr_cache[file_id] = raw_text
     _persist_review_override_page_cache(file_id, raw_text)
     _document_bundle_cache.pop(file_id, None)
+    _document_enrichment_complete_ids.discard(file_id)
+    _ocr_verified_file_ids.discard(file_id)
+    _ocr_execution_state.pop(file_id, None)
     _session_file_map[file_id] = session_id
     return Response(status_code=204)
 
@@ -5550,16 +6223,26 @@ async def get(file_id: int, session):
     """Tab-switch: return only the OCR text panel for the requested file."""
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
+    if _explicit_primary_batch_file(files) is None:
+        return PlainTextResponse(
+            t("batch.main_commercial_invoice_required"),
+            status_code=409,
+        )
     active_file = next((f for f in files if f["id"] == file_id), None)
     if not active_file:
-        return "File not found"
+        return PlainTextResponse("File not found", status_code=404)
 
-    # Use cached OCR text when available to avoid re-running OCR on every tab switch.
-    try:
-        text_data = await _ocr_and_triage_batch_file(active_file, session_id)
-    except Exception as e:
-        user_msg, _ = friendly_error(e, extra_context="/batch/verify/{file_id}")
-        text_data = user_msg
+    state = _ocr_execution_state.get(file_id)
+    if state is None or state.status not in {
+        OcrExecutionStatus.COMPLETED,
+        OcrExecutionStatus.FAILED,
+        OcrExecutionStatus.TIMED_OUT,
+    }:
+        return PlainTextResponse("OCR is still processing", status_code=425)
+    text_data = _ocr_cache.get(file_id, "") or _ocr_failure_text_cache.get(
+        file_id,
+        t("ocr.manual_review_fallback"),
+    )
 
     return OcrTextPanel(
         text_data,
