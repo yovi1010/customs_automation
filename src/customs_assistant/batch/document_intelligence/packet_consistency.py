@@ -1289,6 +1289,18 @@ def _semantic_structured_packet_facts(
                     _semantic_evidence_fact(fact)
                     for fact in bundle.transport_evidence.direct_transport_hints
                 ],
+                "route_legs": [
+                    {
+                        "leg_id": leg.leg_id,
+                        "sequence": leg.sequence,
+                        "mode": leg.mode,
+                        "origin": leg.origin,
+                        "destination": leg.destination,
+                        "customs_scope": leg.customs_scope,
+                        "transit_procedure": leg.transit_procedure,
+                    }
+                    for leg in declaration_facts.transport.route_legs
+                ],
             },
             "origin": {
                 "declared_origin": _semantic_declaration_fact(

@@ -978,6 +978,30 @@ class ReconcilerMergingMixin:
                 ):
                     merged.packages.rows.append(row.model_copy(deep=True))
 
+            for route_leg in declaration.transport.route_legs:
+                existing = next(
+                    (
+                        item
+                        for item in merged.transport.route_legs
+                        if item.leg_id == route_leg.leg_id
+                    ),
+                    None,
+                )
+                if existing is None:
+                    merged.transport.route_legs.append(route_leg.model_copy(deep=True))
+                elif existing.model_dump() != route_leg.model_dump():
+                    merged.conflicts.append(
+                        EvidenceConflict(
+                            field_key="transport.route_legs",
+                            values=[existing.leg_id, route_leg.leg_id],
+                            explanation=(
+                                "The same route-leg identifier has contradictory scope or location evidence."
+                            ),
+                        )
+                    )
+
+        merged.transport.route_legs.sort(key=lambda item: (item.sequence, item.leg_id))
+
         self._resolve_package_totals(merged)
         if len(
             {

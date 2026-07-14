@@ -15,6 +15,7 @@ from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.models import (
     EvidenceProvenance,
     MethodAEligibilityFacts,
+    ShipmentRouteLeg,
     ValuationAdjustmentReview,
     ValuationCascadeReview,
     ValuationResult,
@@ -69,6 +70,19 @@ ValuationChargeInvoiceInclusion: TypeAlias = Literal[
     "not_included",
     "unknown",
 ]
+ValuationChargeBorderScope: TypeAlias = Literal[
+    "pre_entry",
+    "eu_border",
+    "post_entry",
+    "not_applicable",
+    "unknown",
+]
+ValuationChargeFirstDestinationScope: TypeAlias = Literal[
+    "to_first_destination",
+    "beyond_first_destination",
+    "not_applicable",
+    "unknown",
+]
 
 _MONEY = Decimal("0.01")
 _EUR_TO_BGN_FIXED_RATE = Decimal("1.95583")
@@ -95,6 +109,11 @@ class DeclarationValuationChargeDecision(BaseModel):
         route_segment: Route segment to which transport-related cost applies.
         included_in_invoice: Whether the charge is already included in the
             commercial-invoice transaction value.
+        included_in_price: Incoterm-aware alias of included_in_invoice.
+        route_leg_id: Ordered shipment route leg owning the charge.
+        border_scope: Charge position relative to EU customs entry.
+        first_destination_scope: Charge position relative to the import-VAT
+            first destination.
         tax_amount: Tax separately shown on the source charge document.
         tax_currency: Currency of the separately shown tax.
         tax_rate: Tax rate separately shown on the source document.
@@ -121,6 +140,10 @@ class DeclarationValuationChargeDecision(BaseModel):
     service_type: ValuationChargeServiceType = "other_service"
     route_segment: ValuationChargeRouteSegment = "unknown"
     included_in_invoice: ValuationChargeInvoiceInclusion = "unknown"
+    included_in_price: ValuationChargeInvoiceInclusion = "unknown"
+    route_leg_id: str = ""
+    border_scope: ValuationChargeBorderScope = "unknown"
+    first_destination_scope: ValuationChargeFirstDestinationScope = "unknown"
     tax_amount: Decimal | None = Field(default=None, ge=0)
     tax_currency: str = ""
     tax_rate: Decimal | None = Field(default=None, ge=0)
@@ -146,6 +169,10 @@ class DeclarationValuationChargeDecision(BaseModel):
             self.customs_value_reason = self.reason
         if not self.import_vat_reason:
             self.import_vat_reason = self.reason
+        if self.included_in_price == "unknown" and self.included_in_invoice != "unknown":
+            self.included_in_price = self.included_in_invoice
+        elif self.included_in_invoice == "unknown" and self.included_in_price != "unknown":
+            self.included_in_invoice = self.included_in_price
         if self.review_required and legacy_customs_value:
             self.customs_value_review_required = True
         if self.review_required and legacy_import_vat:
@@ -337,6 +364,8 @@ class DeclarationValuationShipmentInput(BaseModel):
         declaration_exchange_rate_date: Date basis for the declaration currency
             conversion.
         notes: Reviewer-facing shipment notes.
+        route_legs: Ordered physical and customs-transit legs for charge scope.
+        insurance_status: Explicit premium/zero/included/missing evidence state.
     """
 
     shipment_id: str
@@ -356,6 +385,14 @@ class DeclarationValuationShipmentInput(BaseModel):
     reverse_d_e: bool = False
     valuation_adjustments: list[DeclarationValuationAdjustment] = Field(default_factory=list)
     charge_decisions: list[DeclarationValuationChargeDecision] = Field(default_factory=list)
+    route_legs: list[ShipmentRouteLeg] = Field(default_factory=list)
+    insurance_status: Literal[
+        "confirmed_zero",
+        "premium_observed",
+        "included_in_price",
+        "missing",
+        "needs_review",
+    ] = "missing"
     declaration_currency: str = "EUR"
     declaration_exchange_rate: Decimal | None = Field(default=None, ge=0)
     declaration_exchange_rate_source: str = ""

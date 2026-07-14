@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
@@ -18,7 +19,7 @@ from customs_assistant.batch.document_intelligence.models import (
     SupportingEvidenceBucket,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
-from customs_assistant.core.models import EvidenceProvenance
+from customs_assistant.core.models import EvidenceProvenance, ShipmentRouteLeg
 from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationMethodAEvidenceProfile,
@@ -70,6 +71,8 @@ def declaration_valuation_shipment_input_from_bundle(
     incoterm_named_place = _fact_text(facts.incoterms.named_place) or _incoterm_named_place_from_text(incoterm_text)
     currency = _fact_text(facts.currencies.transaction_currency) or _first_line_currency(facts.goods.lines) or ""
     notes = _valuation_notes_from_bundle(bundle)
+    route_legs = transport_route_legs_from_bundle(bundle)
+    notes.extend(f"route_leg_review_required={issue}" for issue in route_leg_consistency_issues(route_legs))
     freight = _freight_mapping_from_bundle(
         bundle,
         currency=currency,
@@ -110,6 +113,8 @@ def declaration_valuation_shipment_input_from_bundle(
         insurance_cost=insurance.insurance_cost,
         valuation_adjustments=adjustments,
         charge_decisions=charge_decisions,
+        route_legs=route_legs,
+        insurance_status=insurance.status,
         declaration_currency=(declaration_currency or "EUR").upper(),
         notes=list(dict.fromkeys(notes)),
     )
@@ -285,6 +290,7 @@ class _FreightMapping:
 @dataclass(frozen=True)
 class _InsuranceMapping:
     insurance_cost: Decimal | None = None
+    status: str = "missing"
     notes: tuple[str, ...] = ()
 
 
@@ -298,6 +304,267 @@ class _MoneyCandidate:
     source_type: str = ""
     requires_confirmation: bool = False
     evidence_refs: tuple[EvidenceProvenance, ...] = ()
+    explicit_zero: bool = False
+
+
+@dataclass(frozen=True)
+class _ChargeRouteContext:
+    route_leg_id: str = ""
+    route_segment: str = "unknown"
+    border_scope: str = "unknown"
+    first_destination_scope: str = "unknown"
+
+
+_EXPLICIT_ZERO_INSURANCE_RE = re.compile(
+    r"\b(?:not\s+insured|no\s+insurance(?:\s+(?:coverage|arranged))?|without\s+insurance)\b|"
+    r"\binsurance(?:\s+(?:cost|premium|amount|status))?\s*[:=\-]?\s*(?:none|nil|zero|0(?:[.,]0+)?)\b",
+    re.IGNORECASE,
+)
+
+
+def ordered_transport_route_legs(legs: list[ShipmentRouteLeg]) -> list[ShipmentRouteLeg]:
+    """Return deterministic route order without treating different modes as conflicts."""
+
+    return sorted(
+        (leg.model_copy(deep=True) for leg in legs),
+        key=lambda leg: (leg.sequence, leg.leg_id),
+    )
+
+
+def route_leg_consistency_issues(legs: list[ShipmentRouteLeg]) -> list[str]:
+    """Return structural route issues; distinct consecutive modes are valid."""
+
+    ordered = ordered_transport_route_legs(legs)
+    issues: list[str] = []
+    leg_ids = [leg.leg_id for leg in ordered]
+    sequences = [leg.sequence for leg in ordered]
+    if len(leg_ids) != len(set(leg_ids)):
+        issues.append("duplicate_route_leg_id")
+    if len(sequences) != len(set(sequences)):
+        issues.append("duplicate_route_leg_sequence")
+    if sequences and sequences != list(range(1, len(sequences) + 1)):
+        issues.append("non_contiguous_route_leg_sequence")
+    for previous, current in pairwise(ordered):
+        if (
+            previous.destination
+            and current.origin
+            and previous.destination.casefold().strip() != current.origin.casefold().strip()
+        ):
+            issues.append(f"route_gap:{previous.leg_id}:{current.leg_id}")
+    return issues
+
+
+def transport_route_legs_from_bundle(bundle: DocumentBundle) -> list[ShipmentRouteLeg]:
+    """Return explicit legs or derive document-scoped legs from routed facts."""
+
+    explicit = ordered_transport_route_legs(bundle.declaration_facts.transport.route_legs)
+    if explicit:
+        return explicit
+
+    transport = bundle.declaration_facts.transport
+    facts = [
+        fact
+        for fact in (
+            transport.mode,
+            transport.route_from,
+            transport.route_to,
+            *bundle.declaration_facts.alternatives,
+        )
+        if fact is not None
+        and fact.key in {"transport.mode", "transport.route_from", "transport.route_to"}
+    ]
+    by_document: dict[str, dict[str, DeclarationFact]] = {}
+    for fact in facts:
+        source_document = fact.anchors[0].source_document if fact.anchors else ""
+        if not source_document:
+            continue
+        by_document.setdefault(source_document, {}).setdefault(fact.key, fact)
+
+    derived: list[ShipmentRouteLeg] = []
+    for source_document, document_facts in sorted(by_document.items()):
+        mode_text = _fact_text(document_facts.get("transport.mode")) or ""
+        origin = _fact_text(document_facts.get("transport.route_from")) or ""
+        destination = _fact_text(document_facts.get("transport.route_to")) or ""
+        identity = "\x1f".join((source_document, mode_text, origin, destination))
+        evidence = [
+            anchor.to_provenance()
+            for fact in document_facts.values()
+            for anchor in fact.anchors
+        ]
+        derived.append(
+            ShipmentRouteLeg(
+                leg_id=f"route-leg-{sha256(identity.encode('utf-8')).hexdigest()[:12]}",
+                sequence=1,
+                mode=_transport_mode(mode_text),
+                origin=origin,
+                destination=destination,
+                customs_scope=_derived_leg_scope(origin, destination, mode_text),
+                transit_procedure=_transport_mode(mode_text) == "customs_transit",
+                evidence=evidence,
+            )
+        )
+    return _order_connected_route_legs(derived)
+
+
+def _order_connected_route_legs(legs: list[ShipmentRouteLeg]) -> list[ShipmentRouteLeg]:
+    """Order derived legs by endpoint continuity with stable fallback ordering."""
+
+    remaining = sorted(
+        legs,
+        key=lambda leg: (leg.origin.casefold(), leg.destination.casefold(), leg.leg_id),
+    )
+    ordered: list[ShipmentRouteLeg] = []
+    while remaining:
+        if not ordered:
+            destinations = {leg.destination.casefold().strip() for leg in remaining if leg.destination}
+            start = next(
+                (
+                    leg
+                    for leg in remaining
+                    if leg.origin and leg.origin.casefold().strip() not in destinations
+                ),
+                remaining[0],
+            )
+        else:
+            endpoint = ordered[-1].destination.casefold().strip()
+            start = next(
+                (
+                    leg
+                    for leg in remaining
+                    if endpoint and leg.origin.casefold().strip() == endpoint
+                ),
+                remaining[0],
+            )
+        remaining.remove(start)
+        ordered.append(start)
+    return [
+        leg.model_copy(update={"sequence": index}, deep=True)
+        for index, leg in enumerate(ordered, 1)
+    ]
+
+
+def _transport_mode(value: str) -> str:
+    """Normalize a routed mode fact to the route-leg contract."""
+
+    text = value.casefold()
+    if any(token in text for token in ("transit", "ncts", "t1", "t2")):
+        return "customs_transit"
+    if any(token in text for token in ("sea", "ocean", "vessel", "maritime")):
+        return "sea"
+    if any(token in text for token in ("road", "truck", "lorry", "cmr")):
+        return "road"
+    if any(token in text for token in ("air", "flight", "awb")):
+        return "air"
+    if "rail" in text or "train" in text:
+        return "rail"
+    if "inland water" in text or "barge" in text:
+        return "inland_waterway"
+    if "multi" in text or "combined" in text:
+        return "multimodal"
+    return "unknown"
+
+
+def _derived_leg_scope(origin: str, destination: str, mode: str) -> str:
+    """Infer only conservative EU-entry scope from explicit endpoints."""
+
+    if _transport_mode(mode) == "customs_transit":
+        return "transit"
+    origin_is_eu = _named_place_is_eu(origin)
+    destination_is_eu = _named_place_is_eu(destination)
+    if origin and destination and not origin_is_eu and destination_is_eu:
+        return "eu_border"
+    if origin_is_eu and destination_is_eu:
+        return "post_entry_to_first_destination"
+    if origin and destination and not origin_is_eu and not destination_is_eu:
+        return "pre_entry"
+    return "unknown"
+
+
+def _charge_route_context(
+    candidate: _MoneyCandidate,
+    route_legs: list[ShipmentRouteLeg],
+) -> _ChargeRouteContext:
+    """Match a charge to one ordered route leg using explicit source text."""
+
+    ordered = ordered_transport_route_legs(route_legs)
+    if not ordered:
+        return _ChargeRouteContext()
+    text = " ".join(
+        part
+        for part in (
+            candidate.source_document,
+            candidate.field_path,
+            candidate.excerpt,
+        )
+        if part
+    ).casefold()
+    matches = [
+        leg
+        for leg in ordered
+        if leg.leg_id.casefold() in text
+        or (
+            leg.origin
+            and leg.destination
+            and leg.origin.casefold() in text
+            and leg.destination.casefold() in text
+        )
+    ]
+    if len(matches) != 1:
+        if len(ordered) != 1:
+            return _ChargeRouteContext()
+        matches = ordered
+    return _context_from_route_leg(matches[0])
+
+
+def _context_from_route_leg(leg: ShipmentRouteLeg) -> _ChargeRouteContext:
+    """Map a typed route-leg scope to charge-ledger scope fields."""
+
+    mapping = {
+        "pre_entry": ("pre_entry", "pre_entry", "not_applicable"),
+        "eu_border": ("to_eu_border", "eu_border", "not_applicable"),
+        "post_entry_to_first_destination": (
+            "first_destination",
+            "post_entry",
+            "to_first_destination",
+        ),
+        "post_first_destination": (
+            "post_entry",
+            "post_entry",
+            "beyond_first_destination",
+        ),
+        "transit": ("unknown", "unknown", "unknown"),
+        "unknown": ("unknown", "unknown", "unknown"),
+    }
+    route_segment, border_scope, first_destination_scope = mapping[leg.customs_scope]
+    return _ChargeRouteContext(
+        route_leg_id=leg.leg_id,
+        route_segment=route_segment,
+        border_scope=border_scope,
+        first_destination_scope=first_destination_scope,
+    )
+
+
+def _context_from_route_segment(route_segment: str) -> _ChargeRouteContext:
+    """Return explicit dual-base scopes for a legacy route-segment label."""
+
+    mapping = {
+        "not_applicable": ("not_applicable", "not_applicable"),
+        "to_eu_border": ("eu_border", "not_applicable"),
+        "pre_entry": ("pre_entry", "not_applicable"),
+        "post_entry": ("post_entry", "unknown"),
+        "first_destination": ("post_entry", "to_first_destination"),
+        "unallocated_pre_post_entry": ("unknown", "unknown"),
+        "unknown": ("unknown", "unknown"),
+    }
+    border_scope, first_destination_scope = mapping.get(
+        route_segment,
+        ("unknown", "unknown"),
+    )
+    return _ChargeRouteContext(
+        route_segment=route_segment,
+        border_scope=border_scope,
+        first_destination_scope=first_destination_scope,
+    )
 
 
 def _valuation_charge_decisions_from_bundle(
@@ -311,6 +578,7 @@ def _valuation_charge_decisions_from_bundle(
     """Build the source-backed valuation charge ledger for one packet."""
 
     decisions: list[DeclarationValuationChargeDecision] = []
+    route_legs = transport_route_legs_from_bundle(bundle)
     invoice = _money_candidate_from_declaration_fact(
         bundle.declaration_facts.invoice.goods_value or bundle.declaration_facts.invoice.total_amount,
         fallback_currency=currency,
@@ -335,6 +603,9 @@ def _valuation_charge_decisions_from_bundle(
                 service_type="goods_value",
                 route_segment="not_applicable",
                 included_in_invoice="included",
+                included_in_price="included",
+                border_scope="not_applicable",
+                first_destination_scope="not_applicable",
                 evidence_refs=list(invoice.evidence_refs),
                 customs_value_decision="include",
                 import_vat_decision="include",
@@ -364,6 +635,9 @@ def _valuation_charge_decisions_from_bundle(
                 service_type="price_adjustment",
                 route_segment="not_applicable",
                 included_in_invoice="not_included",
+                included_in_price="not_included",
+                border_scope="not_applicable",
+                first_destination_scope="not_applicable",
                 evidence_refs=(
                     [
                         EvidenceProvenance(
@@ -402,6 +676,7 @@ def _valuation_charge_decisions_from_bundle(
                 incoterm_named_place=incoterm_named_place,
                 multiple=len(freight_candidates) > 1,
                 consumed=index == 0,
+                route_legs=route_legs,
             )
         )
 
@@ -409,6 +684,9 @@ def _valuation_charge_decisions_from_bundle(
         bundle.valuation_evidence.insurance_amounts,
         fallback_currency=currency,
     )
+    explicit_zero = _explicit_zero_insurance_candidate(bundle, fallback_currency=currency)
+    if explicit_zero is not None and not any(candidate.amount > 0 for candidate in insurance_candidates):
+        insurance_candidates = [explicit_zero]
     for index, insurance in enumerate(insurance_candidates):
         decisions.append(
             _insurance_charge_decision(
@@ -418,6 +696,7 @@ def _valuation_charge_decisions_from_bundle(
                 incoterm_named_place=incoterm_named_place,
                 multiple=len(insurance_candidates) > 1,
                 consumed=index == 0,
+                route_legs=route_legs,
             )
         )
 
@@ -428,6 +707,7 @@ def _valuation_charge_decisions_from_bundle(
             item,
             fallback_currency=(supporting_currencies.get(item.source_document) or currency),
             transaction_currency=currency,
+            route_legs=route_legs,
         )
         if decision is not None:
             decisions.append(decision)
@@ -450,20 +730,33 @@ def _freight_charge_decision(
     incoterm_named_place: str | None,
     multiple: bool,
     consumed: bool,
+    route_legs: list[ShipmentRouteLeg],
 ) -> DeclarationValuationChargeDecision:
     """Build one source-backed freight treatment decision."""
 
-    cif_included = _incoterm_price_includes_border_freight(
+    border_freight_included = _incoterm_price_includes_border_freight(
         incoterm,
         incoterm_named_place,
     )
+    price_includes_freight = _incoterm_price_includes_named_place_freight(incoterm)
+    route_context = _charge_route_context(freight, route_legs)
     currency_conflict = bool(currency and freight.currency and freight.currency != currency)
-    route_allocation_required = (incoterm or "").strip().upper() == "FCA" and not cif_included
-    unconsumed = not cif_included and not consumed
+    route_allocation_required = (
+        (incoterm or "").strip().upper() == "FCA"
+        and not border_freight_included
+        and route_context.border_scope not in {"pre_entry", "eu_border"}
+    )
+    incoterm_scope_review = price_includes_freight and not border_freight_included
+    unconsumed = not border_freight_included and not price_includes_freight and not consumed
     reason = _charge_evidence_reason(
         (
             "CIF/CIP/CFR/CPT price to the named EU place already includes border freight, so do not add it again."
-            if cif_included
+            if border_freight_included
+            else (
+                "The Incoterm includes carriage to its named place, but that place does not establish EU-border "
+                "coverage; keep the charge review-only until the remaining route is allocated."
+            )
+            if incoterm_scope_review
             else "Freight to the EU border is an Article 71 addition when not included in price."
         ),
         freight,
@@ -481,7 +774,7 @@ def _freight_charge_decision(
         )
     return DeclarationValuationChargeDecision(
         charge_id=_evidence_charge_id("freight-to-border", freight, multiple=multiple),
-        section_key="cif_included_charges" if cif_included else "freight",
+        section_key="cif_included_charges" if border_freight_included else "freight",
         label="Freight to the EU border",
         amount=freight.amount,
         currency=freight.currency or currency,
@@ -489,9 +782,9 @@ def _freight_charge_decision(
         source_field=freight.field_path or "valuation.freight_amount",
         decision=(
             "already_included"
-            if cif_included
+            if border_freight_included
             else "review_required"
-            if currency_conflict or unconsumed or route_allocation_required
+            if currency_conflict or unconsumed or route_allocation_required or incoterm_scope_review
             else "include"
         ),
         reason=reason,
@@ -501,26 +794,49 @@ def _freight_charge_decision(
             or currency_conflict
             or unconsumed
             or route_allocation_required
+            or incoterm_scope_review
             or not bool(freight.source_document)
         ),
         service_type="freight",
-        route_segment=("unallocated_pre_post_entry" if route_allocation_required else "to_eu_border"),
-        included_in_invoice="included" if cif_included else "not_included",
+        route_segment=(
+            "unallocated_pre_post_entry"
+            if route_allocation_required
+            else route_context.route_segment
+            if route_context.route_leg_id
+            else "to_eu_border"
+        ),
+        included_in_invoice="included" if price_includes_freight else "not_included",
+        included_in_price="included" if price_includes_freight else "not_included",
+        route_leg_id=route_context.route_leg_id,
+        border_scope=(
+            route_context.border_scope
+            if route_context.route_leg_id
+            else "unknown"
+            if route_allocation_required
+            else "eu_border"
+        ),
+        first_destination_scope=(
+            route_context.first_destination_scope
+            if route_context.route_leg_id
+            else "unknown"
+        ),
         evidence_refs=list(freight.evidence_refs),
         customs_value_decision=(
             "already_included"
-            if cif_included
+            if border_freight_included
             else "review_required"
-            if currency_conflict or unconsumed or route_allocation_required
+            if currency_conflict or unconsumed or route_allocation_required or incoterm_scope_review
             else "include"
         ),
         import_vat_decision=(
-            "review_required" if currency_conflict or unconsumed or route_allocation_required else "already_included"
+            "review_required"
+            if currency_conflict or unconsumed or route_allocation_required or incoterm_scope_review
+            else "already_included"
         ),
         customs_value_reason=reason,
         import_vat_reason=(
             "Confirm the route allocation and first-destination treatment for the import-VAT base."
-            if route_allocation_required or currency_conflict or unconsumed
+            if route_allocation_required or currency_conflict or unconsumed or incoterm_scope_review
             else "The freight is already represented in customs value and must not be added twice to import VAT."
         ),
         customs_value_review_required=(
@@ -528,6 +844,7 @@ def _freight_charge_decision(
             or currency_conflict
             or unconsumed
             or route_allocation_required
+            or incoterm_scope_review
             or not bool(freight.source_document)
         ),
         import_vat_review_required=(
@@ -535,6 +852,7 @@ def _freight_charge_decision(
             or currency_conflict
             or unconsumed
             or route_allocation_required
+            or incoterm_scope_review
             or not bool(freight.source_document)
         ),
     )
@@ -548,20 +866,62 @@ def _insurance_charge_decision(
     incoterm_named_place: str | None,
     multiple: bool,
     consumed: bool,
+    route_legs: list[ShipmentRouteLeg],
 ) -> DeclarationValuationChargeDecision:
     """Build one source-backed insurance treatment decision."""
 
-    cif_included = _incoterm_price_includes_border_insurance(
+    route_context = _charge_route_context(insurance, route_legs)
+    if insurance.explicit_zero:
+        reason = _charge_evidence_reason(
+            "The source explicitly states that the shipment is not insured; the insurance addition is confirmed zero.",
+            insurance,
+        )
+        return DeclarationValuationChargeDecision(
+            charge_id="insurance-confirmed-zero",
+            section_key="insurance",
+            label="Insurance confirmed as zero",
+            amount=Decimal("0"),
+            currency=insurance.currency or currency,
+            source_document=insurance.source_document or "source_not_recorded",
+            source_field=insurance.field_path or "valuation.insurance_status",
+            decision="exclude",
+            reason=reason,
+            legal_category="UCC Article 71(1)(e)(i)",
+            review_required=not bool(insurance.source_document),
+            service_type="insurance",
+            route_segment=route_context.route_segment,
+            included_in_invoice="not_included",
+            included_in_price="not_included",
+            route_leg_id=route_context.route_leg_id,
+            border_scope=route_context.border_scope,
+            first_destination_scope=route_context.first_destination_scope,
+            evidence_refs=list(insurance.evidence_refs),
+            customs_value_decision="exclude",
+            import_vat_decision="exclude",
+            customs_value_reason=reason,
+            import_vat_reason="No insurance premium exists for the import-VAT base.",
+            customs_value_review_required=not bool(insurance.source_document),
+            import_vat_review_required=not bool(insurance.source_document),
+        )
+
+    border_insurance_included = _incoterm_price_includes_border_insurance(
         incoterm,
         incoterm_named_place,
     )
+    price_includes_insurance = _incoterm_price_includes_named_place_insurance(incoterm)
+    incoterm_scope_review = price_includes_insurance and not border_insurance_included
     insured_value = _insurance_fact_is_insured_amount(insurance)
     currency_conflict = bool(currency and insurance.currency and insurance.currency != currency)
-    unconsumed = not cif_included and not consumed
+    unconsumed = not border_insurance_included and not price_includes_insurance and not consumed
     reason = _charge_evidence_reason(
         (
             "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
-            if cif_included and not insured_value
+            if border_insurance_included and not insured_value
+            else (
+                "The Incoterm includes insurance to its named place, but EU-border coverage is not established; "
+                "keep the premium review-only until the remaining route is confirmed."
+            )
+            if incoterm_scope_review and not insured_value
             else "Confirm that the source amount is an insurance premium rather than the insured goods value."
             if insured_value
             else "Insurance to the EU border is an Article 71 addition when not included in price."
@@ -580,7 +940,7 @@ def _insurance_charge_decision(
             insurance,
             multiple=multiple,
         ),
-        section_key="cif_included_charges" if cif_included else "insurance",
+        section_key="cif_included_charges" if border_insurance_included else "insurance",
         label="Insurance to the EU border",
         amount=insurance.amount,
         currency=insurance.currency or currency,
@@ -588,9 +948,9 @@ def _insurance_charge_decision(
         source_field=insurance.field_path or "valuation.insurance_amount",
         decision=(
             "review_required"
-            if insured_value or currency_conflict or unconsumed
+            if insured_value or currency_conflict or unconsumed or incoterm_scope_review
             else "already_included"
-            if cif_included
+            if border_insurance_included
             else "include"
         ),
         reason=reason,
@@ -600,26 +960,33 @@ def _insurance_charge_decision(
             or insurance.requires_confirmation
             or currency_conflict
             or unconsumed
+            or incoterm_scope_review
             or not bool(insurance.source_document)
         ),
         service_type="insurance",
-        route_segment="to_eu_border",
-        included_in_invoice="included" if cif_included else "not_included",
+        route_segment=(route_context.route_segment if route_context.route_leg_id else "to_eu_border"),
+        included_in_invoice="included" if price_includes_insurance else "not_included",
+        included_in_price="included" if price_includes_insurance else "not_included",
+        route_leg_id=route_context.route_leg_id,
+        border_scope=(route_context.border_scope if route_context.route_leg_id else "eu_border"),
+        first_destination_scope=route_context.first_destination_scope,
         evidence_refs=list(insurance.evidence_refs),
         customs_value_decision=(
             "review_required"
-            if insured_value or currency_conflict or unconsumed
+            if insured_value or currency_conflict or unconsumed or incoterm_scope_review
             else "already_included"
-            if cif_included
+            if border_insurance_included
             else "include"
         ),
         import_vat_decision=(
-            "review_required" if insured_value or currency_conflict or unconsumed else "already_included"
+            "review_required"
+            if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            else "already_included"
         ),
         customs_value_reason=reason,
         import_vat_reason=(
             "Confirm the source is an insurance premium and verify its import-VAT treatment."
-            if insured_value or currency_conflict or unconsumed
+            if insured_value or currency_conflict or unconsumed or incoterm_scope_review
             else "The insurance is already represented in customs value and must not be added twice to import VAT."
         ),
         customs_value_review_required=(
@@ -627,6 +994,7 @@ def _insurance_charge_decision(
             or insurance.requires_confirmation
             or currency_conflict
             or unconsumed
+            or incoterm_scope_review
             or not bool(insurance.source_document)
         ),
         import_vat_review_required=(
@@ -634,6 +1002,7 @@ def _insurance_charge_decision(
             or insurance.requires_confirmation
             or currency_conflict
             or unconsumed
+            or incoterm_scope_review
             or not bool(insurance.source_document)
         ),
     )
@@ -686,6 +1055,7 @@ def _supporting_charge_decision(
     *,
     fallback_currency: str,
     transaction_currency: str,
+    route_legs: list[ShipmentRouteLeg],
 ) -> DeclarationValuationChargeDecision | None:
     """Return an explicit non-goods decision for one supporting charge fact."""
 
@@ -709,6 +1079,10 @@ def _supporting_charge_decision(
             "after import",
             "after entry",
             "internal_eu",
+            "post_arrival",
+            "post-arrival",
+            "destination_charge",
+            "destination charge",
         )
     ):
         section_key = "post_import_transport"
@@ -843,6 +1217,19 @@ def _supporting_charge_decision(
         )
     if money is None:
         return None
+    money = _MoneyCandidate(
+        amount=money.amount,
+        currency=money.currency,
+        source_document=item.source_document,
+        field_path=item.field_key,
+        excerpt=" ".join(part for part in (semantic_text, item.excerpt) if part),
+        source_type=item.source_document_type.value,
+        requires_confirmation=item.requires_review,
+        evidence_refs=tuple(item.provenance),
+    )
+    route_context = _charge_route_context(money, route_legs)
+    if not route_context.route_leg_id:
+        route_context = _context_from_route_segment(route_segment)
     currency_conflict = bool(transaction_currency and money.currency and money.currency != transaction_currency)
     if currency_conflict:
         reason = (
@@ -880,8 +1267,12 @@ def _supporting_charge_decision(
         legal_category=legal_category,
         review_required=(review_required or currency_conflict or not bool(item.source_document)),
         service_type=service_type,
-        route_segment=route_segment,
+        route_segment=(route_context.route_segment if route_context.route_leg_id else route_segment),
         included_in_invoice=included_in_invoice,
+        included_in_price=included_in_invoice,
+        route_leg_id=route_context.route_leg_id,
+        border_scope=route_context.border_scope,
+        first_destination_scope=route_context.first_destination_scope,
         tax_amount=tax_amount,
         tax_currency=tax_currency,
         tax_rate=tax_rate,
@@ -981,6 +1372,10 @@ def _freight_mapping_from_bundle(
     if freight is None:
         return _FreightMapping()
 
+    route_context = _charge_route_context(
+        freight,
+        transport_route_legs_from_bundle(bundle),
+    )
     if _incoterm_price_includes_border_freight(incoterm, incoterm_named_place):
         return _FreightMapping(
             notes=(
@@ -988,11 +1383,21 @@ def _freight_mapping_from_bundle(
                 (f"freight_observed={_format_decimal(freight.amount)} {freight.currency}"),
             )
         )
+    if _incoterm_price_includes_named_place_freight(incoterm):
+        return _FreightMapping(
+            notes=(
+                f"freight_not_added_pending_named_place_route_scope={incoterm}",
+                (f"freight_observed={_format_decimal(freight.amount)} {freight.currency}"),
+            )
+        )
     if currency and freight.currency and freight.currency != currency:
         return _FreightMapping(
             notes=((f"freight_currency_review_required={freight.currency}_vs_transaction_{currency}"),)
         )
-    if (incoterm or "").strip().upper() == "FCA":
+    if (
+        (incoterm or "").strip().upper() == "FCA"
+        and route_context.border_scope not in {"pre_entry", "eu_border"}
+    ):
         return _FreightMapping(
             notes=(
                 (
@@ -1033,29 +1438,91 @@ def _insurance_mapping_from_bundle(
         bundle.valuation_evidence.insurance_amounts,
         fallback_currency=currency,
     )
+    explicit_zero = _explicit_zero_insurance_candidate(bundle, fallback_currency=currency)
+    if explicit_zero is not None and (insurance is None or insurance.amount == 0):
+        return _InsuranceMapping(
+            insurance_cost=Decimal("0"),
+            status="confirmed_zero",
+            notes=("insurance_confirmed_zero=explicit_not_insured_evidence",),
+        )
     if insurance is None:
         return _InsuranceMapping()
     if _insurance_fact_is_insured_amount(insurance):
         return _InsuranceMapping(
+            status="needs_review",
             notes=(
                 (f"insurance_amount_treated_as_insured_value={_format_decimal(insurance.amount)} {insurance.currency}"),
             )
         )
     if _incoterm_price_includes_border_insurance(incoterm, incoterm_named_place):
         return _InsuranceMapping(
+            status="included_in_price",
             notes=(
                 f"insurance_not_added_incoterm={incoterm}",
                 (f"insurance_premium_observed={_format_decimal(insurance.amount)} {insurance.currency}"),
             )
         )
+    if _incoterm_price_includes_named_place_insurance(incoterm):
+        return _InsuranceMapping(
+            status="needs_review",
+            notes=(
+                f"insurance_not_added_pending_named_place_route_scope={incoterm}",
+                (f"insurance_premium_observed={_format_decimal(insurance.amount)} {insurance.currency}"),
+            ),
+        )
     if currency and insurance.currency and insurance.currency != currency:
         return _InsuranceMapping(
+            status="needs_review",
             notes=((f"insurance_currency_review_required={insurance.currency}_vs_transaction_{currency}"),)
         )
     return _InsuranceMapping(
         insurance_cost=insurance.amount,
+        status="premium_observed",
         notes=(f"insurance_premium_mapped={_format_decimal(insurance.amount)} {insurance.currency}",),
     )
+
+
+def _explicit_zero_insurance_candidate(
+    bundle: DocumentBundle,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    """Return source-backed zero when the packet explicitly says not insured."""
+
+    for fact in bundle.valuation_evidence.insurance_amounts:
+        text = _evidence_fact_text(fact)
+        if _EXPLICIT_ZERO_INSURANCE_RE.search(text) is None:
+            continue
+        provenance = fact.provenance[0] if fact.provenance else None
+        return _MoneyCandidate(
+            amount=Decimal("0"),
+            currency=normalize_monetary_currency(fallback_currency) or "",
+            source_document=provenance.source_document if provenance is not None else "",
+            field_path=provenance.field_path if provenance is not None else fact.key,
+            excerpt=provenance.excerpt if provenance is not None else text,
+            source_type=provenance.source_type if provenance is not None else "",
+            requires_confirmation=fact.requires_confirmation,
+            evidence_refs=tuple(fact.provenance),
+            explicit_zero=True,
+        )
+    for item in bundle.supporting_evidence_store.all_items():
+        if "insurance" not in item.field_key.casefold():
+            continue
+        text = " ".join(part for part in (str(item.value or ""), item.excerpt) if part)
+        if _EXPLICIT_ZERO_INSURANCE_RE.search(text) is None:
+            continue
+        return _MoneyCandidate(
+            amount=Decimal("0"),
+            currency=normalize_monetary_currency(fallback_currency) or "",
+            source_document=item.source_document,
+            field_path=item.field_key,
+            excerpt=item.excerpt or text,
+            source_type=item.source_document_type.value,
+            requires_confirmation=item.requires_review,
+            evidence_refs=tuple(item.provenance),
+            explicit_zero=True,
+        )
+    return None
 
 
 def _credit_note_adjustments_from_bundle(
@@ -1393,12 +1860,24 @@ def _incoterm_price_includes_border_freight(
     return code in {"CIF", "CIP"} and _named_place_is_eu(named_place)
 
 
+def _incoterm_price_includes_named_place_freight(incoterm: str | None) -> bool:
+    """Return whether carriage to the named place is already in invoice price."""
+
+    return (incoterm or "").upper() in {"CFR", "CPT", "CIF", "CIP", "DAP", "DPU", "DDP"}
+
+
 def _incoterm_price_includes_border_insurance(
     incoterm: str | None,
     named_place: str | None,
 ) -> bool:
     code = (incoterm or "").upper()
     return code in {"CIF", "CIP"} and _named_place_is_eu(named_place)
+
+
+def _incoterm_price_includes_named_place_insurance(incoterm: str | None) -> bool:
+    """Return whether insurance to the named place is in the invoice price."""
+
+    return (incoterm or "").upper() in {"CIF", "CIP"}
 
 
 def _named_place_is_eu(named_place: str | None) -> bool:

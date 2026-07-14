@@ -22,6 +22,7 @@ from customs_assistant.core.models import (
     EvidenceFact,
     EvidenceProvenance,
     ReviewSeverity,
+    ShipmentRouteLeg,
 )
 from customs_assistant.core.observations import ExactCustomsNumber
 
@@ -2428,6 +2429,7 @@ class TransportDeclarationFacts(BaseModel):
     vessel_or_vehicle: DeclarationFact | None = None
     container_number: DeclarationFact | None = None
     direct_transport: DeclarationFact | None = None
+    route_legs: list[ShipmentRouteLeg] = Field(default_factory=list)
 
     def facts(self) -> list[DeclarationFact]:
         """Return populated transport facts.

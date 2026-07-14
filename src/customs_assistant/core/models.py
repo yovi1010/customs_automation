@@ -532,6 +532,47 @@ class EvidenceProvenance(BaseModel):
     )
 
 
+class ShipmentRouteLeg(BaseModel):
+    """One ordered physical or customs-transit leg of an import route.
+
+    Args:
+        leg_id: Stable route-leg identifier.
+        sequence: One-based route order.
+        mode: Physical transport mode or customs-transit movement.
+        origin: Leg origin location.
+        destination: Leg destination location.
+        customs_scope: Position relative to EU entry and first destination.
+        transit_procedure: Whether the leg is a customs-transit movement rather
+            than a conflicting physical transport mode.
+        evidence: Source provenance supporting the leg.
+    """
+
+    leg_id: str = Field(min_length=1)
+    sequence: int = Field(ge=1)
+    mode: Literal[
+        "sea",
+        "road",
+        "rail",
+        "air",
+        "inland_waterway",
+        "multimodal",
+        "customs_transit",
+        "unknown",
+    ] = "unknown"
+    origin: str = ""
+    destination: str = ""
+    customs_scope: Literal[
+        "pre_entry",
+        "eu_border",
+        "post_entry_to_first_destination",
+        "post_first_destination",
+        "transit",
+        "unknown",
+    ] = "unknown"
+    transit_procedure: bool = False
+    evidence: list[EvidenceProvenance] = Field(default_factory=list)
+
+
 class EvidenceFact(BaseModel):
     """Structured fact extracted or inferred from shipment documents.
 
