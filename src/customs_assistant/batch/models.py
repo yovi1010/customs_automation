@@ -33,6 +33,10 @@ from customs_assistant.batch.document_intelligence.snapshots import (
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationReport
 from customs_assistant.batch.domain_readiness import BatchReadinessAggregate
+from customs_assistant.batch.line_set_integrity import (
+    LineSetChangeEvent,
+    LineSetIntegrityReport,
+)
 from customs_assistant.batch.origin_results import (
     CountryOfOriginResult,
     DutyTreatmentResult,
@@ -994,6 +998,8 @@ class BatchJob(BaseModel):
     packet_readiness: PacketReadinessState | None = None
     domain_readiness: BatchReadinessAggregate | None = None
     normalized_declaration_lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    line_set_change_events: list[LineSetChangeEvent] = Field(default_factory=list)
+    line_set_integrity: LineSetIntegrityReport | None = None
     declaration_line_groups: list[DeclarationLineReviewGroup] = Field(default_factory=list)
     classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)
     declaration_classification_workbenches: list[DeclarationClassificationWorkbench] = Field(default_factory=list)

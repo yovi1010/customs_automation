@@ -70,6 +70,14 @@ from customs_assistant.batch.duty_treatment import (
     resolve_duty_treatment,
 )
 from customs_assistant.batch.filing_readiness import update_filing_readiness
+from customs_assistant.batch.line_set_integrity import (
+    LineSetIntegrityBlockedError,
+    LineSetIntegrityReport,
+    LineSetIntegrityStatus,
+    apply_reviewed_rows_to_normalized_lines,
+    pipeline_line_set_integrity_report,
+    reviewed_rows_for_normalization,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
@@ -171,6 +179,7 @@ class BatchDecisionPipelineResult(BaseModel):
     synthesis: BatchDecisionSynthesis
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     domain_dossiers: SnapshotBoundDomainDossiers | None = None
+    line_set_integrity: LineSetIntegrityReport
 
 
 def _provider_report(
@@ -334,11 +343,29 @@ class BatchDecisionPipeline:
             entity_graph=document_bundle.entity_graph,
             document_records=document_bundle.documents,
         )
-        lines = normalization.lines
-        classification_groups = group_declaration_lines_for_classification(lines)
+        reviewed_rows = ()
+        if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots:
+            reviewed_rows = reviewed_rows_for_normalization(
+                normalization,
+                document_bundle,
+                job.packet_snapshot_ledger.current_snapshot.reviewed_rows,
+            )
+        lines = apply_reviewed_rows_to_normalized_lines(normalization.lines, reviewed_rows)
+        normalization = normalization.model_copy(update={"lines": lines}, deep=True)
         job.document_bundle = document_bundle
         job.invoice_date = job.invoice_date or _invoice_date_from_bundle(document_bundle)
+        line_set_integrity = pipeline_line_set_integrity_report(
+            bundle=document_bundle,
+            normalization=normalization,
+            reviewed_rows=reviewed_rows,
+            change_events=job.line_set_change_events,
+        )
+        job.line_set_integrity = line_set_integrity
         _publish_normalized_line_progress(job, lines)
+        if line_set_integrity.status is LineSetIntegrityStatus.BLOCKED:
+            raise LineSetIntegrityBlockedError(line_set_integrity)
+
+        classification_groups = group_declaration_lines_for_classification(lines)
 
         if self.rate_limiter is not None:
             for _group in classification_groups:
@@ -428,6 +455,16 @@ class BatchDecisionPipeline:
             taric_enrichments=taric_enrichments,
             completeness_resolution=completeness_resolution,
         )
+        line_set_integrity = pipeline_line_set_integrity_report(
+            bundle=document_bundle,
+            normalization=normalization,
+            reviewed_rows=reviewed_rows,
+            change_events=job.line_set_change_events,
+            processed_items=processed_items,
+        )
+        job.line_set_integrity = line_set_integrity
+        if line_set_integrity.status is LineSetIntegrityStatus.BLOCKED:
+            raise LineSetIntegrityBlockedError(line_set_integrity)
         synthesis = build_batch_decision_synthesis(
             shipment_id=shipment_id,
             normalized_lines=classified_lines,
@@ -459,6 +496,7 @@ class BatchDecisionPipeline:
             processed_items=processed_items,
             synthesis=synthesis,
             domain_dossiers=domain_dossiers,
+            line_set_integrity=line_set_integrity,
             provider_report=_provider_report(
                 document_bundle,
                 classifier=effective_classifier,

@@ -50,6 +50,7 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationStatus,
 )
 from customs_assistant.batch.domain_readiness import build_batch_job_readiness
+from customs_assistant.batch.line_set_integrity import LineSetIntegrityBlockedError
 from customs_assistant.batch.models import (
     BatchJob,
     ConfidenceLevel,
@@ -1012,19 +1013,40 @@ class BatchProcessor:
                     _refresh_job_domain_readiness(job)
                     self._checkpoint_progress(job)
 
-                result = await self.decision_pipeline.run(
-                    job=job,
-                    document_bundle=invoice.document_bundle,
-                    language=language,
-                    classifier=self.declaration_classifier or self.assistant.classifier,
-                    document_code_expansion_provider=self.document_code_expansion_provider,
-                    valuation_provider=(
-                        self.declaration_valuation_provider
-                        or self.valuator.valuation_orchestrator
-                    ),
-                    origin_rule_provider=self.declaration_origin_rule_provider,
-                    taric_risk_provider=self.declaration_taric_risk_provider,
-                )
+                try:
+                    result = await self.decision_pipeline.run(
+                        job=job,
+                        document_bundle=invoice.document_bundle,
+                        language=language,
+                        classifier=self.declaration_classifier or self.assistant.classifier,
+                        document_code_expansion_provider=self.document_code_expansion_provider,
+                        valuation_provider=(
+                            self.declaration_valuation_provider
+                            or self.valuator.valuation_orchestrator
+                        ),
+                        origin_rule_provider=self.declaration_origin_rule_provider,
+                        taric_risk_provider=self.declaration_taric_risk_provider,
+                    )
+                except LineSetIntegrityBlockedError as exc:
+                    with self._lock:
+                        job.line_set_integrity = exc.report
+                        job.status = JobStatus.BLOCKED_BEFORE_DECISION
+                        job.error = str(exc)
+                        job.total_items = len(job.normalized_declaration_lines)
+                        job.processed_items = 0
+                        job.packet_decision_trace = build_packet_decision_trace(
+                            job_id=job_id,
+                            status=JobStatus.BLOCKED_BEFORE_DECISION.value,
+                            language=language,
+                            document_bundle=invoice.document_bundle,
+                            validation_report=job.document_validation_report,
+                            outcome="blocked",
+                            blocker_reason=str(exc),
+                            normalized_lines=job.normalized_declaration_lines,
+                        )
+                        _refresh_job_domain_readiness(job)
+                        self._checkpoint_progress(job)
+                    return
                 _log_decision_pipeline_selected(
                     "hardened_document_bundle",
                     _decision_pipeline_evidence_counts(result.normalized_lines),
@@ -1041,6 +1063,7 @@ class BatchProcessor:
                     job.declaration_completeness_resolution = result.completeness_resolution
                     job.decision_synthesis = result.synthesis
                     job.provider_report = result.provider_report
+                    job.line_set_integrity = result.line_set_integrity
                     job.items = result.processed_items
                     job.total_items = len(result.normalized_lines)
                     job.processed_items = len(result.processed_items)

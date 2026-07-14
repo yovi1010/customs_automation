@@ -15,6 +15,8 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
     SnapshotIssue,
 )
+from customs_assistant.batch.line_set_integrity import line_set_snapshot_from_reviewed_rows
+from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.observations import ExactCustomsNumber
 
 if TYPE_CHECKING:
@@ -67,12 +69,14 @@ def initialize_packet_review_state(
         command_log_position=0,
         reviewed_values=values,
         reviewed_rows=rows,
+        line_set_snapshot=line_set_snapshot_from_reviewed_rows(rows),
         reviewed_links=tuple(bundle.entity_graph.links),
         issues=issues,
         schema_versions={
             "document_bundle": "document_bundle.v1",
             "entity_graph": bundle.entity_graph.schema_version,
             "review_command": "packet_review_command.v1",
+            "line_set_snapshot": "line_set_snapshot.v1",
         },
         actor_id=actor_id,
         created_at=timestamp,
@@ -120,6 +124,15 @@ def _exact_number(
     value = _fact_value(fact)
     if not value:
         return None
+    if currency:
+        parsed_money = parse_money_amount(value, default_currency=currency)
+        if parsed_money is not None:
+            parsed = ExactCustomsNumber.parse(
+                format(parsed_money.amount, "f"),
+                locale=None,
+                currency=parsed_money.currency or currency,
+            )
+            return parsed.model_copy(update={"raw_token": value})
     try:
         return ExactCustomsNumber.parse(value, locale=None, currency=currency)
     except ValueError:

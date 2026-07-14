@@ -278,6 +278,15 @@ def build_batch_job_readiness(job: BatchJob, snapshot: ReviewedPacketSnapshot) -
     queue = job.packet_review_queue
     if queue is not None:
         states.append(adapt_review_queue(queue, snapshot_id=snapshot_id, snapshot_sha256=snapshot_sha256))
+    line_set_integrity = job.line_set_integrity
+    if line_set_integrity is not None:
+        states.append(
+            adapt_line_set_integrity(
+                line_set_integrity,
+                snapshot_id=snapshot_id,
+                snapshot_sha256=snapshot_sha256,
+            )
+        )
     completeness = job.declaration_completeness_resolution
     if completeness is not None:
         states.append(
@@ -497,6 +506,46 @@ def adapt_review_queue(queue: object, *, snapshot_id: str, snapshot_sha256: str)
     issues = tuple(_queue_issue(item) for item in open_items)
     status = _status_from_issues(issues, checked=True)
     return _state(ReadinessDimension.REVIEW, status, issues, snapshot_id, snapshot_sha256, "review_queue.v1")
+
+
+def adapt_line_set_integrity(
+    report: object,
+    *,
+    snapshot_id: str,
+    snapshot_sha256: str,
+) -> DomainReadinessState:
+    """Adapt the cross-stage source-line reconciliation gate."""
+
+    issues = tuple(
+        ReadinessIssue(
+            issue_id=str(issue.issue_id),
+            dimension=ReadinessDimension.DECLARATION_LINES,
+            severity=(
+                ReadinessSeverity.BLOCKING
+                if str(issue.severity) == "blocking"
+                else ReadinessSeverity.REVIEW
+            ),
+            blocking_scope=BlockingScope.DECLARATION,
+            reason=str(issue.reason),
+            reviewer_action=str(issue.reviewer_action),
+            affected_line_ids=tuple(str(value) for value in issue.affected_source_line_ids),
+        )
+        for issue in getattr(report, "issues", ())
+    )
+    raw_status = str(getattr(getattr(report, "status", None), "value", getattr(report, "status", "")))
+    status = {
+        "ready": ReadinessStatus.READY,
+        "blocked": ReadinessStatus.BLOCKED,
+        "not_checked": ReadinessStatus.NOT_CHECKED,
+    }.get(raw_status, ReadinessStatus.NOT_CHECKED)
+    return _state(
+        ReadinessDimension.DECLARATION_LINES,
+        status,
+        issues,
+        snapshot_id,
+        snapshot_sha256,
+        "line_set_integrity.v1",
+    )
 
 
 def adapt_filing_domains(
@@ -792,6 +841,7 @@ __all__ = [
     "adapt_document_validation",
     "adapt_duty",
     "adapt_filing_domains",
+    "adapt_line_set_integrity",
     "adapt_review_queue",
     "adapt_taric_groups",
     "build_batch_job_readiness",

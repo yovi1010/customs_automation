@@ -1,0 +1,346 @@
+"""Acceptance tests for AUDIT-BATCH-020 line-set stage integrity."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.routes.batch_review_surface import append_packet_review_command
+from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
+from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+from customs_assistant.batch.document_intelligence.models import (
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DocumentBundle,
+    InvoiceDeclarationFacts,
+)
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+from customs_assistant.batch.document_intelligence.review_state import initialize_packet_review_state
+from customs_assistant.batch.line_set_integrity import (
+    LineSetChangeEvent,
+    LineSetChangeType,
+    LineSetIntegrityBlockedError,
+    LineSetStage,
+    build_line_set_integrity_report,
+    line_set_snapshot_from_goods_lines,
+    line_set_snapshot_from_normalized_lines,
+    line_set_snapshot_from_processed_items,
+    line_set_snapshot_from_reviewed_rows,
+)
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+
+from .batch_set1_helpers import FakeClassifier, hostalen_classification_result
+
+
+def test_set7_five_reviewed_grades_keep_identity_totals_and_hash_through_output() -> None:
+    """Five invoice grades survive extraction, review, normalization and output."""
+
+    bundle = _set7_bundle()
+    normalization = normalize_declaration_lines(bundle.declaration_facts)
+    ledger, _ = initialize_packet_review_state(
+        packet_id=bundle.bundle_id,
+        owner_id="reviewer",
+        bundle=bundle,
+        created_at=datetime(2026, 7, 14, tzinfo=UTC),
+    )
+    processed = [
+        ProcessedLineItem(
+            line_number=index,
+            line_id=line.line_id,
+            source_line_id=line.source_line_id,
+            description=line.description,
+            quantity=line.quantity,
+            unit=line.unit,
+            invoice_value=float(Decimal(line.value or "0")),
+            currency=line.currency,
+        )
+        for index, line in enumerate(normalization.lines, start=1)
+    ]
+    snapshots = [
+        line_set_snapshot_from_goods_lines(
+            bundle.declaration_facts.goods.lines,
+            stage=LineSetStage.EXTRACTION,
+        ),
+        line_set_snapshot_from_reviewed_rows(
+            ledger.current_snapshot.reviewed_rows,
+            stage=LineSetStage.REVIEW,
+        ),
+        line_set_snapshot_from_normalized_lines(normalization.lines),
+        line_set_snapshot_from_processed_items(processed),
+    ]
+    report = build_line_set_integrity_report(
+        snapshots,
+        invoice_total=Decimal("125000.00"),
+        invoice_currency="USD",
+    )
+
+    assert ledger.current_snapshot.line_set_snapshot == snapshots[1]
+    assert report.status == "ready"
+    assert not report.issues
+    assert [snapshot.line_count for snapshot in report.snapshots] == [5, 5, 5, 5]
+    assert all(snapshot.total_quantity == Decimal("100000") for snapshot in report.snapshots)
+    assert all(snapshot.total_amount == Decimal("125000.00") for snapshot in report.snapshots)
+    assert len({snapshot.line_set_sha256 for snapshot in report.snapshots}) == 1
+    assert [entry.source_line_id for entry in report.snapshots[-1].entries] == [
+        f"set7-grade-{index:03d}" for index in range(1, 6)
+    ]
+
+
+def test_unmatched_source_and_unexplained_final_rows_are_blocking() -> None:
+    """Silent loss and reappearance cannot pass the final-output gate."""
+
+    bundle = _set7_bundle()
+    normalization = normalize_declaration_lines(bundle.declaration_facts)
+    final_items = [
+        ProcessedLineItem(
+            line_number=1,
+            line_id=normalization.lines[0].line_id,
+            source_line_id=normalization.lines[0].source_line_id,
+            description=normalization.lines[0].description,
+            quantity=normalization.lines[0].quantity,
+            unit=normalization.lines[0].unit,
+            invoice_value=25000,
+            currency="USD",
+        ),
+        ProcessedLineItem(
+            line_number=2,
+            line_id="decl-line-unexplained",
+            source_line_id="unexplained-final-row",
+            description="Unexplained recovered row",
+            quantity=1,
+            unit="KGM",
+            invoice_value=100000,
+            currency="USD",
+        ),
+    ]
+    report = build_line_set_integrity_report(
+        [
+            line_set_snapshot_from_goods_lines(
+                bundle.declaration_facts.goods.lines,
+                stage=LineSetStage.EXTRACTION,
+            ),
+            line_set_snapshot_from_normalized_lines(normalization.lines),
+            line_set_snapshot_from_processed_items(final_items),
+        ],
+        invoice_total=Decimal("125000.00"),
+        invoice_currency="USD",
+    )
+
+    assert report.status == "blocked"
+    issue_codes = {issue.code for issue in report.issues}
+    assert "unmatched_source_rows" in issue_codes
+    assert "unexplained_result_rows" in issue_codes
+
+
+def test_split_requires_attributable_event_and_then_reconciles() -> None:
+    """A source identity change passes only with split actor, reason and mapping."""
+
+    extraction = line_set_snapshot_from_processed_items(
+        [
+            ProcessedLineItem(
+                line_number=1,
+                line_id="source-a",
+                source_line_id="source-a",
+                description="Combined grade",
+                quantity=Decimal("100"),
+                unit="KGM",
+                invoice_value=1000,
+                currency="EUR",
+            )
+        ],
+        stage=LineSetStage.EXTRACTION,
+    )
+    review = line_set_snapshot_from_processed_items(
+        [
+            ProcessedLineItem(
+                line_number=1,
+                line_id="source-a-1",
+                source_line_id="source-a-1",
+                description="Grade A",
+                quantity=Decimal("40"),
+                unit="KGM",
+                invoice_value=400,
+                currency="EUR",
+            ),
+            ProcessedLineItem(
+                line_number=2,
+                line_id="source-a-2",
+                source_line_id="source-a-2",
+                description="Grade B",
+                quantity=Decimal("60"),
+                unit="KGM",
+                invoice_value=600,
+                currency="EUR",
+            ),
+        ],
+        stage=LineSetStage.REVIEW,
+    )
+
+    blocked = build_line_set_integrity_report([extraction, review])
+    assert blocked.status == "blocked"
+
+    event = LineSetChangeEvent(
+        event_id="split-source-a",
+        change_type=LineSetChangeType.SPLIT,
+        from_stage=LineSetStage.EXTRACTION,
+        to_stage=LineSetStage.REVIEW,
+        source_line_ids=("source-a",),
+        result_line_ids=("source-a-1", "source-a-2"),
+        actor_id="reviewer-42",
+        reason="One OCR row contains two separately invoiced grades.",
+        occurred_at=datetime(2026, 7, 14, tzinfo=UTC),
+    )
+    ready = build_line_set_integrity_report([extraction, review], change_events=[event])
+    assert ready.status == "ready"
+
+
+@pytest.mark.asyncio
+async def test_impossible_invoice_total_blocks_before_classification_or_duty() -> None:
+    """Line-value reconciliation is a pre-classification gate."""
+
+    bundle = _set7_bundle(invoice_total="999999.00")
+    classifier = FakeClassifier(hostalen_classification_result())
+    pipeline = BatchDecisionPipeline()
+    pipeline._determine_origin_preferences = AsyncMock(return_value=[])
+    pipeline._value_declaration_lines = AsyncMock(return_value=None)
+    pipeline._enrich_taric_lines = AsyncMock(return_value=[])
+
+    with pytest.raises(LineSetIntegrityBlockedError) as caught:
+        await pipeline.run(
+            job=BatchJob(job_id=bundle.bundle_id),
+            document_bundle=bundle,
+            classifier=classifier,
+        )
+
+    assert classifier.items == []
+    assert pipeline._value_declaration_lines.await_count == 0
+    assert "invoice_total_mismatch" in {issue.code for issue in caught.value.report.issues}
+
+
+@pytest.mark.asyncio
+async def test_pipeline_preserves_five_rows_and_publishes_four_stage_audit() -> None:
+    """The real decision path carries five stable SET7-style rows to UI output."""
+
+    bundle = _set7_bundle()
+    ledger, log = initialize_packet_review_state(
+        packet_id=bundle.bundle_id,
+        owner_id="reviewer",
+        bundle=bundle,
+        created_at=datetime(2026, 7, 14, tzinfo=UTC),
+    )
+    job = BatchJob(
+        job_id=bundle.bundle_id,
+        owner_id="reviewer",
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=log,
+    )
+    classifier = FakeClassifier(hostalen_classification_result())
+    pipeline = BatchDecisionPipeline()
+    pipeline._determine_origin_preferences = AsyncMock(return_value=[])
+    pipeline._value_declaration_lines = AsyncMock(return_value=None)
+    pipeline._enrich_taric_lines = AsyncMock(return_value=[])
+
+    result = await pipeline.run(job=job, document_bundle=bundle, classifier=classifier)
+
+    assert len(result.normalized_lines) == 5
+    assert len(result.processed_items) == 5
+    assert result.line_set_integrity.status == "ready"
+    assert [snapshot.stage for snapshot in result.line_set_integrity.snapshots] == list(LineSetStage)
+    assert [item.source_line_id for item in result.processed_items] == [
+        f"set7-grade-{index:03d}" for index in range(1, 6)
+    ]
+
+
+def test_repeated_normalization_keeps_order_ids_and_hash() -> None:
+    """Identical packet input yields identical line order and content identity."""
+
+    bundle = _set7_bundle()
+    first = normalize_declaration_lines(bundle.declaration_facts)
+    second = normalize_declaration_lines(bundle.model_copy(deep=True).declaration_facts)
+    first_snapshot = line_set_snapshot_from_normalized_lines(first.lines)
+    second_snapshot = line_set_snapshot_from_normalized_lines(second.lines)
+
+    assert [line.line_id for line in first.lines] == [line.line_id for line in second.lines]
+    assert [line.source_line_id for line in first.lines] == [line.source_line_id for line in second.lines]
+    assert first_snapshot == second_snapshot
+
+
+def test_packet_approval_preserves_typed_review_line_set() -> None:
+    """Approval-only revisions retain the immutable reviewed line-set audit."""
+
+    bundle = _set7_bundle()
+    ledger, log = initialize_packet_review_state(
+        packet_id=bundle.bundle_id,
+        owner_id="reviewer",
+        bundle=bundle,
+        created_at=datetime(2026, 7, 14, tzinfo=UTC),
+    )
+    job = BatchJob(
+        job_id=bundle.bundle_id,
+        owner_id="reviewer",
+        document_bundle=bundle,
+        packet_snapshot_ledger=ledger,
+        packet_review_command_log=log,
+    )
+
+    appended = append_packet_review_command(
+        job,
+        actor_id="reviewer",
+        expected_revision=0,
+        command_type=ReviewCommandType.APPROVE_DOMAIN,
+        target_id="packet",
+        reason="Reviewed all five line identities and totals.",
+    )
+
+    assert appended is True
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.active_approval is not None
+    assert job.packet_snapshot_ledger.current_snapshot.line_set_snapshot is not None
+    assert job.packet_snapshot_ledger.current_snapshot.line_set_snapshot.line_count == 5
+
+
+def _set7_bundle(*, invoice_total: str = "125000.00") -> DocumentBundle:
+    lines = [
+        DeclarationGoodsLine(
+            line_id=f"set7-grade-{index:03d}",
+            description=_fact(
+                f"goods.set7-grade-{index:03d}.description",
+                f"Expandable polystyrene grade {grade}",
+            ),
+            quantity=_fact(f"goods.set7-grade-{index:03d}.quantity", "20000"),
+            unit=_fact(f"goods.set7-grade-{index:03d}.unit", "KGM"),
+            value=_fact(f"goods.set7-grade-{index:03d}.value", "25000.00"),
+            currency=_fact(f"goods.set7-grade-{index:03d}.currency", "USD"),
+            confidence=0.98,
+        )
+        for index, grade in enumerate(("BF395M", "BF295", "BF215", "BF105", "BF85"), start=1)
+    ]
+    invoice_total_fact = _fact("invoice.goods_value", f"{invoice_total} USD")
+    return DocumentBundle(
+        bundle_id="audit-batch-020-set7",
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                goods_value=invoice_total_fact,
+                total_amount=invoice_total_fact.model_copy(deep=True),
+            ),
+            goods={"lines": lines},
+        ),
+    )
+
+
+def _fact(key: str, value: str) -> DeclarationFact:
+    return DeclarationFact(
+        key=key,
+        category=(
+            DeclarationFactCategory.INVOICE
+            if key.startswith("invoice.")
+            else DeclarationFactCategory.GOODS
+        ),
+        value=value,
+        confidence=0.98,
+    )

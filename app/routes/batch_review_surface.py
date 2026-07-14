@@ -35,6 +35,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
     invalidate_for_snapshot_change,
 )
+from customs_assistant.batch.line_set_integrity import line_set_snapshot_from_reviewed_rows
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -320,18 +321,8 @@ def append_packet_review_command(
             raise ValueError("unknown packet review domain")
         job.packet_review_command_log = updated_log
         if target_id == "packet":
-            approved_snapshot = ReviewedPacketSnapshot.build(
-                **previous.model_dump(
-                    exclude={
-                        "schema_version",
-                        "snapshot_id",
-                        "content_sha256",
-                        "revision",
-                        "command_log_position",
-                        "actor_id",
-                        "created_at",
-                    }
-                ),
+            approved_snapshot = _unchanged_review_successor(
+                previous,
                 snapshot_id=f"{job.job_id}:revision:{updated_log.revision}",
                 revision=previous.revision + 1,
                 command_log_position=updated_log.revision,
@@ -347,18 +338,8 @@ def append_packet_review_command(
                 approved_at=datetime.now(UTC),
             )
         else:
-            next_snapshot = ReviewedPacketSnapshot.build(
-                **previous.model_dump(
-                    exclude={
-                        "schema_version",
-                        "snapshot_id",
-                        "content_sha256",
-                        "revision",
-                        "command_log_position",
-                        "actor_id",
-                        "created_at",
-                    }
-                ),
+            next_snapshot = _unchanged_review_successor(
+                previous,
                 snapshot_id=f"{job.job_id}:revision:{updated_log.revision}",
                 revision=previous.revision + 1,
                 command_log_position=updated_log.revision,
@@ -401,6 +382,7 @@ def append_packet_review_command(
         issues = tuple(
             item.model_copy(update={"resolved": True}) if item.issue_id == target_id else item for item in issues
         )
+    reviewed_rows = tuple(sorted(rows.values(), key=lambda item: item.line_id))
     current = ReviewedPacketSnapshot.build(
         snapshot_id=f"{job.job_id}:revision:{len(ledger.snapshots)}",
         packet_id=job.job_id,
@@ -409,7 +391,8 @@ def append_packet_review_command(
         base_artifact_hashes=previous.base_artifact_hashes,
         command_log_position=updated_log.revision,
         reviewed_values=values,
-        reviewed_rows=tuple(rows.values()),
+        reviewed_rows=reviewed_rows,
+        line_set_snapshot=line_set_snapshot_from_reviewed_rows(reviewed_rows),
         reviewed_links=reviewed_links,
         issues=issues,
         schema_versions=previous.schema_versions,
@@ -422,6 +405,35 @@ def append_packet_review_command(
     job.derived_snapshot_artifacts = [*invalidation.stale_artifacts, *invalidation.reusable_artifacts]
     _refresh_readiness_after_review_commands(job)
     return True
+
+
+def _unchanged_review_successor(
+    previous: ReviewedPacketSnapshot,
+    *,
+    snapshot_id: str,
+    revision: int,
+    command_log_position: int,
+    actor_id: str,
+    created_at: datetime,
+) -> ReviewedPacketSnapshot:
+    """Copy typed reviewed content into the next approval-only revision."""
+
+    return ReviewedPacketSnapshot.build(
+        snapshot_id=snapshot_id,
+        packet_id=previous.packet_id,
+        owner_id=previous.owner_id,
+        revision=revision,
+        base_artifact_hashes=dict(previous.base_artifact_hashes),
+        command_log_position=command_log_position,
+        reviewed_values=dict(previous.reviewed_values),
+        reviewed_rows=previous.reviewed_rows,
+        line_set_snapshot=previous.line_set_snapshot,
+        reviewed_links=previous.reviewed_links,
+        issues=previous.issues,
+        schema_versions=dict(previous.schema_versions),
+        actor_id=actor_id,
+        created_at=created_at,
+    )
 
 
 def _refresh_readiness_after_review_commands(job: BatchJob) -> None:

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink  # noqa: TC001
 from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow  # noqa: TC001
+from customs_assistant.batch.line_set_integrity import LineSetSnapshot  # noqa: TC001
 
 
 class _SnapshotModel(BaseModel):
@@ -68,6 +69,7 @@ class ReviewedPacketSnapshot(_SnapshotModel):
     command_log_position: int = Field(ge=0)
     reviewed_values: dict[str, str] = Field(default_factory=dict)
     reviewed_rows: tuple[ReviewedGoodsRow, ...] = ()
+    line_set_snapshot: LineSetSnapshot | None = None
     reviewed_links: tuple[EntityGraphLink, ...] = ()
     issues: tuple[SnapshotIssue, ...] = ()
     schema_versions: dict[str, str] = Field(default_factory=dict)
@@ -97,6 +99,7 @@ class ReviewedPacketSnapshot(_SnapshotModel):
         actor_id: str,
         created_at: datetime,
         reviewed_rows: tuple[ReviewedGoodsRow, ...] = (),
+        line_set_snapshot: LineSetSnapshot | None = None,
         reviewed_links: tuple[EntityGraphLink, ...] = (),
         issues: tuple[SnapshotIssue, ...] = (),
         schema_versions: dict[str, str] | None = None,
@@ -115,6 +118,7 @@ class ReviewedPacketSnapshot(_SnapshotModel):
             command_log_position=command_log_position,
             reviewed_values=dict(sorted(reviewed_values.items())),
             reviewed_rows=tuple(sorted(reviewed_rows, key=lambda row: row.line_id)),
+            line_set_snapshot=line_set_snapshot,
             reviewed_links=tuple(sorted(reviewed_links, key=lambda link: link.link_id)),
             issues=tuple(sorted(issues, key=lambda issue: issue.issue_id)),
             schema_versions=dict(sorted(versions.items())),
@@ -537,6 +541,8 @@ def invalidate_for_snapshot_change(
             changed.add("origin.evidence")
     if previous.reviewed_links != current.reviewed_links:
         changed.add("link.graph")
+    if previous.line_set_snapshot != current.line_set_snapshot:
+        changed.add("goods.identity")
     if previous.issues != current.issues:
         changed.add("issue.gate")
     return compute_invalidation(changed, artifacts)
@@ -560,6 +566,8 @@ def _snapshot_content_hash(snapshot: ReviewedPacketSnapshot) -> str:
         "issues": [item.model_dump(mode="json") for item in sorted(snapshot.issues, key=lambda issue: issue.issue_id)],
         "schema_versions": dict(sorted(snapshot.schema_versions.items())),
     }
+    if snapshot.line_set_snapshot is not None:
+        payload["line_set_snapshot"] = snapshot.line_set_snapshot.model_dump(mode="json")
     return _sha256(payload)
 
 
