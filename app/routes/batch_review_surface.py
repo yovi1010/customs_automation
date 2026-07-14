@@ -18,6 +18,13 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
     InvoiceRelationshipDecision,
     review_invoice_relationship,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    PriorCustomsOutputField,
+)
+from customs_assistant.batch.document_intelligence.prior_customs_outputs import (
+    build_customs_output_variances,
+)
 from customs_assistant.batch.document_intelligence.review_commands import (
     PacketReviewCommand,
     PacketReviewCommandLog,
@@ -160,6 +167,15 @@ def build_packet_review_surface(
         if readiness
         else ("blocked" if blocker_ids else "needs_review" if review_ids else "not_checked")
     )
+    customs_output_variances = tuple(
+        build_customs_output_variances(
+            bundle.prior_customs_outputs,
+            source_values=_current_source_customs_values(bundle),
+            system_values=_current_system_customs_values(job),
+        )
+        if bundle is not None
+        else ()
+    )
     return PacketReviewSurface(
         packet_id=job.job_id,
         revision=log.revision if log else snapshot.command_log_position,
@@ -173,10 +189,63 @@ def build_packet_review_surface(
         header_facts=headers,
         rows=rows,
         invoice_relationships=invoice_relationships,
+        customs_output_variances=customs_output_variances,
         conflict_labels=tuple(sorted(conflicts)),
         stale_domains=stale,
         audit_labels=audit,
     )
+
+
+def _current_source_customs_values(
+    bundle: DocumentBundle,
+) -> dict[PriorCustomsOutputField, object]:
+    """Project current primary-source facts into prior-output comparison fields."""
+
+    values: dict[PriorCustomsOutputField, object] = {}
+    source_codes = [
+        str(line.hs_code.value)
+        for line in bundle.declaration_facts.goods.lines
+        if line.hs_code is not None
+        and line.hs_code.value is not None
+        and str(line.hs_code.value).strip()
+    ]
+    if source_codes:
+        values[PriorCustomsOutputField.COMMODITY_CODE] = ", ".join(dict.fromkeys(source_codes))
+    goods_value = bundle.declaration_facts.invoice.goods_value
+    if goods_value is not None:
+        values[PriorCustomsOutputField.TAX_BASE] = str(goods_value.value)
+    tax_amount = bundle.declaration_facts.invoice.tax_amount
+    if tax_amount is not None:
+        values[PriorCustomsOutputField.TAX_AMOUNT] = str(tax_amount.value)
+    return values
+
+
+def _current_system_customs_values(
+    job: BatchJob,
+) -> dict[PriorCustomsOutputField, object]:
+    """Project current system decisions without falling back to prior outputs."""
+
+    values: dict[PriorCustomsOutputField, object] = {}
+    codes = [item.taric_code for item in job.items if item.taric_code]
+    if codes:
+        values[PriorCustomsOutputField.COMMODITY_CODE] = ", ".join(dict.fromkeys(codes))
+    rates = [f"{item.duty_rate}%" for item in job.items if item.duty_rate is not None]
+    if rates:
+        values[PriorCustomsOutputField.DUTY_RATE] = ", ".join(dict.fromkeys(rates))
+    worksheet = job.declaration_valuation_worksheet
+    if worksheet is not None:
+        customs_value = (
+            worksheet.total_customs_value_declaration_currency
+            if worksheet.total_customs_value_declaration_currency is not None
+            else worksheet.total_customs_value_eur
+        )
+        currency = (
+            worksheet.declaration_currency
+            if worksheet.total_customs_value_declaration_currency is not None
+            else "EUR"
+        )
+        values[PriorCustomsOutputField.TAX_BASE] = f"{customs_value} {currency}"
+    return values
 
 
 def append_packet_review_command(

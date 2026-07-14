@@ -44,6 +44,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentRole,
     DocumentType,
     GoodsDeclarationFacts,
+    PriorCustomsOutputField,
 )
 from customs_assistant.batch.document_intelligence.packet_readiness import (
     PacketReadinessStatus,
@@ -138,10 +139,10 @@ class FakeValuationProvider:
         """Return a deterministic Method A valuation result."""
 
         _ = item_info
-        customs_value = Decimal(str(getattr(valuation_input, "base_price")))
+        customs_value = Decimal(str(valuation_input.base_price))
         return ValuationResult(
             transaction_value=customs_value,
-            currency=str(getattr(valuation_input, "currency")),
+            currency=str(valuation_input.currency),
             customs_value=customs_value,
             valuation_method="Method A - Transaction Value",
             confidence=ConfidenceLevel.HIGH,
@@ -842,7 +843,7 @@ def test_supporting_helper_hs_code_enriches_without_extra_declaration_line() -> 
 
 @pytest.mark.asyncio
 async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() -> None:
-    """Live OCR snippets keep unvalidated source CN codes review-only."""
+    """Live OCR snippets isolate prepared-output CN codes from current evidence."""
 
     bundle = _live_run_20260618_snippet_bundle()
     source_document_types = {
@@ -874,7 +875,8 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
         for code in line.classification_evidence.document_hs_codes
         if code.normalized_code == "39012090"
     }
-    assert source_documents >= {"Bill_of_Landing.pdf", "helper_customs_review.pdf"}
+    assert source_documents >= {"Bill_of_Landing.pdf"}
+    assert "helper_customs_review.pdf" not in source_documents
     source_codes = {
         code.source_document: code
         for code in line.classification_evidence.document_hs_codes
@@ -882,8 +884,12 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
     }
     assert source_codes["Bill_of_Landing.pdf"].usable_for == ["review_only"]
     assert source_codes["Bill_of_Landing.pdf"].evidence_strength == "audit_only"
-    assert source_codes["helper_customs_review.pdf"].usable_for == ["review_only"]
-    assert source_codes["helper_customs_review.pdf"].evidence_strength == "audit_only"
+    prior = next(
+        item
+        for item in bundle.prior_customs_outputs
+        if item.source_document == "helper_customs_review.pdf"
+    )
+    assert prior.value_for(PriorCustomsOutputField.COMMODITY_CODE).normalized_value == "39012090"
 
     generic_result = hostalen_classification_result().model_copy(
         update={
@@ -975,10 +981,10 @@ async def test_document_bundle_path_logs_hardened_pipeline_evidence_counts(
     assert "normalized_lines=1" in caplog.text
     assert "document_hs_codes=1" in caplog.text
     assert "density_present=1" in caplog.text
-    assert getattr(record, "value") == "hardened_document_bundle"
-    assert getattr(record, "normalized_line_count") == 1
-    assert getattr(record, "document_hs_codes_count") == 1
-    assert getattr(record, "density_present_count") == 1
+    assert record.value == "hardened_document_bundle"
+    assert record.normalized_line_count == 1
+    assert record.document_hs_codes_count == 1
+    assert record.density_present_count == 1
 
 
 @pytest.mark.asyncio
@@ -1736,7 +1742,7 @@ async def test_non_document_bundle_keeps_legacy_path(
     )
     assert "batch.decision_pipeline.selected" in caplog.text
     assert "legacy_invoice_extraction" in caplog.text
-    assert getattr(record, "value") == "legacy_invoice_extraction"
-    assert getattr(record, "normalized_line_count") == 0
-    assert getattr(record, "document_hs_codes_count") == 0
-    assert getattr(record, "density_present_count") == 0
+    assert record.value == "legacy_invoice_extraction"
+    assert record.normalized_line_count == 0
+    assert record.document_hs_codes_count == 0
+    assert record.density_present_count == 0

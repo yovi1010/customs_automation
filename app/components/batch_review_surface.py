@@ -34,6 +34,7 @@ from fasthtml.common import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
+from customs_assistant.batch.document_intelligence.models import CustomsOutputVariance  # noqa: TC001
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 
 if TYPE_CHECKING:
@@ -121,6 +122,7 @@ class PacketReviewSurface(_SurfaceModel):
     header_facts: tuple[ReviewFact, ...] = ()
     rows: tuple[ReviewRow, ...] = ()
     invoice_relationships: tuple[ReviewInvoiceRelationship, ...] = ()
+    customs_output_variances: tuple[CustomsOutputVariance, ...] = ()
     conflict_labels: tuple[str, ...] = ()
     stale_domains: tuple[str, ...] = ()
     audit_labels: tuple[str, ...] = ()
@@ -204,6 +206,9 @@ def render_packet_review_surface(
             cls="card card-body mb-3",
             aria_label="Domain readiness",
         ),
+        _customs_output_variance_section(surface.customs_output_variances)
+        if surface.customs_output_variances
+        else "",
         Div(
             Section(
                 H3("Promoted packet facts", cls="h5"),
@@ -280,6 +285,52 @@ def render_packet_review_surface(
         data_revision=str(surface.revision),
         data_snapshot_sha256=surface.snapshot_sha256,
         cls="container-fluid py-3",
+    )
+
+
+def _customs_output_variance_section(
+    variances: tuple[CustomsOutputVariance, ...],
+):
+    """Render advisory prepared-output variances without promotion controls."""
+
+    return Section(
+        H3("Prior customs output comparison", cls="h5"),
+        P(
+            "Prepared declarations and calculations are advisory only. "
+            "They do not replace current primary-source evidence.",
+            cls="text-body-secondary",
+        ),
+        Div(
+            Table(
+                Thead(
+                    Tr(
+                        Th("Field", scope="col"),
+                        Th("Source evidence", scope="col"),
+                        Th("Prior expert output (advisory)", scope="col"),
+                        Th("System result", scope="col"),
+                        Th("Variance", scope="col"),
+                    )
+                ),
+                Tbody(
+                    *(
+                        Tr(
+                            Th(item.label, scope="row"),
+                            Td(item.source_value),
+                            Td(item.prior_value),
+                            Td(item.system_value),
+                            Td(item.status),
+                            data_prior_selectable="false",
+                            data_variance_field=item.field_key.value,
+                        )
+                        for item in variances
+                    )
+                ),
+                cls="table table-sm align-middle mb-0",
+            ),
+            cls="table-responsive",
+        ),
+        cls="card card-body mb-3",
+        aria_label="Prior customs output comparison",
     )
 
 

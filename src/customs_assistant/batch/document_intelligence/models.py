@@ -283,6 +283,97 @@ class SupportingDocumentEvidenceStore(BaseModel):
         return items
 
 
+class PriorCustomsOutputField(StrEnum):
+    """Typed fields retained from a prepared customs result for comparison."""
+
+    COMMODITY_CODE = "commodity_code"
+    DECLARATION_DATE = "declaration_date"
+    DUTY_RATE = "duty_rate"
+    TAX_RATE = "tax_rate"
+    TAX_BASE = "tax_base"
+    TAX_AMOUNT = "tax_amount"
+
+
+class PriorCustomsOutputValue(BaseModel):
+    """One advisory value extracted from a prior customs output.
+
+    Args:
+        field_key: Comparison field semantic.
+        raw_value: Exact bounded value text retained for audit.
+        normalized_value: Deterministic normalized display value.
+        numeric_value: Decimal monetary value for base/tax fields only.
+        currency: Explicit ISO currency printed with a monetary value.
+        rate_percent: Decimal percentage for rate fields only.
+        provenance: Page/line anchors into the prepared output.
+    """
+
+    field_key: PriorCustomsOutputField
+    raw_value: str
+    normalized_value: str
+    numeric_value: Decimal | None = None
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    rate_percent: Decimal | None = None
+    provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_semantics(self) -> "PriorCustomsOutputValue":
+        """Keep rates and money mutually exclusive."""
+
+        rate_fields = {
+            PriorCustomsOutputField.DUTY_RATE,
+            PriorCustomsOutputField.TAX_RATE,
+        }
+        money_fields = {
+            PriorCustomsOutputField.TAX_BASE,
+            PriorCustomsOutputField.TAX_AMOUNT,
+        }
+        if self.field_key in rate_fields:
+            if self.rate_percent is None:
+                raise ValueError("prior rate field requires rate_percent")
+            if self.numeric_value is not None or self.currency is not None:
+                raise ValueError("prior rate field cannot carry money semantics")
+        elif self.field_key in money_fields and self.numeric_value is None:
+            raise ValueError("prior monetary field requires numeric_value")
+        return self
+
+
+class PriorCustomsOutputComparison(BaseModel):
+    """Comparison-only facts from one prepared declaration or calculation."""
+
+    source_document: str
+    source_document_type: DocumentType
+    fields: list[PriorCustomsOutputValue] = Field(default_factory=list)
+    advisory_only: Literal[True] = True
+    can_satisfy_primary_source: Literal[False] = False
+
+    def value_for(
+        self,
+        field_key: PriorCustomsOutputField | str,
+    ) -> PriorCustomsOutputValue | None:
+        """Return the first retained value for one typed comparison field."""
+
+        resolved = (
+            field_key
+            if isinstance(field_key, PriorCustomsOutputField)
+            else PriorCustomsOutputField(str(field_key))
+        )
+        return next((item for item in self.fields if item.field_key == resolved), None)
+
+
+class CustomsOutputVariance(BaseModel):
+    """Three-way source/prior/system comparison for reviewer display and audit."""
+
+    field_key: PriorCustomsOutputField
+    label: str
+    source_value: str = "not provided"
+    prior_value: str = "not provided"
+    system_value: str = "not checked"
+    status: Literal["match", "different", "incomplete"] = "incomplete"
+    selected_value_source: Literal["source", "system", "reviewer", "none"] = "none"
+    prior_selectable: Literal[False] = False
+    prior_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+
 class DocumentEvidencePolicy(BaseModel):
     """Legal-use policy for one customs document family.
 
@@ -2885,6 +2976,8 @@ class DocumentBundle(BaseModel):
         transport_evidence: Transport and freight evidence.
         supporting_evidence_store: Typed review store for supporting-document
             facts and candidates that must not auto-create goods rows.
+        prior_customs_outputs: Prepared declaration/calculation values retained
+            only for source-vs-prior-vs-system comparison.
         declaration_facts: Structured declaration facts with source anchors.
         missing_information: Shipment-level missing fields.
         conflicts: Contradictory evidence requiring review.
@@ -2907,6 +3000,7 @@ class DocumentBundle(BaseModel):
     origin_evidence: DocumentOriginEvidence = Field(default_factory=DocumentOriginEvidence)
     transport_evidence: TransportEvidence = Field(default_factory=TransportEvidence)
     supporting_evidence_store: SupportingDocumentEvidenceStore = Field(default_factory=SupportingDocumentEvidenceStore)
+    prior_customs_outputs: list[PriorCustomsOutputComparison] = Field(default_factory=list)
     declaration_facts: DeclarationFactBundle = Field(default_factory=DeclarationFactBundle)
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)

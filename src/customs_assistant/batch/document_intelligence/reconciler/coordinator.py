@@ -37,6 +37,10 @@ from customs_assistant.batch.document_intelligence.models import (
 from customs_assistant.batch.document_intelligence.legal_evidence_policy import (
     legal_evidence_hard_negative_reason,
 )
+from customs_assistant.batch.document_intelligence.prior_customs_outputs import (
+    extract_prior_customs_output,
+    is_prior_customs_output_type,
+)
 from customs_assistant.batch.document_intelligence.segment_authority import (
     segment_evidence_authority,
 )
@@ -597,6 +601,14 @@ class DocumentReconciler(
         )
         if document_type_override is not None:
             document_record.document_type = document_type_override
+        if is_prior_customs_output_type(document_record.document_type):
+            document_record.role = DocumentRole.IGNORE
+        prior_customs_output = extract_prior_customs_output(
+            normalized_text,
+            filename=filename,
+            document_type=document_record.document_type,
+            source_type=source_type,
+        )
         freight_facts = self._extract_freight_amounts(
             normalized_text,
             filename=filename,
@@ -700,10 +712,13 @@ class DocumentReconciler(
             valuation_evidence=valuation_evidence,
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
+            prior_customs_outputs=[prior_customs_output] if prior_customs_output is not None else [],
             declaration_facts=declaration_facts,
             missing_information=missing_information,
             confirmation_requests=confirmations,
         )
+        if is_prior_customs_output_type(document_record.document_type):
+            self._suppress_prior_customs_output_bundle(bundle, document_record)
         bundle.supporting_evidence_store = self._build_supporting_evidence_store(
             [bundle],
             [document_record],
@@ -1495,6 +1510,11 @@ class DocumentReconciler(
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
             supporting_evidence_store=supporting_evidence_store,
+            prior_customs_outputs=[
+                comparison
+                for child_bundle in child_bundles
+                for comparison in child_bundle.prior_customs_outputs
+            ],
             declaration_facts=declaration_facts,
             missing_information=missing_information,
             conflicts=conflicts,
@@ -1686,6 +1706,8 @@ class DocumentReconciler(
             record.document_type = document.confirmed_document_type
         if document.confirmed_role is not None:
             record.role = document.confirmed_role
+        if is_prior_customs_output_type(record.document_type):
+            record.role = DocumentRole.IGNORE
         legal_hard_negative_reason = legal_evidence_hard_negative_reason(document.text)
         hard_negative_reason = legal_hard_negative_reason
         if document.segment_id:
@@ -1749,6 +1771,7 @@ class DocumentReconciler(
                 document.page_range[0],
                 segment_id=document.segment_id,
             )
+        self._apply_prior_output_source_metadata(bundle, document)
         if hard_negative_reason is not None:
             self._downgrade_legal_evidence_hard_negative_bundle(
                 bundle,
@@ -1764,6 +1787,8 @@ class DocumentReconciler(
                 record,
                 reason=record.segment_authority.value,
             )
+        elif is_prior_customs_output_type(record.document_type):
+            self._suppress_prior_customs_output_bundle(bundle, record)
         elif self._has_unconfirmed_material_triage_disagreement(document):
             self._downgrade_unconfirmed_material_triage_bundle(bundle, record)
 
@@ -1837,6 +1862,57 @@ class DocumentReconciler(
         self._suppress_non_authoritative_segment_bundle(bundle, record, reason=reason)
 
     @staticmethod
+    def _apply_prior_output_source_metadata(
+        bundle: DocumentBundle,
+        document: DocumentInput,
+    ) -> None:
+        """Replace provisional prior-output anchors with segment page metadata."""
+
+        for comparison in bundle.prior_customs_outputs:
+            for value in comparison.fields:
+                for provenance in value.provenance:
+                    local_page = provenance.page_number or 1
+                    if document.page_range:
+                        page_index = min(max(local_page - 1, 0), len(document.page_range) - 1)
+                        provenance.page_number = document.page_range[page_index]
+                    provenance.source_segment_id = document.segment_id
+
+    @staticmethod
+    def _clear_declaration_domain_evidence(
+        bundle: DocumentBundle,
+        *,
+        preserve_review_parties: bool = False,
+    ) -> None:
+        """Clear current-declaration candidates, optionally retaining party review."""
+
+        parties = bundle.declaration_facts.parties.model_copy(deep=True)
+        bundle.goods_candidates = []
+        bundle.merged_goods_candidates = []
+        bundle.invoice_line_extraction = InvoiceLineExtractionResult()
+        bundle.declaration_facts = DeclarationFactBundle(
+            parties=parties,
+        ) if preserve_review_parties else DeclarationFactBundle()
+        bundle.valuation_evidence = ValuationEvidence()
+        bundle.origin_evidence = DocumentOriginEvidence()
+        bundle.transport_evidence = TransportEvidence()
+        bundle.confirmation_requests = []
+
+    @classmethod
+    def _suppress_prior_customs_output_bundle(
+        cls,
+        bundle: DocumentBundle,
+        record: DocumentRecord,
+    ) -> None:
+        """Keep prepared-result values advisory and bar current-fact routing."""
+
+        record.role = DocumentRole.IGNORE
+        record.usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
+        warning = "Prepared customs output is comparison-only; declaration-domain facts were suppressed."
+        if warning not in record.warnings:
+            record.warnings.append(warning)
+        cls._clear_declaration_domain_evidence(bundle, preserve_review_parties=True)
+
+    @staticmethod
     def _suppress_non_authoritative_segment_bundle(
         bundle: DocumentBundle,
         record: DocumentRecord,
@@ -1849,13 +1925,7 @@ class DocumentReconciler(
         warning = f"Segment authority is {reason}; declaration-domain facts were suppressed."
         if warning not in record.warnings:
             record.warnings.append(warning)
-        bundle.goods_candidates = []
-        bundle.merged_goods_candidates = []
-        bundle.declaration_facts = DeclarationFactBundle()
-        bundle.valuation_evidence = ValuationEvidence()
-        bundle.origin_evidence = DocumentOriginEvidence()
-        bundle.transport_evidence = TransportEvidence()
-        bundle.confirmation_requests = []
+        DocumentReconciler._clear_declaration_domain_evidence(bundle)
 
     @staticmethod
     def _move_origin_evidence_to_review(

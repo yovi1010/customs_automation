@@ -13,6 +13,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentReconciler,
     DocumentRole,
     DocumentType,
+    PriorCustomsOutputField,
 )
 from customs_assistant.batch.document_intelligence.reconciler.hs_cn_taric import (
     extract_labeled_tariff_code_facts,
@@ -96,8 +97,8 @@ def test_labeled_code_facts_include_source_and_page_provenance() -> None:
     assert "HS-No 39012090" in fact.anchors[0].excerpt
 
 
-def test_set1_style_linked_documents_feed_document_hs_codes() -> None:
-    """Linked and needs-review support documents enrich the primary invoice line."""
+def test_set1_style_prior_customs_output_does_not_feed_document_hs_codes() -> None:
+    """Transport codes enrich the line while prior declaration codes stay advisory."""
 
     bundle = DocumentReconciler().reconcile_documents(
         [
@@ -162,9 +163,11 @@ def test_set1_style_linked_documents_feed_document_hs_codes() -> None:
     assert evidence is not None
     codes = {(code.normalized_code, code.source_document) for code in evidence.document_hs_codes}
     assert ("39012090", "bill_of_lading.pdf") in codes
-    assert ("39012090", "helper.md") in codes
+    assert ("39012090", "helper.md") not in codes
     assert ("39012090", "random_numbers.pdf") not in codes
     assert len(evidence.document_hs_codes) > 0
+    prior = next(item for item in bundle.prior_customs_outputs if item.source_document == "helper.md")
+    assert prior.value_for(PriorCustomsOutputField.COMMODITY_CODE).normalized_value == "39012090"
 
 
 def test_conflicting_linked_document_codes_create_review_blocker() -> None:
