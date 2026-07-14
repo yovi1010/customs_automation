@@ -11,6 +11,8 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
     ChargeAllocationResult,
     EntityGraphLink,
     PacketEntityGraph,
+    TransactionEvidenceScope,
+    build_transaction_evidence_scope,
 )
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.core.models import (
@@ -2876,6 +2878,35 @@ class DocumentBundle(BaseModel):
         """Return only deterministic approved allocations for valuation."""
 
         return [item for item in self.entity_graph.charge_allocations if item.decision.value == "approved"]
+
+    def transaction_evidence_scope(
+        self,
+        transaction_entity_id: str,
+    ) -> TransactionEvidenceScope:
+        """Return approved and ambiguous evidence for one selected transaction."""
+
+        return build_transaction_evidence_scope(
+            self.entity_graph,
+            transaction_entity_id,
+        )
+
+    def approved_charge_allocations_for_transaction(
+        self,
+        transaction_entity_id: str,
+    ) -> list[ChargeAllocationResult]:
+        """Return allocations whose charge and targets belong to one transaction."""
+
+        scope = self.transaction_evidence_scope(transaction_entity_id)
+        if not scope.ready:
+            return []
+        consumable = set(scope.consumable_entity_ids)
+        return [
+            item
+            for item in self.approved_charge_allocations()
+            if item.charge_entity_id in consumable
+            and item.allocations
+            and all(allocation.target_entity_id in consumable for allocation in item.allocations)
+        ]
 
     def fact_routing_summary(self) -> FactRoutingSummary:
         """Return safe aggregate metadata for fact routing observability.

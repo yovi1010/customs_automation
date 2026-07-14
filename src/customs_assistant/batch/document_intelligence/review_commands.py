@@ -41,6 +41,8 @@ class ReviewCommandType(StrEnum):
     RESOLVE_ISSUE = "resolve_issue"
     DISMISS_ISSUE = "dismiss_issue"
     APPROVE_LINK = "approve_link"
+    REJECT_LINK = "reject_link"
+    REOPEN_LINK = "reopen_link"
     SET_INVOICE_RELATIONSHIP = "set_invoice_relationship"
     APPROVE_ALLOCATION = "approve_allocation"
 

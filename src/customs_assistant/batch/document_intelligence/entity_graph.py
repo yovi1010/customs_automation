@@ -36,13 +36,31 @@ class InvoiceRelationshipDecision(StrEnum):
     INDEPENDENT_INVOICE = "independent_invoice"
 
 
+class GraphEntityType(StrEnum):
+    """Typed transaction evidence entity roles."""
+
+    DOCUMENT = "document"
+    TRANSPORT_DOCUMENT = "transport_document"
+    TRANSACTION = "transaction"
+    INVOICE = "invoice"
+    DECLARATION = "declaration"
+    VEHICLE = "vehicle"
+    CONTAINER = "container"
+    ORDER = "order"
+    LOT = "lot"
+    LINE = "line"
+    CHARGE = "charge"
+    PRODUCT_GRADE = "product_grade"
+
+
 class GraphEntity(_GraphModel):
     """Stable packet entity independent of filenames."""
 
     entity_id: str
-    entity_type: str
+    entity_type: GraphEntityType
     source_document_id: str | None = None
     source_line_id: str | None = None
+    observation_ids: tuple[str, ...] = ()
 
 
 class EntityLinkObservation(_GraphModel):
@@ -84,6 +102,7 @@ class EntityGraphLink(_GraphModel):
     confidence: Decimal = Field(ge=0, le=1)
     decision: LinkDecision = LinkDecision.CANDIDATE
     reviewer_command_id: str | None = None
+    reviewer_command_ids: tuple[str, ...] = ()
     usable_for: tuple[str, ...] = ()
     shipment_linkage: str = "primary_current_shipment"
     exclusion_reasons: tuple[str, ...] = ()
@@ -101,6 +120,12 @@ class EntityGraphLink(_GraphModel):
             raise ValueError("link observation is not bound to the relationship entities")
         if self.decision == LinkDecision.APPROVED and not self.observation_ids and not self.reviewer_command_id:
             raise ValueError("approved link requires evidence or reviewer command")
+        if (
+            self.reviewer_command_id
+            and self.reviewer_command_ids
+            and self.reviewer_command_id != self.reviewer_command_ids[-1]
+        ):
+            raise ValueError("reviewer_command_id must match latest command history entry")
         return self
 
 
@@ -219,6 +244,157 @@ class PacketEntityGraph(_GraphModel):
         return [item for item in self.links if item.decision == LinkDecision.APPROVED]
 
 
+class TransactionEvidenceScope(_GraphModel):
+    """Approved and ambiguous evidence projected to one selected transaction."""
+
+    transaction_entity_id: str
+    consumable_entity_ids: tuple[str, ...] = ()
+    ambiguous_link_ids: tuple[str, ...] = ()
+    unconsumed_document_entity_ids: tuple[str, ...] = ()
+
+    @property
+    def ready(self) -> bool:
+        """Return whether dependent values may consume this evidence scope."""
+
+        return not self.ambiguous_link_ids
+
+
+class TransactionNumericTotal(_GraphModel):
+    """Exact numeric total from facts linked to one transaction."""
+
+    transaction_entity_id: str
+    field_key: str
+    total: Decimal
+    consumed_entity_ids: tuple[str, ...] = ()
+    observation_ids: tuple[str, ...] = ()
+
+
+def build_transaction_evidence_scope(
+    graph: PacketEntityGraph,
+    transaction_entity_id: str,
+) -> TransactionEvidenceScope:
+    """Project approved graph evidence and unresolved associations to a transaction."""
+
+    entities_by_id = {item.entity_id: item for item in graph.entities}
+    transaction = entities_by_id.get(transaction_entity_id)
+    if transaction is None or transaction.entity_type is not GraphEntityType.TRANSACTION:
+        raise ValueError("selected transaction entity is missing or has the wrong type")
+
+    consumable = {transaction_entity_id}
+    approved = graph.approved_links()
+    changed = True
+    while changed:
+        changed = False
+        for link in approved:
+            endpoints = {link.source_entity_id, link.target_entity_id, *link.covered_entity_ids}
+            if endpoints & consumable and not endpoints <= consumable:
+                consumable.update(endpoints)
+                changed = True
+
+    ambiguous = sorted(
+        link.link_id
+        for link in graph.links
+        if link.decision is LinkDecision.CANDIDATE
+        and {link.source_entity_id, link.target_entity_id, *link.covered_entity_ids} & consumable
+    )
+    unconsumed_documents = sorted(
+        entity.entity_id
+        for entity in graph.entities
+        if entity.entity_type in {GraphEntityType.DOCUMENT, GraphEntityType.TRANSPORT_DOCUMENT}
+        and entity.entity_id not in consumable
+    )
+    return TransactionEvidenceScope(
+        transaction_entity_id=transaction_entity_id,
+        consumable_entity_ids=tuple(sorted(consumable)),
+        ambiguous_link_ids=tuple(ambiguous),
+        unconsumed_document_entity_ids=tuple(unconsumed_documents),
+    )
+
+
+def sum_transaction_numeric_facts(
+    graph: PacketEntityGraph,
+    transaction_entity_id: str,
+    facts: list[EntityFact],
+    *,
+    field_key: str,
+) -> TransactionNumericTotal:
+    """Sum only numeric facts linked through approved edges to a transaction."""
+
+    scope = build_transaction_evidence_scope(graph, transaction_entity_id)
+    if not scope.ready:
+        raise ValueError("ambiguous entity associations block dependent values")
+    selected = sorted(
+        (
+            fact
+            for fact in facts
+            if fact.field_key == field_key and fact.entity_id in scope.consumable_entity_ids
+        ),
+        key=lambda item: (item.entity_id, item.value, item.observation_ids),
+    )
+    total = Decimal("0")
+    for fact in selected:
+        try:
+            total += Decimal(fact.value.replace(",", ""))
+        except InvalidOperation as exc:
+            raise ValueError(f"non-numeric scoped fact: {fact.entity_id}") from exc
+    return TransactionNumericTotal(
+        transaction_entity_id=transaction_entity_id,
+        field_key=field_key,
+        total=total,
+        consumed_entity_ids=tuple(sorted({item.entity_id for item in selected})),
+        observation_ids=tuple(
+            sorted({observation for item in selected for observation in item.observation_ids})
+        ),
+    )
+
+
+def detect_transaction_scoped_conflicts(
+    graph: PacketEntityGraph,
+    transaction_entity_id: str,
+    facts: list[EntityFact],
+) -> list[EntityConflict]:
+    """Detect disagreements only for repeated facts on the same scoped entity."""
+
+    scope = build_transaction_evidence_scope(graph, transaction_entity_id)
+    scoped = [fact for fact in facts if fact.entity_id in scope.consumable_entity_ids]
+    grouped: dict[tuple[str, str], list[EntityFact]] = {}
+    for fact in scoped:
+        grouped.setdefault((fact.entity_id, fact.field_key), []).append(fact)
+    return [
+        conflict
+        for _, entity_facts in sorted(grouped.items())
+        for conflict in detect_entity_conflicts(entity_facts)
+    ]
+
+
+def review_entity_link(
+    link: EntityGraphLink,
+    *,
+    decision: LinkDecision,
+    reviewer_command_id: str,
+) -> EntityGraphLink:
+    """Apply a reversible link decision while preserving command history."""
+
+    if not reviewer_command_id.strip():
+        raise ValueError("reviewer command ID is required")
+    prior_history = link.reviewer_command_ids or (
+        (link.reviewer_command_id,) if link.reviewer_command_id else ()
+    )
+    history = (*prior_history, reviewer_command_id)
+    return link.model_copy(
+        update={
+            "decision": decision,
+            "reviewer_command_id": reviewer_command_id,
+            "reviewer_command_ids": history,
+            "exclusion_reasons": (
+                ("Reviewer rejected this transaction association.",)
+                if decision is LinkDecision.REJECTED
+                else ()
+            ),
+        }
+    )
+
+
 def review_invoice_relationship(
     link: EntityGraphLink,
     *,
@@ -237,11 +413,15 @@ def review_invoice_relationship(
         if relationship is InvoiceRelationshipDecision.INDEPENDENT_INVOICE
         else LinkDecision.APPROVED
     )
+    prior_history = link.reviewer_command_ids or (
+        (link.reviewer_command_id,) if link.reviewer_command_id else ()
+    )
     return link.model_copy(
         update={
             "link_type": link_type,
             "decision": decision,
             "reviewer_command_id": reviewer_command_id,
+            "reviewer_command_ids": (*prior_history, reviewer_command_id),
             "exclusion_reasons": (
                 ("Reviewer confirmed this is an independent invoice.",)
                 if relationship is InvoiceRelationshipDecision.INDEPENDENT_INVOICE
