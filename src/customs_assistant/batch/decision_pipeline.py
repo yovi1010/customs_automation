@@ -41,6 +41,7 @@ from customs_assistant.batch.declaration_line_grouping import (
 )
 from customs_assistant.batch.declaration_lines import (
     NormalizedDeclarationLine,
+    attach_prior_customs_classification_evidence,
     classification_eligible_line_hs_code,
     normalize_declaration_lines,
 )
@@ -352,6 +353,10 @@ class BatchDecisionPipeline:
                 job.packet_snapshot_ledger.current_snapshot.reviewed_rows,
             )
         lines = apply_reviewed_rows_to_normalized_lines(normalization.lines, reviewed_rows)
+        lines = attach_prior_customs_classification_evidence(
+            lines,
+            document_bundle.prior_customs_outputs,
+        )
         normalization = normalization.model_copy(update={"lines": lines}, deep=True)
         job.document_bundle = document_bundle
         job.invoice_date = job.invoice_date or _invoice_date_from_bundle(document_bundle)

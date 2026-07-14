@@ -26,6 +26,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentRecord,
     DocumentShipmentLinkage,
     DocumentType,
+    PriorCustomsOutputComparison,
+    PriorCustomsOutputField,
     TechnicalAnalysisRow,
 )
 from customs_assistant.batch.document_intelligence.entity_graph import LinkDecision, PacketEntityGraph
@@ -379,6 +381,7 @@ class DocumentSuppliedClassificationCode(BaseModel):
         raw_code: Raw source code exactly as extracted.
         jurisdiction_hint: Inferred source jurisdiction or code family.
         candidate_prefixes: Safe candidate inputs derived from the raw code.
+        evidence_refs: Page/line provenance supporting the code.
     """
 
     code: str
@@ -408,6 +411,7 @@ class DocumentSuppliedClassificationCode(BaseModel):
     normalization_status: Literal["normalized", "invalid", "ambiguous", "missing"] = "normalized"
     jurisdiction_hint: Literal["UNKNOWN", "HS", "EU_CN", "EU_TARIC", "TR_GTIP"] = "UNKNOWN"
     candidate_prefixes: list[str] = Field(default_factory=list)
+    evidence_refs: list[EvidenceProvenance] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def normalize_code(self) -> DocumentSuppliedClassificationCode:
@@ -526,6 +530,8 @@ class ClassificationEvidenceProfile(BaseModel):
         specific_gravity: Specific gravity when supplied.
         physical_form_evidence: Structured physical form facts.
         document_hs_codes: Document-supplied HS/CN/TARIC code facts.
+        prior_customs_codes: Historical customs-output codes retained only for
+            reviewer comparison.
         technical_analysis_rows: Product-matched COA/quality analyte rows.
         primary_form_indicators: Evidence pointing to primary-form goods.
         finished_article_indicators: Evidence pointing to finished articles.
@@ -559,6 +565,7 @@ class ClassificationEvidenceProfile(BaseModel):
     specific_gravity: Decimal | None = None
     physical_form_evidence: PhysicalFormEvidence | None = None
     document_hs_codes: list[DocumentSuppliedClassificationCode] = Field(default_factory=list)
+    prior_customs_codes: list[DocumentSuppliedClassificationCode] = Field(default_factory=list)
     technical_analysis_rows: list[TechnicalAnalysisRow] = Field(default_factory=list)
     primary_form_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
     finished_article_indicators: list[ClassificationEvidenceIndicator] = Field(default_factory=list)
@@ -2191,6 +2198,130 @@ def build_classification_evidence_profile(
     return profile
 
 
+def attach_prior_customs_classification_evidence(
+    lines: list[NormalizedDeclarationLine],
+    comparisons: list[PriorCustomsOutputComparison],
+) -> list[NormalizedDeclarationLine]:
+    """Attach prior customs codes as separate review-only line evidence.
+
+    Historical rates and monetary fields are deliberately ignored. A uniquely
+    matching current code scopes the prior evidence to that line; otherwise the
+    evidence is shown on every possible line with a needs-review association so
+    the workflow never guesses or silently drops a packet-level candidate.
+
+    Args:
+        lines: Current normalized declaration lines.
+        comparisons: Comparison-only facts extracted from prior customs outputs.
+
+    Returns:
+        Copies of the lines with review-only prior classification evidence.
+    """
+
+    if not lines or not comparisons:
+        return list(lines)
+
+    routed: list[list[DocumentSuppliedClassificationCode]] = [[] for _line in lines]
+    seen: list[set[tuple[str, str, int | None, str]]] = [set() for _line in lines]
+    for comparison in comparisons:
+        for field in comparison.fields:
+            if field.field_key is not PriorCustomsOutputField.COMMODITY_CODE:
+                continue
+            normalized_code = _digits(field.normalized_value or field.raw_value)
+            if not normalized_code:
+                continue
+            target_indexes = _prior_customs_code_target_indexes(normalized_code, lines)
+            association_needs_review = len(lines) > 1 and len(target_indexes) != 1
+            provenance = list(field.provenance)
+            anchor = provenance[0] if provenance else None
+            for index in target_indexes:
+                key = (
+                    normalized_code,
+                    comparison.source_document,
+                    anchor.page_number if anchor is not None else None,
+                    anchor.excerpt if anchor is not None else field.raw_value,
+                )
+                if key in seen[index]:
+                    continue
+                seen[index].add(key)
+                routed[index].append(
+                    DocumentSuppliedClassificationCode(
+                        code=field.raw_value,
+                        normalized_code=normalized_code,
+                        raw_code=field.raw_value,
+                        source_document=comparison.source_document,
+                        document_type=comparison.source_document_type,
+                        page_number=anchor.page_number if anchor is not None else None,
+                        excerpt=anchor.excerpt if anchor is not None else field.raw_value,
+                        confidence=anchor.confidence if anchor is not None else 0.75,
+                        role="customs_prior",
+                        source_role="prior_customs_output",
+                        shipment_match_status="needs_review" if association_needs_review else "linked",
+                        shipment_match_score=0.0 if association_needs_review else 1.0,
+                        usable_for=["review_only"],
+                        source_reliability_for_field="review_only",
+                        evidence_strength="audit_only",
+                        evidence_refs=provenance,
+                    )
+                )
+
+    updated: list[NormalizedDeclarationLine] = []
+    for index, line in enumerate(lines):
+        additions = routed[index]
+        if not additions:
+            updated.append(line.model_copy(deep=True))
+            continue
+        profile = line.classification_evidence or ClassificationEvidenceProfile(line_id=line.line_id)
+        prior_codes = list(profile.prior_customs_codes)
+        prior_seen = {
+            (code.normalized_code, code.source_document, code.page_number, code.excerpt)
+            for code in prior_codes
+        }
+        for code in additions:
+            key = (code.normalized_code, code.source_document, code.page_number, code.excerpt)
+            if key not in prior_seen:
+                prior_seen.add(key)
+                prior_codes.append(code)
+        evidence_refs = list(profile.evidence_refs)
+        evidence_ref_seen = {
+            (ref.source_document, ref.field_path, ref.page_number, ref.line_number, ref.excerpt)
+            for ref in evidence_refs
+        }
+        for code in additions:
+            for ref in code.evidence_refs:
+                key = (ref.source_document, ref.field_path, ref.page_number, ref.line_number, ref.excerpt)
+                if key not in evidence_ref_seen:
+                    evidence_ref_seen.add(key)
+                    evidence_refs.append(ref)
+        profile = profile.model_copy(
+            update={"prior_customs_codes": prior_codes, "evidence_refs": evidence_refs},
+            deep=True,
+        )
+        profile.summary = _classification_evidence_summary(profile)
+        updated.append(line.model_copy(update={"classification_evidence": profile}, deep=True))
+    return updated
+
+
+def _prior_customs_code_target_indexes(
+    normalized_code: str,
+    lines: list[NormalizedDeclarationLine],
+) -> list[int]:
+    """Return a unique code-matched line, or every line as review candidates."""
+
+    matches: list[int] = []
+    for index, line in enumerate(lines):
+        current_codes = [_digits(line.hs_code or "")]
+        if line.classification_evidence is not None:
+            current_codes.extend(
+                code.normalized_code for code in line.classification_evidence.document_hs_codes
+            )
+        if any(
+            current and normalized_code[: min(6, len(current))] == current[: min(6, len(current))]
+            for current in current_codes
+        ):
+            matches.append(index)
+    return matches if len(matches) == 1 else list(range(len(lines)))
+
+
 def _classification_facts(
     goods_line: DeclarationGoodsLine,
     fact_bundle: DeclarationFactBundle,
@@ -3317,6 +3448,12 @@ def _classification_evidence_summary(profile: ClassificationEvidenceProfile) -> 
         )
         if codes:
             fragments.append(f"document HS/CN {codes}")
+    if profile.prior_customs_codes:
+        prior_codes = ", ".join(
+            dict.fromkeys(code.normalized_code for code in profile.prior_customs_codes if code.normalized_code)
+        )
+        if prior_codes:
+            fragments.append(f"prior customs codes (review only) {prior_codes}")
     if profile.technical_analysis_rows:
         fragments.append(
             "analysis "

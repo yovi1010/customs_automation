@@ -22,6 +22,12 @@ if TYPE_CHECKING:
 _PRIOR_OUTPUT_TYPES = {
     DocumentType.CUSTOMS_DECLARATION,
     DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.TARIFF_NOTICE,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION,
+}
+_PRIOR_CLASSIFICATION_SOURCE_TYPES = _PRIOR_OUTPUT_TYPES | {
+    DocumentType.TRANSIT_DECLARATION,
+    DocumentType.TRANSIT_ITEM_LIST,
 }
 _AMOUNT = r"\d+(?:[\s,.]\d+)*"
 _CURRENCY = r"[A-Z]{3}"
@@ -39,6 +45,12 @@ def is_prior_customs_output_type(document_type: DocumentType) -> bool:
     """Return whether a document is a prepared customs-result source."""
 
     return document_type in _PRIOR_OUTPUT_TYPES
+
+
+def is_prior_customs_classification_source_type(document_type: DocumentType) -> bool:
+    """Return whether a document may supply review-only prior code evidence."""
+
+    return document_type in _PRIOR_CLASSIFICATION_SOURCE_TYPES
 
 
 def extract_prior_customs_output(
@@ -64,11 +76,12 @@ def extract_prior_customs_output(
         Comparison-only object when a supported prior-result field is found.
     """
 
-    if not is_prior_customs_output_type(document_type):
+    if not is_prior_customs_classification_source_type(document_type):
         return None
 
     fields: list[PriorCustomsOutputValue] = []
     seen: set[PriorCustomsOutputField] = set()
+    seen_codes: set[str] = set()
     pages = re.split(r"\f", text or "")
     for page_index, page_text in enumerate(pages):
         page_number = page_numbers[page_index] if page_index < len(page_numbers) else page_index + 1
@@ -85,20 +98,24 @@ def extract_prior_customs_output(
                 line_number=line_number,
                 segment_id=segment_id,
             ):
-                if value.field_key in seen:
+                if value.field_key is PriorCustomsOutputField.COMMODITY_CODE:
+                    if value.normalized_value in seen_codes:
+                        continue
+                    seen_codes.add(value.normalized_value)
+                elif value.field_key in seen:
                     continue
                 fields.append(value)
                 seen.add(value.field_key)
 
-    if PriorCustomsOutputField.COMMODITY_CODE not in seen:
+    if not seen_codes:
         fallback_code = re.search(
             r"\b(?:(?:commodity|taric|goods)\s*(?:code|number|no\.?|nr\.?)"
             r"|cn(?:\s*code)?|hs(?:\s*(?:code|no\.?|nr\.?))?)\b"
-            r"[\s\S]{0,240}?\b(\d{8,10})\b",
+            r"[\s\S]{0,240}?\b(\d{6,12})\b",
             text,
             flags=re.IGNORECASE,
         )
-        if fallback_code is not None:
+        if fallback_code is not None and len(fallback_code.group(1)) in {6, 8, 9, 10, 12}:
             prefix = text[: fallback_code.start(1)]
             page_index = prefix.count("\f")
             page_number = page_numbers[page_index] if page_index < len(page_numbers) else page_index + 1
@@ -217,16 +234,16 @@ def _values_from_line(
     del document_type  # The comparison object retains the source type.
     values: list[PriorCustomsOutputValue] = []
 
-    code = re.search(
+    code_matches = re.finditer(
         r"\b(?:(?:commodity|taric|goods)\s*(?:code|number|no\.?|nr\.?)"
         r"|cn(?:\s*code)?|hs(?:\s*(?:code|no\.?|nr\.?))?)"
-        r"\s*[:#-]?\s*(\d(?:[\s.]?\d){7,9})\b",
+        r"\s*[:#-]?\s*(\d(?:[\s.]?\d){5,11})\b",
         line,
         flags=re.IGNORECASE,
     )
-    if code is not None:
+    for code in code_matches:
         normalized = re.sub(r"\D", "", code.group(1))
-        if len(normalized) in {8, 9, 10}:
+        if len(normalized) in {6, 8, 9, 10, 12}:
             values.append(
                 _value(
                     PriorCustomsOutputField.COMMODITY_CODE,
@@ -444,5 +461,6 @@ def _comparison_token(value: str) -> str:
 __all__ = [
     "build_customs_output_variances",
     "extract_prior_customs_output",
+    "is_prior_customs_classification_source_type",
     "is_prior_customs_output_type",
 ]

@@ -22,7 +22,7 @@ from customs_assistant.classification.attribute_schema import (
 )
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.duty_service import TaricDutyService
-from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, Item
+from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, EvidenceProvenance, Item
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
 if TYPE_CHECKING:
@@ -124,6 +124,9 @@ class ClassificationEvidenceDossierCandidate(BaseModel):
         evidence_strength: Evidence strength label.
         usable_for: Workflows allowed to consume this candidate.
         note: Reviewer-facing limitation or routing note.
+        page_number: One-based source page number when available.
+        excerpt: Bounded source excerpt supporting the candidate.
+        evidence_refs: Full source provenance retained for review and export.
     """
 
     code: str
@@ -135,6 +138,9 @@ class ClassificationEvidenceDossierCandidate(BaseModel):
     evidence_strength: str = "corroborating"
     usable_for: list[str] = Field(default_factory=lambda: ["classification"])
     note: str = ""
+    page_number: int | None = None
+    excerpt: str = ""
+    evidence_refs: list[EvidenceProvenance] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def derive_status(self) -> ClassificationEvidenceDossierCandidate:
@@ -849,7 +855,8 @@ def approve_declaration_classification(
     actions = [
         action
         for action in workbench.review_actions
-        if action.action_id != "reviewer_decision_required"
+        if action.action_id
+        not in {"reviewer_decision_required", "prior_customs_code_confirmation"}
     ]
     comparison = _reselect_candidate_comparison(
         workbench.candidate_comparison,
@@ -978,6 +985,28 @@ def build_classification_evidence_dossier(
                         usable_for=usable_for or ["classification"],
                         note=note,
                     )
+        for prior_code in evidence.prior_customs_codes:
+            code = _digits(str(prior_code.normalized_code or prior_code.code))
+            if not code:
+                continue
+            _append_dossier_candidate(
+                candidates,
+                candidate_seen,
+                code=code,
+                description="Prior customs-output HS/CN/TARIC code",
+                source="prior_customs_output",
+                source_document=prior_code.source_document,
+                reliability="review_only",
+                evidence_strength="audit_only",
+                usable_for=["review_only"],
+                note=(
+                    "Historical customs code retained as an advisory candidate only; "
+                    "a reviewer must confirm or reject it against current legal nomenclature."
+                ),
+                page_number=prior_code.page_number,
+                excerpt=prior_code.excerpt,
+                evidence_refs=list(prior_code.evidence_refs),
+            )
         conflicts = [conflict.explanation for conflict in evidence.contradictions if conflict.explanation]
 
     for expansion in document_code_expansions or []:
@@ -1047,6 +1076,9 @@ def build_group_classification_evidence_dossier(
                 evidence_strength=candidate.evidence_strength,
                 usable_for=list(candidate.usable_for),
                 note=candidate.note,
+                page_number=candidate.page_number,
+                excerpt=candidate.excerpt,
+                evidence_refs=list(candidate.evidence_refs),
             )
         conflicts.extend(line_dossier.conflicts)
 
@@ -1333,6 +1365,9 @@ def _append_dossier_candidate(
     evidence_strength: str = "corroborating",
     usable_for: list[str] | None = None,
     note: str = "",
+    page_number: int | None = None,
+    excerpt: str = "",
+    evidence_refs: list[EvidenceProvenance] | None = None,
 ) -> None:
     digits = _digits(code)
     if not digits:
@@ -1352,6 +1387,9 @@ def _append_dossier_candidate(
             evidence_strength=evidence_strength,
             usable_for=usable_for or ["classification"],
             note=note,
+            page_number=page_number,
+            excerpt=excerpt,
+            evidence_refs=list(evidence_refs or []),
         )
     )
 
@@ -1376,10 +1414,13 @@ def _render_dossier_candidate(candidate: ClassificationEvidenceDossierCandidate)
         f"reliability={candidate.reliability}" if candidate.reliability else "",
         f"strength={candidate.evidence_strength}" if candidate.evidence_strength else "",
         "use=" + ",".join(candidate.usable_for) if candidate.usable_for else "",
+        f"page={candidate.page_number}" if candidate.page_number is not None else "",
     ]
     parts.append("(" + "; ".join(part for part in qualifiers if part) + ")")
     if candidate.note:
         parts.append(candidate.note)
+    if candidate.excerpt:
+        parts.append(f"Evidence: {candidate.excerpt}")
     return " - ".join(parts)
 
 
@@ -1578,6 +1619,18 @@ def _classification_evidence_context(line: NormalizedDeclarationLine) -> list[st
         if code_parts:
             parts.append("Document HS/CN evidence: " + ", ".join(dict.fromkeys(code_parts)))
 
+    if evidence.prior_customs_codes:
+        prior_parts = [
+            f"{code.normalized_code} ({code.source_document or code.document_type.value})"
+            for code in evidence.prior_customs_codes
+            if code.normalized_code
+        ]
+        if prior_parts:
+            parts.append(
+                "Prior customs code evidence (review only): "
+                + ", ".join(dict.fromkeys(prior_parts))
+            )
+
     if evidence.primary_form_indicators:
         parts.append(
             "Primary-form indicators: "
@@ -1640,6 +1693,20 @@ def _candidates_for_result(
             description="Document-supplied HS/CN/TARIC code",
             source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
             reasoning="Code was extracted from compact classification evidence attached to the declaration line.",
+            selected=False,
+        )
+    evidence = line.classification_evidence
+    for prior_code in evidence.prior_customs_codes if evidence is not None else []:
+        _append_candidate(
+            candidates,
+            seen,
+            code=prior_code.normalized_code or prior_code.code,
+            description="Prior customs-output HS/CN/TARIC code",
+            source=DeclarationClassificationCandidateSource.DOCUMENT_SUPPLIED,
+            reasoning=(
+                f"Historical code from {prior_code.source_document or prior_code.document_type.value}; "
+                "reviewer confirmation is required and the code cannot be selected autonomously."
+            ),
             selected=False,
         )
     for expansion in document_code_expansions:
@@ -1765,7 +1832,12 @@ def _dossier_candidate_status(
 ) -> DeclarationClassificationCandidateStatus:
     """Return declarability for a source-weighted dossier candidate."""
 
-    if source in {"document_supplied", "document_supplied_prefix", "line_source_code"}:
+    if source in {
+        "document_supplied",
+        "document_supplied_prefix",
+        "line_source_code",
+        "prior_customs_output",
+    }:
         return DeclarationClassificationCandidateStatus.DOCUMENT_SUPPLIED_UNVERIFIED
     return _candidate_status(
         digits,
@@ -2735,6 +2807,29 @@ def _review_actions(
                 reason="A human reviewer must approve or reject the selected classification before TARIC enrichment.",
             )
         )
+        prior_codes = (
+            line.classification_evidence.prior_customs_codes
+            if line.classification_evidence is not None
+            else []
+        )
+        if prior_codes:
+            displayed_codes = ", ".join(
+                dict.fromkeys(
+                    code.normalized_code or _digits(code.code)
+                    for code in prior_codes
+                    if code.normalized_code or _digits(code.code)
+                )
+            )
+            actions.append(
+                DeclarationClassificationReviewAction(
+                    action_id="prior_customs_code_confirmation",
+                    label="Confirm or reject prior customs code evidence",
+                    reason=(
+                        f"Prior customs code candidate(s) {displayed_codes} require an explicit "
+                        "reviewer selection; historical outputs are never autonomous authority."
+                    ),
+                )
+            )
     if result.needs_clarification and result.clarification_question:
         actions.append(
             DeclarationClassificationReviewAction(

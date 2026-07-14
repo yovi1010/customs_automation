@@ -20,6 +20,8 @@ DOCUMENT_TYPE_CONFIDENCE: dict[DocumentType, float] = {
     DocumentType.BILL_OF_MATERIALS: 0.8,
     DocumentType.CUSTOMS_DECLARATION: 0.84,
     DocumentType.TEMPORARY_STORAGE_DECLARATION: 0.78,
+    DocumentType.TARIFF_NOTICE: 0.84,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION: 0.82,
     DocumentType.TRANSIT_DECLARATION: 0.82,
     DocumentType.TRANSIT_ITEM_LIST: 0.78,
     DocumentType.CERTIFICATE_OF_ANALYSIS: 0.84,

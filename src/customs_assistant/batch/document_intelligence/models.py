@@ -49,6 +49,8 @@ class DocumentType(StrEnum):
     SUPPLIER_DECLARATION = "supplier_declaration"
     CUSTOMS_DECLARATION = "customs_declaration"
     TEMPORARY_STORAGE_DECLARATION = "temporary_storage_declaration"
+    TARIFF_NOTICE = "tariff_notice"
+    PRIOR_CUSTOMS_CALCULATION = "prior_customs_calculation"
     TRANSIT_DECLARATION = "transit_declaration"
     TRANSIT_ITEM_LIST = "transit_item_list"
     CERTIFICATE_OF_ANALYSIS = "certificate_of_analysis"
@@ -643,6 +645,14 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
         legal_function="customs_or_movement_context",
         usable_for=_REVIEW_ONLY_USES,
     ),
+    DocumentType.TARIFF_NOTICE: DocumentEvidencePolicy(
+        legal_function="prior_customs_classification_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
+    DocumentType.PRIOR_CUSTOMS_CALCULATION: DocumentEvidencePolicy(
+        legal_function="prior_customs_classification_context",
+        usable_for=_REVIEW_ONLY_USES,
+    ),
     DocumentType.TRANSIT_DECLARATION: DocumentEvidencePolicy(
         legal_function="customs_or_movement_context",
         usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
@@ -945,6 +955,8 @@ def document_evidence_strength_for_field(
 _AUDIT_ONLY_DOCUMENT_TYPES = {
     DocumentType.CUSTOMS_DECLARATION,
     DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.TARIFF_NOTICE,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION,
     DocumentType.TRANSIT_DECLARATION,
     DocumentType.TRANSIT_ITEM_LIST,
     DocumentType.PAYMENT_ORDER,
@@ -1133,6 +1145,8 @@ def supporting_evidence_bucket_for_field(
     if document_type in {
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
+        DocumentType.TARIFF_NOTICE,
+        DocumentType.PRIOR_CUSTOMS_CALCULATION,
         DocumentType.TRANSIT_DECLARATION,
         DocumentType.TRANSIT_ITEM_LIST,
     }:
@@ -3177,6 +3191,8 @@ class DocumentBundle(BaseModel):
             DocumentType.SERVICE_INVOICE,
             DocumentType.CUSTOMS_DECLARATION,
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TARIFF_NOTICE,
+            DocumentType.PRIOR_CUSTOMS_CALCULATION,
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
             DocumentType.CERTIFICATE_OF_ANALYSIS,

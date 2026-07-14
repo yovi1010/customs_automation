@@ -189,6 +189,12 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "customs_declaration": DocumentType.CUSTOMS_DECLARATION,
     "temporary storage declaration": DocumentType.TEMPORARY_STORAGE_DECLARATION,
     "temporary_storage_declaration": DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    "tariff notice": DocumentType.TARIFF_NOTICE,
+    "tariff_notice": DocumentType.TARIFF_NOTICE,
+    "tariff notification": DocumentType.TARIFF_NOTICE,
+    "prior customs calculation": DocumentType.PRIOR_CUSTOMS_CALCULATION,
+    "prior_customs_calculation": DocumentType.PRIOR_CUSTOMS_CALCULATION,
+    "customs duty calculation": DocumentType.PRIOR_CUSTOMS_CALCULATION,
     "transit declaration": DocumentType.TRANSIT_DECLARATION,
     "transit_declaration": DocumentType.TRANSIT_DECLARATION,
     "transit item list": DocumentType.TRANSIT_ITEM_LIST,
@@ -255,6 +261,8 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.SUPPLIER_DECLARATION: ExtractionProfile.ORIGIN,
     DocumentType.CUSTOMS_DECLARATION: ExtractionProfile.IGNORE,
     DocumentType.TEMPORARY_STORAGE_DECLARATION: ExtractionProfile.IGNORE,
+    DocumentType.TARIFF_NOTICE: ExtractionProfile.IGNORE,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION: ExtractionProfile.IGNORE,
     DocumentType.TRANSIT_DECLARATION: ExtractionProfile.TRANSPORT,
     DocumentType.TRANSIT_ITEM_LIST: ExtractionProfile.TRANSPORT,
     DocumentType.CERTIFICATE_OF_ANALYSIS: ExtractionProfile.TECHNICAL,
@@ -288,6 +296,8 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.SUPPLIER_DECLARATION: DocumentRole.SUPPORTING_ORIGIN,
     DocumentType.CUSTOMS_DECLARATION: DocumentRole.IGNORE,
     DocumentType.TEMPORARY_STORAGE_DECLARATION: DocumentRole.IGNORE,
+    DocumentType.TARIFF_NOTICE: DocumentRole.IGNORE,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION: DocumentRole.IGNORE,
     DocumentType.TRANSIT_DECLARATION: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.TRANSIT_ITEM_LIST: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.CERTIFICATE_OF_ANALYSIS: DocumentRole.SUPPORTING_GOODS_DETAIL,
@@ -303,6 +313,24 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
 }
 
 _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
+    (
+        DocumentType.TARIFF_NOTICE,
+        (
+            "tariff notice",
+            "tariff notification",
+            "taric notification",
+            "customs tariff notice",
+        ),
+    ),
+    (
+        DocumentType.PRIOR_CUSTOMS_CALCULATION,
+        (
+            "prior customs calculation",
+            "prior customs duty calculation",
+            "customs duty calculation",
+            "customs tax calculation",
+        ),
+    ),
     (
         DocumentType.CREDIT_NOTE,
         (
@@ -570,6 +598,8 @@ _LEGAL_MATERIAL_TYPES = {
     DocumentType.ATR_MOVEMENT_CERTIFICATE,
     DocumentType.CUSTOMS_DECLARATION,
     DocumentType.TEMPORARY_STORAGE_DECLARATION,
+    DocumentType.TARIFF_NOTICE,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION,
     DocumentType.TRANSIT_DECLARATION,
     DocumentType.TRANSPORT_DOCUMENT,
     DocumentType.BILL_OF_LADING,
@@ -590,6 +620,8 @@ _SAFE_SPECIFIC_TYPE_PRIORITY: dict[DocumentType, int] = {
     DocumentType.PAYMENT_ORDER: 5,
     DocumentType.CUSTOMS_DECLARATION: 6,
     DocumentType.TEMPORARY_STORAGE_DECLARATION: 6,
+    DocumentType.TARIFF_NOTICE: 6,
+    DocumentType.PRIOR_CUSTOMS_CALCULATION: 6,
     DocumentType.TRANSIT_DECLARATION: 6,
     DocumentType.TRANSIT_ITEM_LIST: 6,
     DocumentType.BILL_OF_LADING: 7,
@@ -1234,6 +1266,8 @@ class DocumentTriageClassifier:
         if document_type in {
             DocumentType.CUSTOMS_DECLARATION,
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
+            DocumentType.TARIFF_NOTICE,
+            DocumentType.PRIOR_CUSTOMS_CALCULATION,
         }:
             return self._has_customs_helper_context(text)
         if document_type == DocumentType.TRANSIT_DECLARATION:

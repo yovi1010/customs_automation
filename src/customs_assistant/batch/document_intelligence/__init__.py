@@ -103,6 +103,7 @@ from customs_assistant.batch.document_intelligence.packet_readiness import (
 from customs_assistant.batch.document_intelligence.prior_customs_outputs import (
     build_customs_output_variances,
     extract_prior_customs_output,
+    is_prior_customs_classification_source_type,
     is_prior_customs_output_type,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
@@ -324,6 +325,7 @@ __all__ = [
     "get_review_schema",
     "has_positive_air_waybill_structure",
     "invalidate_for_snapshot_change",
+    "is_prior_customs_classification_source_type",
     "is_prior_customs_output_type",
     "mark_packet_approved",
     "mark_packet_exported",

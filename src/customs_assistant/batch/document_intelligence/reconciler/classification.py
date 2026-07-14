@@ -79,6 +79,28 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
     ...,
 ] = (
     (
+        DocumentType.TARIFF_NOTICE,
+        DocumentRole.IGNORE,
+        "Tariff notice",
+        (
+            "tariff notice",
+            "tariff notification",
+            "taric notification",
+            "customs tariff notice",
+        ),
+    ),
+    (
+        DocumentType.PRIOR_CUSTOMS_CALCULATION,
+        DocumentRole.IGNORE,
+        "Prior customs calculation",
+        (
+            "prior customs calculation",
+            "prior customs duty calculation",
+            "customs duty calculation",
+            "customs tax calculation",
+        ),
+    ),
+    (
         DocumentType.CREDIT_NOTE,
         DocumentRole.SUPPORTING_VALUATION,
         "Credit note",
