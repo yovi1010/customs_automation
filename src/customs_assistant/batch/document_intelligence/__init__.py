@@ -116,6 +116,12 @@ from customs_assistant.batch.document_intelligence.review_queue import (
     apply_review_queue_action,
     build_review_queue,
 )
+from customs_assistant.batch.document_intelligence.review_questions import (
+    EvidenceSpecificReviewQuestion,
+    ReviewImpactDomain,
+    ReviewQuestionEvidence,
+    build_evidence_specific_review_questions,
+)
 from customs_assistant.batch.document_intelligence.review_schemas import (
     get_review_schema,
     supported_review_document_types,
@@ -201,6 +207,7 @@ __all__ = [
     "DocumentValidationReport",
     "DocumentValidationSeverity",
     "DocumentValidationStatus",
+    "EvidenceSpecificReviewQuestion",
     "ExtractionProfile",
     "FactRoutingSummary",
     "FieldVerificationBatch",
@@ -249,11 +256,13 @@ __all__ = [
     "ReviewFieldCorrection",
     "ReviewFieldSpec",
     "ReviewFieldType",
+    "ReviewImpactDomain",
     "ReviewLineItemColumnSpec",
     "ReviewQueue",
     "ReviewQueueItem",
     "ReviewQueueSection",
     "ReviewQueueSourceReference",
+    "ReviewQuestionEvidence",
     "ReviewTotalsMode",
     "ReviewTotalsPolicy",
     "ReviewUiSection",
@@ -283,6 +292,7 @@ __all__ = [
     "build_packet_readiness_state",
     "build_packet_review_issue_sections",
     "build_packet_review_summary",
+    "build_evidence_specific_review_questions",
     "build_review_queue",
     "compute_invalidation",
     "current_artifact",

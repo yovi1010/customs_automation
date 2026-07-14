@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from customs_assistant.batch.document_intelligence.entity_graph import (
     InvoiceRelationshipDecision,
 )
+from customs_assistant.batch.document_intelligence.review_questions import (
+    ReviewImpactDomain,  # noqa: TC001 - Pydantic resolves this enum at runtime.
+)
 from customs_assistant.core.observations import ExactCustomsNumber  # noqa: TC001
 
 
@@ -72,6 +75,7 @@ class PacketReviewCommand(_ReviewModel):
     after_value: str | None = None
     goods_row: ReviewedGoodsRow | None = None
     observation_ids: tuple[str, ...] = ()
+    invalidated_domains: tuple[ReviewImpactDomain, ...] = ()
 
     @model_validator(mode="after")
     def validate_payload(self) -> Self:
@@ -90,6 +94,13 @@ class PacketReviewCommand(_ReviewModel):
             item.value for item in InvoiceRelationshipDecision
         }:
             raise ValueError("invoice relationship command requires a supported decision")
+        if self.command_type == ReviewCommandType.RESOLVE_ISSUE:
+            if self.before_value is None or self.after_value is None:
+                raise ValueError("issue resolution requires before_value and after_value")
+            if not self.observation_ids:
+                raise ValueError("issue resolution requires evidence observation_ids")
+            if not self.invalidated_domains:
+                raise ValueError("issue resolution requires invalidated_domains")
         return self
 
     def payload_sha256(self) -> str:

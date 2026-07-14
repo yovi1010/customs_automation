@@ -8,6 +8,10 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from customs_assistant.batch.document_intelligence.models import PacketDocumentChecklist
+from customs_assistant.batch.document_intelligence.review_questions import (
+    EvidenceSpecificReviewQuestion,
+    build_evidence_specific_review_questions,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationIssue,
     DocumentValidationReport,
@@ -58,9 +62,7 @@ PACKET_REVIEW_ISSUE_SECTION_ORDER: tuple[PacketReviewIssueSection, ...] = (
     PacketReviewIssueSection.CERTIFICATES,
     PacketReviewIssueSection.OTHER,
 )
-_PACKET_REVIEW_ISSUE_SECTION_INDEX = {
-    section: index for index, section in enumerate(PACKET_REVIEW_ISSUE_SECTION_ORDER)
-}
+_PACKET_REVIEW_ISSUE_SECTION_INDEX = {section: index for index, section in enumerate(PACKET_REVIEW_ISSUE_SECTION_ORDER)}
 _PACKET_REVIEW_ISSUE_SEVERITY_ORDER = {
     DocumentValidationSeverity.BLOCKING: 0,
     DocumentValidationSeverity.REVIEW_REQUIRED: 1,
@@ -155,11 +157,10 @@ class PacketReviewSummary(BaseModel):
     blocking_issue_count: int = Field(default=0, ge=0)
     review_issue_count: int = Field(default=0, ge=0)
     requires_primary_invoice_confirmation: bool = False
-    document_checklist: PacketDocumentChecklist = Field(
-        default_factory=PacketDocumentChecklist
-    )
+    document_checklist: PacketDocumentChecklist = Field(default_factory=PacketDocumentChecklist)
     issues: list[PacketReviewIssueCard] = Field(default_factory=list)
     issue_sections: list[PacketReviewIssueSectionSummary] = Field(default_factory=list)
+    review_questions: list[EvidenceSpecificReviewQuestion] = Field(default_factory=list)
 
 
 def route_packet_review_issue(issue: DocumentValidationIssue) -> PacketReviewIssueSection:
@@ -212,11 +213,7 @@ def route_packet_review_issue(issue: DocumentValidationIssue) -> PacketReviewIss
     if field_key in _TOTAL_FIELD_KEYS:
         return PacketReviewIssueSection.TOTALS
 
-    if (
-        issue_id == "origin_country_mismatch"
-        or field_key.startswith("origin.")
-        or field_key in _ORIGIN_FIELD_KEYS
-    ):
+    if issue_id == "origin_country_mismatch" or field_key.startswith("origin.") or field_key in _ORIGIN_FIELD_KEYS:
         return PacketReviewIssueSection.ORIGIN
 
     if field_key.startswith("valuation.") or field_key.startswith("incoterm."):
@@ -255,10 +252,7 @@ def _build_packet_review_issue_cards(
 ) -> list[PacketReviewIssueCard]:
     """Return issue cards sorted by section, severity, then source order."""
 
-    indexed_cards = [
-        (index, _packet_review_issue_card_from_validation(issue))
-        for index, issue in enumerate(issues)
-    ]
+    indexed_cards = [(index, _packet_review_issue_card_from_validation(issue)) for index, issue in enumerate(issues)]
     return [
         card
         for _, card in sorted(
@@ -335,15 +329,13 @@ def packet_review_status_from_validation(
     """
 
     has_blocking_issue = report.blocking_issue_count > 0 or any(
-        issue.severity == DocumentValidationSeverity.BLOCKING
-        for issue in report.issues
+        issue.severity == DocumentValidationSeverity.BLOCKING for issue in report.issues
     )
     if has_blocking_issue or report.status == DocumentValidationStatus.BLOCKED:
         return PacketReviewStatus.BLOCKED
 
     has_review_issue = report.review_issue_count > 0 or any(
-        issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED
-        for issue in report.issues
+        issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED for issue in report.issues
     )
     if has_review_issue or report.status == DocumentValidationStatus.REVIEW_REQUIRED:
         return PacketReviewStatus.NEEDS_REVIEW
@@ -372,10 +364,9 @@ def build_packet_review_summary(
         issue_count=len(report.issues),
         blocking_issue_count=report.blocking_issue_count,
         review_issue_count=report.review_issue_count,
-        requires_primary_invoice_confirmation=(
-            report.requires_primary_invoice_confirmation
-        ),
+        requires_primary_invoice_confirmation=(report.requires_primary_invoice_confirmation),
         document_checklist=report.document_checklist.model_copy(deep=True),
         issues=issue_cards,
         issue_sections=_build_packet_review_issue_sections_from_cards(issue_cards),
+        review_questions=build_evidence_specific_review_questions(report),
     )

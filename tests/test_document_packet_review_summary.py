@@ -74,9 +74,7 @@ def test_review_issues_map_to_needs_review() -> None:
 
     assert summary.status == PacketReviewStatus.NEEDS_REVIEW
     assert summary.can_process is True
-    assert [issue.issue_id for issue in summary.issues] == [
-        "missing_fact:invoice.invoice_number"
-    ]
+    assert [issue.issue_id for issue in summary.issues] == ["missing_fact:invoice.invoice_number"]
 
 
 def test_blocking_issues_map_to_blocked() -> None:
@@ -98,9 +96,7 @@ def test_blocking_issues_map_to_blocked() -> None:
 
     assert summary.status == PacketReviewStatus.BLOCKED
     assert summary.can_process is False
-    assert [issue.issue_id for issue in summary.issues] == [
-        "missing_primary_goods_invoice"
-    ]
+    assert [issue.issue_id for issue in summary.issues] == ["missing_primary_goods_invoice"]
 
 
 def test_blocking_issue_count_overrides_inconsistent_pass_status() -> None:
@@ -471,6 +467,7 @@ def test_summary_output_is_deterministic_snapshot() -> None:
                 ],
             },
         ],
+        "review_questions": [],
     }
 
 
