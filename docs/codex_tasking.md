@@ -69,14 +69,62 @@ CUSTOMS_USE_MOCK_LLM=true python tools/run_live_packet_regression.py
 
 ## Live Verification
 
-Live verification is manual and opt-in. It requires local raw packet paths in
-the fixture manifests plus an explicit environment gate:
+Live verification is manual and opt-in. Raw document paths are never stored in
+fixture manifests. Supply a content-addressed `packet_live_map.v1` JSON file per
+packet from a directory outside the Git worktree. The map must contain absolute
+paths and SHA-256 hashes for every manifest file ID.
 
-```bash
-LIVE_LLM_REGRESSION=1 python tools/run_live_packet_regression.py --live
+The external map shape is:
+
+```json
+{
+  "schema_version": "packet_live_map.v1",
+  "packet_id": "SET_5",
+  "corpus_version": "approved-redacted-v1",
+  "population": "approved_redacted_live",
+  "ocr_cost_per_page_usd": "0.001",
+  "documents": [
+    {
+      "file_id": 1,
+      "path": "C:/secure/customs-packets/SET_5.pdf",
+      "sha256": "<64 lowercase hex characters>"
+    }
+  ]
+}
 ```
 
-Do not run live verification in default CI or ordinary unit tests.
+For shadow runs, use `authorized_private_pilot` as the population. The
+multi-packet tool expects each map to be named `<PACKET_ID>.json`.
+
+Use `shadow-live` for authorized private pilot packets. It exercises runtime
+OCR, triage, verification, classification, origin, valuation, and TARIC stages,
+but its results cannot promote a release:
+
+```bash
+LIVE_LLM_REGRESSION=1 python tools/run_live_packet_regression.py \
+  --mode shadow-live --raw-map-dir C:/secure/customs-live-maps
+```
+
+Use `protected-live` only with an approved, redacted corpus. Every map must use
+the `approved_redacted_live` population and declare the OCR cost per page:
+
+```bash
+LIVE_LLM_REGRESSION=1 python tools/run_live_packet_regression.py \
+  --mode protected-live --raw-map-dir C:/secure/customs-live-maps \
+  --report-output-dir C:/secure/customs-live-reports
+```
+
+Live modes fail if any required stage is replayed. They emit only PII-safe stage
+telemetry and aggregate quality metrics. Adapter invocations are recorded only
+at actual runtime boundaries; provider call counts declare whether they were
+measured at the provider or high-level adapter boundary. The promotion gate
+requires stable source/content line recall, Decimal money/currency equality,
+exact TARIC code, retrieved and exact duty rate, material origin agreement,
+valuation reconciliation, and UI/backend agreement, with no critical silent
+errors. Full snapshots, comparison diffs, raw maps, screenshots, and reports
+must remain outside Git. Do not run live verification in default CI or ordinary
+unit tests. `--live` remains only as a deprecated alias for
+`--mode protected-live`.
 
 ## Final Response Checklist
 

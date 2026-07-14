@@ -9,7 +9,7 @@ from pathlib import Path
 
 from customs_assistant.classification.attribute_schema import AttributeSchemaRegistry, normalize_chapter
 from customs_assistant.core.config import get_classification_config, get_config
-from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +20,18 @@ class ContextEngine:
     Uses hierarchical retrieval - only loads notes for relevant chapters.
     """
 
-    def __init__(self, data_path: str | None = None):
-        """Initialize with path to data directory."""
+    def __init__(
+        self,
+        data_path: str | None = None,
+        llm_provider: BaseLLMProvider | None = None,
+    ) -> None:
+        """Initialize context data and the optional shared LLM provider.
+
+        Args:
+            data_path: Optional classification data directory.
+            llm_provider: Provider shared with the parent classifier.
+        """
+        self._llm_provider = llm_provider
         if data_path:
             self.data_path = Path(data_path)
         else:
@@ -347,7 +357,7 @@ class ContextEngine:
             List of 2-digit chapter codes, or None if the call fails.
         """
         config = get_classification_config()
-        provider = get_llm_provider(config)
+        provider = self._llm_provider or get_llm_provider(config)
 
         prompt = f"""You are a customs classification expert. Given this product description,
 return ONLY a JSON array of the 3-5 most likely HS chapters (2-digit codes).

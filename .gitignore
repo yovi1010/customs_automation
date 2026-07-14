@@ -77,6 +77,13 @@ htmlcov/
 
 # Local/private customs packet fixtures
 tests/fixtures/private_packets/
+*.packet-live-map.json
+*.packet-live-report.json
+packet_live_reports/
+protected_packet_artifacts/
+tests/regression/live_artifacts/
+tests/fixtures/**/live_path_maps/
+tests/fixtures/**/screenshots/
 tests/fixtures/**/private_packets/
 tests/fixtures/**/local_private/
 tests/fixtures/**/raw_documents/

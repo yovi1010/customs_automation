@@ -10,7 +10,8 @@ snapshots when the change affects cross-stage behavior.
 | Packet stage integration | Upload/OCR review, triage, segment review, bundle validation, declaration lines, classification workbench, valuation worksheet, origin/duty, and TARIC enrichment. | `tests/test_batch_bundled_pdf_detection.py`, `tests/test_batch_ocr_quality_review_layer.py`, `tests/test_batch_processor_document_bundle_pipeline.py`, `tests/test_document_validation_report.py`, `tests/test_batch_pipeline_evidence_gating.py`, `tests/test_batch_taric_enrichment_pipeline.py`. | No |
 | Packet snapshots | End-to-end route/helper replay for SET_5 through SET_9 with committed OCR/LLM replay data and sanitized expected snapshots. | `python -m pytest tests/regression/test_packet_regression.py -m packet_regression -q` | No |
 | Privacy and logging | Prove default logs and telemetry do not expose raw OCR, prompts, evidence snippets, or sensitive identifiers. | `tests/test_batch_logging_contracts.py`, `tests/test_observability_foundation.py`, `tests/test_spr_048_sensitive_logging.py`. | No |
-| Manual live verification | Optional maintainer check against local raw packets and live providers. | `LIVE_LLM_REGRESSION=1 python tools/run_live_packet_regression.py --live` | Yes, gated |
+| Shadow-live verification | Runtime-provider check on authorized private pilot packets; cannot promote. External hashed raw maps are required. | `LIVE_LLM_REGRESSION=1 python tools/run_live_packet_regression.py --mode shadow-live --raw-map-dir <external-dir>` | Yes, gated |
+| Protected-live verification | Promotion-gating check on an approved redacted corpus. Fails on replayed stages and emits content-free telemetry/metrics only. | `LIVE_LLM_REGRESSION=1 python tools/run_live_packet_regression.py --mode protected-live --raw-map-dir <external-dir> --report-output-dir <external-dir>` | Yes, gated |
 
 ## Golden Packet Coverage
 

@@ -121,6 +121,7 @@ def test_live_packet_regression_requires_explicit_env_gate(
         _assert_live_provider_mode_allowed(manifest)
 
     monkeypatch.setenv(LIVE_LLM_REGRESSION_ENV_VAR, "1")
+    monkeypatch.delenv("CUSTOMS_USE_MOCK_LLM", raising=False)
     _assert_live_provider_mode_allowed(manifest)
 
 

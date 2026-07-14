@@ -99,9 +99,12 @@ async def test_llm_chapter_identification_filters_invalid_chapters(monkeypatch) 
 
     monkeypatch.setattr(
         "customs_assistant.classification.context.get_llm_provider",
-        lambda config: DummyProvider(),
+        lambda config: pytest.fail("injected provider must be reused"),
     )
-    engine = ContextEngine(data_path="missing-data-path")
+    engine = ContextEngine(
+        data_path="missing-data-path",
+        llm_provider=DummyProvider(),
+    )
 
     chapters = await engine.identify_chapters_via_llm("industrial computer")
 

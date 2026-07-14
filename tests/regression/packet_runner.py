@@ -1,20 +1,25 @@
-"""Offline packet regression runner for batch declaration workflows."""
+"""Replay, shadow-live, and protected-live batch packet runner."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import difflib
+import hashlib
 import json
+import logging
 import os
 import re
-from dataclasses import dataclass
+import time
+import uuid
+from dataclasses import dataclass, field
 from datetime import date  # noqa: TC003
 from decimal import Decimal
+from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.main import (
     _batch_origin_config_from_form,
@@ -23,17 +28,48 @@ from app.main import (
     _primary_verified_invoice_text,
     _review_state_from_form,
 )
-from customs_assistant.batch.declaration_classification import DocumentCodeCandidateExpansion
+from app.pages.batch.fasthtml_routes import review_grid_row_payload
+from customs_assistant.batch.declaration_origin import (
+    ContentRepositoryDeclarationOriginRuleProvider,
+    DeclarationOriginPsrRule,
+)
+from customs_assistant.batch.document_intelligence import (
+    DocumentObjectExtractionAgent,
+    DocumentTriageClassifier,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageGroup,
     DocumentTriageResult,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
 from customs_assistant.batch.models import BatchJob, JobStatus, SupportingDocContext, UploadedInvoice
+from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_quality import OcrPageResult
 from customs_assistant.batch.processor import BatchProcessor
-from customs_assistant.core.duty_service import DutyResult
-from customs_assistant.core.models import ClassificationResult, ConfidenceLevel, ValuationResult
+from customs_assistant.core.config import (
+    ModelConfig,
+    get_classification_config,
+    get_config,
+    get_valuation_config,
+)
+from customs_assistant.core.content.repository import ContentRepository
+from customs_assistant.core.duty_service import DutyResult, TaricDutyService
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.models import (
+    ClassificationResult,
+    ConfidenceLevel,
+    ValuationResult,
+)
+from customs_assistant.costs import usage_recorder
+from customs_assistant.costs.per_decision_estimator import PerDecisionCostEstimator
+from customs_assistant.testing.document_ai_eval import MetricResult
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from customs_assistant.batch.declaration_classification import (
+        DocumentCodeCandidateExpansion,
+    )
 
 JsonValue = object
 JsonDict = dict[str, object]
@@ -41,6 +77,444 @@ JsonDict = dict[str, object]
 LIVE_PROVIDER_ENV_VAR = "CUSTOMS_PACKET_REGRESSION_LIVE"
 LIVE_LLM_REGRESSION_ENV_VAR = "LIVE_LLM_REGRESSION"
 UPDATE_SNAPSHOTS_ENV_VAR = "CUSTOMS_PACKET_REGRESSION_UPDATE_SNAPSHOTS"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+REQUIRED_LIVE_STAGES = (
+    "ocr",
+    "triage",
+    "verifier",
+    "classification",
+    "origin",
+    "valuation",
+    "taric",
+)
+
+_T = TypeVar("_T")
+
+
+class PacketRunMode(StrEnum):
+    """Named packet-runner modes with distinct safety semantics."""
+
+    REPLAY = "replay"
+    SHADOW_LIVE = "shadow-live"
+    PROTECTED_LIVE = "protected-live"
+
+
+class LiveExecutionSource(StrEnum):
+    """Whether a stage used runtime adapters or saved replay evidence."""
+
+    RUNTIME = "runtime"
+    REPLAY = "replay"
+
+
+class LivePopulation(StrEnum):
+    """Approved populations accepted by the local raw-document map."""
+
+    AUTHORIZED_PRIVATE_PILOT = "authorized_private_pilot"
+    APPROVED_REDACTED_LIVE = "approved_redacted_live"
+
+
+class SafeErrorCategory(StrEnum):
+    """Low-cardinality provider failure categories safe for reports."""
+
+    NONE = "none"
+    TIMEOUT = "timeout"
+    VALIDATION = "validation"
+    PROVIDER = "provider"
+    CANCELLED = "cancelled"
+    UNKNOWN = "unknown"
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LiveRawDocument(_StrictModel):
+    """One content-addressed local document reference kept outside Git."""
+
+    file_id: int = Field(ge=1)
+    path: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PacketLiveRawMap(_StrictModel):
+    """External path map authorizing one shadow/protected live packet run."""
+
+    schema_version: Literal["packet_live_map.v1"] = "packet_live_map.v1"
+    packet_id: str = Field(min_length=1)
+    corpus_version: str = Field(min_length=1)
+    population: LivePopulation
+    documents: list[LiveRawDocument] = Field(min_length=1)
+    ocr_cost_per_page_usd: Decimal | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_unique_file_ids(self) -> PacketLiveRawMap:
+        """Reject ambiguous mappings before reading any protected bytes."""
+
+        file_ids = [document.file_id for document in self.documents]
+        if len(file_ids) != len(set(file_ids)):
+            raise ValueError("live raw document file_id values must be unique")
+        return self
+
+
+class LiveStageTelemetry(_StrictModel):
+    """PII-safe execution and cost evidence for one required live stage."""
+
+    stage: str
+    execution_source: LiveExecutionSource
+    provider: str
+    model: str
+    version: str
+    adapter_invocation_count: int = Field(ge=0)
+    provider_call_count: int = Field(ge=0)
+    provider_call_count_scope: Literal[
+        "provider_boundary",
+        "adapter_boundary",
+        "not_applicable",
+    ] = "provider_boundary"
+    success_count: int = Field(ge=0)
+    error_count: int = Field(ge=0)
+    latency_total_ms: float | None = Field(default=None, ge=0)
+    latency_p95_ms: float | None = Field(default=None, ge=0)
+    error_category: SafeErrorCategory = SafeErrorCategory.NONE
+    cost_estimate_usd: Decimal | None = Field(default=None, ge=0)
+    cost_basis: Literal[
+        "actual_usage",
+        "configured_per_page",
+        "not_available",
+        "not_applicable",
+    ] = "not_available"
+
+
+class PacketLiveEvaluationReport(_StrictModel):
+    """Content-free shadow/protected report suitable for local retention."""
+
+    schema_version: Literal["packet_live_report.v1"] = "packet_live_report.v1"
+    run_id: str
+    packet_ref: str
+    corpus_ref: str
+    mode: Literal["shadow-live", "protected-live"]
+    population: LivePopulation
+    stages: list[LiveStageTelemetry]
+    metrics: dict[str, MetricResult]
+    critical_silent_error_count: int = Field(ge=0)
+    can_promote: bool = False
+
+
+def live_failure_payload(
+    mode: PacketRunMode,
+    exc: BaseException,
+) -> dict[str, str]:
+    """Return a content-free terminal failure payload for live CLIs."""
+
+    return {
+        "schema_version": "packet_live_failure.v1",
+        "run_id": uuid.uuid4().hex,
+        "mode": mode.value,
+        "status": "failed",
+        "error_category": _safe_error_category(exc).value,
+    }
+
+
+@dataclass
+class _LiveStageAccumulator:
+    """Mutable local collector that emits only the safe stage contract."""
+
+    stage: str
+    provider: str
+    model: str
+    version: str
+    execution_source: LiveExecutionSource = LiveExecutionSource.RUNTIME
+    adapter_invocation_count: int = 0
+    provider_call_count: int = 0
+    provider_call_count_scope: Literal[
+        "provider_boundary",
+        "adapter_boundary",
+        "not_applicable",
+    ] = "provider_boundary"
+    success_count: int = 0
+    error_count: int = 0
+    latencies_ms: list[float] = field(default_factory=list)
+    error_category: SafeErrorCategory = SafeErrorCategory.NONE
+    cost_estimate_usd: Decimal | None = None
+    cost_basis: Literal[
+        "actual_usage",
+        "configured_per_page",
+        "not_available",
+        "not_applicable",
+    ] = "not_available"
+    observed_providers: set[str] = field(default_factory=set)
+
+    async def measure(
+        self,
+        operation: Callable[[], Awaitable[_T]],
+        *,
+        provider_call: bool = True,
+    ) -> _T:
+        """Measure one adapter invocation without retaining inputs or outputs."""
+
+        self.adapter_invocation_count += 1
+        if provider_call:
+            self.provider_call_count += 1
+        provider_calls_start = self.provider_call_count
+        usage_start = len(usage_recorder.records())
+        started = time.perf_counter()
+        try:
+            result = await operation()
+        except BaseException as exc:
+            self.error_count += 1
+            self.error_category = _safe_error_category(exc)
+            raise
+        else:
+            self.success_count += 1
+            return result
+        finally:
+            if provider_call or self.provider_call_count == provider_calls_start:
+                self.latencies_ms.append((time.perf_counter() - started) * 1000)
+            if provider_call:
+                self._add_actual_usage_cost(usage_start)
+
+    async def measure_provider_call(
+        self,
+        operation: Callable[[], Awaitable[_T]],
+    ) -> _T:
+        """Measure one external provider call nested inside a runtime adapter."""
+
+        self.provider_call_count += 1
+        usage_start = len(usage_recorder.records())
+        started = time.perf_counter()
+        try:
+            result = await operation()
+        except BaseException as exc:
+            self.error_count += 1
+            self.error_category = _safe_error_category(exc)
+            raise
+        else:
+            self.success_count += 1
+            return result
+        finally:
+            self.latencies_ms.append((time.perf_counter() - started) * 1000)
+            self._add_actual_usage_cost(usage_start)
+
+    def record_provider_calls(self, count: int) -> None:
+        """Record provider attempts exposed by a runtime adapter result."""
+
+        self.provider_call_count += max(count, 0)
+
+    def observe_provider(self, provider: str) -> None:
+        """Record a trusted low-cardinality provider identity from runtime output."""
+
+        if provider:
+            self.observed_providers.add(provider)
+
+    def record_partial_provider_error(self) -> None:
+        """Record a typed partial provider failure returned as a normal result."""
+
+        self.error_count += 1
+        self.error_category = SafeErrorCategory.PROVIDER
+
+    def add_configured_cost(self, amount: Decimal) -> None:
+        """Add an explicitly versioned non-token provider cost assumption."""
+
+        self.cost_estimate_usd = (self.cost_estimate_usd or Decimal("0")) + amount
+        self.cost_basis = "configured_per_page"
+
+    def to_telemetry(self) -> LiveStageTelemetry:
+        """Freeze this accumulator into the PII-safe public contract."""
+
+        ordered = sorted(self.latencies_ms)
+        p95 = ordered[min(max(round(len(ordered) * 0.95) - 1, 0), len(ordered) - 1)] if ordered else 0.0
+        return LiveStageTelemetry(
+            stage=self.stage,
+            execution_source=self.execution_source,
+            provider=(
+                "+".join(sorted(self.observed_providers))
+                if self.observed_providers
+                else self.provider
+            ),
+            model=self.model,
+            version=self.version,
+            adapter_invocation_count=self.adapter_invocation_count,
+            provider_call_count=self.provider_call_count,
+            provider_call_count_scope=self.provider_call_count_scope,
+            success_count=self.success_count,
+            error_count=self.error_count,
+            latency_total_ms=round(sum(self.latencies_ms), 3) if ordered else None,
+            latency_p95_ms=round(p95, 3) if ordered else None,
+            error_category=self.error_category,
+            cost_estimate_usd=self.cost_estimate_usd,
+            cost_basis=self.cost_basis,
+        )
+
+    def _add_actual_usage_cost(self, start_index: int) -> None:
+        records = usage_recorder.records()[start_index:]
+        if not records:
+            return
+        estimator = PerDecisionCostEstimator()
+        amount = Decimal("0")
+        for record in records:
+            rate = estimator.rate_for(record.provider, record.model_id)
+            amount += (
+                Decimal(record.input_tokens)
+                * Decimal(str(rate.input_usd_per_1m))
+                / Decimal("1000000")
+            )
+            amount += (
+                Decimal(record.output_tokens)
+                * Decimal(str(rate.output_usd_per_1m))
+                / Decimal("1000000")
+            )
+        self.cost_estimate_usd = (self.cost_estimate_usd or Decimal("0")) + amount
+        self.cost_basis = "actual_usage"
+
+
+class _MeasuredClassificationProvider:
+    """Runtime classifier proxy with content-free telemetry."""
+
+    def __init__(self, target: object, stage: _LiveStageAccumulator) -> None:
+        self._target = target
+        self._stage = stage
+        self._model_provider = stage.provider
+        self._model_id = stage.model
+
+    async def classify(self, item: object) -> ClassificationResult:
+        method = self._target.classify  # type: ignore[attr-defined]
+        return await self._stage.measure(
+            lambda: method(item),
+            provider_call=False,
+        )
+
+
+class _MeasuredLLMProvider(BaseLLMProvider):
+    """LLM proxy that counts calls without retaining prompts or responses."""
+
+    def __init__(
+        self,
+        target: BaseLLMProvider,
+        stage: _LiveStageAccumulator,
+    ) -> None:
+        self._target = target
+        self._stage = stage
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        """Delegate one text generation through content-free measurement."""
+
+        return await self._stage.measure_provider_call(
+            lambda: self._target.generate(
+                prompt,
+                system=system,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=json_mode,
+                tools=tools,
+            )
+        )
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        """Delegate one image generation through content-free measurement."""
+
+        return await self._stage.measure_provider_call(
+            lambda: self._target.generate_with_image(
+                prompt,
+                image_base64,
+                system=system,
+                temperature=temperature,
+                json_mode=json_mode,
+            )
+        )
+
+
+class _MeasuredValuationProvider:
+    """Runtime valuation proxy with content-free telemetry."""
+
+    def __init__(self, target: object, stage: _LiveStageAccumulator) -> None:
+        self._target = target
+        self._stage = stage
+        self._model_provider = stage.provider
+        self._model_id = stage.model
+
+    async def calculate(self, input_data: object, item_info: object) -> ValuationResult:
+        method = self._target.calculate  # type: ignore[attr-defined]
+        return await self._stage.measure(
+            lambda: method(input_data, item_info),
+            provider_call=False,
+        )
+
+
+class _MeasuredOriginProvider:
+    """Runtime origin-rule proxy with content-free telemetry."""
+
+    def __init__(self, target: object, stage: _LiveStageAccumulator) -> None:
+        self._target = target
+        self._stage = stage
+
+    async def get_origin_rules(
+        self,
+        agreement_slug: str,
+        hs_code: str,
+    ) -> list[DeclarationOriginPsrRule]:
+        method = self._target.get_origin_rules  # type: ignore[attr-defined]
+        return await self._stage.measure(
+            lambda: method(agreement_slug, hs_code),
+            provider_call=False,
+        )
+
+
+class _MeasuredTaricProvider:
+    """Runtime TARIC proxy with content-free telemetry."""
+
+    def __init__(self, target: object, stage: _LiveStageAccumulator) -> None:
+        self._target = target
+        self._stage = stage
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        *,
+        reference_date: date | str | None = None,
+    ) -> DutyResult:
+        method = self._target.get_duty_rate_with_warnings  # type: ignore[attr-defined]
+        result = await self._stage.measure(
+            lambda: method(
+                taric_code,
+                origin_country,
+                reference_date=reference_date,
+            )
+        )
+        if result.fallbacks or str(result.lookup_outcome or "").endswith(
+            "upstream_failure"
+        ):
+            self._stage.record_partial_provider_error()
+        return result
+
+
+def _safe_error_category(exc: BaseException) -> SafeErrorCategory:
+    """Map an exception type to a non-sensitive report category."""
+
+    if isinstance(exc, asyncio.CancelledError):
+        return SafeErrorCategory.CANCELLED
+    if isinstance(exc, TimeoutError):
+        return SafeErrorCategory.TIMEOUT
+    if isinstance(exc, (ValueError, TypeError)):
+        return SafeErrorCategory.VALIDATION
+    if isinstance(exc, (ConnectionError, OSError, RuntimeError)):
+        return SafeErrorCategory.PROVIDER
+    return SafeErrorCategory.UNKNOWN
 
 
 class PacketPageFixture(BaseModel):
@@ -68,6 +542,8 @@ class PacketTriageGroupFixture(BaseModel):
 class PacketDocumentFixture(BaseModel):
     """Uploaded packet document fixture with saved OCR and review state."""
 
+    model_config = ConfigDict(extra="forbid")
+
     file_id: int
     filename: str
     is_primary: bool = False
@@ -75,8 +551,6 @@ class PacketDocumentFixture(BaseModel):
     pages: list[PacketPageFixture]
     triage_groups: list[PacketTriageGroupFixture]
     review_fields: dict[str, object] = Field(default_factory=dict)
-    local_path_env: str | None = None
-    local_path: str | None = None
 
 
 class ClassificationReplayFixture(BaseModel):
@@ -143,6 +617,9 @@ class PacketRegressionResult:
     packet_id: str
     job_id: str
     snapshot: JsonDict
+    mode: PacketRunMode = PacketRunMode.REPLAY
+    stage_telemetry: tuple[LiveStageTelemetry, ...] = ()
+    live_report: PacketLiveEvaluationReport | None = None
 
 
 class PacketComparisonReport(BaseModel):
@@ -302,24 +779,76 @@ class _ReplayTaricRiskProvider:
         return DutyResult(rate=decision.rate)
 
 
+def _resolve_run_mode(
+    *,
+    mode: PacketRunMode | str,
+    live_provider_mode: bool,
+) -> PacketRunMode:
+    """Resolve the deprecated live boolean without accepting ambiguous modes."""
+
+    resolved_mode = PacketRunMode(mode)
+    if live_provider_mode:
+        if resolved_mode is not PacketRunMode.REPLAY:
+            raise ValueError("live_provider_mode cannot be combined with an explicit mode")
+        return PacketRunMode.PROTECTED_LIVE
+    return resolved_mode
+
+
 async def run_packet_regression(
     packet_dir: str | Path,
     *,
     review_override_file: str | Path | None = None,
     live_provider_mode: bool = False,
+    mode: PacketRunMode | str = PacketRunMode.REPLAY,
+    raw_path_map: str | Path | None = None,
 ) -> PacketRegressionResult:
     """Run one packet fixture through upload/review/validation/decision helpers."""
 
     packet_path = Path(packet_dir)
     manifest = _load_manifest(packet_path)
-    if live_provider_mode:
+    resolved_mode = _resolve_run_mode(
+        mode=mode,
+        live_provider_mode=live_provider_mode,
+    )
+    live_mode = resolved_mode is not PacketRunMode.REPLAY
+    live_raw_map: PacketLiveRawMap | None = None
+    stages: dict[str, _LiveStageAccumulator] = {}
+    if live_mode:
         _assert_live_provider_mode_allowed(manifest)
+        if raw_path_map is None:
+            raise ValueError("live packet modes require an external --raw-path-map")
+        live_raw_map, raw_paths = _load_live_raw_map(
+            raw_path_map,
+            manifest,
+            mode=resolved_mode,
+        )
     if review_override_file is not None:
         manifest = _apply_review_overrides(manifest, Path(review_override_file))
 
-    files, ocr_cache, page_text_cache, page_result_cache, triage_cache = _fixture_caches(manifest)
+    if live_mode:
+        stages = _live_stage_accumulators()
+        files, ocr_cache, page_text_cache, page_result_cache, triage_cache = (
+            await _live_fixture_caches(
+                manifest,
+                raw_paths,
+                stages,
+                ocr_cost_per_page_usd=(
+                    live_raw_map.ocr_cost_per_page_usd
+                    if live_raw_map is not None
+                    else None
+                ),
+            )
+        )
+    else:
+        files, ocr_cache, page_text_cache, page_result_cache, triage_cache = (
+            _fixture_caches(manifest)
+        )
     form = _review_form(manifest)
-    active_file_id = int(files[0]["id"])
+    primary_files = [file for file in files if bool(file.get("is_primary"))]
+    if len(primary_files) != 1:
+        raise ValueError("packet regression requires exactly one explicit primary file")
+    primary_file = primary_files[0]
+    active_file_id = int(primary_file["id"])
     active_ocr_text = ocr_cache[active_file_id]
     full_context, active_id, bundle = _build_verified_documents_context(
         files,
@@ -330,6 +859,22 @@ async def run_packet_regression(
         page_text_cache,
         page_result_cache,
     )
+    if live_mode:
+        verifier_provider = _MeasuredLLMProvider(
+            get_llm_provider(get_valuation_config()),
+            stages["verifier"],
+        )
+        verifier = DocumentObjectExtractionAgent(llm_provider=verifier_provider)
+        bundle = await stages["verifier"].measure(
+            lambda: verifier.enrich_bundle(
+                ocr_text=full_context,
+                base_bundle=bundle,
+                filename=str(primary_file["filename"]),
+                source_type="protected_live",
+                language="en",
+            ),
+            provider_call=False,
+        )
     review_state = _review_state_from_form(form)
     primary_context = _primary_verified_invoice_text(
         files,
@@ -358,9 +903,9 @@ async def run_packet_regression(
     )
     validation_report = DocumentValidationEngine().validate(bundle)
     invoice = UploadedInvoice(
-        filename=str(files[0]["filename"]),
+        filename=str(primary_file["filename"]),
         file_type="pdf",
-        raw_content=bytes(files[0]["content"]),
+        raw_content=bytes(primary_file["content"]),
         language="en",
         additional_context=primary_context or full_context,
         supporting_docs_context=supporting_context_text,
@@ -372,7 +917,7 @@ async def run_packet_regression(
         document_validation_report=validation_report,
     )
     origin_config = _batch_origin_config_from_form(form, manifest.origin_config)
-    processor = _packet_processor(manifest)
+    processor = _live_packet_processor(stages) if live_mode else _packet_processor(manifest)
     job_id = manifest.packet_id
     job = BatchJob(job_id=job_id, status=JobStatus.PROCESSING, language="en")
     job.check_origin = bool(origin_config.get("check_origin"))
@@ -386,10 +931,35 @@ async def run_packet_regression(
     processor.jobs[job_id] = job
     await processor._process_job(job_id, invoice)
     completed = processor.jobs[job_id].model_copy(deep=True)
+    snapshot = _sanitize_packet_snapshot(manifest, completed)
+    stage_telemetry: tuple[LiveStageTelemetry, ...] = ()
+    live_report: PacketLiveEvaluationReport | None = None
+    if live_mode:
+        stage_telemetry = tuple(
+            stages[stage].to_telemetry() for stage in REQUIRED_LIVE_STAGES
+        )
+        _assert_required_live_stages(stage_telemetry, completed)
+        if live_raw_map is None:
+            raise RuntimeError("live raw map was not retained for report metadata")
+        live_report = _build_live_evaluation_report(
+            manifest,
+            mode=resolved_mode,
+            raw_map=live_raw_map,
+            stage_telemetry=stage_telemetry,
+            actual=snapshot,
+            expected=load_expected_snapshot(packet_path),
+            job=completed,
+        )
     return PacketRegressionResult(
         packet_id=manifest.packet_id,
         job_id=job_id,
-        snapshot=_sanitize_packet_snapshot(manifest, completed),
+        # Live results expose only the deliberately content-free evaluation report.
+        # The full snapshot exists long enough to calculate metrics, then is dropped
+        # at this public boundary so callers cannot accidentally persist customer data.
+        snapshot={} if live_mode else snapshot,
+        mode=resolved_mode,
+        stage_telemetry=stage_telemetry,
+        live_report=live_report,
     )
 
 
@@ -407,13 +977,26 @@ async def run_packet_regression_report(
     *,
     review_override_file: str | Path | None = None,
     live_provider_mode: bool = False,
+    mode: PacketRunMode | str = PacketRunMode.REPLAY,
+    raw_path_map: str | Path | None = None,
 ) -> PacketComparisonReport:
     """Run one packet fixture and compare it with its expected snapshot."""
+
+    resolved_mode = _resolve_run_mode(
+        mode=mode,
+        live_provider_mode=live_provider_mode,
+    )
+    if resolved_mode is not PacketRunMode.REPLAY:
+        raise ValueError(
+            "snapshot comparison reports are replay-only; live modes return a "
+            "content-free PacketLiveEvaluationReport"
+        )
 
     result = await run_packet_regression(
         packet_dir,
         review_override_file=review_override_file,
-        live_provider_mode=live_provider_mode,
+        mode=resolved_mode,
+        raw_path_map=raw_path_map,
     )
     expected = load_expected_snapshot(packet_dir)
     return build_packet_comparison_report(
@@ -640,25 +1223,260 @@ def _fixture_caches(
     return files, ocr_cache, page_text_cache, page_result_cache, triage_cache
 
 
+def _live_stage_accumulators() -> dict[str, _LiveStageAccumulator]:
+    """Build required runtime stage collectors from configured identities."""
+
+    settings = get_config()
+    classification = get_classification_config()
+    valuation = get_valuation_config()
+    return {
+        "ocr": _LiveStageAccumulator(
+            stage="ocr",
+            provider="document_ocr_router",
+            model=settings.ocr_provider_config_version,
+            version=settings.ocr_provider_config_version,
+        ),
+        "triage": _stage_from_model_config(
+            "triage",
+            valuation,
+            version=settings.taric_version,
+        ),
+        "verifier": _stage_from_model_config(
+            "verifier",
+            valuation,
+            version="document-review-schema.v1",
+        ),
+        "classification": _stage_from_model_config(
+            "classification",
+            classification,
+            version=settings.taric_version,
+        ),
+        "origin": _LiveStageAccumulator(
+            stage="origin",
+            provider="DeclarationOriginWorkflow",
+            model="content-repository-psr-adapter",
+            version=settings.taric_version,
+            provider_call_count_scope="not_applicable",
+            cost_basis="not_applicable",
+        ),
+        "valuation": _stage_from_model_config(
+            "valuation",
+            valuation,
+            version=settings.taric_version,
+        ),
+        "taric": _LiveStageAccumulator(
+            stage="taric",
+            provider="TaricDutyService",
+            model="eu-taric-measures",
+            version=settings.taric_version,
+            provider_call_count_scope="adapter_boundary",
+            cost_basis="not_applicable",
+        ),
+    }
+
+
+def _stage_from_model_config(
+    stage: str,
+    config: ModelConfig,
+    *,
+    version: str,
+) -> _LiveStageAccumulator:
+    """Create one configured LLM/runtime stage identity."""
+
+    return _LiveStageAccumulator(
+        stage=stage,
+        provider=config.provider.value,
+        model=config.model,
+        version=version,
+    )
+
+
+def _load_live_raw_map(
+    path: str | Path,
+    manifest: PacketRegressionManifest,
+    *,
+    mode: PacketRunMode,
+) -> tuple[PacketLiveRawMap, dict[int, Path]]:
+    """Validate an external content-addressed path map before provider calls."""
+
+    map_path = Path(path).expanduser().resolve()
+    if _is_within_repository(map_path):
+        raise ValueError("live raw path maps must be stored outside the Git worktree")
+    if not map_path.is_file():
+        raise ValueError("live raw path map is missing")
+    raw_map = PacketLiveRawMap.model_validate_json(map_path.read_text(encoding="utf-8"))
+    if raw_map.packet_id != manifest.packet_id:
+        raise ValueError("live raw path map packet_id does not match the manifest")
+    if (
+        mode is PacketRunMode.PROTECTED_LIVE
+        and raw_map.population is not LivePopulation.APPROVED_REDACTED_LIVE
+    ):
+        raise ValueError(
+            "protected-live requires an approved_redacted_live raw population"
+        )
+    expected_ids = {document.file_id for document in manifest.documents}
+    mapped_ids = {document.file_id for document in raw_map.documents}
+    if mapped_ids != expected_ids:
+        raise ValueError("live raw path map must contain every manifest file_id exactly once")
+    paths: dict[int, Path] = {}
+    for document in raw_map.documents:
+        raw_path = Path(document.path).expanduser()
+        if not raw_path.is_absolute():
+            raise ValueError("live raw document paths must be absolute")
+        resolved = raw_path.resolve()
+        if _is_within_repository(resolved):
+            raise ValueError("live raw documents must be stored outside the Git worktree")
+        if not resolved.is_file():
+            raise ValueError("mapped live raw document is missing")
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        if digest != document.sha256:
+            raise ValueError("mapped live raw document checksum does not match")
+        paths[document.file_id] = resolved
+    if (
+        mode is PacketRunMode.PROTECTED_LIVE
+        and raw_map.ocr_cost_per_page_usd is None
+    ):
+        raise ValueError(
+            "protected-live requires an explicit OCR per-page cost assumption"
+        )
+    return raw_map, paths
+
+
+def _is_within_repository(path: Path) -> bool:
+    """Return whether a resolved path is inside the current Git worktree."""
+
+    return path == REPOSITORY_ROOT or REPOSITORY_ROOT in path.parents
+
+
+def _safe_ocr_provider_identity(result: OcrResult) -> str:
+    """Return a low-cardinality identity from trusted OCR routing metadata."""
+
+    providers: list[str] = []
+    routing = result.routing_summary
+    if routing is not None:
+        if routing.embedded_text_pages:
+            providers.append("pypdf_embedded_text")
+        if routing.mistral_ocr_pages:
+            providers.append("mistral_ocr")
+        if routing.manual_review_pages:
+            providers.append("manual_review")
+        if routing.unsupported_pages:
+            providers.append("unsupported")
+    identity = f"{result.provider} {result.source}".casefold()
+    if not providers and "mistral" in identity:
+        providers.append("mistral_ocr")
+    if not providers and ("pypdf" in identity or "embedded" in identity):
+        providers.append("pypdf_embedded_text")
+    return "+".join(providers) or "ocr_router_unknown"
+
+
+async def _live_fixture_caches(
+    manifest: PacketRegressionManifest,
+    raw_paths: dict[int, Path],
+    stages: dict[str, _LiveStageAccumulator],
+    *,
+    ocr_cost_per_page_usd: Decimal | None,
+) -> tuple[
+    list[dict[str, object]],
+    dict[int, str],
+    dict[int, list[str]],
+    dict[int, list[OcrPageResult]],
+    dict[int, DocumentTriageResult],
+]:
+    """Build packet caches only from runtime OCR and triage adapters."""
+
+    files: list[dict[str, object]] = []
+    ocr_cache: dict[int, str] = {}
+    page_text_cache: dict[int, list[str]] = {}
+    page_result_cache: dict[int, list[OcrPageResult]] = {}
+    triage_cache: dict[int, DocumentTriageResult] = {}
+    extractor = DocumentExtractor()
+    triage_provider = _MeasuredLLMProvider(
+        get_llm_provider(get_valuation_config()),
+        stages["triage"],
+    )
+    triage_classifier = DocumentTriageClassifier(provider=triage_provider)
+
+    for document in manifest.documents:
+        content = raw_paths[document.file_id].read_bytes()
+        row = {
+            "id": document.file_id,
+            "filename": document.filename,
+            "content": content,
+            "is_primary": document.is_primary,
+            "mime_type": document.mime_type,
+        }
+        files.append(row)
+        suffix = Path(document.filename).suffix.lstrip(".").lower() or "pdf"
+        ocr_result = await stages["ocr"].measure(
+            lambda content=content, suffix=suffix, mime=document.mime_type: (
+                extractor.extract_ocr_preview_result(
+                    content,
+                    file_type=suffix,
+                    mime_type=mime,
+                )
+            ),
+            provider_call=False,
+        )
+        if not isinstance(ocr_result, OcrResult) or not ocr_result.text.strip():
+            raise RuntimeError("live OCR returned no usable text")
+        page_texts = list(ocr_result.page_texts) or [ocr_result.text]
+        page_results = list(ocr_result.page_results)
+        if not page_results:
+            page_results = [
+                OcrPageResult(
+                    page_number=index,
+                    source=ocr_result.source or "ocr",
+                    source_decision="ocr",
+                    text=text,
+                    quality_score=1.0,
+                )
+                for index, text in enumerate(page_texts, 1)
+            ]
+        routing = ocr_result.routing_summary
+        provider_page_count = routing.mistral_ocr_pages if routing is not None else 0
+        if provider_page_count == 0 and "mistral" in ocr_result.source.casefold():
+            provider_page_count = len(page_texts)
+        provider_call_count = (
+            max(provider_page_count, ocr_result.attempts)
+            if provider_page_count
+            else 0
+        )
+        stages["ocr"].record_provider_calls(provider_call_count)
+        stages["ocr"].observe_provider(_safe_ocr_provider_identity(ocr_result))
+        if ocr_cost_per_page_usd is not None:
+            stages["ocr"].add_configured_cost(
+                ocr_cost_per_page_usd * Decimal(provider_page_count)
+            )
+        triage_source = ocr_result.source or "ocr"
+        triage = await stages["triage"].measure(
+            lambda page_texts=page_texts, filename=document.filename, source=triage_source: (
+                triage_classifier.classify_pages(
+                    page_texts,
+                    filename=filename,
+                    source_type=source,
+                    language="en",
+                )
+            ),
+            provider_call=False,
+        )
+        ocr_cache[document.file_id] = ocr_result.text
+        page_text_cache[document.file_id] = page_texts
+        page_result_cache[document.file_id] = page_results
+        triage_cache[document.file_id] = triage
+    return files, ocr_cache, page_text_cache, page_result_cache, triage_cache
+
+
 def _fixture_content(document: PacketDocumentFixture) -> bytes:
-    local_path = _local_path_for_document(document)
-    if local_path and local_path.exists():
-        return local_path.read_bytes()
+    _ = document
     return b"%PDF-1.4\n% synthetic packet regression placeholder\n"
 
 
-def _local_path_for_document(document: PacketDocumentFixture) -> Path | None:
-    if document.local_path_env:
-        value = os.getenv(document.local_path_env)
-        if value:
-            return Path(value)
-    if document.local_path:
-        return Path(document.local_path)
-    return None
-
-
 def _review_form(manifest: PacketRegressionManifest) -> _RegressionForm:
-    active = manifest.documents[0]
+    primary_documents = [document for document in manifest.documents if document.is_primary]
+    if len(primary_documents) != 1:
+        raise ValueError("packet regression requires exactly one explicit primary document")
+    active = primary_documents[0]
     review_state = {
         str(document.file_id): {
             "field_document_review_confirmed": "true",
@@ -681,12 +1499,73 @@ def _review_form(manifest: PacketRegressionManifest) -> _RegressionForm:
 
 
 def _packet_processor(manifest: PacketRegressionManifest) -> BatchProcessor:
+    """Return the deterministic replay-only packet processor."""
+
     processor = BatchProcessor(
         requests_per_minute=1000,
         declaration_classifier=_ReplayClassificationProvider(manifest.classifications),
         document_code_expansion_provider=_ReplayDocumentCodeExpansionProvider(),
         declaration_valuation_provider=_ReplayValuationProvider(manifest.valuations),
         declaration_taric_risk_provider=_ReplayTaricRiskProvider(manifest.taric),
+    )
+    return processor
+
+
+def _live_packet_processor(
+    stages: dict[str, _LiveStageAccumulator],
+) -> BatchProcessor:
+    """Return a processor wired only to runtime classification/customs adapters."""
+
+    processor = BatchProcessor(requests_per_minute=1000)
+    classification_provider = _MeasuredLLMProvider(
+        processor.assistant.classifier.llm,
+        stages["classification"],
+    )
+    processor.assistant.classifier.llm = classification_provider
+    processor.assistant.classifier.context_engine._llm_provider = (
+        classification_provider
+    )
+    classifier = _MeasuredClassificationProvider(
+        processor.assistant.classifier,
+        stages["classification"],
+    )
+    valuation_orchestrator = processor.valuator.valuation_orchestrator
+    valuation_provider = _MeasuredLLMProvider(
+        valuation_orchestrator.llm_provider,
+        stages["valuation"],
+    )
+    valuation_orchestrator._llm_provider = valuation_provider
+    valuation = _MeasuredValuationProvider(
+        valuation_orchestrator,
+        stages["valuation"],
+    )
+    settings = get_config()
+    repository = ContentRepository(
+        settings.regulatory_content_db_path,
+        settings.regulatory_content_manifest_path,
+    )
+    origin = _MeasuredOriginProvider(
+        ContentRepositoryDeclarationOriginRuleProvider(repository),
+        stages["origin"],
+    )
+    taric = _MeasuredTaricProvider(TaricDutyService(), stages["taric"])
+    processor.declaration_classifier = classifier
+    processor.declaration_origin_rule_provider = origin
+    processor.declaration_valuation_provider = valuation
+    processor.declaration_taric_risk_provider = taric
+    processor.decision_pipeline.origin_rule_provider = origin
+    processor.decision_pipeline.default_valuation_provider = valuation
+    processor.decision_pipeline.default_taric_risk_provider = taric
+    origin_workflow = processor.decision_pipeline._determine_origin_preferences
+
+    async def measured_origin_workflow(*args: object, **kwargs: object) -> object:
+        return await stages["origin"].measure(
+            lambda: origin_workflow(*args, **kwargs),
+            provider_call=False,
+        )
+
+    processor.decision_pipeline._determine_origin_preferences = (  # type: ignore[method-assign]
+        measured_origin_workflow
     )
     return processor
 
@@ -1213,22 +2092,496 @@ def _match_fixture(fixtures: list[ClassificationReplayFixture] | list[ValuationR
     raise AssertionError(f"No replay fixture matched line description: {text!r}")
 
 
+def _assert_required_live_stages(
+    telemetry: tuple[LiveStageTelemetry, ...],
+    job: BatchJob,
+) -> None:
+    """Fail closed when a required stage is missing, replayed, mocked, or unversioned."""
+
+    by_stage = {record.stage: record for record in telemetry}
+    if set(by_stage) != set(REQUIRED_LIVE_STAGES):
+        raise RuntimeError("live stage ledger is incomplete")
+    forbidden = ("offline", "replay", "fixture", "mock", "not_checked")
+    for stage in REQUIRED_LIVE_STAGES:
+        record = by_stage[stage]
+        identity = " ".join(
+            (record.provider, record.model, record.version)
+        ).casefold()
+        if record.execution_source is not LiveExecutionSource.RUNTIME:
+            raise RuntimeError(f"required live stage {stage} used replay execution")
+        if record.adapter_invocation_count <= 0:
+            raise RuntimeError(f"required live stage {stage} was not exercised")
+        if not record.provider.strip() or not record.model.strip() or not record.version.strip():
+            raise RuntimeError(f"required live stage {stage} has incomplete identity")
+        if any(token in identity for token in forbidden):
+            raise RuntimeError(f"required live stage {stage} has a replay/mock identity")
+    for identity in job.provider_report:
+        value = f"{identity.provider} {identity.model}".casefold()
+        if any(token in value for token in ("offline_replay", "packet-regression", "fixture")):
+            raise RuntimeError("runtime job provider report contains replay identity")
+
+
+def _build_live_evaluation_report(
+    manifest: PacketRegressionManifest,
+    *,
+    mode: PacketRunMode,
+    raw_map: PacketLiveRawMap,
+    stage_telemetry: tuple[LiveStageTelemetry, ...],
+    actual: JsonDict,
+    expected: JsonDict,
+    job: BatchJob,
+) -> PacketLiveEvaluationReport:
+    """Build metrics without serializing snapshots, paths, names, or OCR text."""
+
+    metrics, critical_silent_error_count = _protected_metrics(
+        actual,
+        expected,
+        job,
+    )
+    all_checked_and_exact = all(
+        metric.status == "ready" and metric.value == 1.0
+        for metric in metrics.values()
+    )
+    return PacketLiveEvaluationReport(
+        run_id=uuid.uuid4().hex,
+        packet_ref=hashlib.sha256(manifest.packet_id.encode("utf-8")).hexdigest()[:16],
+        corpus_ref=hashlib.sha256(raw_map.corpus_version.encode("utf-8")).hexdigest()[:16],
+        mode=mode.value,
+        population=raw_map.population,
+        stages=list(stage_telemetry),
+        metrics=metrics,
+        critical_silent_error_count=critical_silent_error_count,
+        can_promote=(
+            mode is PacketRunMode.PROTECTED_LIVE
+            and critical_silent_error_count == 0
+            and all_checked_and_exact
+        ),
+    )
+
+
+def _protected_metrics(
+    actual: JsonDict,
+    expected: JsonDict,
+    job: BatchJob,
+) -> tuple[dict[str, MetricResult], int]:
+    """Calculate the protected live metric set with exact denominators."""
+
+    actual_by_key, actual_id_to_key = _indexed_protected_lines(
+        _snapshot_dict_rows(actual, "normalized_declaration_lines")
+    )
+    expected_by_key, expected_id_to_key = _indexed_protected_lines(
+        _snapshot_dict_rows(expected, "normalized_declaration_lines")
+    )
+    expected_keys = set(expected_by_key)
+    actual_keys = set(actual_by_key)
+    line_matches = len(expected_keys & actual_keys)
+
+    money_total = money_matches = 0
+    for line_key, expected_line in expected_by_key.items():
+        if expected_line.get("value") is None and expected_line.get("currency") is None:
+            continue
+        money_total += 1
+        actual_line = actual_by_key.get(line_key, {})
+        if _money_value_currency(actual_line) == _money_value_currency(expected_line):
+            money_matches += 1
+
+    expected_taric = _rows_by_protected_line_key(
+        _snapshot_dict_rows(expected, "selected_taric"),
+        expected_id_to_key,
+    )
+    actual_taric = _rows_by_protected_line_key(
+        _snapshot_dict_rows(actual, "selected_taric"),
+        actual_id_to_key,
+    )
+    if not expected_taric:
+        expected_taric = {
+            key: {"taric_code": row.get("taric_code") or row.get("hs_code")}
+            for key, row in expected_by_key.items()
+            if str(row.get("taric_code") or row.get("hs_code") or "").strip()
+        }
+    taric_code_matches = sum(
+        _digits(str(actual_taric.get(key, {}).get("taric_code") or ""))
+        == _digits(str(expected_row.get("taric_code") or ""))
+        for key, expected_row in expected_taric.items()
+    )
+    actual_taric_states = _rows_by_protected_line_key(
+        _snapshot_dict_rows(actual, "taric_enrichment_state"),
+        actual_id_to_key,
+    )
+    expected_taric_states = _rows_by_protected_line_key(
+        _snapshot_dict_rows(expected, "taric_enrichment_state"),
+        expected_id_to_key,
+    )
+    rate_matches = sum(
+        row.get("effective_duty_rate") is not None
+        and str(row.get("status") or "") in {"checked", "resolved", "ready"}
+        for key in expected_taric
+        if (row := actual_taric_states.get(key)) is not None
+    )
+    expected_rates = {
+        key: _decimal_or_none_from_object(row.get("effective_duty_rate"))
+        for key, row in expected_taric_states.items()
+        if row.get("effective_duty_rate") is not None
+    }
+    duty_rate_matches = sum(
+        _decimal_or_none_from_object(
+            actual_taric_states.get(key, {}).get("effective_duty_rate")
+        )
+        == expected_rate
+        for key, expected_rate in expected_rates.items()
+    )
+    expected_origin = _rows_by_protected_line_key(
+        _snapshot_dict_rows(expected, "origin_result"),
+        expected_id_to_key,
+    )
+    actual_origin = _rows_by_protected_line_key(
+        _snapshot_dict_rows(actual, "origin_result"),
+        actual_id_to_key,
+    )
+    origin_matches = sum(
+        _material_origin_result(actual_origin.get(key, {}))
+        == _material_origin_result(expected_row)
+        for key, expected_row in expected_origin.items()
+    )
+    valuation_matches, valuation_total = _valuation_reconciliation_counts(actual)
+    ui_matches, ui_total = _ui_backend_agreement_counts(job)
+
+    metrics = {
+        "line_item_recall": MetricResult.from_counts(line_matches, len(expected_keys)),
+        "exact_money_currency_match": MetricResult.from_counts(
+            money_matches,
+            money_total,
+        ),
+        "taric_code_accuracy": MetricResult.from_counts(
+            taric_code_matches,
+            len(expected_taric),
+        ),
+        "rate_retrieval_coverage": MetricResult.from_counts(
+            rate_matches,
+            len(expected_taric),
+        ),
+        "duty_rate_accuracy": MetricResult.from_counts(
+            duty_rate_matches,
+            len(expected_rates),
+        ),
+        "origin_accuracy": MetricResult.from_counts(
+            origin_matches,
+            len(expected_origin),
+        ),
+        "valuation_reconciliation": MetricResult.from_counts(
+            valuation_matches,
+            valuation_total,
+        ),
+        "ui_backend_agreement": MetricResult.from_counts(ui_matches, ui_total),
+    }
+    readiness = actual.get("canonical_readiness")
+    ready = isinstance(readiness, dict) and readiness.get("status") == "ready"
+    critical_silent_error_count = 0
+    if ready:
+        critical_silent_error_count = (
+            len(expected_keys - actual_keys)
+            + (money_total - money_matches)
+            + (len(expected_taric) - taric_code_matches)
+            + (len(expected_taric) - rate_matches)
+            + (len(expected_rates) - duty_rate_matches)
+            + (len(expected_origin) - origin_matches)
+            + (valuation_total - valuation_matches)
+            + (ui_total - ui_matches)
+        )
+    return metrics, critical_silent_error_count
+
+
+def _indexed_protected_lines(
+    rows: list[dict[str, object]],
+) -> tuple[dict[str, dict[str, object]], dict[str, str]]:
+    """Index declaration lines by stable source/content identity and occurrence."""
+
+    by_key: dict[str, dict[str, object]] = {}
+    id_to_key: dict[str, str] = {}
+    occurrences: dict[str, int] = {}
+    for row in rows:
+        identity = _protected_line_identity(row)
+        occurrence = occurrences.get(identity, 0) + 1
+        occurrences[identity] = occurrence
+        key = f"{identity}#{occurrence}"
+        by_key[key] = row
+        line_id = str(row.get("line_id") or "").strip()
+        if line_id:
+            id_to_key[line_id] = key
+    return by_key, id_to_key
+
+
+def _protected_line_identity(row: dict[str, object]) -> str:
+    """Return a stable identity that does not depend on ordinal declaration IDs."""
+
+    source_line_id = str(row.get("source_line_id") or "").strip().casefold()
+    description = _clean_description(row.get("description")).casefold()
+    quantity = _decimal_or_none_from_object(row.get("quantity"))
+    unit = str(row.get("unit") or "").strip().upper()
+    stable_parts = (
+        source_line_id,
+        description,
+        _canonical_decimal_identity(quantity),
+        unit,
+    )
+    if any(stable_parts):
+        return "|".join(stable_parts)
+    return f"fallback:{str(row.get('line_id') or '').strip()}"
+
+
+def _canonical_decimal_identity(value: Decimal | None) -> str:
+    """Return a scale-insensitive decimal identity component."""
+
+    if value is None:
+        return ""
+    return format(value.normalize(), "f")
+
+
+def _rows_by_protected_line_key(
+    rows: list[dict[str, object]],
+    id_to_key: dict[str, str],
+) -> dict[str, dict[str, object]]:
+    """Map line-scoped snapshot rows onto stable protected line keys."""
+
+    mapped: dict[str, dict[str, object]] = {}
+    for row in rows:
+        key = id_to_key.get(str(row.get("line_id") or "").strip())
+        if key:
+            mapped[key] = row
+    return mapped
+
+
+def _money_value_currency(
+    row: dict[str, object],
+) -> tuple[Decimal | None, str]:
+    """Return normalized Decimal amount and independently normalized currency."""
+
+    value = str(row.get("value") or "").strip()
+    currency = str(row.get("currency") or "").strip().upper()
+    if not currency:
+        currency_match = re.search(r"\b[A-Za-z]{3}\b", value)
+        currency = currency_match.group(0).upper() if currency_match else ""
+    amount_match = re.search(r"[-+]?\d[\d\s.,]*", value)
+    amount = (
+        _decimal_from_localized_text(
+            amount_match.group(0),
+            minor_units=_currency_minor_units(currency),
+        )
+        if amount_match is not None
+        else None
+    )
+    return amount, currency
+
+
+def _currency_minor_units(currency: str) -> int | None:
+    """Return the ISO-style currency exponent needed for safe money parsing."""
+
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        return None
+    if currency in {"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"}:
+        return 3
+    if currency in {
+        "BIF",
+        "CLP",
+        "DJF",
+        "GNF",
+        "ISK",
+        "JPY",
+        "KMF",
+        "KRW",
+        "PYG",
+        "RWF",
+        "UGX",
+        "VND",
+        "VUV",
+        "XAF",
+        "XOF",
+        "XPF",
+    }:
+        return 0
+    return 2
+
+
+def _decimal_from_localized_text(
+    value: str,
+    *,
+    minor_units: int | None,
+) -> Decimal | None:
+    """Parse one localized decimal without floating-point comparison."""
+
+    normalized = re.sub(r"\s+", "", value)
+    if "," in normalized and "." in normalized:
+        decimal_separator = "," if normalized.rfind(",") > normalized.rfind(".") else "."
+        thousands_separator = "." if decimal_separator == "," else ","
+        normalized = normalized.replace(thousands_separator, "")
+        normalized = normalized.replace(decimal_separator, ".")
+    elif "," in normalized:
+        normalized = _normalize_single_money_separator(
+            normalized,
+            ",",
+            minor_units=minor_units,
+        )
+    elif "." in normalized:
+        normalized = _normalize_single_money_separator(
+            normalized,
+            ".",
+            minor_units=minor_units,
+        )
+    try:
+        return Decimal(normalized)
+    except Exception:
+        return None
+
+
+def _normalize_single_money_separator(
+    value: str,
+    separator: str,
+    *,
+    minor_units: int | None,
+) -> str:
+    """Normalize one decimal/thousands separator using money-scale heuristics."""
+
+    parts = value.split(separator)
+    tail = parts[-1]
+    if len(parts) > 2:
+        if minor_units and len(tail) == minor_units:
+            return "".join(parts[:-1]) + "." + tail
+        return "".join(parts)
+    if minor_units is None:
+        return parts[0] + "." + tail
+    if minor_units and len(tail) == minor_units:
+        return parts[0] + "." + tail
+    if len(tail) == 3 and minor_units != 3:
+        return "".join(parts)
+    if minor_units == 0:
+        return "".join(parts)
+    return parts[0] + "." + tail
+
+
+def _material_origin_result(row: dict[str, object]) -> tuple[object, ...]:
+    """Return material legal-origin fields used by the promotion gate."""
+
+    return tuple(
+        row.get(key)
+        for key in (
+            "taric_code",
+            "source_country",
+            "destination_market",
+            "agreement_slug",
+            "status",
+            "non_preferential_origin_country",
+            "preferential_origin_country",
+            "preferential_origin_statement",
+            "movement_free_circulation_document",
+            "preference_claimed",
+            "preference_available",
+            "preference_eligible",
+            "proof_type",
+            "finality",
+            "duty_treatment_route",
+            "duty_treatment_status",
+            "country_of_origin_status",
+        )
+    )
+
+
+def _valuation_reconciliation_counts(snapshot: JsonDict) -> tuple[int, int]:
+    """Return exact Decimal reconciliation counts for the declaration worksheet."""
+
+    worksheet = snapshot.get("valuation_worksheet")
+    if not isinstance(worksheet, dict):
+        return 0, 0
+    lines = worksheet.get("lines")
+    if not isinstance(lines, list) or not lines:
+        return 0, 0
+    outputs = [
+        line.get("declaration_currency_output")
+        for line in lines
+        if isinstance(line, dict)
+    ]
+    if outputs and all(isinstance(output, dict) for output in outputs):
+        total = _decimal_or_none_from_object(
+            worksheet.get("total_customs_value_declaration_currency")
+        )
+        line_values = [
+            _decimal_or_none_from_object(output.get("customs_value"))
+            for output in outputs
+            if isinstance(output, dict)
+        ]
+    elif str(worksheet.get("currency") or "").upper() == "EUR":
+        total = _decimal_or_none_from_object(worksheet.get("total_customs_value_eur"))
+        line_values = [
+            _decimal_or_none_from_object(line.get("customs_value"))
+            for line in lines
+            if isinstance(line, dict)
+        ]
+    else:
+        return 0, 0
+    if total is None or not line_values or any(value is None for value in line_values):
+        return 0, 1
+    return (int(sum(value for value in line_values if value is not None) == total), 1)
+
+
+def _ui_backend_agreement_counts(job: BatchJob) -> tuple[int, int]:
+    """Compare the canonical batch item with the exact UI/SSE row DTO."""
+
+    matches = 0
+    for index, item in enumerate(job.items):
+        row = review_grid_row_payload(index, item)
+        expected = {
+            "description": item.description,
+            "taric_code_raw": item.taric_code,
+            "origin_country": item.origin_country or "—",
+            "invoice_value": item.invoice_value,
+            "currency": item.currency,
+            "customs_value": item.customs_value,
+            "duty_amount": item.duty_amount,
+        }
+        if all(_same_scalar(row.get(key), value) for key, value in expected.items()):
+            matches += 1
+    return matches, len(job.items)
+
+
+def _snapshot_dict_rows(snapshot: JsonDict, key: str) -> list[dict[str, object]]:
+    value = snapshot.get(key)
+    if not isinstance(value, list):
+        return []
+    return [dict(row) for row in value if isinstance(row, dict)]
+
+
+def _decimal_or_none_from_object(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value))
+    except Exception:
+        return None
+
+
+def _same_scalar(left: object, right: object) -> bool:
+    if left is None or right is None:
+        return left is right
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except Exception:
+        return str(left) == str(right)
+
+
 def _assert_live_provider_mode_allowed(manifest: PacketRegressionManifest) -> None:
+    _ = manifest
     if not _live_provider_mode_enabled():
         raise RuntimeError(
             "Live packet regression mode requires "
             f"{LIVE_LLM_REGRESSION_ENV_VAR}=1 or {LIVE_PROVIDER_ENV_VAR}=1."
         )
-    missing = [
-        document.filename
-        for document in manifest.documents
-        if _local_path_for_document(document) is None
-    ]
-    if missing:
-        joined = ", ".join(missing)
+    if os.getenv("CUSTOMS_USE_MOCK_LLM", "").strip().casefold() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
         raise RuntimeError(
-            "Live packet regression mode requires local raw document paths "
-            f"or env vars in the manifest; missing: {joined}."
+            "Live packet regression mode cannot run with CUSTOMS_USE_MOCK_LLM enabled."
         )
 
 
@@ -1299,11 +2652,32 @@ def _clean_description(value: object) -> str:
 
 
 async def _main_async(args: argparse.Namespace) -> int:
+    mode = _resolved_cli_mode(args)
+    live_mode = mode is not PacketRunMode.REPLAY
+    if live_mode and (args.write_snapshot or args.comparison_report):
+        raise ValueError(
+            "live modes cannot write or emit raw snapshot comparison artifacts"
+        )
     result = await run_packet_regression(
         args.packet_dir,
         review_override_file=args.review_override,
-        live_provider_mode=args.live_provider,
+        mode=mode,
+        raw_path_map=args.raw_path_map,
     )
+    if live_mode:
+        if result.live_report is None:
+            raise RuntimeError("live packet run did not produce a protected report")
+        report_text = result.live_report.model_dump_json(indent=2)
+        if args.report_output:
+            report_path = Path(args.report_output).expanduser().resolve()
+            if _is_within_repository(report_path):
+                raise ValueError("live reports must be written outside the Git worktree")
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(report_text + "\n", encoding="utf-8")
+        print(report_text)
+        if mode is PacketRunMode.SHADOW_LIVE:
+            return 0
+        return 0 if result.live_report.can_promote else 1
     packet_dir = Path(args.packet_dir)
     expected_path = packet_dir / _load_manifest(packet_dir).expected_snapshot
     if args.write_snapshot or os.getenv(UPDATE_SNAPSHOTS_ENV_VAR) == "1":
@@ -1335,20 +2709,59 @@ async def _main_async(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolved_cli_mode(args: argparse.Namespace) -> PacketRunMode:
+    """Resolve deprecated live flags without allowing ambiguous mode selection."""
+
+    mode = PacketRunMode(args.mode)
+    live_alias = bool(args.live or args.live_provider)
+    if live_alias and mode is not PacketRunMode.REPLAY:
+        raise ValueError("--live cannot be combined with a non-replay --mode")
+    return PacketRunMode.PROTECTED_LIVE if live_alias else mode
+
+
 def main() -> int:
     """Run packet regression from the command line."""
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("packet_dir", help="Packet fixture directory containing manifest.json.")
     parser.add_argument("--review-override", help="Optional review override JSON file.")
-    parser.add_argument("--live-provider", action="store_true", help="Require live-provider gating.")
+    parser.add_argument(
+        "--mode",
+        choices=[mode.value for mode in PacketRunMode],
+        default=PacketRunMode.REPLAY.value,
+        help="Run saved replay, non-promoting shadow live, or protected live.",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Deprecated alias for --mode protected-live.",
+    )
+    parser.add_argument("--live-provider", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--raw-path-map",
+        help="External packet_live_map.v1 JSON required by live modes.",
+    )
+    parser.add_argument(
+        "--report-output",
+        help="Optional live report path outside the Git worktree.",
+    )
     parser.add_argument("--write-snapshot", action="store_true", help="Update expected_snapshot.json.")
     parser.add_argument(
         "--comparison-report",
         action="store_true",
         help="Print a stable JSON comparison report instead of the full snapshot.",
     )
-    return asyncio.run(_main_async(parser.parse_args()))
+    args = parser.parse_args()
+    mode = _resolved_cli_mode(args)
+    if mode is not PacketRunMode.REPLAY:
+        logging.disable(logging.CRITICAL)
+    try:
+        return asyncio.run(_main_async(args))
+    except Exception as exc:
+        if mode is PacketRunMode.REPLAY:
+            raise
+        print(json.dumps(live_failure_payload(mode, exc), sort_keys=True))
+        return 2
 
 
 if __name__ == "__main__":
