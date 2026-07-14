@@ -78,6 +78,50 @@ class JobStatus(StrEnum):
     BLOCKED_BEFORE_DECISION = "blocked_before_decision"
     ERROR = "error"
 
+
+class PacketFinalizationStage(StrEnum):
+    """Pre-decision packet stage performed after durable job reservation."""
+
+    QUEUED = "queued"
+    TRIAGE = "triage"
+    RECONCILIATION = "reconciliation"
+    VALIDATION = "validation"
+    INVOICE_BUILD = "invoice_build"
+    COMPLETE = "complete"
+
+
+class PacketFinalizationStatus(StrEnum):
+    """Lifecycle status for pre-decision packet finalization."""
+
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    COMPLETE = "complete"
+    TIMED_OUT = "timed_out"
+    FAILED = "failed"
+
+
+class PacketFinalizationProgress(BaseModel):
+    """Durable, PII-safe progress for pre-decision packet finalization."""
+
+    stage: PacketFinalizationStage = PacketFinalizationStage.QUEUED
+    status: PacketFinalizationStatus = PacketFinalizationStatus.QUEUED
+    percent: int = Field(default=0, ge=0, le=100)
+    idempotency_key: str = ""
+    input_hash: str = ""
+    cache_reused: bool = False
+    safe_message: str = "Packet finalization is queued."
+    started_at: datetime | None = None
+    updated_at: datetime = Field(default_factory=datetime.now)
+    completed_at: datetime | None = None
+
+
+class BatchJobReservation(BaseModel):
+    """Result of reserving an owner-scoped durable batch job."""
+
+    job_id: str
+    created: bool
+
+
 class ItemStatus(StrEnum):
     """Processing status for individual line items."""
     PENDING = "pending"
@@ -985,6 +1029,10 @@ class BatchJob(BaseModel):
     processed_items: int = 0
     items: list[ProcessedLineItem] = Field(default_factory=list)
     error: str | None = None
+    packet_finalization: PacketFinalizationProgress = Field(
+        default_factory=PacketFinalizationProgress
+    )
+    packet_pipeline_started: bool = False
 
     # Invoice metadata (extracted from document)
     invoice_date: date | None = None  # Extracted invoice date for FX rate lookup

@@ -2,7 +2,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
 # Add project root and src to sys.path to ensure imports work correctly
@@ -41,9 +41,12 @@ import datetime
 import hashlib
 import io
 import json
+import threading
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from html import escape
+from typing import TypeVar
 
 
 def _configure_windows_event_loop_policy() -> None:
@@ -176,7 +179,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentTriageClassifier,
     DocumentTriageResult,
     DocumentValidationEngine,
-    DocumentValidationStatus,
+    DocumentValidationReport,
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
@@ -206,6 +209,8 @@ from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
     ItemStatus,
     JobStatus,
+    PacketFinalizationStage,
+    PacketFinalizationStatus,
     ProcessedLineItem,
     SupportingDocContext,
     UploadedInvoice,
@@ -1461,6 +1466,28 @@ _BATCH_REGULATORY_FORM_FIELDS = (
     "customs_procedure",
     "preference_claim",
 )
+_BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS = 120.0
+_BATCH_FINALIZED_PACKET_CACHE_LIMIT = 32
+
+
+@dataclass(frozen=True)
+class _ConfirmedBatchFinalizationRequest:
+    """Immutable input passed from the confirmation route to its worker."""
+
+    job_id: str
+    session_id: str
+    files: tuple[object, ...]
+    form: dict[str, object]
+    ocr_text: str
+    origin_config: dict[str, object]
+    regulatory_context: TaricRegulatoryContext
+    language: str
+    packet_input_hash: str
+
+
+_confirmed_finalization_lock = threading.Lock()
+_confirmed_finalization_threads: dict[str, threading.Thread] = {}
+_finalized_packet_invoice_cache: dict[str, UploadedInvoice] = {}
 
 
 def _clear_session_ocr_cache(session_id: str):
@@ -4503,6 +4530,344 @@ async def _triage_ocr_text_for_file(
         logger.warning("Document triage failed for uploaded file: %s", exc)
 
 
+_FinalizationResult = TypeVar("_FinalizationResult")
+
+
+class _PacketFinalizationStopped(RuntimeError):
+    """Signal that a finalization stage already recorded a reviewable blocker."""
+
+
+def _confirmed_packet_hash(
+    files: list[object],
+    form: Mapping[str, object],
+    ocr_text: str,
+) -> str:
+    """Return a stable hash of packet content and reviewer-owned state."""
+
+    digest = hashlib.sha256()
+    for row in sorted(files, key=lambda value: _batch_row_id(value) or -1):
+        file_id = _batch_row_id(row)
+        digest.update(str(file_id or "").encode("utf-8"))
+        digest.update(str(_batch_row_value(row, "filename", "")).encode("utf-8"))
+        digest.update(b"1" if bool(_batch_row_value(row, "is_primary", False)) else b"0")
+        digest.update(hashlib.sha256(_batch_file_content(row)).digest())
+        digest.update(
+            str(_batch_row_value(row, "review_state_json", "")).encode("utf-8")
+        )
+    for key in sorted(str(item) for item in form.keys()):
+        digest.update(key.encode("utf-8"))
+        digest.update(str(form.get(key, "")).encode("utf-8"))
+    digest.update(ocr_text.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _confirmed_intake_idempotency_key(
+    *,
+    packet_input_hash: str,
+    origin_config: Mapping[str, object],
+    regulatory_context: TaricRegulatoryContext,
+) -> str:
+    """Return a stable confirmation key including workflow/legal settings."""
+
+    digest = hashlib.sha256(packet_input_hash.encode("ascii"))
+    digest.update(
+        json.dumps(
+            dict(origin_config), sort_keys=True, separators=(",", ":"), default=str
+        ).encode("utf-8")
+    )
+    digest.update(regulatory_context.model_dump_json().encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _confirmed_packet_cache_key(
+    request: _ConfirmedBatchFinalizationRequest,
+) -> str:
+    """Return an owner-scoped key for in-memory finalized packet artifacts."""
+
+    digest = hashlib.sha256(request.session_id.encode("utf-8"))
+    digest.update(request.packet_input_hash.encode("ascii"))
+    return digest.hexdigest()
+
+
+async def _run_packet_finalization_stage(
+    request: _ConfirmedBatchFinalizationRequest,
+    *,
+    stage: PacketFinalizationStage,
+    percent: int,
+    safe_message: str,
+    operation: Callable[[], Awaitable[_FinalizationResult]],
+) -> _FinalizationResult:
+    """Run one timed finalization operation and persist reviewable failure state."""
+
+    batch_processor.update_packet_finalization(
+        request.job_id,
+        stage=stage,
+        percent=percent,
+        safe_message=safe_message,
+    )
+    try:
+        return await asyncio.wait_for(
+            operation(), timeout=_BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS
+        )
+    except TimeoutError:
+        batch_processor.mark_packet_finalization_blocked(
+            request.job_id,
+            stage=stage,
+            status=PacketFinalizationStatus.TIMED_OUT,
+            safe_message=(
+                f"Packet {stage.value.replace('_', ' ')} timed out. "
+                "Review the packet and retry."
+            ),
+        )
+        raise _PacketFinalizationStopped from None
+    except Exception as exc:
+        logger.warning(
+            "Packet finalization stage failed",
+            extra={
+                "event": "batch.packet_finalization.failed",
+                "job_id": request.job_id,
+                "stage": stage.value,
+                "exception_type": type(exc).__name__,
+            },
+        )
+        batch_processor.mark_packet_finalization_blocked(
+            request.job_id,
+            stage=stage,
+            status=PacketFinalizationStatus.FAILED,
+            safe_message=(
+                f"Packet {stage.value.replace('_', ' ')} could not be completed. "
+                "Review the packet and retry."
+            ),
+        )
+        raise _PacketFinalizationStopped from None
+
+
+async def _triage_confirmed_packet(
+    request: _ConfirmedBatchFinalizationRequest,
+) -> None:
+    """Populate document triage for all OCR-confirmed packet files."""
+
+    active_file_id = _active_document_id_from_form(request.form)
+    for row in request.files:
+        file_id = _batch_row_id(row)
+        if file_id is None:
+            continue
+        text_for_file = (
+            request.ocr_text
+            if file_id == active_file_id
+            else _ocr_cache.get(file_id, "")
+        )
+        if text_for_file:
+            await _triage_ocr_text_for_file(
+                row,
+                text_for_file,
+                _ocr_page_text_cache.get(file_id),
+                request.session_id,
+            )
+
+
+async def _start_finalized_packet_pipeline(
+    job_id: str, invoice: UploadedInvoice
+) -> bool:
+    """Start the already-reserved decision pipeline without another request wait."""
+
+    return batch_processor.start_reserved_job(job_id, invoice)
+
+
+def _build_finalized_uploaded_invoice(
+    request: _ConfirmedBatchFinalizationRequest,
+    *,
+    active_file_id: int | None,
+    shipment_bundle: DocumentBundle,
+    validation_report: DocumentValidationReport,
+) -> UploadedInvoice:
+    """Build the existing decision-pipeline input from finalized packet artifacts."""
+
+    files = list(request.files)
+    review_state = _review_state_from_form(request.form, files)
+    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
+    if resolved_primary_file is None:
+        resolved_primary_file = next(
+            (row for row in files if bool(_batch_row_value(row, "is_primary", False))),
+            files[0],
+        )
+    primary_extraction_text = _primary_verified_invoice_text(
+        files,
+        active_file_id=active_file_id,
+        active_ocr_text=request.ocr_text,
+        ocr_cache=_ocr_cache,
+        shipment_bundle=shipment_bundle,
+        review_state=review_state,
+        submitted_summary=_form_summary_lines(request.form),
+        ocr_page_text_cache=_ocr_page_text_cache,
+        ocr_page_result_cache=_ocr_page_result_cache,
+        triage_cache=_triage_cache,
+        form=request.form,
+    )
+    linked_support_context_text = _linked_supporting_verified_text(
+        files,
+        active_file_id=active_file_id,
+        active_ocr_text=request.ocr_text,
+        ocr_cache=_ocr_cache,
+        shipment_bundle=shipment_bundle,
+        ocr_page_text_cache=_ocr_page_text_cache,
+        ocr_page_result_cache=_ocr_page_result_cache,
+        triage_cache=_triage_cache,
+        review_state=review_state,
+        form=request.form,
+    )
+    source_filename = str(_batch_row_value(resolved_primary_file, "filename", ""))
+    resolved_filename = str(
+        shipment_bundle.primary_goods_document or source_filename or "uploaded_invoice"
+    )
+    extension = source_filename.rsplit(".", 1)[-1].lower() if "." in source_filename else "pdf"
+    return UploadedInvoice(
+        filename=resolved_filename,
+        file_type=extension,
+        raw_content=_batch_file_content(resolved_primary_file),
+        additional_context=primary_extraction_text,
+        supporting_docs_context=linked_support_context_text,
+        supporting_context=SupportingDocContext.model_validate(
+            shipment_bundle.origin_supporting_context_for_primary()
+        ),
+        ocr_verified=True,
+        declaration_evidence_lineage=_declaration_lineage_for_files(files),
+        document_bundle=shipment_bundle,
+        document_validation_report=validation_report,
+    )
+
+
+async def _finalize_confirmed_batch_job(
+    request: _ConfirmedBatchFinalizationRequest,
+) -> None:
+    """Finalize one confirmed packet behind its already durable job ID."""
+
+    set_lang(request.language)
+    packet_cache_key = _confirmed_packet_cache_key(request)
+    with _confirmed_finalization_lock:
+        cached_invoice = _finalized_packet_invoice_cache.get(packet_cache_key)
+        cached_invoice = cached_invoice.model_copy(deep=True) if cached_invoice else None
+    if cached_invoice is not None:
+        batch_processor.update_packet_finalization(
+            request.job_id,
+            stage=PacketFinalizationStage.INVOICE_BUILD,
+            percent=95,
+            safe_message="Reusing unchanged verified packet artifacts.",
+            cache_reused=True,
+        )
+        await _run_packet_finalization_stage(
+            request,
+            stage=PacketFinalizationStage.INVOICE_BUILD,
+            percent=98,
+            safe_message="Starting declaration analysis.",
+            operation=lambda: _start_finalized_packet_pipeline(
+                request.job_id, cached_invoice
+            ),
+        )
+        return
+
+    await _run_packet_finalization_stage(
+        request,
+        stage=PacketFinalizationStage.TRIAGE,
+        percent=10,
+        safe_message="Reviewing confirmed document roles.",
+        operation=lambda: _triage_confirmed_packet(request),
+    )
+
+    files = list(request.files)
+    _, active_file_id, shipment_bundle = await _run_packet_finalization_stage(
+        request,
+        stage=PacketFinalizationStage.RECONCILIATION,
+        percent=45,
+        safe_message="Reconciling verified shipment documents.",
+        operation=lambda: asyncio.to_thread(
+            _build_verified_documents_context,
+            files,
+            request.form,
+            request.ocr_text,
+            _ocr_cache,
+            _triage_cache,
+            _ocr_page_text_cache,
+            _ocr_page_result_cache,
+            (
+                f"batch-review:{request.session_id}:"
+                + "-".join(
+                    str(_batch_row_id(item) or "")
+                    for item in sorted(files, key=lambda row: _batch_row_id(row) or -1)
+                )
+            ),
+            request.session_id,
+        ),
+    )
+    validation_report = await _run_packet_finalization_stage(
+        request,
+        stage=PacketFinalizationStage.VALIDATION,
+        percent=75,
+        safe_message="Validating the reconciled packet.",
+        operation=lambda: asyncio.to_thread(
+            DocumentValidationEngine().validate, shipment_bundle
+        ),
+    )
+    invoice = await _run_packet_finalization_stage(
+        request,
+        stage=PacketFinalizationStage.INVOICE_BUILD,
+        percent=90,
+        safe_message="Preparing the declaration decision pipeline.",
+        operation=lambda: asyncio.to_thread(
+            _build_finalized_uploaded_invoice,
+            request,
+            active_file_id=active_file_id,
+            shipment_bundle=shipment_bundle,
+            validation_report=validation_report,
+        ),
+    )
+    with _confirmed_finalization_lock:
+        _finalized_packet_invoice_cache[packet_cache_key] = invoice.model_copy(deep=True)
+        while len(_finalized_packet_invoice_cache) > _BATCH_FINALIZED_PACKET_CACHE_LIMIT:
+            oldest_key = next(iter(_finalized_packet_invoice_cache))
+            _finalized_packet_invoice_cache.pop(oldest_key, None)
+    await _run_packet_finalization_stage(
+        request,
+        stage=PacketFinalizationStage.INVOICE_BUILD,
+        percent=98,
+        safe_message="Starting declaration analysis.",
+        operation=lambda: _start_finalized_packet_pipeline(request.job_id, invoice),
+    )
+
+
+def _run_confirmed_batch_finalization(
+    request: _ConfirmedBatchFinalizationRequest,
+) -> None:
+    """Run packet finalization in an isolated event loop."""
+
+    try:
+        asyncio.run(_finalize_confirmed_batch_job(request))
+    except _PacketFinalizationStopped:
+        pass
+    finally:
+        with _confirmed_finalization_lock:
+            _confirmed_finalization_threads.pop(request.job_id, None)
+
+
+def _launch_confirmed_batch_finalization(
+    request: _ConfirmedBatchFinalizationRequest,
+) -> None:
+    """Launch one idempotent finalization worker for a reserved job."""
+
+    with _confirmed_finalization_lock:
+        existing = _confirmed_finalization_threads.get(request.job_id)
+        if existing is not None and existing.is_alive():
+            return
+        thread = threading.Thread(
+            target=_run_confirmed_batch_finalization,
+            args=(request,),
+            daemon=True,
+            name=f"batch-finalize-{request.job_id[:8]}",
+        )
+        _confirmed_finalization_threads[request.job_id] = thread
+        thread.start()
+
+
 def _ocr_preview_unavailable_text(result: OcrResult) -> str:
     """Return actionable review text when OCR cannot extract usable content."""
 
@@ -4923,8 +5288,9 @@ async def get(session):
 
 @rt("/batch/process/confirmed")
 async def post(request, session):
+    """Reserve a durable job, then finalize the confirmed packet in background."""
+
     session_id = session.get("session_id") or ""
-    # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
     ocr_text = normalize_ocr_review_text(str(form.get("ocr_text", "")))
     stored_origin_config = session.get(_BATCH_ORIGIN_CONFIG_SESSION_KEY)
@@ -4943,22 +5309,9 @@ async def post(request, session):
     )
 
     files = list(get_session_batch_files(session_id))
+    if not files:
+        return PlainTextResponse(t("batch.empty_queue"), status_code=400)
     primary_file = next((f for f in files if f["is_primary"]), files[0])
-    active_file_id_hint = _active_document_id_from_form(form)
-    active_file_for_triage = next(
-        (
-            file_record
-            for file_record in files
-            if _batch_row_id(file_record) == active_file_id_hint
-        ),
-        primary_file,
-    )
-    await _triage_ocr_text_for_file(
-        active_file_for_triage,
-        ocr_text,
-        _ocr_page_text_cache.get(active_file_id_hint or -1),
-        session_id,
-    )
     active_file_id = _active_document_id_from_form(form)
     if active_file_id is not None:
         previous_text = _ocr_cache.get(active_file_id)
@@ -4967,16 +5320,6 @@ async def post(request, session):
             _persist_review_override_page_cache(active_file_id, ocr_text)
         _document_bundle_cache.pop(active_file_id, None)
         _session_file_map[active_file_id] = session_id
-    for file_record in files:
-        file_id = int(file_record["id"])
-        text_for_file = ocr_text if file_id == active_file_id else _ocr_cache.get(file_id, "")
-        if text_for_file:
-            await _triage_ocr_text_for_file(
-                file_record,
-                text_for_file,
-                _ocr_page_text_cache.get(file_id),
-                session_id,
-            )
     review_state = _review_state_from_form(form, files)
     _persist_review_state(session_id, files, review_state)
     pending_review_ids = _pending_ocr_review_file_ids(files, form, review_state)
@@ -5014,123 +5357,50 @@ async def post(request, session):
             confirmed_file_ids=set(confirmed_review_ids),
             review_state=review_state,
         )
-    _context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
-        files,
-        form,
-        ocr_text,
-        _ocr_cache,
-        _triage_cache,
-        _ocr_page_text_cache,
-        _ocr_page_result_cache,
-        packet_id=(
-            f"batch-review:{session_id}:"
-            + "-".join(str(item["id"]) for item in sorted(files, key=lambda row: int(row["id"])))
-        ),
-        tenant_id=session_id,
-    )
-    validation_report = DocumentValidationEngine().validate(shipment_bundle)
-    if validation_report.status == DocumentValidationStatus.BLOCKED:
-        active_file_id_for_panel = active_file_id or int(primary_file["id"])
-        blocking_message = next(
-            (
-                issue.message
-                for issue in validation_report.issues
-                if issue.severity.value == "blocking"
-            ),
-            t("batch.main_commercial_invoice_required"),
-        )
-        return OcrVerificationPanel(
-            active_file_id_for_panel,
-            extracted_text=ocr_text,
-            session_id=session_id,
-            evidence_bundle=_document_bundle_cache.get(active_file_id_for_panel),
-            triage_result=_triage_cache.get(active_file_id_for_panel),
-            page_results=_ocr_page_result_cache.get(active_file_id_for_panel),
-            validation_report=validation_report,
-            warning_message=blocking_message,
-            confirmed_file_ids=set(confirmed_review_ids),
-            review_state=review_state,
-        )
 
-    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
-    if resolved_primary_file is None:
-        active_file_id_for_panel = active_file_id or int(primary_file["id"])
-        return OcrVerificationPanel(
-            active_file_id_for_panel,
-            extracted_text=ocr_text,
-            session_id=session_id,
-            evidence_bundle=_document_bundle_cache.get(active_file_id_for_panel),
-            triage_result=_triage_cache.get(active_file_id_for_panel),
-            page_results=_ocr_page_result_cache.get(active_file_id_for_panel),
-            validation_report=validation_report,
-            warning_message=t("batch.main_commercial_invoice_required"),
-            confirmed_file_ids=set(confirmed_review_ids),
-            review_state=review_state,
-        )
-
-    primary_extraction_text = _primary_verified_invoice_text(
-        files,
-        active_file_id=active_file_id,
-        active_ocr_text=ocr_text,
-        ocr_cache=_ocr_cache,
-        shipment_bundle=shipment_bundle,
-        review_state=review_state,
-        submitted_summary=_form_summary_lines(form),
-        ocr_page_text_cache=_ocr_page_text_cache,
-        ocr_page_result_cache=_ocr_page_result_cache,
-        triage_cache=_triage_cache,
-        form=form,
+    form_snapshot = {str(key): form.get(key) for key in form.keys()}
+    file_snapshot = tuple(
+        dict(row) if isinstance(row, Mapping) else row for row in files
     )
-    linked_support_context_text = _linked_supporting_verified_text(
-        files,
-        active_file_id=active_file_id,
-        active_ocr_text=ocr_text,
-        ocr_cache=_ocr_cache,
-        shipment_bundle=shipment_bundle,
-        ocr_page_text_cache=_ocr_page_text_cache,
-        ocr_page_result_cache=_ocr_page_result_cache,
-        triage_cache=_triage_cache,
-        review_state=review_state,
-        form=form,
-    )
-    resolved_filename = str(
-        shipment_bundle.primary_goods_document
-        or _batch_row_value(resolved_primary_file, "filename", "")
-    )
-    resolved_source_filename = str(
-        _batch_row_value(resolved_primary_file, "filename", resolved_filename)
-    )
-    ext = resolved_source_filename.rsplit(".", 1)[-1].lower()
-    invoice = UploadedInvoice(
-        filename=resolved_filename,
-        file_type=ext,
-        raw_content=_batch_file_content(resolved_primary_file),
-        additional_context=primary_extraction_text,
-        supporting_docs_context=linked_support_context_text,
-        supporting_context=SupportingDocContext.model_validate(
-            shipment_bundle.origin_supporting_context_for_primary()
-        ),
-        ocr_verified=True,
-        declaration_evidence_lineage=_declaration_lineage_for_files(files),
-        document_bundle=shipment_bundle,
-        document_validation_report=validation_report,
-    )
-
-    job_id = batch_processor.submit_job(
-        invoice,
+    packet_input_hash = _confirmed_packet_hash(files, form_snapshot, ocr_text)
+    idempotency_key = _confirmed_intake_idempotency_key(
+        packet_input_hash=packet_input_hash,
         origin_config=origin_config,
         regulatory_context=regulatory_context,
-        language=get_lang(),
+    )
+    language = get_lang()
+    reservation = batch_processor.reserve_job(
+        origin_config=origin_config,
+        regulatory_context=regulatory_context,
+        language=language,
         owner_id=session_id,
         tenant_id="default",
+        intake_idempotency_key=idempotency_key,
+        packet_input_hash=packet_input_hash,
     )
-    _emit_upload_analytics(
+    finalization_request = _ConfirmedBatchFinalizationRequest(
+        job_id=reservation.job_id,
         session_id=session_id,
-        files=files,
-        upload_count=len(files),
-        job_id=job_id,
+        files=file_snapshot,
+        form=form_snapshot,
+        ocr_text=ocr_text,
+        origin_config=dict(origin_config),
+        regulatory_context=regulatory_context,
+        language=language,
+        packet_input_hash=packet_input_hash,
     )
-    return UploadProgressContainer(job_id), Template(WorkflowHeader("review"))
+    if reservation.created:
+        _launch_confirmed_batch_finalization(finalization_request)
+        _emit_upload_analytics(
+            session_id=session_id,
+            files=files,
+            upload_count=len(files),
+            job_id=reservation.job_id,
+        )
+    response_html = to_xml(UploadProgressContainer(reservation.job_id)) + to_xml(
+        Template(WorkflowHeader("review"))
+    )
+    return Response(content=response_html, media_type="text/html", status_code=202)
 
 
 @rt("/batch/document-evidence/preview")
@@ -5295,6 +5565,24 @@ def get(job_id: str, session=None):
         _emit_first_draft_analytics(job, _session_id_from_mapping(session))
         return ProgressiveReviewTable(job_id, job)
     elif job.status == JobStatus.BLOCKED_BEFORE_DECISION:
+        if job.packet_finalization.status in {
+            PacketFinalizationStatus.TIMED_OUT,
+            PacketFinalizationStatus.FAILED,
+        }:
+            return Div(
+                PacketReviewSummaryPanel(job, show_source_surface=False),
+                Button(
+                    t("btn.try_again"),
+                    type="button",
+                    cls="btn btn-primary mt-3",
+                    hx_get="/batch/ocr/run",
+                    hx_target="#batch-view",
+                    hx_swap="innerHTML",
+                ),
+                Template(WorkflowHeader("review")),
+                id="upload-progress-container",
+                cls="workflow-content",
+            )
         return ProgressiveReviewTable(job_id, job)
     elif job.status == JobStatus.ERROR:
         if _is_no_normalized_lines_batch_error(job):
@@ -5304,6 +5592,13 @@ def get(job_id: str, session=None):
             status_text=job.error or "The batch job failed before producing results.",
             completed=True,
             failed=True,
+        )
+
+    if job.packet_finalization.status != PacketFinalizationStatus.COMPLETE:
+        return UploadProgressContainer(
+            job_id,
+            progress=job.packet_finalization.percent,
+            status_text=job.packet_finalization.safe_message,
         )
 
     # As soon as items are extracted, switch to the progressive table immediately

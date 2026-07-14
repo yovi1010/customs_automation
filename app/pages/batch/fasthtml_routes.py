@@ -13769,11 +13769,14 @@ def PacketReviewQueuePanel(
     )
 
 
-def PacketReviewSummaryPanel(job: BatchJob) -> object:
+def PacketReviewSummaryPanel(
+    job: BatchJob, *, show_source_surface: bool = True
+) -> object:
     """Render packet status and compact grouped review routing for a batch job.
 
     Args:
         job: Batch job whose packet review state should be shown.
+        show_source_surface: Whether to link to the source-grounded work surface.
 
     Returns:
         FastHTML partial with status, counts, and grouped issue routing.
@@ -13801,7 +13804,9 @@ def PacketReviewSummaryPanel(job: BatchJob) -> object:
                 hx_target="#packet-review-summary",
                 hx_swap="outerHTML",
                 cls="btn btn-outline-primary my-3",
-            ),
+            )
+            if show_source_surface
+            else None,
             PacketReviewQueuePanel(job),
             _packet_review_filter_script(),
             id="packet-review-summary",
@@ -13859,7 +13864,9 @@ def PacketReviewSummaryPanel(job: BatchJob) -> object:
             hx_target="#packet-review-summary",
             hx_swap="outerHTML",
             cls="btn btn-outline-primary my-3",
-        ),
+        )
+        if show_source_surface
+        else None,
         Div(*count_badges, cls="vibe-packet-review-counts"),
         Div(
             *section_panels,

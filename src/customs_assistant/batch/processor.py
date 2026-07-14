@@ -45,6 +45,7 @@ from customs_assistant.batch.document_intelligence.review_summary import (
 )
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
+    DocumentValidationIssue,
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
@@ -53,9 +54,13 @@ from customs_assistant.batch.domain_readiness import build_batch_job_readiness
 from customs_assistant.batch.line_set_integrity import LineSetIntegrityBlockedError
 from customs_assistant.batch.models import (
     BatchJob,
+    BatchJobReservation,
     ConfidenceLevel,
     ItemStatus,
     JobStatus,
+    PacketFinalizationProgress,
+    PacketFinalizationStage,
+    PacketFinalizationStatus,
     ProcessedLineItem,
     SupportingDocContext,
     UploadedInvoice,
@@ -578,18 +583,96 @@ class BatchProcessor:
         Submit an invoice for batch processing.
         Returns job_id.
         """
-        self._cleanup_stale_jobs()
-        job_id = str(uuid.uuid4())
-        invoice.language = language
-        job = BatchJob(
-            job_id=job_id,
+        reservation = self.reserve_job(
+            origin_config=origin_config,
+            language=language,
             owner_id=owner_id,
             tenant_id=tenant_id,
-            status=JobStatus.PROCESSING,
-            language=language,
-            declaration_evidence_lineage=invoice.declaration_evidence_lineage,
-            regulatory_context=regulatory_context or TaricRegulatoryContext(),
+            regulatory_context=regulatory_context,
         )
+        self.start_reserved_job(reservation.job_id, invoice)
+        return reservation.job_id
+
+    def reserve_job(
+        self,
+        *,
+        origin_config: dict | None = None,
+        language: str = "en",
+        owner_id: str = "legacy",
+        tenant_id: str = "default",
+        regulatory_context: TaricRegulatoryContext | None = None,
+        intake_idempotency_key: str = "",
+        packet_input_hash: str = "",
+    ) -> BatchJobReservation:
+        """Reserve and persist a job before packet finalization starts.
+
+        Args:
+            origin_config: Optional origin workflow settings.
+            language: Processing language.
+            owner_id: Session-scoped owner identifier.
+            tenant_id: Tenant boundary.
+            regulatory_context: Typed TARIC legal context.
+            intake_idempotency_key: Stable confirmation request key.
+            packet_input_hash: Hash of packet content and reviewer state.
+
+        Returns:
+            Reservation identifying whether a new job was created.
+
+        Raises:
+            ValueError: If an existing idempotency key is reused for other input.
+            PermissionError: If a deterministic job ID crosses an ownership boundary.
+        """
+
+        self._cleanup_stale_jobs()
+        job_id = (
+            str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"customs-batch:{tenant_id}:{owner_id}:{intake_idempotency_key}",
+                )
+            )
+            if intake_idempotency_key
+            else str(uuid.uuid4())
+        )
+        with self._lock:
+            existing = self.jobs.get(job_id)
+            if existing is not None:
+                if existing.owner_id != owner_id or existing.tenant_id != tenant_id:
+                    raise PermissionError("batch job is not accessible")
+                if (
+                    packet_input_hash
+                    and existing.packet_finalization.input_hash
+                    and packet_input_hash != existing.packet_finalization.input_hash
+                ):
+                    raise ValueError("batch confirmation key was reused for different input")
+                return BatchJobReservation(job_id=job_id, created=False)
+
+            now = datetime.now()
+            job = BatchJob(
+                job_id=job_id,
+                owner_id=owner_id,
+                tenant_id=tenant_id,
+                status=JobStatus.PROCESSING,
+                language=language,
+                regulatory_context=regulatory_context or TaricRegulatoryContext(),
+                packet_finalization=PacketFinalizationProgress(
+                    stage=PacketFinalizationStage.QUEUED,
+                    status=PacketFinalizationStatus.QUEUED,
+                    percent=0,
+                    idempotency_key=intake_idempotency_key,
+                    input_hash=packet_input_hash,
+                    safe_message="Packet finalization is queued.",
+                    updated_at=now,
+                ),
+            )
+            self._apply_submission_context(job, origin_config)
+            self.jobs[job_id] = job
+        return BatchJobReservation(job_id=job_id, created=True)
+
+    @staticmethod
+    def _apply_submission_context(job: BatchJob, origin_config: dict | None) -> None:
+        """Apply origin and typed regulatory context to a reserved job."""
+
         if origin_config:
             job.check_origin = origin_config.get("check_origin", False)
             job.target_market = origin_config.get("target_market")
@@ -603,40 +686,155 @@ class BatchProcessor:
         job.preference_claim = job.regulatory_context.preference
         if job.target_market is None:
             job.target_market = job.regulatory_context.destination_country
-        if invoice.transport_data:
-            job.transport_data = invoice.transport_data
-        if invoice.document_bundle is not None:
-            job.document_bundle = invoice.document_bundle
-        if invoice.document_validation_report is not None:
-            job.document_validation_report = invoice.document_validation_report
-            job.packet_review_summary = build_packet_review_summary(
-                invoice.document_validation_report
-            )
-            job.packet_review_queue = _build_observed_packet_review_queue(
-                invoice.document_validation_report,
-                document_bundle=invoice.document_bundle,
-            )
-            job.packet_readiness = _build_observed_packet_readiness(
-                job.packet_review_queue,
-                required_documents_present=invoice.document_validation_report.can_process,
-                document_bundle=invoice.document_bundle,
-                validation_report=invoice.document_validation_report,
-            )
-        _ensure_packet_review_state(job)
-        _refresh_job_domain_readiness(job)
+
+    def start_reserved_job(self, job_id: str, invoice: UploadedInvoice) -> bool:
+        """Attach finalized packet data and start the existing decision pipeline once.
+
+        Args:
+            job_id: Reserved durable job identifier.
+            invoice: Finalized, verified invoice packet.
+
+        Returns:
+            True when this call started the pipeline; False for an idempotent retry.
+
+        Raises:
+            KeyError: If the reserved job no longer exists.
+        """
 
         with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            if job.packet_pipeline_started:
+                return False
+            invoice.language = job.language
+            job.declaration_evidence_lineage = invoice.declaration_evidence_lineage
+            if invoice.transport_data:
+                job.transport_data = invoice.transport_data
+            if invoice.document_bundle is not None:
+                job.document_bundle = invoice.document_bundle
+            if invoice.document_validation_report is not None:
+                job.document_validation_report = invoice.document_validation_report
+                job.packet_review_summary = build_packet_review_summary(
+                    invoice.document_validation_report
+                )
+                job.packet_review_queue = _build_observed_packet_review_queue(
+                    invoice.document_validation_report,
+                    document_bundle=invoice.document_bundle,
+                )
+                job.packet_readiness = _build_observed_packet_readiness(
+                    job.packet_review_queue,
+                    required_documents_present=invoice.document_validation_report.can_process,
+                    document_bundle=invoice.document_bundle,
+                    validation_report=invoice.document_validation_report,
+                )
+            _ensure_packet_review_state(job)
+            _refresh_job_domain_readiness(job)
+            now = datetime.now()
+            job.packet_finalization.stage = PacketFinalizationStage.COMPLETE
+            job.packet_finalization.status = PacketFinalizationStatus.COMPLETE
+            job.packet_finalization.percent = 100
+            job.packet_finalization.safe_message = "Packet finalization completed."
+            job.packet_finalization.updated_at = now
+            job.packet_finalization.completed_at = now
+            job.packet_pipeline_started = True
             self.jobs[job_id] = job
-            if getattr(self, "stage_orchestrator", None) is not None:
-                self.stage_orchestrator.enqueue(job_id, "packet_pipeline", invoice)
+            stage_orchestrator = getattr(self, "stage_orchestrator", None)
+            if stage_orchestrator is not None:
+                stage_orchestrator.enqueue(job_id, "packet_pipeline", invoice)
 
         # Start processing in background thread
         thread = threading.Thread(
             target=self._run_async_job, args=(job_id, invoice), daemon=True
         )
         thread.start()
+        return True
 
-        return job_id
+    def update_packet_finalization(
+        self,
+        job_id: str,
+        *,
+        stage: PacketFinalizationStage,
+        status: PacketFinalizationStatus = PacketFinalizationStatus.PROCESSING,
+        percent: int,
+        safe_message: str,
+        cache_reused: bool | None = None,
+    ) -> None:
+        """Persist a PII-safe finalization progress checkpoint."""
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            now = datetime.now()
+            job.packet_finalization.stage = stage
+            job.packet_finalization.status = status
+            job.packet_finalization.percent = percent
+            job.packet_finalization.safe_message = safe_message
+            job.packet_finalization.started_at = (
+                job.packet_finalization.started_at or now
+            )
+            job.packet_finalization.updated_at = now
+            if cache_reused is not None:
+                job.packet_finalization.cache_reused = cache_reused
+            self.jobs[job_id] = job
+
+    def mark_packet_finalization_blocked(
+        self,
+        job_id: str,
+        *,
+        stage: PacketFinalizationStage,
+        status: PacketFinalizationStatus,
+        safe_message: str,
+    ) -> None:
+        """Convert a failed/timed-out finalization stage into a reviewable blocker."""
+
+        if status not in {
+            PacketFinalizationStatus.TIMED_OUT,
+            PacketFinalizationStatus.FAILED,
+        }:
+            raise ValueError("finalization blocker status must be timed_out or failed")
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise KeyError(job_id)
+            issue_kind = "timeout" if status == PacketFinalizationStatus.TIMED_OUT else "failure"
+            report = DocumentValidationReport(
+                status=DocumentValidationStatus.BLOCKED,
+                issues=[
+                    DocumentValidationIssue(
+                        issue_id=f"packet-finalization-{issue_kind}-{stage.value}",
+                        severity=DocumentValidationSeverity.BLOCKING,
+                        field_key=f"packet.finalization.{stage.value}",
+                        message=safe_message,
+                        suggested_action=(
+                            "Review the uploaded packet and retry packet finalization."
+                        ),
+                    )
+                ],
+                blocking_issue_count=1,
+                can_process=False,
+            )
+            now = datetime.now()
+            job.document_validation_report = report
+            job.packet_review_summary = build_packet_review_summary(report)
+            job.packet_review_queue = _build_observed_packet_review_queue(
+                report, document_bundle=job.document_bundle
+            )
+            job.packet_readiness = _build_observed_packet_readiness(
+                job.packet_review_queue,
+                required_documents_present=False,
+                document_bundle=job.document_bundle,
+                validation_report=report,
+            )
+            job.packet_finalization.stage = stage
+            job.packet_finalization.status = status
+            job.packet_finalization.safe_message = safe_message
+            job.packet_finalization.updated_at = now
+            job.packet_finalization.completed_at = now
+            job.status = JobStatus.BLOCKED_BEFORE_DECISION
+            job.error = safe_message
+            self.jobs[job_id] = job
 
     def recover_pending_jobs(self) -> int:
         """Relaunch persisted packet stages left recoverable by a prior process.
