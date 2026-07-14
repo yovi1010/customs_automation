@@ -687,7 +687,8 @@ def test_schema_balance_check_accepts_equal_line_sum_and_flags_mismatch() -> Non
 
     assert any(
         issue.field_key == "invoice.total_reconciliation"
-        and "Line item total does not match" in issue.message
+        and "Document total does not equal" in issue.message
+        and issue.severity == "blocked"
         for issue in mismatch_issues
     )
 

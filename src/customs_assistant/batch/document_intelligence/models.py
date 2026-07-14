@@ -1888,6 +1888,7 @@ class SchemaValidationIssue(BaseModel):
     severity: ReviewSeverity = "warning"
     source_excerpt: str = ""
     line_index: int | None = None
+    rule_id: str = Field(default="", exclude=True)
 
 
 class FieldVerificationVerdict(StrEnum):

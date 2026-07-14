@@ -29,6 +29,10 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
     PacketConsistencySeverity,
 )
+from customs_assistant.core.money import (
+    MoneyReconciliationInput,
+    reconcile_money_equations,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -1390,8 +1394,16 @@ class DocumentValidationEngine:
         for index, request in enumerate(bundle.confirmation_requests, 1):
             issues.append(
                 DocumentValidationIssue(
-                    issue_id=f"confirmation_required:{index}",
-                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    issue_id=(
+                        request.confirmation_id
+                        if request.confirmation_id.startswith("invoice_arithmetic:")
+                        else f"confirmation_required:{index}"
+                    ),
+                    severity=(
+                        DocumentValidationSeverity.BLOCKING
+                        if request.required
+                        else DocumentValidationSeverity.REVIEW_REQUIRED
+                    ),
                     field_key=request.field_key,
                     message=request.question,
                     evidence_snippets=[str(request.proposed_value)] if request.proposed_value not in (None, "") else [],
@@ -1426,26 +1438,55 @@ class DocumentValidationEngine:
         return issues
 
     def _totals_reconciliation_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
-        """Return invoice total reconciliation issues."""
+        """Return non-waivable exact invoice arithmetic blockers."""
 
         invoice = bundle.declaration_facts.invoice
         goods_value = self._decimal_from_fact(invoice.goods_value)
         total_amount = self._decimal_from_fact(invoice.total_amount)
-        if goods_value is None or total_amount is None:
+        line_values = [
+            value
+            for line in bundle.declaration_facts.goods.lines
+            if (value := self._decimal_from_fact(line.value)) is not None
+        ]
+        line_subtotal = sum(line_values, Decimal("0")) if line_values else None
+        if goods_value is None and line_subtotal is None:
             return []
-        difference = abs(total_amount - goods_value)
-        tolerance = max(Decimal("1.00"), abs(total_amount) * Decimal("0.02"))
-        if difference <= tolerance:
-            return []
+        adjustments = {
+            record.amount.key: self._decimal_from_fact(record.amount) or Decimal("0")
+            for record in invoice.amount_records
+        }
+        result = reconcile_money_equations(
+            MoneyReconciliationInput(
+                line_subtotal=line_subtotal,
+                goods_subtotal=goods_value,
+                discount=adjustments.get("invoice.discount_amount", Decimal("0")),
+                credit=adjustments.get("invoice.credit_amount", Decimal("0")),
+                tax=self._decimal_from_fact(invoice.tax_amount) or Decimal("0"),
+                freight=adjustments.get("valuation.freight_amount", Decimal("0")),
+                insurance=adjustments.get("valuation.insurance_amount", Decimal("0")),
+                document_total=total_amount,
+                currency=self._fact_text(
+                    bundle.declaration_facts.currencies.transaction_currency
+                ).upper()
+                or None,
+            )
+        )
         return [
             DocumentValidationIssue(
-                issue_id="invoice_total_mismatch",
-                severity=DocumentValidationSeverity.REVIEW_REQUIRED,
-                field_key="invoice.total_amount",
-                message="Invoice total does not reconcile with extracted goods line values.",
-                evidence_snippets=[f"goods={goods_value}", f"total={total_amount}"],
-                suggested_action="Review goods lines, tax, freight, and total fields.",
+                issue_id=failure.issue_id,
+                severity=DocumentValidationSeverity.BLOCKING,
+                field_key="invoice.total_reconciliation",
+                message=failure.message,
+                evidence_snippets=[
+                    f"expected={failure.expected}",
+                    f"actual={failure.actual}",
+                ],
+                suggested_action=(
+                    "Correct the source-backed amount or line set and rerun validation; "
+                    "this arithmetic blocker cannot be acknowledged."
+                ),
             )
+            for failure in result.failures
         ]
 
     def _origin_consistency_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:

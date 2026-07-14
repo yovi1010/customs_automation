@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
-from customs_assistant.batch.document_intelligence.review_queue import (
-    ReviewQueue,
-    ReviewQueueItem,
-)
+if TYPE_CHECKING:
+    from customs_assistant.batch.document_intelligence.review_queue import (
+        ReviewQueue,
+        ReviewQueueItem,
+    )
 
 
 class PacketReadinessStatus(StrEnum):
@@ -79,6 +81,14 @@ def build_packet_readiness_state(
     items = list(review_queue.items) if review_queue is not None else []
     open_items = [item for item in items if item.status == "open"]
     open_blocking_issue_ids = _issue_ids_for_severity(open_items, "blocking")
+    non_waivable_ids = [
+        item.issue_id
+        for item in items
+        if item.issue_id.startswith("invoice_arithmetic:")
+    ]
+    open_blocking_issue_ids = list(
+        dict.fromkeys([*open_blocking_issue_ids, *non_waivable_ids])
+    )
     open_review_issue_ids = _issue_ids_for_severity(open_items, "review_required")
     open_info_issue_ids = _issue_ids_for_severity(open_items, "info")
     unresolved_issue_ids = [item.issue_id for item in open_items]
@@ -115,6 +125,10 @@ def mark_packet_approved(state: PacketReadinessState) -> PacketReadinessState:
         Updated state preserving all unresolved issue IDs.
     """
 
+    if _has_non_waivable_arithmetic_blocker(state.open_blocking_issue_ids):
+        raise ValueError(
+            "non-waivable invoice arithmetic blockers must be corrected and rerun"
+        )
     return state.model_copy(
         update={
             "status": PacketReadinessStatus.APPROVED,
@@ -137,6 +151,10 @@ def mark_packet_exported(state: PacketReadinessState) -> PacketReadinessState:
         Updated state preserving all unresolved issue IDs.
     """
 
+    if _has_non_waivable_arithmetic_blocker(state.open_blocking_issue_ids):
+        raise ValueError(
+            "non-waivable invoice arithmetic blockers must be corrected and rerun"
+        )
     return state.model_copy(
         update={
             "status": PacketReadinessStatus.EXPORTED,
@@ -159,6 +177,11 @@ def _derive_readiness_status(
 ) -> tuple[PacketReadinessStatus, str]:
     """Return lifecycle status and reviewer-facing rationale."""
 
+    if _has_non_waivable_arithmetic_blocker(open_blocking_issue_ids):
+        return (
+            PacketReadinessStatus.BLOCKED,
+            "Invoice arithmetic failed; correct source values and rerun validation.",
+        )
     if export_completed:
         return (
             PacketReadinessStatus.EXPORTED,
@@ -197,3 +220,9 @@ def _issue_ids_for_severity(
     """Return issue IDs for open queue items with the requested severity."""
 
     return [item.issue_id for item in items if item.severity == severity]
+
+
+def _has_non_waivable_arithmetic_blocker(issue_ids: list[str]) -> bool:
+    """Return whether exact invoice arithmetic must be corrected and rerun."""
+
+    return any(issue_id.startswith("invoice_arithmetic:") for issue_id in issue_ids)

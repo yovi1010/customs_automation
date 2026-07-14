@@ -55,6 +55,11 @@ from customs_assistant.core.models import (
     EvidenceFact,
     EvidenceProvenance,
 )
+from customs_assistant.core.money import (
+    MoneyReconciliationInput,
+    money_candidate_rejection_reason,
+    reconcile_money_equations,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -3623,6 +3628,19 @@ OCR text:
 
         if spec.field_type != ReviewFieldType.MONEY:
             return None
+        rejection_reason = money_candidate_rejection_reason(
+            value.value,
+            value.source_excerpt,
+            field_key=value.key,
+        )
+        if rejection_reason is not None:
+            return SchemaValidationIssue(
+                field_key=value.key,
+                message=rejection_reason,
+                severity="blocked",
+                source_excerpt=value.source_excerpt,
+                rule_id="money_semantics:non_money_token",
+            )
         if self._looks_like_certificate_instruction_money(value.value, value.source_excerpt):
             return SchemaValidationIssue(
                 field_key=value.key,
@@ -4256,58 +4274,29 @@ OCR text:
             field.key: self._parse_decimal(str(field.value))
             for field in [*extraction.fields, *extraction.totals]
         }
-        issues: list[SchemaValidationIssue] = []
         goods_value = totals_by_key.get("invoice.goods_value")
-        if goods_value is not None:
-            difference = goods_value - line_total
-            if difference.quantize(Decimal("0.01")) != Decimal("0.00"):
-                issues.append(
-                    SchemaValidationIssue(
-                        field_key="invoice.total_reconciliation",
-                        message=(
-                            "Line item total does not match the detected goods value "
-                            f"({difference.quantize(Decimal('0.01'))})."
-                        ),
-                        severity="review_required",
-                    )
-                )
         invoice_total = totals_by_key.get("invoice.total_amount")
-        if invoice_total is not None:
-            tax_total = totals_by_key.get("invoice.tax_amount") or Decimal("0")
-            freight_total = totals_by_key.get("valuation.freight_amount") or Decimal("0")
-            insurance_total = totals_by_key.get("valuation.insurance_amount") or Decimal("0")
-            discount_total = totals_by_key.get("invoice.discount_amount") or Decimal("0")
-            has_adjustments = any(
-                totals_by_key.get(key) is not None
-                for key in (
-                    "invoice.tax_amount",
-                    "valuation.freight_amount",
-                    "valuation.insurance_amount",
-                    "invoice.discount_amount",
-                )
+        result = reconcile_money_equations(
+            MoneyReconciliationInput(
+                line_subtotal=line_total,
+                goods_subtotal=goods_value,
+                discount=totals_by_key.get("invoice.discount_amount") or Decimal("0"),
+                credit=totals_by_key.get("invoice.credit_amount") or Decimal("0"),
+                tax=totals_by_key.get("invoice.tax_amount") or Decimal("0"),
+                freight=totals_by_key.get("valuation.freight_amount") or Decimal("0"),
+                insurance=totals_by_key.get("valuation.insurance_amount") or Decimal("0"),
+                document_total=invoice_total,
             )
-            expected_total = line_total
-            if has_adjustments:
-                expected_total = (
-                    line_total
-                    + tax_total
-                    + freight_total
-                    + insurance_total
-                    - discount_total
-                )
-            difference = invoice_total - expected_total
-            if difference.quantize(Decimal("0.01")) != Decimal("0.00"):
-                issues.append(
-                    SchemaValidationIssue(
-                        field_key="invoice.total_reconciliation",
-                        message=(
-                            "Line item total does not match the detected invoice total "
-                            f"({difference.quantize(Decimal('0.01'))})."
-                        ),
-                        severity="review_required",
-                    )
-                )
-        return issues
+        )
+        return [
+            SchemaValidationIssue(
+                field_key="invoice.total_reconciliation",
+                message=failure.message,
+                severity="blocked",
+                rule_id=failure.issue_id,
+            )
+            for failure in result.failures
+        ]
 
     def _apply_schema_record(
         self,
@@ -4749,16 +4738,22 @@ OCR text:
                 message = f"Line {issue.line_index}: {message}"
             if message and message not in bundle.missing_information:
                 bundle.missing_information.append(message)
-            if issue.severity == "review_required":
-                confirmation_id = f"schema-{issue.field_key}-{len(bundle.confirmation_requests) + 1}"
+            if issue.severity in {"review_required", "blocked"}:
+                confirmation_id = issue.rule_id or (
+                    f"schema-{issue.field_key}-{len(bundle.confirmation_requests) + 1}"
+                )
                 bundle.confirmation_requests.append(
                     ConfirmationRequest(
                         confirmation_id=confirmation_id,
                         field_key=issue.field_key,
                         proposed_value=issue.source_excerpt or issue.message,
                         question=issue.message,
-                        reason="Schema validation requires reviewer confirmation.",
-                        required=False,
+                        reason=(
+                            "Deterministic monetary gate failed and must be corrected and rerun."
+                            if issue.severity == "blocked"
+                            else "Schema validation requires reviewer confirmation."
+                        ),
+                        required=issue.severity == "blocked",
                     )
                 )
 

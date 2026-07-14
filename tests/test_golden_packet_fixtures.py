@@ -219,7 +219,7 @@ def test_review_required_golden_packet_surfaces_ocr_and_invoice_issues() -> None
     assert fixture.validation_report.review_issue_count == 2
     assert [issue.issue_id for issue in fixture.validation_report.issues] == [
         "ocr_quality:synthetic_invoice.pdf",
-        "invoice_total_mismatch",
+        "bundle_conflict:1",
     ]
     assert all(issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED for issue in fixture.validation_report.issues)
     assert fixture.classification_workbenches[0].review_actions[0].action_id == "confirm_density_evidence"

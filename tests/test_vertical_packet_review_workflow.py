@@ -141,7 +141,7 @@ def test_review_and_blocked_packets_preserve_reviewable_issue_evidence() -> None
     assert review_required.packet_status == "needs_review"
     assert [issue.issue_id for issue in review_required.validation_report.issues] == [
         "ocr_quality:synthetic_invoice.pdf",
-        "invoice_total_mismatch",
+        "bundle_conflict:1",
     ]
     assert {
         issue.field_key for issue in review_required.validation_report.issues
@@ -225,7 +225,7 @@ def test_golden_packet_review_export_acceptance_flow() -> None:
     ]
     assert [issue.issue_id for issue in packet_summary.issues] == [
         "ocr_quality:synthetic_invoice.pdf",
-        "invoice_total_mismatch",
+        "bundle_conflict:1",
     ]
 
     line_groups = group_declaration_lines_for_review(
@@ -327,7 +327,7 @@ def test_golden_packet_review_export_acceptance_flow() -> None:
     assert export.packet_summary.status is PacketReviewStatus.NEEDS_REVIEW
     assert [issue.issue_id for issue in export.validation_issues] == [
         "ocr_quality:synthetic_invoice.pdf",
-        "invoice_total_mismatch",
+        "bundle_conflict:1",
     ]
     assert [section.section for section in export.validation_issue_sections] == [
         PacketReviewIssueSection.OCR_QUALITY,

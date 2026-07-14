@@ -29,6 +29,39 @@ class MoneyAmount(BaseModel):
     original_text: str = ""
 
 
+class MoneyReconciliationInput(BaseModel):
+    """Exact document-level monetary equation inputs."""
+
+    line_subtotal: Decimal | None = None
+    goods_subtotal: Decimal | None = None
+    discount: Decimal = Decimal("0")
+    credit: Decimal = Decimal("0")
+    tax: Decimal = Decimal("0")
+    freight: Decimal = Decimal("0")
+    insurance: Decimal = Decimal("0")
+    document_total: Decimal | None = None
+    currency: str | None = None
+    tolerance: Decimal = Field(default=Decimal("0.01"), ge=0)
+
+
+class MoneyEquationFailure(BaseModel):
+    """Stable non-waivable failure from an exact monetary equation."""
+
+    issue_id: str
+    expected: Decimal
+    actual: Decimal
+    difference: Decimal
+    currency: str | None = None
+    message: str
+
+
+class MoneyReconciliationResult(BaseModel):
+    """Result of deterministic invoice monetary reconciliation."""
+
+    passed: bool
+    failures: list[MoneyEquationFailure] = Field(default_factory=list)
+
+
 _ISO_CURRENCY_CODES: Final[frozenset[str]] = frozenset(
     {
         "BGN",
@@ -92,6 +125,22 @@ _CURRENCY_SYMBOLS: Final[dict[str, str | None]] = {
     "\u00a5": "JPY",
     "$": None,
 }
+_IDENTIFIER_CONTEXT_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:eori|vat|tax)\s*(?:id|no\.?|number|registration)\b",
+    flags=re.IGNORECASE,
+)
+_PERCENTAGE_CONTEXT_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:%|\bpercent(?:age)?\b|\b\u043f\u0440\u043e\u0446\u0435\u043d\u0442(?:\u0430|\u044a\u0442|\u0438)?\b)",
+    flags=re.IGNORECASE,
+)
+_REFERENCE_CONTEXT_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:transport|order|invoice|shipment)\s*(?:ref(?:erence)?|no\.?|number)\b",
+    flags=re.IGNORECASE,
+)
+_MONEY_LABEL_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:amount|value|price|total|subtotal|freight|insurance|tax|vat|duty|charge|cost)\b",
+    flags=re.IGNORECASE,
+)
 
 
 def normalize_monetary_currency(value: str | None) -> str | None:
@@ -116,7 +165,13 @@ def normalize_monetary_currency(value: str | None) -> str | None:
     return _extract_currency(text)
 
 
-def parse_money_amount(value: str | None, default_currency: str | None = None) -> MoneyAmount | None:
+def parse_money_amount(
+    value: str | None,
+    default_currency: str | None = None,
+    *,
+    source_excerpt: str = "",
+    field_key: str = "",
+) -> MoneyAmount | None:
     """Parse a document-derived money amount without guessing ambiguous currency.
 
     Args:
@@ -134,6 +189,13 @@ def parse_money_amount(value: str | None, default_currency: str | None = None) -
     if not original_text:
         return None
 
+    if money_candidate_rejection_reason(
+        original_text,
+        source_excerpt,
+        field_key=field_key,
+    ):
+        return None
+
     currency = _extract_currency(original_text)
     amount = _parse_decimal_amount(original_text)
     if amount is None:
@@ -143,6 +205,104 @@ def parse_money_amount(value: str | None, default_currency: str | None = None) -
         currency = default_currency.upper() if default_currency else None
 
     return MoneyAmount(amount=amount, currency=currency, original_text=original_text)
+
+
+def money_candidate_rejection_reason(
+    value: object,
+    source_excerpt: str,
+    *,
+    field_key: str,
+) -> str | None:
+    """Return why a source token cannot safely populate a monetary field."""
+
+    value_text = " ".join(str(value or "").split()).strip()
+    source_text = " ".join((source_excerpt or "").split()).strip()
+    combined = f"{value_text} {source_text}"
+    if not value_text:
+        return "Money candidate is blank."
+    if _IDENTIFIER_CONTEXT_RE.search(combined):
+        return "Identifier evidence cannot populate a monetary amount."
+    if _PERCENTAGE_CONTEXT_RE.search(source_text):
+        return "Percentage evidence cannot populate a currency/amount pair."
+    if _REFERENCE_CONTEXT_RE.search(source_text):
+        has_money_label = bool(_MONEY_LABEL_RE.search(source_text))
+        has_currency = _extract_currency(combined) is not None
+        if not (has_money_label and has_currency):
+            return (
+                "Reference evidence requires an explicit monetary label and currency "
+                f"before it can populate {field_key or 'a money field'}."
+            )
+    return None
+
+
+def reconcile_money_equations(
+    values: MoneyReconciliationInput,
+) -> MoneyReconciliationResult:
+    """Reconcile line, goods, adjustment, tax, freight, and total equations."""
+
+    failures: list[MoneyEquationFailure] = []
+    if values.line_subtotal is not None and values.goods_subtotal is not None:
+        _append_failure(
+            failures,
+            issue_id="invoice_arithmetic:line_subtotal",
+            expected=values.line_subtotal,
+            actual=values.goods_subtotal,
+            tolerance=values.tolerance,
+            currency=values.currency,
+            label="Goods subtotal does not equal the exact sum of invoice lines",
+        )
+    base = values.goods_subtotal if values.goods_subtotal is not None else values.line_subtotal
+    if base is not None and values.document_total is not None:
+        expected_total = (
+            base
+            - values.discount
+            - values.credit
+            + values.tax
+            + values.freight
+            + values.insurance
+        )
+        _append_failure(
+            failures,
+            issue_id="invoice_arithmetic:document_total",
+            expected=expected_total,
+            actual=values.document_total,
+            tolerance=values.tolerance,
+            currency=values.currency,
+            label=(
+                "Document total does not equal subtotal minus discounts/credits "
+                "plus tax/freight/insurance"
+            ),
+        )
+    return MoneyReconciliationResult(passed=not failures, failures=failures)
+
+
+def _append_failure(
+    failures: list[MoneyEquationFailure],
+    *,
+    issue_id: str,
+    expected: Decimal,
+    actual: Decimal,
+    tolerance: Decimal,
+    currency: str | None,
+    label: str,
+) -> None:
+    difference = actual - expected
+    if abs(difference) <= tolerance:
+        return
+    suffix = f" {currency}" if currency else ""
+    failures.append(
+        MoneyEquationFailure(
+            issue_id=issue_id,
+            expected=expected,
+            actual=actual,
+            difference=difference,
+            currency=currency,
+            message=(
+                f"{label}: expected {expected}{suffix}, actual {actual}{suffix}, "
+                f"difference {difference}{suffix}."
+            ),
+        )
+    )
 
 
 def _extract_currency(value: str) -> str | None:

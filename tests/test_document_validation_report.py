@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
+from typing import TYPE_CHECKING
 
 from customs_assistant.batch.decision_trace import build_packet_decision_trace
 from customs_assistant.batch.document_intelligence import (
@@ -46,6 +46,9 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
 )
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 from tests.fixtures.golden_packet_fixtures import build_happy_path_golden_packet
+
+if TYPE_CHECKING:
+    import pytest
 
 
 def _record(
@@ -794,8 +797,8 @@ def test_validation_keeps_blocked_aggregation_with_triage_disagreement() -> None
     ]
 
 
-def test_validation_flags_invoice_total_mismatch() -> None:
-    """Invoice total and goods value mismatch should create a review issue."""
+def test_validation_blocks_invoice_total_mismatch() -> None:
+    """Invoice total and goods value mismatch should create a hard blocker."""
 
     bundle = _valid_primary_bundle(
         declaration_facts=DeclarationFactBundle(
@@ -810,8 +813,11 @@ def test_validation_flags_invoice_total_mismatch() -> None:
 
     report = DocumentValidationEngine().validate(bundle)
 
-    assert report.status == DocumentValidationStatus.REVIEW_REQUIRED
-    assert any(issue.issue_id == "invoice_total_mismatch" for issue in report.issues)
+    assert report.status == DocumentValidationStatus.BLOCKED
+    assert any(
+        issue.issue_id == "invoice_arithmetic:document_total"
+        for issue in report.issues
+    )
 
 
 def test_validation_flags_origin_country_mismatch() -> None:
@@ -933,18 +939,20 @@ def test_validation_includes_packet_consistency_review_issues() -> None:
 
     issue_ids = [issue.issue_id for issue in report.issues]
     assert issue_ids == [
+        "invoice_arithmetic:line_subtotal",
         "packet_consistency:value_mismatch:invoice_total_vs_line_sum",
         "packet_consistency:value_mismatch:invoice_goods_value_vs_line_sum",
     ]
     assert len(issue_ids) == len(set(issue_ids))
     assert "value_mismatch:invoice_total_vs_line_sum" not in issue_ids
     assert "invoice_total_mismatch" not in issue_ids
-    assert report.status == DocumentValidationStatus.REVIEW_REQUIRED
-    assert report.can_process is True
+    assert report.status == DocumentValidationStatus.BLOCKED
+    assert report.can_process is False
     assert report.review_issue_count == 2
-    assert report.blocking_issue_count == 0
+    assert report.blocking_issue_count == 1
 
-    issue = report.issues[0]
+    assert report.issues[0].severity == DocumentValidationSeverity.BLOCKING
+    issue = report.issues[1]
     assert issue.severity == DocumentValidationSeverity.REVIEW_REQUIRED
     assert issue.field_key == "invoice.total_amount"
     assert issue.document == "synthetic_invoice.pdf"

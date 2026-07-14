@@ -163,7 +163,7 @@ def build_review_required_golden_packet() -> GoldenPacketFixture:
             invoice_quality_score=0.42,
             invoice_quality_warnings=["Page 1 low contrast; verify OCR table totals."],
             goods_value="1250.00",
-            total_amount="1450.00",
+            total_amount="1250.00",
             goods_lines=[
                 _goods_line(
                     line_id="goods-review-001",
@@ -198,14 +198,14 @@ def build_review_required_golden_packet() -> GoldenPacketFixture:
                     suggested_action="Confirm invoice table values before export.",
                 ),
                 DocumentValidationIssue(
-                    issue_id="invoice_total_mismatch",
+                    issue_id="bundle_conflict:1",
                     severity=DocumentValidationSeverity.REVIEW_REQUIRED,
                     field_key="invoice.total_amount",
                     document="synthetic_invoice.pdf",
                     page_range=[1],
-                    message="Synthetic invoice total differs from the goods total.",
-                    evidence_snippets=["Goods value 1250.00; invoice total 1450.00."],
-                    suggested_action="Review whether freight, tax, or discount explains the variance.",
+                    message="Synthetic invoice sources contain conflicting total candidates.",
+                    evidence_snippets=["Selected 1250.00; alternate 1450.00."],
+                    suggested_action="Confirm the source-backed invoice total.",
                 ),
             ],
             blocking_issue_count=0,

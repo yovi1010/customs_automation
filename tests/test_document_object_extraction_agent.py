@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 import json
 import logging
 import re
@@ -979,7 +980,7 @@ async def test_schema_validation_reports_broken_invoice_totals() -> None:
     )
 
     assert any(
-        "Line item total does not match" in item
+        "does not equal" in item
         for item in bundle.missing_information
     )
 
@@ -1028,7 +1029,7 @@ async def test_schema_validation_accepts_tax_inclusive_invoice_total() -> None:
     )
 
     assert not any(
-        "Line item total does not match" in item
+        "does not equal" in item
         for item in bundle.missing_information
     )
     assert any(
@@ -1064,7 +1065,7 @@ async def test_schema_agent_repair_max_attempts_zero_disables_repair() -> None:
 
     assert extraction is not None
     assert provider.repair_calls == 0
-    assert _has_issue(extraction, "Line item total does not match")
+    assert _has_issue(extraction, "does not equal")
 
 
 @pytest.mark.asyncio
@@ -1086,7 +1087,7 @@ async def test_schema_agent_repair_max_attempts_one_runs_one_repair() -> None:
 
     assert extraction is not None
     assert provider.repair_calls == 1
-    assert not _has_issue(extraction, "Line item total does not match")
+    assert not _has_issue(extraction, "does not equal")
     assert _has_issue(extraction, "valid currency")
 
 
@@ -1111,7 +1112,7 @@ async def test_schema_agent_repair_max_attempts_two_can_resolve_second_issue() -
     assert provider.repair_calls == 2
     assert extraction.validation_issues == []
     assert "valid currency" in provider.repair_prompts[1]
-    assert "Line item total does not match" not in provider.repair_prompts[1]
+    assert "does not equal" not in provider.repair_prompts[1]
     assert "validation_issues" not in provider.repair_prompts[1]
 
 
@@ -1156,7 +1157,7 @@ async def test_schema_agent_repair_hard_cap_prevents_infinite_loop() -> None:
 
     assert extraction is not None
     assert provider.repair_calls == 2
-    assert _has_issue(extraction, "Line item total does not match")
+    assert _has_issue(extraction, "does not equal")
 
 
 @pytest.mark.asyncio
@@ -1182,7 +1183,7 @@ async def test_schema_agent_invalid_repair_json_surfaces_review_issue() -> None:
     assert bundle.declaration_facts.reference_numbers.invoice_number is not None
     assert bundle.declaration_facts.reference_numbers.invoice_number.value == "INV-777"
     assert any(
-        "Line item total does not match" in item
+        "does not equal" in item
         for item in bundle.missing_information
     )
 
