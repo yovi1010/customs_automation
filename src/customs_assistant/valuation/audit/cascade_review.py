@@ -21,7 +21,9 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.valuation.method_d import select_greatest_aggregate_quantity
 from customs_assistant.valuation.models import (
+    Additions,
     ComputedValueInput,
+    Deductions,
     DeductiveValueInput,
     ValuationInput,
 )
@@ -558,7 +560,7 @@ def _adjustment_reviews(
     steps = result.breakdown.steps if result.breakdown else []
     reviews: list[ValuationAdjustmentReview] = []
     for key, (label, article) in meta.items():
-        amount = Decimal(str(getattr(source, key)))
+        amount = _adjustment_amount(key, category, source, val_input)
         status = _adjustment_status(key, amount, category, val_input, result)
         reviews.append(
             ValuationAdjustmentReview(
@@ -576,6 +578,26 @@ def _adjustment_reviews(
             )
         )
     return reviews
+
+
+def _adjustment_amount(
+    key: str,
+    category: ValuationAdjustmentCategory,
+    source: Additions | Deductions,
+    val_input: ValuationInput,
+) -> Decimal:
+    """Return the visible amount, including explicit preprocessor inputs."""
+
+    amount = Decimal(str(getattr(source, key)))
+    if amount != 0:
+        return amount
+    if category == "addition" and key == "transport_to_border":
+        return Decimal(str(val_input.freight_to_eu_border or 0))
+    if category == "addition" and key == "insurance":
+        return Decimal(str(val_input.insurance_cost or 0))
+    if category == "deduction" and key == "transport_internal_eu":
+        return Decimal(str(val_input.freight_internal_eu or 0))
+    return amount
 
 
 def _adjustment_status(

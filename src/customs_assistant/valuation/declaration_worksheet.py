@@ -24,6 +24,7 @@ from customs_assistant.core.services import ValuationService
 from customs_assistant.valuation.apportionment import allocate_largest_remainder
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
 from customs_assistant.valuation.freight_policy import UNSPLIT_FREIGHT_ASSUMPTION_CODE
+from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 from customs_assistant.valuation.models import Additions, Deductions, ValuationInput
 
 OverrideScope: TypeAlias = Literal["shipment", "line"]
@@ -83,6 +84,7 @@ ValuationChargeFirstDestinationScope: TypeAlias = Literal[
     "not_applicable",
     "unknown",
 ]
+ValuationChargeAssociationStatus: TypeAlias = Literal["linked", "review_required", "excluded"]
 
 _MONEY = Decimal("0.01")
 _EUR_TO_BGN_FIXED_RATE = Decimal("1.95583")
@@ -127,6 +129,10 @@ class DeclarationValuationChargeDecision(BaseModel):
         import_vat_reason: Reason for the import-VAT treatment.
         customs_value_review_required: Whether customs-value treatment needs review.
         import_vat_review_required: Whether import-VAT treatment needs review.
+        transaction_id: Selected transaction to which the charge was assessed.
+        association_status: Whether the source is linked, ambiguous, or
+            explicitly excluded from that transaction.
+        association_reason: Source-backed reason for the association status.
     """
 
     charge_id: str = Field(min_length=1)
@@ -160,6 +166,9 @@ class DeclarationValuationChargeDecision(BaseModel):
     import_vat_reason: str = ""
     customs_value_review_required: bool = False
     import_vat_review_required: bool = False
+    transaction_id: str = ""
+    association_status: ValuationChargeAssociationStatus = "review_required"
+    association_reason: str = "Transaction association has not been checked."
 
     @model_validator(mode="after")
     def populate_dual_base_compatibility(self) -> DeclarationValuationChargeDecision:
@@ -420,6 +429,7 @@ class DeclarationValuationAdjustment(BaseModel):
         source_document: Source document or segment name.
         reason: Reviewer-facing reason for the adjustment.
         reviewer_status: Whether the adjustment is applied or awaits review.
+        evidence_refs: Page/row-level evidence for the adjustment.
     """
 
     adjustment_id: str
@@ -430,6 +440,7 @@ class DeclarationValuationAdjustment(BaseModel):
     source_document: str = ""
     reason: str = ""
     reviewer_status: Literal["applied", "needs_review"] = "needs_review"
+    evidence_refs: list[EvidenceProvenance] = Field(default_factory=list)
 
 
 class DeclarationValuationLineInput(BaseModel):
@@ -930,6 +941,7 @@ async def _calculate_line_worksheet(
     overrides: list[DeclarationValuationReviewerOverride],
 ) -> DeclarationValuationLineWorksheet:
     valuation_input = _valuation_input_for_line(line, shipment, allocation)
+    submitted_valuation_input = valuation_input.model_copy(deep=True)
     result = await provider.calculate(
         valuation_input,
         DeclarationValuationItemInfo(
@@ -939,12 +951,103 @@ async def _calculate_line_worksheet(
             description=line.description,
         ),
     )
+    result = _reconcile_transaction_value_result(
+        submitted_valuation_input,
+        result,
+    )
     return build_declaration_valuation_line_worksheet(
         line,
         shipment,
         valuation_input=valuation_input,
         result=result,
         reviewer_overrides=overrides,
+    )
+
+
+def _reconcile_transaction_value_result(
+    submitted_input: ValuationInput,
+    result: ValuationResult,
+) -> ValuationResult:
+    """Reconcile Method A arithmetic to the deterministic submitted ledger.
+
+    The provider remains responsible for legal-method selection and FX lookup.
+    Once Method A is selected, however, it cannot silently omit a sourced
+    Article 71/72 amount from the arithmetic.
+    """
+
+    method = result.valuation_method.casefold()
+    if "transaction value" not in method and "method a" not in method:
+        return result
+    if submitted_input.calculation_blockers or result.calculation_blockers:
+        return result
+    if result.currency.strip().upper() != "EUR":
+        return result
+
+    ledger_input = submitted_input.model_copy(deep=True)
+    IncotermPreprocessor().enrich(ledger_input)
+    if ledger_input.calculation_blockers:
+        return result
+
+    source_total = (
+        ledger_input.base_price
+        + sum(ledger_input.additions.model_dump().values(), Decimal("0"))
+        - sum(ledger_input.deductions.model_dump().values(), Decimal("0"))
+    )
+    if source_total < 0:
+        return result
+
+    if ledger_input.currency.strip().upper() == "EUR":
+        multiplier = Decimal("1")
+    elif (
+        result.exchange_rate_used is not None
+        and ledger_input.base_price > 0
+        and result.transaction_value > 0
+    ):
+        multiplier = result.transaction_value / ledger_input.base_price
+    else:
+        return result
+
+    expected_customs_value = _money(source_total * multiplier)
+    if _money(result.customs_value) == expected_customs_value:
+        return result
+
+    duty_amount = result.duty_amount
+    total_landed_cost = result.total_landed_cost
+    if result.duty_expression is None and result.duty_rate is not None and result.duty_rate >= 0:
+        duty_amount = _money(expected_customs_value * result.duty_rate / Decimal("100"))
+        total_landed_cost = _money(expected_customs_value + duty_amount)
+
+    breakdown = result.breakdown
+    if breakdown is not None:
+        additions_eur = _money(
+            sum(ledger_input.additions.model_dump().values(), Decimal("0")) * multiplier
+        )
+        deductions_eur = _money(
+            sum(ledger_input.deductions.model_dump().values(), Decimal("0")) * multiplier
+        )
+        breakdown = breakdown.model_copy(
+            update={
+                "base_eur": _money(ledger_input.base_price * multiplier),
+                "additions_eur": additions_eur,
+                "deductions_eur": deductions_eur,
+                "total_eur": expected_customs_value,
+            },
+            deep=True,
+        )
+
+    note = f"customs_value_reconciled_to_valuation_ledger={expected_customs_value:.2f} EUR"
+    notes = list(result.notes)
+    if note not in notes:
+        notes.append(note)
+    return result.model_copy(
+        update={
+            "customs_value": expected_customs_value,
+            "duty_amount": duty_amount,
+            "total_landed_cost": total_landed_cost,
+            "breakdown": breakdown,
+            "notes": notes,
+        },
+        deep=True,
     )
 
 

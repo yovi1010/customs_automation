@@ -17,7 +17,7 @@
       "pages": [
         {
           "page_number": 1,
-          "text": "Commercial Invoice\nInvoice Number: INV-SET5\nInvoice Date: 2026-01-15\nSeller: Synthetic Exporter BE\nBuyer: Synthetic Importer BG\nIncoterm CIF Sofia\nCountry of origin Belgium\nDispatch country Turkey\nDestination country Bulgaria\nCurrency EUR\nDescription of goods Quantity Unit price Amount\nPVC INOVYN 267RC 900 KG 22.50 20,250.00 EUR\nInvoice total 20,250.00 EUR"
+          "text": "Commercial Invoice\nInvoice Number: INV-SET5\nInvoice Date: 2026-01-15\nSeller: Synthetic Exporter BE\nBuyer: Synthetic Importer BG\nIncoterm FCA Istanbul\nCountry of origin Belgium\nDispatch country Turkey\nDestination country Bulgaria\nCurrency EUR\nDescription of goods Quantity Unit price Amount\nPVC INOVYN 267RC 900 KG 22.50 20,250.00 EUR\nInvoice total 20,250.00 EUR"
         },
         {
           "page_number": 2,

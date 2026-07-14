@@ -41,7 +41,6 @@
       "completeness.decl-line-001.classification.approval",
       "completeness.decl-line-001.origin.action.origin:agreement_selection",
       "completeness.decl-line-001.origin.evidence",
-      "completeness.shipment.shipment.valuation",
       "filing.origin.decl-line-001.0",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
@@ -283,7 +282,7 @@
     }
   ],
   "valuation_worksheet": {
-    "can_approve": false,
+    "can_approve": true,
     "currency": "EUR",
     "declaration_currency": "BGN",
     "declaration_exchange_rate": "1.95583",
@@ -291,11 +290,11 @@
     "incoterm": "FCA",
     "lines": [
       {
-        "currency": "BGN",
-        "customs_value": "1163.72",
+        "currency": "EUR",
+        "customs_value": "595.00",
         "declaration_currency_output": {
           "currency": "BGN",
-          "customs_value": "2276.04",
+          "customs_value": "1163.72",
           "duty_amount": "0.00",
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
@@ -303,13 +302,13 @@
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "2276.04"
+          "total_landed_cost": "1163.72"
         },
         "description": "Expanded Perlite",
         "duty_amount": "0.00",
         "duty_rate": "0",
         "duty_status": "calculated",
-        "exchange_rate_used": "1.95583",
+        "exchange_rate_used": "1",
         "finality": "final",
         "line_id": "decl-line-001",
         "notes": [
@@ -333,22 +332,17 @@
         "field_path": "invoice.goods_value"
       },
       {
-        "action_id": "docbundle-8f1b2c09272d:charge:freight-to-border",
-        "blocking": true,
-        "field_path": "valuation.freight_amount"
-      },
-      {
         "action_id": "decl-line-001:cascade_review_required",
         "blocking": false,
         "field_path": null
       }
     ],
     "shipment_id": "docbundle-8f1b2c09272d",
-    "total_customs_value_declaration_currency": "2276.04",
-    "total_customs_value_eur": "1163.72",
+    "total_customs_value_declaration_currency": "1163.72",
+    "total_customs_value_eur": "595.00",
     "total_duty_amount_declaration_currency": "0.00",
     "total_duty_amount_eur": "0.00",
-    "total_landed_cost_declaration_currency": "2276.04",
-    "total_landed_cost_eur": "1163.72"
+    "total_landed_cost_declaration_currency": "1163.72",
+    "total_landed_cost_eur": "595.00"
   }
 }

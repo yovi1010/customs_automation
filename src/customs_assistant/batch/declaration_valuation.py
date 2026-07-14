@@ -324,6 +324,13 @@ class _ChargeRouteContext:
     first_destination_scope: str = "unknown"
 
 
+@dataclass(frozen=True)
+class _ChargeAssociation:
+    transaction_id: str
+    status: str
+    reason: str
+
+
 _EXPLICIT_ZERO_INSURANCE_RE = re.compile(
     r"\b(?:not\s+insured|no\s+insurance(?:\s+(?:coverage|arranged))?|without\s+insurance)\b|"
     r"\binsurance(?:\s+(?:cost|premium|amount|status))?\s*[:=\-]?\s*(?:none|nil|zero|0(?:[.,]0+)?)\b",
@@ -647,17 +654,7 @@ def _valuation_charge_decisions_from_bundle(
                 included_in_price="not_included",
                 border_scope="not_applicable",
                 first_destination_scope="not_applicable",
-                evidence_refs=(
-                    [
-                        EvidenceProvenance(
-                            source_document=adjustment.source_document,
-                            source_type="credit_note",
-                            field_path=f"valuation_adjustments.{adjustment.adjustment_type}",
-                        )
-                    ]
-                    if adjustment.source_document
-                    else []
-                ),
+                evidence_refs=list(adjustment.evidence_refs),
                 customs_value_decision=("exclude" if adjustment.reviewer_status == "applied" else "review_required"),
                 import_vat_decision=("exclude" if adjustment.reviewer_status == "applied" else "review_required"),
                 customs_value_reason=adjustment.reason,
@@ -676,6 +673,14 @@ def _valuation_charge_decisions_from_bundle(
         ],
         fallback_currency=(_fact_text(bundle.declaration_facts.currencies.freight_currency) or currency),
     )
+    first_linked_freight_index = next(
+        (
+            index
+            for index, candidate in enumerate(freight_candidates)
+            if _charge_association(bundle, candidate.source_document).status == "linked"
+        ),
+        None,
+    )
     for index, freight in enumerate(freight_candidates):
         decisions.append(
             _freight_charge_decision(
@@ -684,7 +689,7 @@ def _valuation_charge_decisions_from_bundle(
                 incoterm=incoterm,
                 incoterm_named_place=incoterm_named_place,
                 multiple=len(freight_candidates) > 1,
-                consumed=index == 0,
+                consumed=index == first_linked_freight_index,
                 route_legs=route_legs,
             )
         )
@@ -696,6 +701,14 @@ def _valuation_charge_decisions_from_bundle(
     explicit_zero = _explicit_zero_insurance_candidate(bundle, fallback_currency=currency)
     if explicit_zero is not None and not any(candidate.amount > 0 for candidate in insurance_candidates):
         insurance_candidates = [explicit_zero]
+    first_linked_insurance_index = next(
+        (
+            index
+            for index, candidate in enumerate(insurance_candidates)
+            if _charge_association(bundle, candidate.source_document).status == "linked"
+        ),
+        None,
+    )
     for index, insurance in enumerate(insurance_candidates):
         decisions.append(
             _insurance_charge_decision(
@@ -704,7 +717,7 @@ def _valuation_charge_decisions_from_bundle(
                 incoterm=incoterm,
                 incoterm_named_place=incoterm_named_place,
                 multiple=len(insurance_candidates) > 1,
-                consumed=index == 0,
+                consumed=index == first_linked_insurance_index,
                 route_legs=route_legs,
             )
         )
@@ -749,7 +762,142 @@ def _valuation_charge_decisions_from_bundle(
         )
         if decision is not None:
             decisions.append(decision)
-    return decisions
+    return [_apply_charge_association(bundle, decision) for decision in decisions]
+
+
+def _charge_association(
+    bundle: DocumentBundle,
+    source_document: str,
+) -> _ChargeAssociation:
+    """Resolve one charge source against the selected packet transaction."""
+
+    transaction_id = bundle.primary_goods_document_id or bundle.bundle_id or "unscoped-transaction"
+    if not bundle.documents:
+        return _ChargeAssociation(
+            transaction_id=transaction_id,
+            status="linked",
+            reason="Legacy single-transaction packet has no competing document scope.",
+        )
+    if not source_document:
+        return _ChargeAssociation(
+            transaction_id=transaction_id,
+            status="review_required",
+            reason="Charge source document is missing and cannot be linked to the selected transaction.",
+        )
+
+    primary_scope = set(bundle.primary_invoice_scope_documents(include_adjustments=True))
+    records = [
+        record
+        for record in bundle.documents
+        if source_document
+        in {
+            record.filename,
+            record.parent_filename,
+            record.document_id,
+            record.segment_id,
+        }
+    ]
+    if source_document in primary_scope or any(
+        record.document_id == bundle.primary_goods_document_id
+        or record.role.value == "primary_goods_invoice"
+        for record in records
+    ):
+        return _ChargeAssociation(
+            transaction_id=transaction_id,
+            status="linked",
+            reason="Source belongs to the selected primary invoice scope.",
+        )
+    source_ids = {
+        identifier
+        for record in records
+        for identifier in (record.document_id, record.segment_id)
+        if identifier
+    }
+    if not source_ids or not bundle.primary_goods_document_id:
+        return _ChargeAssociation(
+            transaction_id=transaction_id,
+            status="review_required",
+            reason="No stable document link associates this charge with the selected transaction.",
+        )
+
+    links = [
+        link
+        for link in bundle._resolved_entity_graph().links
+        if bundle.primary_goods_document_id in {link.source_entity_id, link.target_entity_id}
+        and bool(source_ids & {link.source_entity_id, link.target_entity_id})
+    ]
+    approved = [
+        link
+        for link in links
+        if link.decision.value == "approved"
+        and "valuation" in link.usable_for
+        and link.shipment_linkage == "primary_current_shipment"
+    ]
+    if approved:
+        return _ChargeAssociation(
+            transaction_id=transaction_id,
+            status="linked",
+            reason="Approved valuation link associates the source with the selected transaction.",
+        )
+    rejected = [
+        link
+        for link in links
+        if link.decision.value == "rejected" or link.shipment_linkage != "primary_current_shipment"
+    ]
+    if rejected:
+        reasons = [reason for link in rejected for reason in link.exclusion_reasons]
+        detail = "; ".join(dict.fromkeys(reasons)) or "document relationship was rejected"
+        return _ChargeAssociation(
+            transaction_id=transaction_id,
+            status="excluded",
+            reason=f"Source is excluded from the selected transaction: {detail}",
+        )
+    return _ChargeAssociation(
+        transaction_id=transaction_id,
+        status="review_required",
+        reason="Document relationship or valuation usability requires reviewer confirmation.",
+    )
+
+
+def _apply_charge_association(
+    bundle: DocumentBundle,
+    decision: DeclarationValuationChargeDecision,
+) -> DeclarationValuationChargeDecision:
+    """Apply transaction linkage as a fail-closed charge-ledger boundary."""
+
+    association = _charge_association(bundle, decision.source_document)
+    updates: dict[str, object] = {
+        "transaction_id": association.transaction_id,
+        "association_status": association.status,
+        "association_reason": association.reason,
+    }
+    if association.status == "review_required":
+        reason = f"{decision.reason} {association.reason}"
+        updates.update(
+            decision="review_required",
+            reason=reason,
+            review_required=True,
+            customs_value_decision="review_required",
+            import_vat_decision="review_required",
+            customs_value_reason=reason,
+            import_vat_reason=reason,
+            customs_value_review_required=True,
+            import_vat_review_required=True,
+        )
+    elif association.status == "excluded":
+        reason = f"{decision.reason} {association.reason}"
+        updates.update(
+            decision="exclude",
+            reason=reason,
+            review_required=False,
+            customs_value_decision="exclude",
+            import_vat_decision="exclude",
+            customs_value_reason=reason,
+            import_vat_reason=reason,
+            customs_value_review_required=False,
+            import_vat_review_required=False,
+        )
+    return decision.model_copy(update=updates, deep=True)
 
 
 def _has_structured_service_ledger_fields(
@@ -1595,15 +1743,25 @@ def _freight_mapping_from_bundle(
     incoterm: str | None,
     incoterm_named_place: str | None,
 ) -> _FreightMapping:
-    freight = _first_money_candidate(
+    candidates = _money_candidates(
         [
             *bundle.valuation_evidence.freight_amounts,
             *bundle.transport_evidence.freight_amounts,
         ],
         fallback_currency=(_fact_text(bundle.declaration_facts.currencies.freight_currency) or currency),
     )
+    freight = next(
+        (
+            candidate
+            for candidate in candidates
+            if _charge_association(bundle, candidate.source_document).status == "linked"
+        ),
+        None,
+    )
     if freight is None:
-        return _FreightMapping()
+        return _FreightMapping(
+            notes=("freight_not_mapped_selected_transaction_scope",) if candidates else ()
+        )
 
     route_context = _charge_route_context(
         freight,
@@ -1667,11 +1825,21 @@ def _insurance_mapping_from_bundle(
     incoterm: str | None,
     incoterm_named_place: str | None,
 ) -> _InsuranceMapping:
-    insurance = _first_money_candidate(
+    insurance_candidates = _money_candidates(
         bundle.valuation_evidence.insurance_amounts,
         fallback_currency=currency,
     )
+    insurance = next(
+        (
+            candidate
+            for candidate in insurance_candidates
+            if _charge_association(bundle, candidate.source_document).status == "linked"
+        ),
+        None,
+    )
     explicit_zero = _explicit_zero_insurance_candidate(bundle, fallback_currency=currency)
+    if explicit_zero is not None and _charge_association(bundle, explicit_zero.source_document).status != "linked":
+        explicit_zero = None
     if explicit_zero is not None and (insurance is None or insurance.amount == 0):
         return _InsuranceMapping(
             insurance_cost=Decimal("0"),
@@ -1797,6 +1965,7 @@ def _credit_note_adjustments_from_bundle(
                 source_document=candidate.source_document,
                 reason=reason,
                 reviewer_status=reviewer_status,
+                evidence_refs=list(candidate.evidence_refs),
             )
         )
     return adjustments
@@ -1847,15 +2016,6 @@ def _apply_valuation_adjustments_to_lines(
             )
         )
     return adjusted
-
-
-def _first_money_candidate(
-    facts: list[EvidenceFact],
-    *,
-    fallback_currency: str,
-) -> _MoneyCandidate | None:
-    candidates = _money_candidates(facts, fallback_currency=fallback_currency)
-    return candidates[0] if candidates else None
 
 
 def _money_candidates(
