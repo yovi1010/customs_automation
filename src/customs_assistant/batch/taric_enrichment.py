@@ -17,14 +17,15 @@ from customs_assistant.batch.declaration_classification import (
     DeclarationClassificationDecisionStatus,
     DeclarationClassificationWorkbench,
 )
+from customs_assistant.batch.document_intelligence.models import TechnicalAnalysisRow
 from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
 from customs_assistant.core.duty_service import (
     DutyResult,
-    TaricDutyMeasure,
     TaricDutyLookupOutcome,
+    TaricDutyMeasure,
     TaricDutyService,
 )
-from customs_assistant.batch.document_intelligence.models import TechnicalAnalysisRow
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     EvidenceProvenance,
     ReviewFieldKey,
@@ -687,11 +688,14 @@ async def _enrich_taric_context_with_failure_state(
     try:
         return await enrich_declaration_taric_line(context, duty_service=duty_service)
     except Exception:
-        logger.warning(
-            "taric_enrichment.provider_lookup_failed line_id=%s taric_code=%s provider=%s",
-            context.line_id,
-            context.taric_code,
-            _provider_name(duty_service),
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            "taric_enrichment.provider_lookup_failed",
+            content=(
+                f"{context.line_id}|{context.taric_code}|"
+                f"{_provider_name(duty_service)}"
+            ),
         )
         return _emit_taric_enrichment_telemetry(_failed_taric_enrichment(context))
 

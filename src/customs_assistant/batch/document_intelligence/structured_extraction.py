@@ -51,6 +51,11 @@ from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.log_safety import (
+    log_trusted_safe_payload,
+    safe_content_metadata,
+    safe_document_log_id,
+)
 from customs_assistant.core.models import (
     ConfirmationRequest,
     CustomsMetadataValue,
@@ -2960,20 +2965,31 @@ OCR text:
         except ValueError:
             diagnostic = {
                 "event": "document_object_agent.schema_validation_failed",
-                "filename": "",
-                "segment_id": "",
+                "document_id": safe_document_log_id(""),
+                "segment_id_hash": safe_document_log_id(""),
                 "page_range": [],
                 "schema_document_type": schema.document_type.value,
-                "field_key": self._payload_field_key(payload),
-                "raw_value": self._bounded_log_value(self._payload_raw_value(payload)),
-                "normalized_value": "",
                 "validation_rule": "payload_model_validation",
                 "source_excerpt_hash": self._excerpt_hash(self._payload_source_excerpt(payload)),
                 "severity": "error",
             }
-            logger.warning(
-                json.dumps(diagnostic, ensure_ascii=True, sort_keys=True),
-                extra={"event": "document_object_agent.schema_validation_failed"},
+            diagnostic.update(
+                safe_content_metadata(
+                    self._payload_field_key(payload),
+                    prefix="field_key",
+                )
+            )
+            diagnostic.update(
+                safe_content_metadata(
+                    self._payload_raw_value(payload),
+                    prefix="raw_value",
+                )
+            )
+            log_trusted_safe_payload(
+                logger,
+                logging.WARNING,
+                "document_object_agent.schema_validation_failed",
+                diagnostic,
             )
             return None
 
@@ -3395,23 +3411,28 @@ OCR text:
             spec = field_specs.get(issue.field_key)
             source_excerpt = issue.source_excerpt or self._schema_log_excerpt(value)
             raw_value = self._schema_log_raw_value(value, issue.field_key, extraction)
+            normalized_value = self._normalized_log_value(raw_value, spec, issue.field_key)
             payload = {
                 "event": "document_object_agent.schema_validation_failed",
-                "filename": filename,
-                "segment_id": segment_id,
+                "document_id": safe_document_log_id(filename),
+                "segment_id_hash": safe_document_log_id(segment_id),
                 "page_range": page_range,
                 "schema_document_type": schema_document_type,
-                "field_key": issue.field_key,
-                "raw_value": self._bounded_log_value(raw_value),
-                "normalized_value": self._normalized_log_value(raw_value, spec, issue.field_key),
                 "validation_rule": self._schema_validation_rule(issue, spec),
                 "source_excerpt_hash": self._excerpt_hash(source_excerpt),
                 "severity": issue.severity,
                 "line_index": issue.line_index,
             }
-            logger.warning(
-                json.dumps(payload, ensure_ascii=True, sort_keys=True),
-                extra={"event": "document_object_agent.schema_validation_failed"},
+            payload.update(safe_content_metadata(raw_value, prefix="raw_value"))
+            payload.update(safe_content_metadata(issue.field_key, prefix="field_key"))
+            payload.update(
+                safe_content_metadata(normalized_value, prefix="normalized_value")
+            )
+            log_trusted_safe_payload(
+                logger,
+                logging.WARNING,
+                "document_object_agent.schema_validation_failed",
+                payload,
             )
 
     @staticmethod

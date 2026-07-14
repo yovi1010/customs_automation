@@ -30,6 +30,13 @@ class StageState(StrEnum):
     CANCELLED = "cancelled"
 
 
+class BatchJobDeletionReason(StrEnum):
+    """Allowed content-free reasons for deleting a durable batch job."""
+
+    OWNER_REQUEST = "owner_request"
+    RETENTION_EXPIRED = "retention_expired"
+
+
 class StageAttempt(BaseModel):
     """Persisted stage-attempt contract."""
 
@@ -111,6 +118,37 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
         CREATE TABLE IF NOT EXISTS stages(job_id TEXT NOT NULL,stage TEXT NOT NULL,input_key TEXT NOT NULL,state TEXT NOT NULL,attempt_count INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,worker_id TEXT,lease_token TEXT,lease_expires_at TEXT,artifact_digest TEXT,next_attempt_at TEXT,diagnostic TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(job_id,stage,input_key),FOREIGN KEY(job_id) REFERENCES batch_jobs(job_id));
         CREATE TABLE IF NOT EXISTS export_audit(audit_id TEXT PRIMARY KEY,job_id TEXT NOT NULL,payload TEXT NOT NULL,approved INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS deletion_audit(job_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,tenant_id TEXT NOT NULL,deleted_at TEXT NOT NULL,reason TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS retention_deletion_intents(intent_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,tenant_id TEXT NOT NULL,reason TEXT NOT NULL,expires_before TEXT,created_at TEXT NOT NULL,completed_at TEXT,aborted_at TEXT);
+        CREATE TABLE IF NOT EXISTS retention_deletion_intent_jobs(intent_id TEXT NOT NULL,job_id TEXT NOT NULL,PRIMARY KEY(intent_id,job_id),FOREIGN KEY(intent_id) REFERENCES retention_deletion_intents(intent_id));
+        CREATE INDEX IF NOT EXISTS idx_retention_deletion_intent_pending ON retention_deletion_intents(completed_at,aborted_at,created_at);
+        CREATE INDEX IF NOT EXISTS idx_retention_deletion_intent_job ON retention_deletion_intent_jobs(job_id,intent_id);
+        CREATE TRIGGER IF NOT EXISTS retention_block_job_insert
+        BEFORE INSERT ON batch_jobs
+        WHEN EXISTS (
+            SELECT 1 FROM retention_deletion_intents AS intent
+            LEFT JOIN retention_deletion_intent_jobs AS root ON root.intent_id=intent.intent_id
+            WHERE intent.completed_at IS NULL AND intent.aborted_at IS NULL
+            AND (root.job_id=NEW.job_id OR (intent.owner_id=NEW.owner_id AND intent.tenant_id=NEW.tenant_id))
+        )
+        BEGIN SELECT RAISE(ABORT, 'job deletion is already prepared'); END;
+        CREATE TRIGGER IF NOT EXISTS retention_block_job_update
+        BEFORE UPDATE ON batch_jobs
+        WHEN EXISTS (
+            SELECT 1 FROM retention_deletion_intents AS intent
+            LEFT JOIN retention_deletion_intent_jobs AS root ON root.intent_id=intent.intent_id
+            WHERE intent.completed_at IS NULL AND intent.aborted_at IS NULL
+            AND (root.job_id=OLD.job_id OR (intent.owner_id=OLD.owner_id AND intent.tenant_id=OLD.tenant_id))
+        )
+        BEGIN SELECT RAISE(ABORT, 'job deletion is already prepared'); END;
+        CREATE TRIGGER IF NOT EXISTS retention_block_audit_insert
+        BEFORE INSERT ON export_audit
+        WHEN EXISTS (
+            SELECT 1 FROM retention_deletion_intents AS intent
+            JOIN retention_deletion_intent_jobs AS root ON root.intent_id=intent.intent_id
+            WHERE intent.completed_at IS NULL AND intent.aborted_at IS NULL
+            AND root.job_id=NEW.job_id
+        )
+        BEGIN SELECT RAISE(ABORT, 'job deletion is already prepared'); END;
         """)
             columns = {row["name"] for row in c.execute("PRAGMA table_info(stages)")}
             if "input_digest" not in columns:
@@ -123,6 +161,15 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
                 c.execute("ALTER TABLE batch_jobs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'legacy'")
             if "tenant_id" not in job_columns:
                 c.execute("ALTER TABLE batch_jobs ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'")
+            deletion_intent_columns = {
+                row["name"]
+                for row in c.execute("PRAGMA table_info(retention_deletion_intents)")
+            }
+            if "expires_before" not in deletion_intent_columns:
+                c.execute(
+                    "ALTER TABLE retention_deletion_intents "
+                    "ADD COLUMN expires_before TEXT"
+                )
             c.execute(
                 "INSERT OR IGNORE INTO artifact_scopes(digest,job_id) "
                 "SELECT input_digest,job_id FROM stages WHERE input_digest IS NOT NULL "
@@ -140,6 +187,13 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
         if key != value.job_id:
             raise ValueError("key must match job_id")
         with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            self._assert_not_deleting(
+                c,
+                job_id=key,
+                owner_id=value.owner_id,
+                tenant_id=value.tenant_id,
+            )
             c.execute(
                 "INSERT INTO batch_jobs(job_id,payload,updated_at,owner_id,tenant_id) VALUES(?,?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,owner_id=excluded.owner_id,tenant_id=excluded.tenant_id",
                 (key, value.model_dump_json(exclude_none=False), _iso(_now()), value.owner_id, value.tenant_id),
@@ -197,35 +251,310 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
         removed = 0
         for row in rows:
             try:
-                del self[row[0]]
+                self.delete_job(row[0], reason=BatchJobDeletionReason.OWNER_REQUEST)
             except ValueError:
                 continue
             removed += 1
         return removed
 
     def __delitem__(self, key: str) -> None:
+        self.delete_job(key, reason=BatchJobDeletionReason.OWNER_REQUEST)
+
+    def delete_job(
+        self,
+        key: str,
+        *,
+        reason: BatchJobDeletionReason,
+        intent_id: str | None = None,
+    ) -> None:
+        """Delete one unprotected job with a content-free tombstone."""
+
+        deletion_reason = BatchJobDeletionReason(reason)
         with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT payload FROM batch_jobs WHERE job_id=?", (key,)).fetchone()
             if row is None:
+                if intent_id is not None and self._intent_contains_job(c, intent_id, key):
+                    return
                 raise KeyError(key)
             job = BatchJob.model_validate_json(row["payload"])
-            ledger = job.packet_snapshot_ledger
-            if (
-                c.execute("SELECT 1 FROM export_audit WHERE job_id=? AND approved=1", (key,)).fetchone()
-                or (ledger is not None and ledger.active_approval is not None)
-                or job.legal_hold
-            ):
+            if intent_id is None:
+                self._assert_not_deleting(
+                    c,
+                    job_id=key,
+                    owner_id=job.owner_id,
+                    tenant_id=job.tenant_id,
+                )
+            elif not self._intent_contains_job(c, intent_id, key):
+                raise ValueError("job is not part of the prepared deletion")
+            if self._retention_protected(c, key, job):
                 raise ValueError("approved audit is retention-protected")
             c.execute("DELETE FROM stages WHERE job_id=?", (key,))
             c.execute("DELETE FROM artifact_scopes WHERE job_id=?", (key,))
+            c.execute(
+                "DELETE FROM export_audit WHERE job_id=? AND approved=0",
+                (key,),
+            )
             c.execute(
                 "DELETE FROM artifacts WHERE NOT EXISTS (SELECT 1 FROM artifact_scopes WHERE artifact_scopes.digest=artifacts.digest)"
             )
             c.execute("DELETE FROM batch_jobs WHERE job_id=?", (key,))
             c.execute(
                 "INSERT OR IGNORE INTO deletion_audit VALUES(?,?,?,?,?)",
-                (key, job.owner_id, job.tenant_id, _iso(_now()), "retention_or_owner_request"),
+                (key, job.owner_id, job.tenant_id, _iso(_now()), deletion_reason.value),
             )
+
+    def delete_unlinked_reservation(
+        self,
+        job_id: str,
+        *,
+        owner_id: str,
+        tenant_id: str,
+    ) -> bool:
+        """Compensate a just-created job that never linked to packet sources.
+
+        An owner-wide prepare may have appeared after reservation insertion. This
+        operation can bypass that owner guard only for a job that is not an
+        intent root and has never accumulated work, audit, or approval state.
+        """
+
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT payload FROM batch_jobs "
+                "WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                (job_id, owner_id, tenant_id),
+            ).fetchone()
+            if row is None:
+                return False
+            if connection.execute(
+                "SELECT 1 FROM retention_deletion_intent_jobs AS root "
+                "JOIN retention_deletion_intents AS intent "
+                "ON intent.intent_id=root.intent_id "
+                "WHERE root.job_id=? AND intent.completed_at IS NULL "
+                "AND intent.aborted_at IS NULL LIMIT 1",
+                (job_id,),
+            ).fetchone() is not None:
+                raise ValueError("reservation is a prepared deletion root")
+            if connection.execute(
+                "SELECT 1 FROM stages WHERE job_id=? "
+                "UNION SELECT 1 FROM artifact_scopes WHERE job_id=? "
+                "UNION SELECT 1 FROM export_audit WHERE job_id=? LIMIT 1",
+                (job_id, job_id, job_id),
+            ).fetchone() is not None:
+                raise ValueError("reservation already has durable work")
+            job = BatchJob.model_validate_json(row["payload"])
+            if job.packet_pipeline_started or self._retention_protected(
+                connection,
+                job_id,
+                job,
+            ):
+                raise ValueError("reservation is no longer compensatable")
+            connection.execute("DELETE FROM batch_jobs WHERE job_id=?", (job_id,))
+            connection.execute(
+                "INSERT OR IGNORE INTO deletion_audit VALUES(?,?,?,?,?)",
+                (
+                    job_id,
+                    owner_id,
+                    tenant_id,
+                    _iso(_now()),
+                    BatchJobDeletionReason.OWNER_REQUEST.value,
+                ),
+            )
+        return True
+
+    def is_retention_protected(self, job_id: str) -> bool:
+        """Return whether legal hold or approved audit state protects a job."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload FROM batch_jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            job = BatchJob.model_validate_json(row["payload"])
+            return self._retention_protected(connection, job_id, job)
+
+    def prepare_deletion_intent(
+        self,
+        intent_id: str,
+        *,
+        owner_id: str,
+        tenant_id: str,
+        job_ids: tuple[str, ...],
+        reason: BatchJobDeletionReason,
+        expires_before: datetime | None = None,
+    ) -> None:
+        """Prepare job roots and prevent later saves or approvals."""
+
+        normalized_intent = intent_id.strip()
+        normalized_jobs = tuple(sorted({job_id.strip() for job_id in job_ids if job_id.strip()}))
+        deletion_reason = BatchJobDeletionReason(reason)
+        normalized_expiry = _iso(expires_before) if expires_before is not None else None
+        if not normalized_intent or not owner_id or not tenant_id:
+            raise ValueError("deletion intent scope is required")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT owner_id,tenant_id,reason,expires_before,completed_at,aborted_at "
+                "FROM retention_deletion_intents WHERE intent_id=?",
+                (normalized_intent,),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    str(existing["owner_id"]) != owner_id
+                    or str(existing["tenant_id"]) != tenant_id
+                    or str(existing["reason"]) != deletion_reason.value
+                    or existing["expires_before"] != normalized_expiry
+                    or existing["completed_at"] is not None
+                    or existing["aborted_at"] is not None
+                ):
+                    raise ValueError("deletion intent cannot be reused")
+                persisted_jobs = tuple(
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT job_id FROM retention_deletion_intent_jobs "
+                        "WHERE intent_id=? ORDER BY job_id",
+                        (normalized_intent,),
+                    )
+                )
+                if persisted_jobs != normalized_jobs:
+                    raise ValueError("deletion intent roots changed")
+                return
+            for job_id in normalized_jobs:
+                row = connection.execute(
+                    "SELECT payload FROM batch_jobs WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                    (job_id, owner_id, tenant_id),
+                ).fetchone()
+                if row is None:
+                    tombstone = connection.execute(
+                        "SELECT 1 FROM deletion_audit WHERE job_id=? AND owner_id=? AND tenant_id=?",
+                        (job_id, owner_id, tenant_id),
+                    ).fetchone()
+                    if tombstone is None:
+                        raise ValueError("deletion intent job roots are not accessible")
+                    continue
+                job = BatchJob.model_validate_json(row["payload"])
+                if expires_before is not None:
+                    last_accessed = job.last_accessed
+                    if last_accessed.tzinfo is None:
+                        last_accessed = last_accessed.replace(tzinfo=UTC)
+                    cutoff = expires_before
+                    if cutoff.tzinfo is None:
+                        cutoff = cutoff.replace(tzinfo=UTC)
+                    if last_accessed >= cutoff:
+                        raise ValueError("retention snapshot changed")
+                if self._retention_protected(connection, job_id, job):
+                    raise ValueError("approved audit is retention-protected")
+                self._assert_not_deleting(
+                    connection,
+                    job_id=job_id,
+                    owner_id=owner_id,
+                    tenant_id=tenant_id,
+                )
+            connection.execute(
+                "INSERT INTO retention_deletion_intents "
+                "(intent_id,owner_id,tenant_id,reason,expires_before,created_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (
+                    normalized_intent,
+                    owner_id,
+                    tenant_id,
+                    deletion_reason.value,
+                    normalized_expiry,
+                    _iso(_now()),
+                ),
+            )
+            connection.executemany(
+                "INSERT INTO retention_deletion_intent_jobs(intent_id,job_id) VALUES(?,?)",
+                ((normalized_intent, job_id) for job_id in normalized_jobs),
+            )
+
+    def complete_deletion_intent(self, intent_id: str) -> bool:
+        """Release job-store mutation guards after both roots are deleted."""
+
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE retention_deletion_intents SET completed_at=? "
+                "WHERE intent_id=? AND completed_at IS NULL AND aborted_at IS NULL",
+                (_iso(_now()), intent_id),
+            )
+        return cursor.rowcount == 1
+
+    def abort_deletion_intent(self, intent_id: str) -> bool:
+        """Release job-store guards when prepare fails before deletion begins."""
+
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE retention_deletion_intents SET aborted_at=? "
+                "WHERE intent_id=? AND completed_at IS NULL AND aborted_at IS NULL",
+                (_iso(_now()), intent_id),
+            )
+        return cursor.rowcount == 1
+
+    def pending_deletion_intent_ids(self) -> tuple[str, ...]:
+        """Return job-store prepares still guarding mutations."""
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT intent_id FROM retention_deletion_intents "
+                "WHERE completed_at IS NULL AND aborted_at IS NULL ORDER BY created_at,intent_id"
+            ).fetchall()
+        return tuple(str(row[0]) for row in rows)
+
+    @staticmethod
+    def _intent_contains_job(
+        connection: sqlite3.Connection,
+        intent_id: str,
+        job_id: str,
+    ) -> bool:
+        return (
+            connection.execute(
+                "SELECT 1 FROM retention_deletion_intent_jobs AS root "
+                "JOIN retention_deletion_intents AS intent ON intent.intent_id=root.intent_id "
+                "WHERE root.intent_id=? AND root.job_id=? AND intent.completed_at IS NULL "
+                "AND intent.aborted_at IS NULL",
+                (intent_id, job_id),
+            ).fetchone()
+            is not None
+        )
+
+    @staticmethod
+    def _assert_not_deleting(
+        connection: sqlite3.Connection,
+        *,
+        job_id: str,
+        owner_id: str,
+        tenant_id: str,
+    ) -> None:
+        if connection.execute(
+            "SELECT 1 FROM retention_deletion_intents AS intent "
+            "LEFT JOIN retention_deletion_intent_jobs AS root "
+            "ON root.intent_id=intent.intent_id "
+            "WHERE intent.completed_at IS NULL AND intent.aborted_at IS NULL "
+            "AND ((root.job_id=?) OR (intent.owner_id=? AND intent.tenant_id=?)) LIMIT 1",
+            (job_id, owner_id, tenant_id),
+        ).fetchone() is not None:
+            raise ValueError("job deletion is already prepared")
+
+    @staticmethod
+    def _retention_protected(
+        connection: sqlite3.Connection,
+        job_id: str,
+        job: BatchJob,
+    ) -> bool:
+        ledger = job.packet_snapshot_ledger
+        return bool(
+            connection.execute(
+                "SELECT 1 FROM export_audit WHERE job_id=? AND approved=1",
+                (job_id,),
+            ).fetchone()
+            or (ledger is not None and ledger.active_approval is not None)
+            or job.legal_hold
+        )
 
     def __iter__(self) -> Iterator[str]:
         with self._connect() as c:
@@ -442,7 +771,10 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
         removed = 0
         for job_id in list(self):
             try:
-                del self[job_id]
+                self.delete_job(
+                    job_id,
+                    reason=BatchJobDeletionReason.OWNER_REQUEST,
+                )
             except ValueError:
                 continue
             removed += 1
@@ -457,11 +789,14 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
             job = self[job_id]
             last_accessed = job.last_accessed
             if last_accessed.tzinfo is None:
-                last_accessed = last_accessed.replace(tzinfo=UTC)
+                last_accessed = last_accessed.astimezone(UTC)
             if last_accessed >= cutoff:
                 continue
             try:
-                del self[job_id]
+                self.delete_job(
+                    job_id,
+                    reason=BatchJobDeletionReason.RETENTION_EXPIRED,
+                )
             except ValueError:
                 continue
             removed += 1
@@ -469,6 +804,12 @@ class BatchJobRepository(MutableMapping[str, BatchJob]):
 
     def record_audit(self, audit_id: str, job_id: str, payload: dict[str, object], *, approved: bool) -> None:
         with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if c.execute(
+                "SELECT 1 FROM batch_jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone() is None:
+                raise KeyError(job_id)
             c.execute(
                 "INSERT OR IGNORE INTO export_audit VALUES(?,?,?,?,?)",
                 (audit_id, job_id, _canon(payload).decode(), int(approved), _iso(_now())),

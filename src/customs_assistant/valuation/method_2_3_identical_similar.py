@@ -6,6 +6,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Protocol
 
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import Item, ValuationResult
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
@@ -241,7 +242,13 @@ class IdenticalSimilarGoodsCalculator:
             try:
                 final_value = self.currency_service.convert(value_eur, "EUR", target_currency, invoice_date)
             except Exception as exc:
-                logger.warning("Failed to convert historical value to %s: %s", target_currency, exc)
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "valuation.historical_value_conversion_failed",
+                    content=target_currency,
+                    error=exc,
+                )
                 target_currency = "EUR"
 
         hist_qty = historical_result.matched_record.quantity

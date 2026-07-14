@@ -13,6 +13,7 @@ from typing import Protocol, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from customs_assistant.core.config import CustomsConfig, get_config
+from customs_assistant.core.log_safety import log_safe_event
 
 logger = logging.getLogger(__name__)
 
@@ -497,7 +498,13 @@ async def run_precedent_refresh_plan(
     try:
         run = await adapter.refresh(plan)
     except Exception as exc:
-        logger.warning("Precedent refresh failed for %s: %s", plan.plan_id, exc)
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            "classification.precedent_refresh_failed",
+            content=plan.plan_id,
+            error=exc,
+        )
         run = PrecedentRefreshRun(
             plan_id=plan.plan_id,
             source=plan.source,

@@ -7,6 +7,14 @@ from decimal import Decimal
 
 from customs_assistant.core.config import get_classification_config
 from customs_assistant.core.countries import normalize_country_code, resolve_country_reference
+from customs_assistant.core.fact_builders import OriginCanonicalFacts, ValuationCanonicalFacts, parse_valuation_date
+from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import (
+    localized_message,
+    normalize_language_code,
+    prompt_response_instruction,
+)
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     AssistantResponse,
     ClassificationFactDelta,
@@ -36,13 +44,6 @@ from customs_assistant.core.models import (
     SuggestedAction,
     ValuationResult,
     ValuationSubStage,
-)
-from customs_assistant.core.fact_builders import OriginCanonicalFacts, ValuationCanonicalFacts, parse_valuation_date
-from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.localization import (
-    localized_message,
-    normalize_language_code,
-    prompt_response_instruction,
 )
 from customs_assistant.core.services import OriginService, ValuationService
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
@@ -4397,9 +4398,12 @@ class ConversationHandler:
                 message=message,
             )
         except Exception as exc:
-            logger.warning(
-                "classification intent resolver failed; defaulting to result_question",
-                extra={"session_id": session.session_id, "error": type(exc).__name__},
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.intent_resolver_failed",
+                content=session.session_id,
+                error=exc,
             )
             return ClassificationTurnIntent(
                 turn_type="result_question",
@@ -4919,9 +4923,12 @@ class ConversationHandler:
                 raise ValueError("Empty follow-up draft")
             return draft.strip()
         except Exception as exc:
-            logger.warning(
-                "classification follow-up composer failed; using deterministic fallback",
-                extra={"session_id": session.session_id, "error": type(exc).__name__},
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.followup_composer_failed",
+                content=session.session_id,
+                error=exc,
             )
             return self._deterministic_classification_followup(
                 session,
@@ -5119,9 +5126,12 @@ class ConversationHandler:
             referenced_codes=turn_intent.referenced_codes,
         )
         if stripped:
-            logger.warning(
-                "classification follow-up stripped unsupported claims",
-                extra={"session_id": session.session_id, "stripped_claims": stripped},
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.followup_claims_stripped",
+                content=session.session_id,
+                metrics={"stripped_claims": stripped},
             )
         self._log_classification_turn(
             session,
@@ -5251,12 +5261,12 @@ class ConversationHandler:
         try:
             result = await self.classifier.classify(session.item)
         except Exception as exc:
-            logger.error(
-                "classification provider failed",
-                extra={
-                    "session_id": session.session_id,
-                    "error": type(exc).__name__,
-                },
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "classification.provider_failed",
+                content=session.session_id,
+                error=exc,
             )
             session.classification = previous_result
             if previous_result is not None:

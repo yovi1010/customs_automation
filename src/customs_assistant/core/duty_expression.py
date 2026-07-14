@@ -22,6 +22,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from customs_assistant.core.log_safety import log_safe_event
+
 logger = logging.getLogger(__name__)
 
 
@@ -129,8 +131,14 @@ def parse_duty_expression_from_measure(measure: Any) -> DutyExpression | None:
 
         try:
             amount = Decimal(amount_str.strip())
-        except InvalidOperation:
-            logger.warning("Could not parse duty_amount '%s' — skipping component", amount_str)
+        except InvalidOperation as exc:
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.duty_amount_parse_failed",
+                content=amount_str,
+                error=exc,
+            )
             continue
 
         if monetary_code:

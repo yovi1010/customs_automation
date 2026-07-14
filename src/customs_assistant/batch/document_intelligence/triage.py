@@ -49,6 +49,7 @@ from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.log_safety import (
+    log_safe_event,
     safe_document_log_id,
     safe_evidence_log,
     safe_llm_response_log,
@@ -753,7 +754,12 @@ class DocumentTriageClassifier:
                 language=language,
             )
         except Exception as exc:
-            logger.warning("Document triage LLM fallback failed: %s", exc)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "document_triage.llm_fallback_failed",
+                error=exc,
+            )
             missing = list(deterministic.missing_signals)
             if "llm_fallback_failed" not in missing:
                 missing.append("llm_fallback_failed")
@@ -2172,7 +2178,12 @@ class DocumentTriageClassifier:
                 ],
             )
         except ValidationError as exc:
-            logger.warning("Document triage response validation failed: %s", exc)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "document_triage.response_validation_failed",
+                error=exc,
+            )
             return DocumentTriageDecision(
                 filename=filename,
                 document_type=DocumentType.UNKNOWN,

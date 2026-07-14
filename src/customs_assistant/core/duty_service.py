@@ -25,6 +25,7 @@ from customs_assistant.core.content.repository import (
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
 from customs_assistant.core.localization import taric_web_language
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     RegulatoryWarning,
     TaricConditionEvidence,
@@ -427,8 +428,11 @@ class TaricDutyService:
         """
 
         if len(taric_code) != 10 or not taric_code.isdigit():
-            logger.warning(
-                f"Invalid or empty TARIC code: '{taric_code}' — skipping duty lookup"
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.duty_lookup_invalid_code",
+                content=taric_code,
             )
             return _failed_duty_measure_evaluation(
                 TaricDutyLookupOutcome.PRECONDITION_FAILURE,
@@ -1000,7 +1004,7 @@ class TaricDutyService:
         try:
             expressions = parse_all_duty_expressions(response.text)
         except Exception as e:
-            logger.warning(f"Error parsing duty expression: {e}")
+            log_safe_event(logger, logging.WARNING, "taric.duty_expression_parse_failed", error=e)
             return _TaricDutyExpressionLookupResult()
 
         if not expressions:
@@ -1234,7 +1238,13 @@ class TaricDutyService:
         check_code = "".join(character for character in taric_code if character.isdigit())
         if len(check_code) != 10:
             warning = "TARIC declarability check requires an exact 10-digit code."
-            logger.warning("%s got %r", warning, taric_code)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.declarability_invalid_input",
+                content=taric_code,
+                metrics={"digit_count": len(check_code)},
+            )
             return DeclarabilityCheckResult(
                 taric_code=check_code,
                 is_declarable=False,
@@ -1270,10 +1280,12 @@ class TaricDutyService:
         except httpx.HTTPError as exc:
             error = f"{exc.__class__.__name__}: {exc}"
             warning = "TARIC declarability check is temporarily unavailable."
-            logger.warning(
-                "TARIC declarability check degraded for %s after request error: %s",
-                check_code,
-                exc.__class__.__name__,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.declarability_request_failed",
+                content=check_code,
+                error=exc,
             )
             return DeclarabilityCheckResult(
                 taric_code=check_code,
@@ -1286,10 +1298,12 @@ class TaricDutyService:
         except Exception as exc:
             error = f"{exc.__class__.__name__}: {exc}"
             warning = "TARIC declarability check failed unexpectedly."
-            logger.warning(
-                "TARIC declarability check degraded for %s after unexpected error: %s",
-                check_code,
-                exc.__class__.__name__,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.declarability_unexpected_failure",
+                content=check_code,
+                error=exc,
             )
             return DeclarabilityCheckResult(
                 taric_code=check_code,
@@ -1304,11 +1318,12 @@ class TaricDutyService:
             snippet = _safe_taric_response_snippet(response.text)
             error = f"HTTP {response.status_code}"
             warning = "TARIC declarability check is temporarily unavailable."
-            logger.warning(
-                "TARIC declarability check degraded for %s: HTTP %s; response snippet=%r",
-                check_code,
-                response.status_code,
-                snippet,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.declarability_http_error",
+                content=response.text,
+                metrics={"status_code": response.status_code},
             )
             return DeclarabilityCheckResult(
                 taric_code=check_code,
@@ -1326,11 +1341,13 @@ class TaricDutyService:
         except ET.ParseError as exc:
             snippet = _safe_taric_response_snippet(response.text)
             warning = "TARIC declarability response could not be parsed."
-            logger.warning(
-                "TARIC declarability parse error for %s: %s; response snippet=%r",
-                check_code,
-                exc.__class__.__name__,
-                snippet,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.declarability_response_parse_failed",
+                content=response.text,
+                error=exc,
+                metrics={"status_code": response.status_code},
             )
             return DeclarabilityCheckResult(
                 taric_code=check_code,
@@ -1403,8 +1420,12 @@ class TaricDutyService:
         try:
             return TaricDutyService._extract_declarable_from_xml(xml_content)
         except ET.ParseError:
-            logger.warning("Malformed XML response in declarable check; failing closed")
-            logger.debug("Response snippet: %s", _safe_taric_response_snippet(xml_content))
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.declarability_response_parse_failed_closed",
+                content=xml_content,
+            )
             return False
 
     async def check_exists(self, taric_code: str) -> bool:
@@ -1414,9 +1435,12 @@ class TaricDutyService:
         """
         check_code = "".join(character for character in taric_code if character.isdigit())
         if len(check_code) != 10:
-            logger.warning(
-                "TARIC existence check requires an exact 10-digit code; got '%s'",
-                taric_code,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "taric.existence_invalid_input",
+                content=taric_code,
+                metrics={"digit_count": len(check_code)},
             )
             return False
 
@@ -1437,8 +1461,12 @@ class TaricDutyService:
 
             if response.status_code != 200:
                 # 500 often means code doesn't exist or is invalid hierarchy
-                logger.warning(
-                    f"TARIC existence check failed for {check_code}: {response.status_code}"
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "taric.existence_request_failed",
+                    content=check_code,
+                    metrics={"http_status": response.status_code},
                 )
                 return False
 
@@ -1456,7 +1484,7 @@ class TaricDutyService:
             return False
 
         except Exception as e:
-            logger.error(f"Error checking existence: {e}")
+            log_safe_event(logger, logging.ERROR, "taric.existence_check_failed", error=e)
             return False
 
     def _build_soap_request_measures(
@@ -1505,7 +1533,7 @@ class TaricDutyService:
                 origin_country=origin_country,
             )
         except Exception as e:
-            logger.error(f"Error parsing TARIC XML: {e}")
+            log_safe_event(logger, logging.ERROR, "taric.measure_xml_parse_failed", error=e)
             return None
         selected = evaluation.effective_measure
         if selected is None:
@@ -1544,7 +1572,7 @@ class TaricDutyService:
         try:
             measures = self._parse_duty_measures(xml_content)
         except Exception as e:
-            logger.error(f"Error parsing TARIC XML: {e}")
+            log_safe_event(logger, logging.ERROR, "taric.children_xml_parse_failed", error=e)
             return None
 
         return self._select_duty_measure(measures, origin_country=origin_country)
@@ -1857,7 +1885,7 @@ class TaricDutyService:
             return validated[:max_results]
 
         except Exception as e:
-            logger.error(f"Error reading TARIC cache: {e}")
+            log_safe_event(logger, logging.ERROR, "taric.cache_read_failed", error=e)
             return []
 
     def _extract_codes_recursive(

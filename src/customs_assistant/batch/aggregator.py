@@ -1,6 +1,7 @@
 import logging
 
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
+from customs_assistant.core.log_safety import log_safe_event
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,13 @@ class ResultAggregator:
             # or the ProcessedLineItem itself (which is also job.items[i]).
             item = job.items[i]
             if isinstance(result, Exception):
-                logger.error(f"Item {i+1} failed: {result}")
+                log_safe_event(
+                    logger,
+                    logging.ERROR,
+                    "batch.item_processing_failed",
+                    error=result,
+                    metrics={"line_index": i + 1},
+                )
                 item.status = ItemStatus.ERROR
                 item.error_message = str(result)
                 error_count += 1

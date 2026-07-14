@@ -148,7 +148,8 @@ def test_non_goods_rows_are_suppressed_and_rerouted(
         "total_only_row",
         "footer_or_certification_text",
     }
-    assert all(payload["source_document"] == "commercial_invoice.pdf" for payload in payloads)
+    assert all(str(payload["source_document_id"]).startswith("doc_") for payload in payloads)
+    assert all("source_document" not in payload for payload in payloads)
     assert {payload["line_index"] for payload in payloads} == {2, 3, 4, 5, 6}
     assert all(
         re.fullmatch(r"[a-f0-9]{64}", str(payload["source_excerpt_hash"]))

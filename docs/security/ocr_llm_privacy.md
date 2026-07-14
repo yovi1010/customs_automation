@@ -27,6 +27,15 @@ region, retention window, training opt-out, and logging policy. If a provider
 does not offer the required residency or retention guarantees, do not configure
 that provider for production OCR.
 
+Application owner deletion and TTL expiry affect local source bytes and derivatives
+only. They do not prove deletion from provider request logs, abuse-monitoring stores,
+backups, or model-improvement datasets. Each production deployment must retain an
+approved provider record stating the account/region, no-training setting, request
+and backup retention windows, deletion mechanism, subprocessors, and the date those
+assumptions were verified. Provider retention longer than the local packet TTL is a
+review blocker unless an approved legal basis and retention policy explicitly allow
+it.
+
 ## Redaction Options
 
 Some PII-like fields can be redacted before prompt construction when extraction
@@ -39,8 +48,8 @@ Recommended production posture:
 
 - Prefer local `pypdf` extraction for text PDFs.
 - Use OCR provider retention and region controls for scanned PDFs.
-- Keep INFO logs free of document text, company names, invoice amounts, and raw
-  OCR payloads.
+- Keep default logs free of document text, company names, invoice amounts, raw OCR
+  payloads, provider response substrings, and exception messages containing input.
 - Store redacted audit summaries separately from original uploaded documents.
 - Document retention periods for uploaded files, OCR cache text, provider logs,
   and reviewer-confirmed extraction outputs.

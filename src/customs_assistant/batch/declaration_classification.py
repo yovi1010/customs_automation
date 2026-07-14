@@ -22,6 +22,7 @@ from customs_assistant.classification.attribute_schema import (
 )
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.duty_service import TaricDutyService
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import Alternative, ClassificationResult, ConfidenceLevel, EvidenceProvenance, Item
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 
@@ -1539,11 +1540,12 @@ async def _expand_document_codes(
                 "classification.document_code_expansion input=%s output=(error)",
                 digits,
             )
-            logger.warning(
-                "Document CN expansion failed for classification scope %s code %s: %s",
-                scope_id,
-                digits,
-                exc,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "batch.document_cn_expansion_failed",
+                content=f"{scope_id}|{digits}",
+                error=exc,
             )
             continue
         logger.info(

@@ -25,6 +25,7 @@ from customs_assistant.core.config import get_config, get_origin_config
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message, prompt_response_instruction
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import NonPreferentialResult
 
 logger = logging.getLogger(__name__)
@@ -606,7 +607,7 @@ async def determine_non_preferential_origin(
             annex_22_01_list_rule_checked=annex_22_01_list_rule_checked,
         )
     except Exception as e:
-        logger.error("Non-pref origin LLM call failed: %s", e)
+        log_safe_event(logger, logging.ERROR, "origin.non_pref_llm_failed", error=e)
         result = NonPreferentialResult(
             origin_country="undetermined",
             origin_country_name="Undetermined",

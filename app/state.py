@@ -1,7 +1,10 @@
 import logging
+from typing import cast
 
+from app.db.batch_files import BatchFileRepository
 from customs_assistant.batch.orchestration import BatchJobRepository
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.batch.retention import BatchRetentionService
 from customs_assistant.core.config import CustomsConfig, get_config
 from customs_assistant.core.session import CustomsAssistant
 
@@ -51,7 +54,16 @@ def build_batch_processor(config: CustomsConfig | None = None) -> BatchProcessor
 
     settings = config or get_config()
     repository = BatchJobRepository(settings.batch_job_repository_path)
-    return BatchProcessor(job_repository=repository)
+    raw_repository = BatchFileRepository(settings.batch_file_repository_path)
+    retention_service = BatchRetentionService(
+        raw_repository=raw_repository,
+        job_repository=repository,
+        ttl_minutes=settings.batch_retention_ttl_minutes,
+    )
+    return BatchProcessor(
+        job_repository=repository,
+        retention_service=retention_service,
+    )
 
 
 def recover_batch_jobs(processor: BatchProcessor) -> int:
@@ -61,4 +73,6 @@ def recover_batch_jobs(processor: BatchProcessor) -> int:
 
 
 batch_processor = build_batch_processor()
+batch_retention_service = cast("BatchRetentionService", batch_processor.retention_service)
+batch_files = cast("BatchFileRepository", batch_retention_service.raw_repository)
 logger = logging.getLogger(__name__)

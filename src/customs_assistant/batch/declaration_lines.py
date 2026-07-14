@@ -38,6 +38,7 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.source_priority import source_rank
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.log_safety import safe_document_log_id
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
 from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
 from customs_assistant.core.observations import ExactCustomsNumber
@@ -1206,9 +1207,11 @@ def _log_goods_line_suppressed(
         "declaration_goods_line.suppressed",
         extra={
             "event": "declaration_goods_line.suppressed",
-            "source_document": _primary_goods_line_source_document(goods_line),
+            "source_document_id": safe_document_log_id(
+                _primary_goods_line_source_document(goods_line)
+            ),
             "line_index": line_index,
-            "source_line_id": goods_line.line_id,
+            "source_line_id_hash": safe_document_log_id(goods_line.line_id),
             "reason": reason,
             "source_excerpt_hash": _goods_line_excerpt_hash(goods_line),
         },

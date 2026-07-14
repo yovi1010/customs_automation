@@ -10,6 +10,7 @@ from customs_assistant.core.embedding_providers import (
     EmbeddingProviderError,
     get_embedding_provider,
 )
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import ArticleSource, HSRuleSource
 
 if TYPE_CHECKING:
@@ -70,11 +71,12 @@ class OriginHybridRetriever:
             try:
                 content_rules = self.content_repo.get_origin_rules(slug, hs_code)
             except Exception as exc:
-                logger.warning(
-                    "Error querying content PSR rules for %s/%s: %s",
-                    slug,
-                    hs_code,
-                    exc,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "origin.hybrid_psr_query_failed",
+                    content=f"{slug}|{hs_code}",
+                    error=exc,
                 )
                 continue
             for rule in content_rules:
@@ -172,7 +174,7 @@ class OriginHybridRetriever:
             self.diagnostics.append(
                 "Origin vector retrieval unavailable; using exact and FTS retrieval."
             )
-            logger.warning("Origin vector retrieval unavailable: %s", exc)
+            log_safe_event(logger, logging.WARNING, "origin.vector_retrieval_unavailable", error=exc)
             return []
 
         chunk_ids = result.get("ids", [[]])[0] if isinstance(result, dict) else []

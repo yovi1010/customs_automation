@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from customs_assistant.core.log_safety import (
+    CONTENT_SAFE_LOG_RECORD_MARKER,
     raw_log_content_allowed,
     safe_artifact_dir,
     safe_llm_response_log,
@@ -31,6 +32,7 @@ LOGS_DIR = safe_artifact_dir("logs")
 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
 SAFE_CONTEXT_TEXT_PATTERN = re.compile(r"^[A-Za-z0-9_.:/\\-]{1,96}$")
+SAFE_EVENT_MESSAGE_PATTERN = re.compile(r"^[a-z][a-z0-9_.:-]{2,127}$")
 
 
 class SensitiveDataFormatter(logging.Formatter):
@@ -53,12 +55,9 @@ class SensitiveDataFormatter(logging.Formatter):
             A formatted log line safe for default sinks.
         """
 
-        formatted = super().format(record)
         if raw_log_content_allowed():
-            return formatted
-        if record.levelno < logging.INFO:
-            return _redact_debug_log_line(formatted)
-        return redact_long_text(formatted, label="log_line", threshold=1000)
+            return super().format(record)
+        return super().format(_content_safe_default_record(record))
 
 
 def setup_logging(log_level: int = logging.DEBUG, log_dir: str | None = None) -> Path:
@@ -146,6 +145,38 @@ def _redact_debug_log_line(formatted: str) -> str:
     if any(marker in lowered for marker in sensitive_debug_markers):
         return safe_text_summary(formatted, kind="debug_log_line")
     return redact_long_text(formatted, label="debug_log_line", threshold=1000)
+
+
+def _content_safe_default_record(record: logging.LogRecord) -> logging.LogRecord:
+    """Return a record safe for default console and file sinks."""
+
+    message = record.getMessage()
+    is_trusted_safe_event = (
+        getattr(record, CONTENT_SAFE_LOG_RECORD_MARKER, False) is True
+        and isinstance(record.msg, str)
+        and not record.args
+    )
+    is_legacy_safe_event = (
+        isinstance(record.msg, str)
+        and not record.args
+        and SAFE_EVENT_MESSAGE_PATTERN.fullmatch(record.msg) is not None
+        and getattr(record, "event", None) == record.msg
+    )
+    if is_trusted_safe_event or is_legacy_safe_event:
+        safe_message = message
+    else:
+        safe_message = safe_text_summary(message, kind="log_event")
+    values = record.__dict__.copy()
+    values.update(
+        {
+            "msg": safe_message,
+            "args": (),
+            "exc_info": None,
+            "exc_text": None,
+            "stack_info": None,
+        }
+    )
+    return logging.makeLogRecord(values)
 
 
 def _safe_context_value(key: str, value: object) -> TelemetryValue:

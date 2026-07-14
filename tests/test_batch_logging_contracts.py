@@ -115,16 +115,25 @@ def test_schema_validation_warning_log_includes_actionable_field_context(caplog:
     payload = _payload_from_record(record)
 
     assert payload["event"] == "document_object_agent.schema_validation_failed"
-    assert payload["filename"] == "commercial_invoice.pdf"
-    assert payload["segment_id"] == "commercial_invoice.pdf:pages-1"
+    assert payload["document_id"].startswith("doc_")
+    assert payload["segment_id_hash"].startswith("doc_")
     assert payload["page_range"] == [1]
     assert payload["schema_document_type"] == DocumentType.COMMERCIAL_INVOICE.value
-    assert payload["field_key"] == "currency.transaction_currency"
-    assert payload["raw_value"] == "PEN"
-    assert payload["normalized_value"] == "PEN"
+    assert payload["field_key_type"] == "str"
+    assert payload["field_key_size"] == len("currency.transaction_currency")
+    assert payload["field_key_sha256"]
+    assert payload["raw_value_type"] == "str"
+    assert payload["raw_value_size"] == 3
+    assert payload["raw_value_sha256"]
+    assert payload["normalized_value_type"] == "str"
+    assert payload["normalized_value_size"] == 3
+    assert payload["normalized_value_sha256"]
     assert payload["validation_rule"] in {"currency_iso_code", "field_type.currency"}
     assert payload["severity"] in {"warning", "review_required"}
     assert payload.get("source_excerpt_hash") or payload.get("source_excerpt_ref")
+    assert "commercial_invoice.pdf" not in caplog.text
+    assert "PEN" not in caplog.text
+    assert "currency.transaction_currency" not in caplog.text
 
 
 @pytest.mark.asyncio

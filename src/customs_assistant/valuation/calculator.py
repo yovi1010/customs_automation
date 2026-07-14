@@ -6,6 +6,7 @@ Calculates customs value according to EU Customs Code (UCC) valuation methods.
 import logging
 from decimal import Decimal
 
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.money import MoneyAmount
 from customs_assistant.valuation.currency_service import CurrencyService
 from customs_assistant.valuation.models import MethodNotApplicable, ValuationBreakdown, ValuationInput, ValuationResult
@@ -98,7 +99,7 @@ class ValuationCalculator:
                     input.invoice_date,
                 )
         except Exception as e:
-            logger.error(f"Currency conversion failed: {e}")
+            log_safe_event(logger, logging.ERROR, "valuation.calculator_currency_failed", error=e)
             raise
 
         running = base_eur

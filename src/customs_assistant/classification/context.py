@@ -10,6 +10,7 @@ from pathlib import Path
 from customs_assistant.classification.attribute_schema import AttributeSchemaRegistry, normalize_chapter
 from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.log_safety import log_safe_event
 
 logger = logging.getLogger(__name__)
 
@@ -390,7 +391,7 @@ Use: {intended_use or "Not specified"}"""
 
             return None
         except Exception as e:
-            logger.error(f"Error in identify_chapters_via_llm: {e}")
+            log_safe_event(logger, logging.ERROR, "classification.chapter_llm_failed", error=e)
             return None
 
     def identify_likely_chapters(self, description: str) -> list[str]:

@@ -40,6 +40,7 @@ from customs_assistant.core.localization import (
     normalize_language_code,
     prompt_response_instruction,
 )
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     Alternative,
     BTIDecision,
@@ -782,7 +783,12 @@ class TARICClassifier:
             is_valid = await self.duty_service.check_declarable(result.taric_code)
 
             if not is_valid:
-                logger.warning(f"Initial code {result.taric_code} is NOT declarable. Attempting refinement...")
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "classification.initial_code_not_declarable",
+                    content=result.taric_code,
+                )
                 refinement_triggered = True
                 result = await self._validate_and_refine(item, result, context)
 
@@ -895,10 +901,12 @@ class TARICClassifier:
                         result.taric_code,
                     )
             except Exception as exc:
-                logger.warning(
-                    "Failed to attach TARIC regulatory warnings for %s: %s",
-                    result.taric_code,
-                    exc,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "classification.regulatory_warning_attachment_failed",
+                    content=result.taric_code,
+                    error=exc,
                 )
 
         self._stamp_result(result, item)
@@ -1431,10 +1439,12 @@ class TARICClassifier:
             try:
                 children = await self._get_cached_children(prefix, item.language)
             except Exception as exc:
-                logger.warning(
-                    "Failed to fetch sibling candidates for consistency check %s: %s",
-                    prefix,
-                    exc,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "classification.sibling_candidates_fetch_failed",
+                    content=prefix,
+                    error=exc,
                 )
                 continue
             candidate_counts[prefix] = len(children)
@@ -1912,10 +1922,12 @@ class TARICClassifier:
             try:
                 children = await self._get_cached_children(prefix, language)
             except Exception as exc:
-                logger.warning(
-                    "Failed to fetch deterministic classification candidates for %s: %s",
-                    prefix,
-                    exc,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "classification.deterministic_candidates_fetch_failed",
+                    content=prefix,
+                    error=exc,
                 )
                 continue
             if not any(self._digits(code) == selected_code for code, _description in children):
@@ -1996,9 +2008,12 @@ class TARICClassifier:
                 if self._digits(child_code).startswith(digits)
             ]
         except Exception as exc:
-            logger.warning(
-                "Failed to expand document-supplied CN code for deterministic candidates: %s",
-                exc,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.document_cn_expansion_failed",
+                content=digits,
+                error=exc,
             )
             return []
 
@@ -2242,7 +2257,12 @@ class TARICClassifier:
                     limit=8,
                 )
         except Exception as exc:
-            logger.warning("Pre-classification BTI retrieval failed: %s", exc)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.preclassification_bti_failed",
+                error=exc,
+            )
 
         if bti_candidates:
             bti_decisions = [candidate.decision for candidate in bti_candidates]
@@ -2256,7 +2276,12 @@ class TARICClassifier:
                 language=item.language,
             )
         except Exception as exc:
-            logger.warning("Pre-classification ECJ retrieval failed: %s", exc)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.preclassification_ecj_failed",
+                error=exc,
+            )
 
         if bti_candidates:
             evidence = [
@@ -3258,7 +3283,12 @@ class TARICClassifier:
         try:
             version = corpus_version()
         except Exception as exc:
-            logger.warning("Could not read precedent corpus version: %s", exc)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.precedent_corpus_version_failed",
+                error=exc,
+            )
             return ""
         return str(version) if version else ""
 
@@ -3940,7 +3970,13 @@ Respond with JSON:
                 )
                 return result
         except Exception as e:
-            logger.warning(f"LLM disambiguation failed for {code_8}: {e}")
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.llm_disambiguation_failed",
+                content=code_8,
+                error=e,
+            )
 
         # LLM could not disambiguate: return all candidates with MEDIUM confidence
         logger.info(f"Could not disambiguate {code_8}; returning {len(children)} candidates for user selection")
@@ -4035,10 +4071,12 @@ Respond with JSON:
                     language=language,
                 )
             except Exception as exc:
-                logger.warning(
-                    "Failed to fetch broader children for recorded/unrecorded check %s: %s",
-                    broader_code_8,
-                    exc,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "classification.broader_children_fetch_failed",
+                    content=broader_code_8,
+                    error=exc,
                 )
                 return []
             self._children_cache[children_cache_key] = children
@@ -4324,7 +4362,12 @@ Respond with JSON:
                         )
                     )
             except Exception:
-                logger.warning("Ignoring invalid TARIC additional code payload: %s", raw_value)
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "classification.additional_code_payload_invalid",
+                    content=raw_value,
+                )
         return additional_codes
 
     @staticmethod
@@ -4606,8 +4649,12 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
                     return ranked_valid, False
                 else:
                     # LLM returned codes not in our valid set - fall back to unranked
-                    logger.warning(
-                        f"LLM ranking returned no valid codes (got {ranked[:3]}...), using unranked fallback"
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "classification.ranking_no_valid_codes",
+                        content=response,
+                        metrics={"candidate_count": len(ranked)},
                     )
                     return valid_codes, False
 
@@ -4615,7 +4662,12 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
             return valid_codes, False  # Return unranked if parsing fails
 
         except Exception as e:
-            logger.error(f"Error ranking candidates: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "classification.candidate_ranking_failed",
+                error=e,
+            )
             return valid_codes, False
 
     async def _generate_candidates_llm(
@@ -4660,7 +4712,12 @@ Output ONLY a JSON list of strings, e.g.:
             return []
 
         except Exception as e:
-            logger.error(f"Error generating candidates: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "classification.candidate_generation_failed",
+                error=e,
+            )
             return []
 
     def _parse_response(
@@ -4679,12 +4736,21 @@ Output ONLY a JSON list of strings, e.g.:
             json_str = response
 
         try:
-            logger.debug(f"Attempting JSON parse. First 300 chars: {json_str[:300]}")
+            log_safe_event(
+                logger,
+                logging.DEBUG,
+                "classification.response_parse_attempt",
+                content=json_str,
+            )
             data = json.loads(json_str)
         except json.JSONDecodeError as je:
             # Fallback: try to extract key information using regex
-            logger.warning(
-                f"Failed to parse JSON response (error: {je}). Raw first 500 chars: {response[:500]}... Attempting regex fallback."
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "classification.response_parse_failed",
+                content=response,
+                error=je,
             )
 
             # Regex patterns to find TARIC code
@@ -5044,13 +5110,23 @@ Output ONLY a JSON list of strings, e.g.:
                 pass
             except Exception as e:
                 if log:
-                    logger.warning(f"Could not close LLM provider: {e}")
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "classification.llm_provider_close_failed",
+                        error=e,
+                    )
             else:
                 try:
                     self._llm_close_task = loop.create_task(self.llm.close())
                 except Exception as e:
                     if log:
-                        logger.warning(f"Could not close LLM provider: {e}")
+                        log_safe_event(
+                            logger,
+                            logging.WARNING,
+                            "classification.llm_provider_close_failed",
+                            error=e,
+                        )
 
     def __del__(self):
         """Cleanup on deletion."""

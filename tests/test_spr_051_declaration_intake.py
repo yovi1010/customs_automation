@@ -237,6 +237,8 @@ def test_batch_job_and_export_retain_declaration_lineage(
     processor = BatchProcessor.__new__(BatchProcessor)
     processor.jobs = {}
     processor._lock = threading.Lock()
+    processor._active_job_cancellations = {}
+    processor._active_job_condition = threading.Condition(processor._lock)
 
     class FakeThread:
         def __init__(self, *args: object, **kwargs: object) -> None:

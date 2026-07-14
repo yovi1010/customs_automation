@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -80,3 +82,23 @@ def test_duplicate_pages_are_rejected() -> None:
             source_content=b"duplicate",
             run_id="run-duplicate",
         )
+
+
+def test_stale_atomic_write_files_are_removed_without_touching_fresh_files(
+    tmp_path,
+) -> None:
+    """Periodic retention removes abandoned OCR writes after the shared TTL."""
+
+    store = OcrArtifactStore(tmp_path)
+    stale = tmp_path / "stale.json.tmp"
+    fresh = tmp_path / "fresh.json.tmp"
+    stale.write_text("incomplete", encoding="utf-8")
+    fresh.write_text("incomplete", encoding="utf-8")
+    old = datetime.now(UTC) - timedelta(days=1)
+    os.utime(stale, (old.timestamp(), old.timestamp()))
+
+    assert store.cleanup_stale_temporary_files(
+        cutoff=datetime.now(UTC) - timedelta(hours=2)
+    ) == 1
+    assert not stale.exists()
+    assert fresh.exists()

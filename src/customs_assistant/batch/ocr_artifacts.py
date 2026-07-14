@@ -137,7 +137,7 @@ class OcrArtifactStore:
             if existing != artifact:
                 raise ValueError("immutable OCR artifact already exists with different content")
         else:
-            temporary = path.with_suffix(".tmp")
+            temporary = path.with_suffix(f"{path.suffix}.tmp")
             temporary.write_text(serialized, encoding="utf-8")
             os.replace(temporary, path)
         return OcrArtifactReference(
@@ -192,3 +192,46 @@ class OcrArtifactStore:
             ):
                 matches.append((artifact.created_at, artifact))
         return max(matches, key=lambda item: item[0])[1] if matches else None
+
+    def delete_by_source_sha256(self, source_sha256: str) -> int:
+        """Delete persisted artifacts derived from one exact source digest."""
+
+        if not source_sha256 or not self.root.exists():
+            return 0
+        removed = 0
+        for path in (*self.root.glob("*.json"), *self.root.glob("*.tmp")):
+            try:
+                artifact = self.load_payload(
+                    json.loads(path.read_text(encoding="utf-8"))
+                )
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            if artifact.source_sha256 != source_sha256:
+                continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            removed += 1
+        return removed
+
+    def cleanup_stale_temporary_files(self, *, cutoff: datetime) -> int:
+        """Delete abandoned atomic-write files older than an aware cutoff."""
+
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        else:
+            cutoff = cutoff.astimezone(UTC)
+        if not self.root.exists():
+            return 0
+        removed = 0
+        for path in self.root.glob("*.tmp"):
+            try:
+                modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+                if modified_at >= cutoff:
+                    continue
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            removed += 1
+        return removed

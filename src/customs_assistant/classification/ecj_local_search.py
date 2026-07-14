@@ -28,6 +28,8 @@ import httpx
 import numpy as np
 from bs4 import BeautifulSoup
 
+from customs_assistant.core.log_safety import log_safe_event
+
 logger = logging.getLogger(__name__)
 
 # SPARQL endpoint for EUR-Lex/Cellar
@@ -649,7 +651,13 @@ ORDER BY DESC(?date)
                 return text
 
         except Exception as e:
-            logger.error(f"Error fetching {celex}: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "ecj.local_document_fetch_failed",
+                content=celex,
+                error=e,
+            )
             return None
 
     def _extract_summary(self, text: str, max_length: int = 1000) -> str:

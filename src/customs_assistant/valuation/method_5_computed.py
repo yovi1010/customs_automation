@@ -4,6 +4,7 @@ import logging
 from datetime import date
 from decimal import Decimal
 
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import ValuationBreakdown, ValuationResult, ValuationStep
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.method_common import ValuationMethodMetadata
@@ -147,5 +148,11 @@ class ComputedValueCalculator:
             if self.calculator.currency_service:
                 return await self.calculator.currency_service.to_eur(amount, currency, invoice_date)
         except Exception as exc:
-            logger.warning("Currency conversion failed for %s: %s", currency, exc)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "valuation.method5_currency_conversion_failed",
+                content=currency,
+                error=exc,
+            )
         return amount

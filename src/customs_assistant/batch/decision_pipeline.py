@@ -96,6 +96,7 @@ from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.log_safety import safe_content_metadata
 from customs_assistant.core.models import (
     Alternative,
     Citation,
@@ -573,11 +574,13 @@ class BatchDecisionPipeline:
                 declaration_currency=declaration_currency,
             )
         except ValueError as exc:
+            error_metadata = safe_content_metadata(exc, prefix="error")
             logger.warning(
                 "batch.declaration_valuation_skipped",
                 extra={
                     "event": "batch.declaration_valuation_skipped",
-                    "reason": str(exc),
+                    "error_class": type(exc).__name__,
+                    **error_metadata,
                     "invoice_date_candidate_count": _invoice_date_candidate_count(bundle),
                 },
             )

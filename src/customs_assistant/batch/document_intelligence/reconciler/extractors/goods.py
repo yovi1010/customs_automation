@@ -48,6 +48,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     normalize_language_codes,
     party_aliases,
 )
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.batch.document_intelligence.table_columns import (
     resolve_table_column_role,
 )
@@ -1376,7 +1377,7 @@ class GoodsExtractorMixin:
         try:
             parser.feed(raw_text)
         except Exception as exc:
-            logger.warning("HTML OCR table parsing failed: %s", exc)
+            log_safe_event(logger, logging.WARNING, "ocr.html_table_parse_failed", error=exc)
             return []
         return parser.tables
 

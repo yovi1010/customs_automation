@@ -15,6 +15,7 @@ import httpx
 from customs_assistant.core.config import ECJSearchMode, get_config, get_ecj_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import ECJRuling, LLMProvider
 
 # Schema for structured output
@@ -276,7 +277,7 @@ class ECJSearchEngine:
             )
 
         except Exception as e:
-            logger.error(f"ECJ search failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ecj.search_failed", error=e)
             return []
 
     async def search_pre_classification(
@@ -594,7 +595,13 @@ class ECJSearchEngine:
                 element.decompose()
             return re.sub(r"\s+", " ", soup.get_text(separator=" ", strip=True))
         except Exception as exc:
-            logger.warning("Failed to fetch official ECJ text for %s: %s", celex, exc)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "ecj.official_text_fetch_failed",
+                content=celex,
+                error=exc,
+            )
             return None
 
     @classmethod
@@ -973,7 +980,7 @@ class ECJSearchEngine:
             return rulings
 
         except Exception as e:
-            logger.error(f"Local ECJ search failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ecj.local_search_failed", error=e)
             return []
 
     async def _search_with_google(
@@ -1063,7 +1070,12 @@ class ECJSearchEngine:
                 else:
                     # If it's a different error (like Auth), we might still want to try standard,
                     # but let's log specifically.
-                    logger.error(f"Search Grounding failed with error: {e}")
+                    log_safe_event(
+                        logger,
+                        logging.ERROR,
+                        "ecj.search_grounding_failed",
+                        error=e,
+                    )
                 break  # Don't retry for non-429 errors
 
         # --- Attempt 2: Fallback to Standard Generation (Internal Knowledge) ---
@@ -1084,7 +1096,7 @@ class ECJSearchEngine:
                 return await self._parse_structured_response(response.text)
 
         except Exception as e:
-            logger.error(f"Standard generation also failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ecj.standard_generation_failed", error=e)
 
         return []
 
@@ -1104,8 +1116,13 @@ class ECJSearchEngine:
         try:
             data = json.loads(json_str)
         except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse JSON response: {e}")
-            logger.error(f"Raw response start: {json_str[:500]}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "ecj.response_parse_failed",
+                content=json_str,
+                error=e,
+            )
             return []
 
         try:
@@ -1137,7 +1154,13 @@ class ECJSearchEngine:
             return rulings
 
         except Exception as e:
-            logger.error(f"Schema validation/parsing failed: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "ecj.response_schema_validation_failed",
+                content=json_str,
+                error=e,
+            )
             return []
 
     async def _search_with_llm(
@@ -1268,7 +1291,7 @@ If you don't have specific case information, provide general guidance on:
                 rulings = await self._search_with_llm(prompt, "", max_results)
             return self.filter_display_rulings(rulings)[:max_results]
         except Exception as e:
-            logger.error(f"ECJ keyword search failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ecj.keyword_search_failed", error=e)
             return []
 
     @staticmethod

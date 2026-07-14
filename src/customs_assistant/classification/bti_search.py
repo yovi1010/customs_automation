@@ -17,6 +17,7 @@ from customs_assistant.core.embedding_providers import (
     EmbeddingProviderError,
     get_embedding_provider,
 )
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     BTIDecision,
     BTIEvidenceTier,
@@ -315,14 +316,20 @@ class BTISearchEngine:
                                 )
                             )
                         except Exception as e:
-                            logger.error(f"Error mapping BTI row {row}: {e}")
+                            log_safe_event(
+                                logger,
+                                logging.ERROR,
+                                "bti.row_mapping_failed",
+                                content=row,
+                                error=e,
+                            )
                     if only_valid:
                         bti_list = self.filter_active_decisions(bti_list)
                     if bti_list:
                         return bti_list[:limit]
 
             except Exception as e:
-                logger.warning(f"Error querying BTI table: {e}")
+                log_safe_event(logger, logging.WARNING, "bti.table_query_failed", error=e)
                 return []
 
         logger.info(f"No BTI decisions found for code: {hs_code} (tried {candidates})")
@@ -606,7 +613,12 @@ class BTISearchEngine:
         try:
             rows = self.db.conn.execute(query, params).fetchall()
         except Exception as e:
-            logger.warning(f"Error querying BTI product similarity table: {e}")
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "bti.product_similarity_query_failed",
+                error=e,
+            )
             return []
 
         decisions = [self._row_to_decision(row, importer_eori=importer_eori) for row in rows]
@@ -736,14 +748,14 @@ class BTISearchEngine:
                 "vector_runtime_error",
                 "BTI vector retrieval unavailable; using keyword retrieval.",
             )
-            logger.warning("BTI vector retrieval unavailable: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.vector_retrieval_unavailable", error=exc)
             return []
         except Exception as exc:
             self._record_vector_diagnostic(
                 "unexpected_vector_error",
                 "Unexpected BTI vector retrieval error; using keyword retrieval.",
             )
-            logger.warning("Unexpected BTI vector retrieval error: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.vector_retrieval_failed", error=exc)
             return []
 
     async def _search_vector_candidates_async_guarded(
@@ -789,14 +801,14 @@ class BTISearchEngine:
                 "vector_runtime_error",
                 "BTI vector retrieval unavailable; using keyword retrieval.",
             )
-            logger.warning("BTI vector retrieval unavailable: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.vector_retrieval_unavailable", error=exc)
             return []
         except Exception as exc:
             self._record_vector_diagnostic(
                 "unexpected_vector_error",
                 "Unexpected BTI vector retrieval error; using keyword retrieval.",
             )
-            logger.warning("Unexpected BTI vector retrieval error: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.vector_retrieval_failed", error=exc)
             return []
 
     async def _search_vector_candidates(
@@ -834,21 +846,21 @@ class BTISearchEngine:
                 "embedding_provider_error",
                 "BTI embedding provider unavailable; using keyword retrieval.",
             )
-            logger.warning("BTI embedding provider unavailable: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.embedding_provider_unavailable", error=exc)
             return []
         except (RuntimeError, ValueError, OSError) as exc:
             self._record_vector_diagnostic(
                 "embedding_runtime_error",
                 "BTI embedding request failed; using keyword retrieval.",
             )
-            logger.warning("BTI embedding request failed: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.embedding_request_failed", error=exc)
             return []
         except Exception as exc:
             self._record_vector_diagnostic(
                 "unexpected_embedding_error",
                 "Unexpected BTI embedding error; using keyword retrieval.",
             )
-            logger.warning("Unexpected BTI embedding error: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.embedding_unexpected_error", error=exc)
             return []
 
         try:
@@ -865,14 +877,14 @@ class BTISearchEngine:
                 "chroma_unavailable",
                 "BTI Chroma vector sidecar unavailable; using keyword retrieval.",
             )
-            logger.warning("BTI Chroma vector sidecar unavailable: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.chroma_sidecar_unavailable", error=exc)
             return []
         except Exception as exc:
             self._record_vector_diagnostic(
                 "unexpected_chroma_error",
                 "Unexpected BTI Chroma vector error; using keyword retrieval.",
             )
-            logger.warning("Unexpected BTI Chroma vector error: %s", exc)
+            log_safe_event(logger, logging.WARNING, "bti.chroma_vector_failed", error=exc)
             return []
 
         terms = self._extract_search_terms(description, material, intended_use)
@@ -1415,7 +1427,7 @@ class BTISearchEngine:
         try:
             results = self.db.conn.execute(query, params).fetchall()
         except Exception as e:
-            logger.warning(f"Error querying BTI table (might not exist): {e}")
+            log_safe_event(logger, logging.WARNING, "bti.legacy_table_query_failed", error=e)
             return []
 
         logger.info(f"Found {len(results)} BTI decisions for keywords: {keywords}")
@@ -1425,7 +1437,13 @@ class BTISearchEngine:
             try:
                 bti_list.append(self._row_to_decision(row))
             except Exception as e:
-                logger.error(f"Error mapping BTI row {row}: {e}")
+                log_safe_event(
+                    logger,
+                    logging.ERROR,
+                    "bti.legacy_row_mapping_failed",
+                    content=row,
+                    error=e,
+                )
 
         if only_valid:
             bti_list = self.filter_active_decisions(bti_list)
@@ -1473,10 +1491,16 @@ class BTISearchEngine:
             try:
                 return self._row_to_decision(result, importer_eori=importer_eori)
             except Exception as e:
-                logger.error(f"Error mapping BTI result {result}: {e}")
+                log_safe_event(
+                    logger,
+                    logging.ERROR,
+                    "bti.result_mapping_failed",
+                    content=result,
+                    error=e,
+                )
                 return None
         except Exception as e:
-            logger.warning(f"Error querying BTI table: {e}")
+            log_safe_event(logger, logging.WARNING, "bti.table_query_failed", error=e)
             return None
 
     def close(self):

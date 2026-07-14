@@ -4,6 +4,8 @@ import logging
 from collections.abc import Callable, Collection, Coroutine
 from typing import Any, TypeVar
 
+from customs_assistant.core.log_safety import log_safe_event
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -50,12 +52,16 @@ async def retry_async(
 
             if _is_retryable(e, retryable_set) and attempt < max_retries - 1:
                 delay = base_delay * (2**attempt)
-                logger.warning(
-                    "Transient error (attempt %d/%d): %s. Retrying in %.1fs…",
-                    attempt + 1,
-                    max_retries,
-                    e,
-                    delay,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "core.retry_transient_error",
+                    error=e,
+                    metrics={
+                        "attempt": attempt + 1,
+                        "max_retries": max_retries,
+                        "delay_seconds": delay,
+                    },
                 )
                 await asyncio.sleep(delay)
             else:

@@ -18,8 +18,8 @@ import json
 import logging
 import os
 
-from customs_assistant.core.log_safety import safe_llm_response_log
 from customs_assistant.core.llm_providers import BaseLLMProvider
+from customs_assistant.core.log_safety import log_safe_event, safe_llm_response_log
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ class OllamaProvider(BaseLLMProvider):
             response = await asyncio.to_thread(_generate)
             return response["message"]["content"]
         except Exception as e:
-            logger.error(f"Ollama generation failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ollama.generation_failed", error=e)
             raise
 
     async def generate_with_image(
@@ -161,7 +161,7 @@ class OllamaProvider(BaseLLMProvider):
             return response["message"]["content"]
 
         except Exception as e:
-            logger.error(f"Ollama vision generation failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ollama.vision_generation_failed", error=e)
             raise
 
     async def generate_json(
@@ -226,5 +226,5 @@ def list_ollama_models(base_url: str = None) -> list:
             data = json_mod.loads(resp.read().decode())
             return [m["name"] for m in data.get("models", [])]
     except Exception as e:
-        logger.error(f"Failed to list Ollama models: {e}")
+        log_safe_event(logger, logging.ERROR, "ollama.model_listing_failed", error=e)
         return []

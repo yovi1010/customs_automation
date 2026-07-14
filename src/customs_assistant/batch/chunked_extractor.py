@@ -10,6 +10,7 @@ from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.llm_providers import BaseLLMProvider
 from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.utils import retry_async
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,13 @@ class ChunkedExtractor:
             )
 
         except Exception as e:
-            logger.error(f"Chunk {chunk.chunk_index + 1} extraction failed: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "batch.chunk_extraction_failed",
+                error=e,
+                metrics={"chunk_index": chunk.chunk_index + 1},
+            )
             return ChunkResult(chunk_index=chunk.chunk_index)
 
     def _pick_best_header(self, chunk_results: list[ChunkResult]) -> InvoiceHeader:

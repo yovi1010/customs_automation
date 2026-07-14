@@ -410,6 +410,11 @@ class CustomsConfig(BaseModel):
         ),
         description="Writable SQLite path for owner-scoped raw batch documents.",
     )
+    batch_retention_ttl_minutes: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_BATCH_RETENTION_TTL_MINUTES", 120),
+        ge=1,
+        description="Shared inactivity TTL for raw batch sources and derived jobs.",
+    )
 
     # Classification task (TARIC code determination)
     classification: ModelConfig = Field(

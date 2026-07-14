@@ -15,6 +15,7 @@ from customs_assistant.batch.origin import OriginBatchProcessor, build_ocr_field
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message, prompt_response_instruction
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import Item
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.utils import retry_async
@@ -312,7 +313,12 @@ Return ONLY the question, nothing else."""
             if questions and len(questions) > 5:
                 return questions
         except Exception as e:
-            logger.warning(f"LLM clarification generation failed, falling back to keyword-based: {e}")
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "batch.classification_clarification_failed",
+                error=e,
+            )
 
     # Fallback: keyword-based (kept as safety net)
     return generate_clarification_prompt_keyword(item, lang)
@@ -528,7 +534,13 @@ class BatchClassifier:
         try:
             item = await self._process_origin_batch(item, job, hs_code, lang)
         except Exception as exc:
-            logger.error("Item %s: Origin refresh failed: %s", item.line_number, exc)
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "batch.origin_refresh_failed",
+                error=exc,
+                metrics={"line_number": item.line_number},
+            )
             item.origin_confidence = ConfidenceLevel.LOW
             item.origin_reasoning = localized_message(
                 "origin.batch_failure",
@@ -768,7 +780,13 @@ class BatchClassifier:
                 language=lang,
             )
         except Exception as e:
-            logger.error(f"Item {item.line_number}: Origin batch processing failed: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "batch.origin_processing_failed",
+                error=e,
+                metrics={"line_number": item.line_number},
+            )
             item.origin_confidence = ConfidenceLevel.LOW
             item.origin_reasoning = localized_message(
                 "origin.batch_failure",

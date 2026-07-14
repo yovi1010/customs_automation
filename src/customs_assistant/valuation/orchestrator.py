@@ -24,6 +24,7 @@ from customs_assistant.core.fact_builders import ValuationCanonicalFacts, parse_
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     ConfidenceLevel,
     DutyExpressionParsingReport,
@@ -230,7 +231,12 @@ def _clean_numeric_map(raw_values: object) -> dict[str, float]:
         try:
             cleaned[raw_key] = float(raw_value)
         except (TypeError, ValueError):
-            logger.warning("Ignoring non-numeric valuation field %s from LLM extraction.", raw_key)
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "valuation.llm_numeric_field_invalid",
+                content=raw_key,
+            )
     return cleaned
 
 
@@ -548,7 +554,7 @@ class ValuationOrchestrator:
             )
             return self._stamp_invoice_analysis(analysis, invoice_text[:15000])
         except Exception as e:
-            logger.error(f"Invoice analysis failed: {e}")
+            log_safe_event(logger, logging.ERROR, "valuation.invoice_analysis_failed", error=e)
             analysis = InvoiceAnalysis(
                 missing_fields=[
                     localized_message("valuation.invoice_analysis_failed", language)
@@ -643,7 +649,12 @@ class ValuationOrchestrator:
         try:
             return await self.llm_provider.generate_json(prompt)
         except Exception as e:
-            logger.error(f"Relationship assessment failed: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "valuation.relationship_assessment_failed",
+                error=e,
+            )
             return {
                 "is_related": True,
                 "confidence": "low",
@@ -687,7 +698,12 @@ class ValuationOrchestrator:
                 return f"Моля, предоставете следната липсваща информация: {missing}"
             return question
         except Exception as e:
-            logger.error(f"Clarification generation failed: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "valuation.clarification_generation_failed",
+                error=e,
+            )
             missing = ", ".join(
                 self._friendly_missing_field(field, language)
                 for field in analysis.missing_fields
@@ -922,7 +938,12 @@ class ValuationOrchestrator:
             return val_input
 
         except Exception as e:
-            logger.error(f"Error collecting missing data: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "valuation.missing_data_collection_failed",
+                error=e,
+            )
             if "BLOCKED" in str(e) or isinstance(e, TransferPricingRequiredError):
                 raise
             raise ValueError(
@@ -1702,7 +1723,13 @@ class ValuationOrchestrator:
             if self.calculator.currency_service:
                 return await self.calculator.currency_service.to_eur(amount, currency, invoice_date)
         except Exception as e:
-            logger.warning(f"Currency conversion failed for {currency}: {e}")
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "valuation.currency_conversion_failed",
+                content=currency,
+                error=e,
+            )
         return amount
 
     async def _enrich_with_duty_for_input(
@@ -1865,7 +1892,7 @@ class ValuationOrchestrator:
                 )
 
         except Exception as e:
-            logger.warning(f"Failed to calculate duty: {e}")
+            log_safe_event(logger, logging.WARNING, "valuation.duty_calculation_failed", error=e)
             duty_error = str(e)
             duty_result = None
             result.duty_rate = None

@@ -16,6 +16,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     normalize_language_codes,
 )
 from customs_assistant.core.config import get_config
+from customs_assistant.core.log_safety import log_safe_event
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +229,7 @@ def _lingua_scores(text: str) -> list[LanguageScore]:
         detector = _lingua_detector()
         values = detector.compute_language_confidence_values(text)
     except Exception as exc:  # pragma: no cover - defensive fallback
-        logger.warning("Lingua language detection failed; using heuristic fallback: %s", exc)
+        log_safe_event(logger, logging.WARNING, "ocr.language_detection_failed", error=exc)
         return []
 
     scores: list[LanguageScore] = []

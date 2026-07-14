@@ -19,6 +19,7 @@ from customs_assistant.core.countries import normalize_country_name
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     AgreementCoverageReport,
     ArticleSource,
@@ -387,7 +388,7 @@ class OriginEngine:
                     self.content_repo.get_manifest().corpus_version
                 )
             except Exception as exc:
-                logger.warning("Could not load content manifest: %s", exc)
+                log_safe_event(logger, logging.WARNING, "origin.content_manifest_load_failed", error=exc)
         self._prompt_sha = hashlib.sha256(
             ORIGIN_SYSTEM_PROMPT.encode("utf-8")
         ).hexdigest()[:12]
@@ -488,10 +489,12 @@ class OriginEngine:
         try:
             coverage = self.content_repo.get_agreement_coverage(agreement_slug)
         except Exception as exc:
-            logger.warning(
-                "Could not load origin content coverage for %s: %s",
-                agreement_slug,
-                exc,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "origin.content_coverage_load_failed",
+                content=agreement_slug,
+                error=exc,
             )
             return AgreementCoverageReport(
                 agreement_slug=agreement_slug,
@@ -575,7 +578,7 @@ class OriginEngine:
         try:
             manifest = self.content_repo.get_manifest()
         except Exception as exc:
-            logger.warning("Could not load origin vector manifest diagnostics: %s", exc)
+            log_safe_event(logger, logging.WARNING, "origin.vector_manifest_load_failed", error=exc)
             return None
 
         if not manifest.origin_vector_index_path:
@@ -1047,7 +1050,7 @@ class OriginEngine:
             )
             evaluation = evaluate_origin_deterministically(evaluation_request)
         except ValueError as exc:
-            logger.warning("Deterministic origin evaluation could not run: %s", exc)
+            log_safe_event(logger, logging.WARNING, "origin.deterministic_evaluation_failed", error=exc)
             return None
 
         if evaluation.status == DeterministicOriginStatus.UNSUPPORTED_RULE:
@@ -1625,7 +1628,7 @@ class OriginEngine:
                 rules = general_rules
 
         except Exception as e:
-            logger.error(f"Error querying HS rules: {e}")
+            log_safe_event(logger, logging.ERROR, "origin.hs_rules_query_failed", error=e)
 
         return rules[:10]  # Limit results
 
@@ -1657,11 +1660,12 @@ class OriginEngine:
             try:
                 content_rules = self.content_repo.get_origin_rules(slug, hs_code)
             except Exception as exc:
-                logger.warning(
-                    "Error querying content PSR rules for %s/%s: %s",
-                    slug,
-                    hs_code,
-                    exc,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "origin.content_psr_query_failed",
+                    content=f"{slug}|{hs_code}",
+                    error=exc,
                 )
                 continue
             for rule in content_rules:
@@ -1750,10 +1754,12 @@ class OriginEngine:
                     for article in articles[:8]
                 ]
             except Exception as exc:
-                logger.warning(
-                    "Error querying content agreement articles for %s: %s",
-                    agreement,
-                    exc,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "origin.agreement_articles_query_failed",
+                    content=agreement,
+                    error=exc,
                 )
         return []
 
@@ -1863,18 +1869,24 @@ class OriginEngine:
                         "direct_transport": content_core.direct_transport,
                     }
                 except Exception as exc:
-                    logger.warning(
-                        "Could not retrieve content core rules for %s: %s",
-                        agreement,
-                        exc,
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "origin.content_core_rules_failed",
+                        content=agreement,
+                        error=exc,
                     )
                     core_articles = {}
             else:
                 try:
                     core_articles = self.core_store.get_core_articles(agreement)
                 except Exception as exc:
-                    logger.warning(
-                        "Could not retrieve core articles for %s: %s", agreement, exc
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "origin.core_articles_failed",
+                        content=agreement,
+                        error=exc,
                     )
                     core_articles = {}
 
@@ -2182,7 +2194,7 @@ class OriginEngine:
                 language=request.language or "en",
             )
         except Exception as e:
-            logger.warning("Non-preferential origin assessment failed: %s", e)
+            log_safe_event(logger, logging.WARNING, "origin.non_preferential_assessment_failed", error=e)
             language = request.language or "en"
             return NonPreferentialResult(
                 origin_country="undetermined",

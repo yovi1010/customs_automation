@@ -47,7 +47,7 @@ def test_decision_event_carries_common_fields_and_redacts_payload(caplog) -> Non
     payload = json.loads(caplog.records[-1].message)
 
     assert event.metadata["decision_id"] == "dec_123"
-    assert payload["metadata"]["decision_id"] == "dec_123"
+    assert payload["metadata"]["decision_id"].startswith("meta_")
     assert payload["metadata"]["document_text"] == REDACTED
     metadata_blob = json.dumps(payload["metadata"], sort_keys=True)
     assert "Secret Supplier" not in metadata_blob

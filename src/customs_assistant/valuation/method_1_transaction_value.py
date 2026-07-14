@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from customs_assistant.core.duty_service import DutyResult, TaricDutyService
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import (
     ConfidenceLevel,
     Item,
@@ -95,7 +96,7 @@ class TransactionValueCalculator:
         try:
             result = await self.calculator.calculate(val_input)
         except Exception as exc:
-            logger.error("Method A calculation error: %s", exc)
+            log_safe_event(logger, logging.ERROR, "valuation.method_a_calculation_failed", error=exc)
             return MethodCalculationError(
                 method="Method A",
                 error_code="method_a_operational_error",
@@ -182,7 +183,7 @@ class TransactionValueCalculator:
                 if not isinstance(duty_result, DutyResult):
                     raise TypeError("Duty service returned an invalid duty result.")
             except Exception as exc:
-                logger.warning("DDP duty lookup failed: %s", exc)
+                log_safe_event(logger, logging.WARNING, "valuation.ddp_duty_lookup_failed", error=exc)
                 result = self._create_ddp_review_result(
                     val_input,
                     item_info,
@@ -399,7 +400,7 @@ def apportion_costs_for_line(
     try:
         shares, method = apportion_auto(apportion_lines, auxiliary_total)
     except ValueError as exc:
-        logger.warning("Apportionment failed (%s); using full costs for all lines", exc)
+        log_safe_event(logger, logging.WARNING, "valuation.apportionment_failed", error=exc)
         return None, "none"
 
     if line_index >= len(shares):

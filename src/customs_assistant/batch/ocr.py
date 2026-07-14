@@ -51,6 +51,7 @@ from customs_assistant.batch.trade_dates import (
 from customs_assistant.core.config import get_settings, get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.utils import retry_async
 from customs_assistant.observability import record_metric_tag
@@ -296,13 +297,11 @@ class OcrFallbackRouter:
             )
             if fallback_result.success and self._has_canonical_layout(fallback_result):
                 return fallback_result
-            logger.warning(
-                "OCR fallback provider did not return usable canonical OCR output; manual review required",
-                extra={
-                    "event": "ocr_fallback_unusable",
-                    "fallback_provider": getattr(self.fallback_provider, "provider_name", ""),
-                    "filename_safe": filename,
-                },
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "ocr.fallback_unusable",
+                content=filename,
             )
         return self._mark_manual_review_required(primary_result, candidate_pages)
 
@@ -724,7 +723,7 @@ class DocumentExtractor:
                 ),
             )
         except Exception as e:
-            logger.error(f"PDF extraction failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ocr.pdf_extraction_failed", error=e)
             return OcrResult(
                 source="pypdf",
                 provider="pypdf",
@@ -1091,7 +1090,7 @@ class DocumentExtractor:
 
             return "\n\n".join(combined_text) if combined_text else ""
         except Exception as e:
-            logger.error(f"Excel extraction failed: {e}")
+            log_safe_event(logger, logging.ERROR, "ocr.excel_extraction_failed", error=e)
             return ""
 
     def _normalize_ocr_text(self, text_content: str) -> str:
@@ -1583,9 +1582,11 @@ class DocumentExtractor:
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError as strict_error:
-            logger.warning(
-                "Strict OCR JSON parsing failed; attempting strict=False fallback: %s",
-                strict_error,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "ocr.strict_json_parse_failed",
+                error=strict_error,
             )
 
         try:
@@ -1624,9 +1625,11 @@ class DocumentExtractor:
             parsed = json.loads(json_text)
             return parsed if isinstance(parsed, dict) else None
         except json.JSONDecodeError as strict_error:
-            logger.warning(
-                "Strict OCR JSON object parsing failed; attempting strict=False fallback: %s",
-                strict_error,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "ocr.strict_json_object_parse_failed",
+                error=strict_error,
             )
         try:
             parsed = json.loads(json_text, strict=False)
@@ -1876,7 +1879,16 @@ class DocumentExtractor:
                     ]
                 )
                 if not is_transient or attempt == max_retries - 1:
-                    logger.error(f"Mistral OCR failed (attempt {attempt + 1}/{max_retries}): {e}")
+                    log_safe_event(
+                        logger,
+                        logging.ERROR,
+                        "ocr.mistral_request_failed",
+                        error=e,
+                        metrics={
+                            "attempt": attempt + 1,
+                            "max_attempts": max_retries,
+                        },
+                    )
                     return OcrResult(
                         source="mistral_ocr",
                         provider="mistral",
@@ -1885,12 +1897,26 @@ class DocumentExtractor:
                         attempts=attempt + 1,
                     )
                 delay = 2**attempt
-                logger.warning(
-                    f"Mistral OCR transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s..."
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "ocr.mistral_transient_error",
+                    error=e,
+                    metrics={
+                        "attempt": attempt + 1,
+                        "max_attempts": max_retries,
+                        "retry_delay_seconds": delay,
+                    },
                 )
                 await asyncio.sleep(delay)
 
-        logger.error(f"Mistral OCR failed after {max_retries} attempts: {last_exception}")
+        log_safe_event(
+            logger,
+            logging.ERROR,
+            "ocr.mistral_retries_exhausted",
+            error=last_exception,
+            metrics={"max_attempts": max_retries},
+        )
         return OcrResult(
             source="mistral_ocr",
             provider="mistral",
@@ -2239,10 +2265,12 @@ class DocumentExtractor:
                 page_number,
             )
         except Exception as exc:
-            logger.warning(
-                "PDF single-page extraction fallback failed for page %s: %s",
-                page_number,
-                type(exc).__name__,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "ocr.pdf_single_page_fallback_failed",
+                error=exc,
+                metrics={"page_number": page_number},
             )
             return (
                 self._manual_page_result(
@@ -2373,10 +2401,12 @@ class DocumentExtractor:
                     page_plan.page_number,
                 )
             except Exception as exc:
-                logger.warning(
-                    "PDF page rendering failed for page %s; using single-page PDF OCR fallback: %s",
-                    page_plan.page_number,
-                    type(exc).__name__,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "ocr.pdf_page_render_failed",
+                    error=exc,
+                    metrics={"page_number": page_plan.page_number},
                 )
                 result, page_attempts, failed = await self._mistral_single_pdf_page_preview_result(
                     page_number=page_plan.page_number,
@@ -2624,10 +2654,11 @@ class DocumentExtractor:
                             invoice_date.isoformat() if invoice_date else None,
                         )
                     elif date_parse.status != TradeDocumentDateStatus.MISSING:
-                        logger.warning(
-                            "Invoice date requires review: raw=%r status=%s",
-                            date_parse.raw_text,
-                            date_parse.status.value,
+                        log_safe_event(
+                            logger,
+                            logging.WARNING,
+                            "ocr.invoice_date_review_required",
+                            content=date_parse.raw_text,
                         )
                     deterministic_items = self._filter_rejected_goods_items(
                         deterministic_items,
@@ -2698,10 +2729,11 @@ class DocumentExtractor:
                     invoice_date.isoformat() if invoice_date else None,
                 )
             elif date_parse.status != TradeDocumentDateStatus.MISSING:
-                logger.warning(
-                    "Invoice date requires review: raw=%r status=%s",
-                    date_parse.raw_text,
-                    date_parse.status.value,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "ocr.invoice_date_review_required",
+                    content=date_parse.raw_text,
                 )
 
             if not data.get("items") and text_content:
@@ -2734,6 +2766,11 @@ class DocumentExtractor:
             return items, invoice_date
 
         except Exception as e:
-            logger.error(f"Extraction failed: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "ocr.extraction_failed",
+                error=e,
+            )
             # Fallback/Mock for demo if extraction fails heavily
             raise e

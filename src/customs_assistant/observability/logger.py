@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 
 from customs_assistant.core.config import get_config
 from customs_assistant.observability.models import (
@@ -16,6 +18,9 @@ from customs_assistant.observability.models import (
 from customs_assistant.observability.redaction import redact_mapping
 
 LOGGER_NAME = "customs_assistant.observability"
+CONTENT_SAFE_LOG_RECORD_MARKER = "_customs_content_safe_v1"
+SAFE_EVENT_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_.:-]{2,127}$")
+SAFE_LOG_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_.:-]{0,63}$")
 SEVERITY_TO_LOG_LEVEL = {
     TelemetrySeverity.DEBUG: logging.DEBUG,
     TelemetrySeverity.INFO: logging.INFO,
@@ -47,11 +52,11 @@ def build_event(
         A structured telemetry event.
 
     Raises:
-        ValueError: If ``event_name`` is empty.
+        ValueError: If ``event_name`` is not a stable developer-owned ID.
     """
 
-    if not event_name.strip():
-        raise ValueError("event_name is required")
+    if not SAFE_EVENT_NAME_PATTERN.fullmatch(event_name):
+        raise ValueError("event_name must be a stable developer-owned event ID")
     config = get_config()
     redacted_metadata: dict[str, TelemetryValue] = (
         redact_mapping(metadata) if metadata is not None else {}
@@ -90,7 +95,7 @@ def emit_event(
         The structured event that was emitted or would have been emitted.
 
     Raises:
-        ValueError: If ``event_name`` is empty.
+        ValueError: If ``event_name`` is not a stable developer-owned ID.
     """
 
     event = build_event(
@@ -105,9 +110,22 @@ def emit_event(
     logger = logging.getLogger(LOGGER_NAME)
     logger.setLevel(_log_level(config.observability_log_level))
     if config.observability_enabled:
+        payload = event.model_dump(mode="json")
+        payload["context"] = {
+            key: _safe_context_identifier(value)
+            for key, value in payload["context"].items()
+        }
+        payload["metadata"] = {
+            _safe_log_key(key): _safe_log_metadata_value(value)
+            for key, value in payload["metadata"].items()
+        }
         logger.log(
             SEVERITY_TO_LOG_LEVEL[severity],
-            json.dumps(event.model_dump(mode="json"), sort_keys=True),
+            json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")),
+            extra={
+                "event": event.event_name,
+                CONTENT_SAFE_LOG_RECORD_MARKER: True,
+            },
         )
     return event
 
@@ -115,3 +133,32 @@ def emit_event(
 def _log_level(value: str) -> int:
     level = getattr(logging, value.upper(), logging.INFO)
     return level if isinstance(level, int) else logging.INFO
+
+
+def _safe_context_identifier(value: object) -> str | None:
+    """Return a stable non-reversible correlation identifier."""
+
+    if value is None:
+        return None
+    payload = str(value).encode("utf-8", errors="replace")
+    return f"ctx_{hashlib.sha256(payload).hexdigest()[:12]}"
+
+
+def _safe_log_key(value: object) -> str:
+    """Return a developer label or a digest for an arbitrary metadata key."""
+
+    text = str(value)
+    if SAFE_LOG_KEY_PATTERN.fullmatch(text):
+        return text
+    return f"field_{hashlib.sha256(text.encode('utf-8', errors='replace')).hexdigest()[:12]}"
+
+
+def _safe_log_metadata_value(value: object) -> object:
+    """Return a content-safe scalar for the trusted observability sink."""
+
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if value == "[REDACTED]":
+        return value
+    payload = str(value).encode("utf-8", errors="replace")
+    return f"meta_{hashlib.sha256(payload).hexdigest()[:12]}"

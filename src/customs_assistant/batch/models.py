@@ -3,7 +3,7 @@ Pydantic models for batch processing.
 """
 
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Literal
 
@@ -1023,8 +1023,8 @@ class BatchJob(BaseModel):
     legal_hold: bool = False
     status: JobStatus = JobStatus.PROCESSING
     language: str = "en"
-    upload_timestamp: datetime = Field(default_factory=datetime.now)
-    last_accessed: datetime = Field(default_factory=datetime.now)
+    upload_timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    last_accessed: datetime = Field(default_factory=lambda: datetime.now(UTC))
     total_items: int = 0
     processed_items: int = 0
     items: list[ProcessedLineItem] = Field(default_factory=list)

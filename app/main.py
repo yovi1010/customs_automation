@@ -42,6 +42,7 @@ import hashlib
 import io
 import json
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -92,6 +93,7 @@ from fasthtml.core import to_xml
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
+import app.state as app_state
 from app.components.banner import build_footer, demo_banner
 from app.components.batch_review_surface import render_packet_review_surface
 from app.db.safe_delete import safe_delete
@@ -221,6 +223,10 @@ from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.ocr_artifacts import OcrArtifactStore, canonicalize_layout_artifact
 from customs_assistant.batch.ocr_queue import BoundedOcrQueue, OcrQueueRequest
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact, OcrPageResult
+from customs_assistant.batch.retention import (
+    RetentionArtifactPurgeRequest,
+    RetentionWorkCancellationRequest,
+)
 from customs_assistant.batch.sse_events import (
     BatchCompleteSseEvent,
     BatchErrorSseEvent,
@@ -247,7 +253,7 @@ from customs_assistant.core.declaration_intake import (
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.logging_config import setup_logging
-from customs_assistant.core.log_safety import safe_artifact_dir
+from customs_assistant.core.log_safety import log_safe_event, safe_artifact_dir
 from customs_assistant.core.models import (
     OriginEvidence,
     OriginEvidenceBundle,
@@ -275,6 +281,8 @@ from customs_assistant.observability.document_ai import (
     validation_report_metadata,
 )
 from customs_assistant.valuation.models import ProvisionalValuation
+
+batch_retention_service = getattr(app_state, "batch_retention_service", None)
 
 
 # -- Session ID Initialization Hook --
@@ -1058,7 +1066,7 @@ def _log_startup_diagnostics() -> None:
     try:
         report = build_startup_diagnostics_sync()
     except Exception as exc:
-        logger.warning("Startup diagnostics unavailable: %s", exc)
+        log_safe_event(logger, logging.WARNING, "app.startup_diagnostics_failed", error=exc)
         return
     for message in report.messages():
         log = logger.info if ": available" in message else logger.warning
@@ -1510,6 +1518,7 @@ class _SharedOcrPreviewTask:
 
 _ocr_content_cache: dict[tuple[str, str, str], _OcrPreviewCacheEntry] = {}
 _ocr_content_inflight: dict[tuple[str, str, str], _SharedOcrPreviewTask] = {}
+_retention_runtime_loop: asyncio.AbstractEventLoop | None = None
 _BATCH_ORIGIN_CONFIG_SESSION_KEY = "batch_origin_config"
 _BATCH_REGULATORY_CONTEXT_SESSION_KEY = "batch_regulatory_context"
 _BATCH_REGULATORY_FORM_FIELDS = (
@@ -1536,11 +1545,37 @@ class _ConfirmedBatchFinalizationRequest:
     regulatory_context: TaricRegulatoryContext
     language: str
     packet_input_hash: str
+    retention_epoch: int = 0
 
 
 _confirmed_finalization_lock = threading.Lock()
 _confirmed_finalization_threads: dict[str, threading.Thread] = {}
+_confirmed_finalization_cancellations: dict[str, threading.Event] = {}
 _finalized_packet_invoice_cache: dict[str, UploadedInvoice] = {}
+_finalized_packet_cache_owners: dict[str, str] = {}
+_retention_epoch_by_job: dict[str, int] = {}
+
+
+def _clear_ocr_file_cache(file_id: int) -> None:
+    """Clear all runtime OCR derivatives for one uploaded source file."""
+
+    task = _ocr_task_cache.pop(file_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+    _ocr_cache.pop(file_id, None)
+    _ocr_page_text_cache.pop(file_id, None)
+    _ocr_page_result_cache.pop(file_id, None)
+    _ocr_layout_artifact_cache.pop(file_id, None)
+    _triage_cache.pop(file_id, None)
+    _document_bundle_cache.pop(file_id, None)
+    _ocr_execution_state.pop(file_id, None)
+    _ocr_failure_text_cache.pop(file_id, None)
+    _ocr_verified_file_ids.discard(file_id)
+    _ocr_cancelled_file_ids.add(file_id)
+    _document_enrichment_complete_ids.discard(file_id)
+    for queue in _ocr_queues.values():
+        queue.cancel(file_id)
+    _session_file_map.pop(file_id, None)
 
 
 def _clear_session_ocr_cache(session_id: str):
@@ -1549,23 +1584,7 @@ def _clear_session_ocr_cache(session_id: str):
         fid for fid, sid in _session_file_map.items() if sid == session_id
     ]
     for fid in file_ids_to_clear:
-        task = _ocr_task_cache.pop(fid, None)
-        if task is not None and not task.done():
-            task.cancel()
-        _ocr_cache.pop(fid, None)
-        _ocr_page_text_cache.pop(fid, None)
-        _ocr_page_result_cache.pop(fid, None)
-        _ocr_layout_artifact_cache.pop(fid, None)
-        _triage_cache.pop(fid, None)
-        _document_bundle_cache.pop(fid, None)
-        _ocr_execution_state.pop(fid, None)
-        _ocr_failure_text_cache.pop(fid, None)
-        _ocr_verified_file_ids.discard(fid)
-        _ocr_cancelled_file_ids.add(fid)
-        _document_enrichment_complete_ids.discard(fid)
-        for queue in _ocr_queues.values():
-            queue.cancel(fid)
-        _session_file_map.pop(fid, None)
+        _clear_ocr_file_cache(fid)
     for key in [key for key in _ocr_content_cache if key[0] == session_id]:
         _ocr_content_cache.pop(key, None)
     for key in [key for key in _ocr_content_inflight if key[0] == session_id]:
@@ -1573,6 +1592,118 @@ def _clear_session_ocr_cache(session_id: str):
         if shared is not None and not shared.task.done():
             shared.task.cancel()
     _ocr_event_sequence.pop(session_id, None)
+
+
+def _purge_runtime_retention_artifacts(
+    request: RetentionArtifactPurgeRequest,
+) -> None:
+    """Purge event-loop-owned runtime derivatives."""
+
+    if request.clear_owner_scope:
+        _clear_session_ocr_cache(request.owner_id)
+    else:
+        for file_id in request.file_ids:
+            _clear_ocr_file_cache(file_id)
+    source_hashes = set(request.source_sha256)
+    for key in [
+        key
+        for key in _ocr_content_cache
+        if key[0] == request.owner_id and key[1] in source_hashes
+    ]:
+        _ocr_content_cache.pop(key, None)
+    for key in [
+        key
+        for key in _ocr_content_inflight
+        if key[0] == request.owner_id and key[1] in source_hashes
+    ]:
+        shared = _ocr_content_inflight.pop(key, None)
+        if shared is not None and not shared.task.done():
+            shared.task.cancel()
+    with _confirmed_finalization_lock:
+        for key, owner_id in list(_finalized_packet_cache_owners.items()):
+            if owner_id != request.owner_id:
+                continue
+            _finalized_packet_invoice_cache.pop(key, None)
+            _finalized_packet_cache_owners.pop(key, None)
+
+
+def _purge_retention_artifacts(request: RetentionArtifactPurgeRequest) -> None:
+    """Purge runtime and unreferenced filesystem derivatives after deletion."""
+
+    source_hashes = set(request.source_sha256)
+    runtime_loop = _retention_runtime_loop
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+    if runtime_loop is None or runtime_loop is current_loop:
+        _purge_runtime_retention_artifacts(request)
+    else:
+        completed = threading.Event()
+        failure: list[BaseException] = []
+
+        def purge_on_runtime_loop() -> None:
+            try:
+                _purge_runtime_retention_artifacts(request)
+            except BaseException as exc:
+                failure.append(exc)
+            finally:
+                completed.set()
+
+        if runtime_loop.is_closed():
+            raise RuntimeError("retention runtime loop is closed")
+        runtime_loop.call_soon_threadsafe(purge_on_runtime_loop)
+        if not completed.wait(timeout=5.0):
+            raise TimeoutError("retention runtime cache purge timed out")
+        if failure:
+            raise failure[0]
+    for checksum in source_hashes:
+        if not batch_files.is_checksum_referenced(checksum):
+            _ocr_layout_artifact_store.delete_by_source_sha256(checksum)
+
+
+def _cancel_retention_work(request: RetentionWorkCancellationRequest) -> None:
+    """Stop active worker generations before their retained roots are deleted."""
+
+    finalization_workers: list[threading.Thread] = []
+    with _confirmed_finalization_lock:
+        for job_id in request.job_ids:
+            _retention_epoch_by_job[job_id] = (
+                _retention_epoch_by_job.get(job_id, 0) + 1
+            )
+            cancellation = _confirmed_finalization_cancellations.get(job_id)
+            if cancellation is not None:
+                cancellation.set()
+            worker = _confirmed_finalization_threads.get(job_id)
+            if worker is not None:
+                finalization_workers.append(worker)
+    cancel_owner_work = getattr(batch_processor, "cancel_owner_work", None)
+    if callable(cancel_owner_work):
+        cancel_owner_work(
+            owner_id=request.owner_id,
+            tenant_id=request.tenant_id,
+            job_ids=request.job_ids,
+        )
+    deadline = time.monotonic() + 2.0
+    for worker in finalization_workers:
+        if worker is threading.current_thread():
+            continue
+        worker.join(timeout=max(0.0, deadline - time.monotonic()))
+    processor_work_active = getattr(batch_processor, "owner_work_active", None)
+    if any(worker.is_alive() for worker in finalization_workers) or (
+        callable(processor_work_active)
+        and processor_work_active(
+            owner_id=request.owner_id,
+            tenant_id=request.tenant_id,
+            job_ids=request.job_ids,
+        )
+    ):
+        raise TimeoutError("retention cancellation is still pending")
+
+
+if batch_retention_service is not None:
+    batch_retention_service.set_work_canceller(_cancel_retention_work)
+    batch_retention_service.set_artifact_purger(_purge_retention_artifacts)
 
 
 def _form_text(form, key: str) -> str | None:
@@ -3001,8 +3132,85 @@ app, rt = create_app(
     secret_key=_SESSION_SECRET,
 )
 _recover_pending_batch_jobs = getattr(batch_processor, "recover_pending_jobs", None)
-if callable(_recover_pending_batch_jobs):
-    app.add_event_handler("startup", _recover_pending_batch_jobs)
+_retention_maintenance_task: asyncio.Task[None] | None = None
+
+
+def _run_retention_maintenance_once() -> int:
+    """Expire retained roots, retry derivative purges, and remove stale temp files."""
+
+    if batch_retention_service is None:
+        return 0
+    cleanup_expired = getattr(batch_retention_service, "cleanup_expired", None)
+    ttl = getattr(batch_retention_service, "ttl", None)
+    if not callable(cleanup_expired) or not isinstance(ttl, datetime.timedelta):
+        return 0
+    deleted = cleanup_expired()
+    cutoff = datetime.datetime.now(datetime.UTC) - ttl
+    _ocr_layout_artifact_store.cleanup_stale_temporary_files(cutoff=cutoff)
+    return deleted
+
+
+def _retention_maintenance_interval_seconds() -> float:
+    """Return a bounded cadence derived from the configured retention TTL."""
+
+    if batch_retention_service is None:
+        return 300.0
+    ttl = getattr(batch_retention_service, "ttl", None)
+    if not isinstance(ttl, datetime.timedelta):
+        return 300.0
+    return max(30.0, min(300.0, ttl.total_seconds() / 4))
+
+
+async def _retention_maintenance_loop() -> None:
+    """Run bounded retention maintenance for the lifetime of the application."""
+
+    while True:
+        await asyncio.sleep(_retention_maintenance_interval_seconds())
+        try:
+            await asyncio.to_thread(_run_retention_maintenance_once)
+        except Exception as exc:
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "app.retention_maintenance_failed",
+                error=exc,
+            )
+
+
+async def _startup_batch_runtime() -> None:
+    """Apply retention before recovery and launch periodic maintenance."""
+
+    global _retention_maintenance_task, _retention_runtime_loop
+    _retention_runtime_loop = asyncio.get_running_loop()
+    await asyncio.to_thread(_run_retention_maintenance_once)
+    if callable(_recover_pending_batch_jobs):
+        await asyncio.to_thread(_recover_pending_batch_jobs)
+    cleanup_expired = getattr(batch_retention_service, "cleanup_expired", None)
+    if callable(cleanup_expired) and (
+        _retention_maintenance_task is None or _retention_maintenance_task.done()
+    ):
+        _retention_maintenance_task = asyncio.create_task(
+            _retention_maintenance_loop(),
+            name="batch-retention-maintenance",
+        )
+
+
+async def _shutdown_batch_runtime() -> None:
+    """Stop periodic retention maintenance cleanly."""
+
+    global _retention_maintenance_task, _retention_runtime_loop
+    task = _retention_maintenance_task
+    _retention_maintenance_task = None
+    if task is None:
+        _retention_runtime_loop = None
+        return
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    _retention_runtime_loop = None
+
+
+app.add_event_handler("startup", _startup_batch_runtime)
+app.add_event_handler("shutdown", _shutdown_batch_runtime)
 
 
 def create_header(show_back: bool = False, show_new_session: bool = True):
@@ -3154,22 +3362,44 @@ async def post(session):
                 abandoned_step=BrokerWorkflowStep.UPLOAD,
             )
         )
-    safe_delete(messages, session_id)
-    import datetime
+    if batch_retention_service is not None:
+        retention_result = batch_retention_service.clear_owner(
+            owner_id=session_id,
+            tenant_id="default",
+        )
+        if getattr(retention_result, "retained_for_protection", False):
+            return PlainTextResponse(
+                "This session contains records under retention protection and "
+                "cannot be cleared.",
+                status_code=409,
+            )
+        if getattr(retention_result, "work_pending", False):
+            return PlainTextResponse(
+                "Active packet processing is still stopping. Retry this action.",
+                status_code=503,
+            )
+        if getattr(retention_result, "purge_pending", False):
+            return PlainTextResponse(
+                "The session records were deleted, but derivative cleanup is "
+                "still pending. Retry this action.",
+                status_code=503,
+            )
+    else:
+        scoped_clear = getattr(batch_files, "clear_owner", None)
+        if callable(scoped_clear):
+            scoped_clear(session_id, tenant_id="default")
+        else:
+            safe_delete(batch_files, session_id)
+        _clear_session_ocr_cache(session_id)
+        batch_processor.clear_owner_jobs(owner_id=session_id, tenant_id="default")
 
+    safe_delete(messages, session_id)
     messages.insert(
         role="assistant",
         content="welcome",
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         session_id=session_id,
     )
-
-    safe_delete(batch_files, session_id)
-
-    _clear_session_ocr_cache(session_id)
-
-    batch_processor.clear_owner_jobs(owner_id=session_id, tenant_id="default")
-
     assistant.clear_session(session_id)
     session.pop("trade_direction", None)
 
@@ -4515,7 +4745,7 @@ def _emit_broker_event(event: BrokerWorkflowEvent) -> None:
     try:
         emit_broker_workflow_event(event)
     except Exception as exc:
-        logger.warning("Broker workflow analytics event failed: %s", exc)
+        log_safe_event(logger, logging.WARNING, "app.broker_analytics_event_failed", error=exc)
 
 
 def _batch_document_type(row: object) -> str:
@@ -4865,6 +5095,7 @@ async def _triage_ocr_text_for_file(
     text_data: str,
     per_page_texts: list[str] | None,
     session_id: str,
+    retention_guard: Callable[[], bool] | None = None,
 ) -> None:
     """Populate document triage cache for OCR text.
 
@@ -4881,15 +5112,25 @@ async def _triage_ocr_text_for_file(
     filename = str(_batch_row_value(row, "filename", "") or "")
     page_texts = per_page_texts or [text_data]
     try:
-        _triage_cache[file_id] = await DocumentTriageClassifier().classify_pages(
+        triage_result = await DocumentTriageClassifier().classify_pages(
             page_texts,
             filename=filename,
             source_type="mistral_ocr",
             language=get_lang(),
         )
-        _session_file_map[file_id] = session_id
+        if retention_guard is not None:
+            with _confirmed_finalization_lock:
+                if not retention_guard():
+                    raise _PacketFinalizationStopped
+                _triage_cache[file_id] = triage_result
+                _session_file_map[file_id] = session_id
+        else:
+            _triage_cache[file_id] = triage_result
+            _session_file_map[file_id] = session_id
+    except _PacketFinalizationStopped:
+        raise
     except Exception as exc:
-        logger.warning("Document triage failed for uploaded file: %s", exc)
+        log_safe_event(logger, logging.WARNING, "app.document_triage_failed", error=exc)
 
 
 _FinalizationResult = TypeVar("_FinalizationResult")
@@ -4965,6 +5206,12 @@ async def _run_packet_finalization_stage(
 ) -> _FinalizationResult:
     """Run one timed finalization operation and persist reviewable failure state."""
 
+    cancellation = _confirmed_finalization_cancellations.get(request.job_id)
+    if (
+        request.retention_epoch != _retention_epoch_by_job.get(request.job_id, 0)
+        or (cancellation is not None and cancellation.is_set())
+    ):
+        raise _PacketFinalizationStopped
     batch_processor.update_packet_finalization(
         request.job_id,
         stage=stage,
@@ -4972,9 +5219,17 @@ async def _run_packet_finalization_stage(
         safe_message=safe_message,
     )
     try:
-        return await asyncio.wait_for(
+        result = await asyncio.wait_for(
             operation(), timeout=_BATCH_FINALIZATION_STAGE_TIMEOUT_SECONDS
         )
+        if (
+            request.retention_epoch != _retention_epoch_by_job.get(request.job_id, 0)
+            or (cancellation is not None and cancellation.is_set())
+        ):
+            raise _PacketFinalizationStopped
+        return result
+    except _PacketFinalizationStopped:
+        raise
     except TimeoutError:
         batch_processor.mark_packet_finalization_blocked(
             request.job_id,
@@ -5041,6 +5296,16 @@ async def _triage_confirmed_packet(
                 text_for_file,
                 _ocr_page_text_cache.get(file_id),
                 request.session_id,
+                retention_guard=lambda: request.retention_epoch
+                == _retention_epoch_by_job.get(request.job_id, 0)
+                and not (
+                    (
+                        cancellation := _confirmed_finalization_cancellations.get(
+                            request.job_id
+                        )
+                    )
+                    and cancellation.is_set()
+                ),
             )
 
 
@@ -5199,10 +5464,18 @@ async def _finalize_confirmed_batch_job(
         ),
     )
     with _confirmed_finalization_lock:
+        cancellation = _confirmed_finalization_cancellations.get(request.job_id)
+        if (
+            request.retention_epoch != _retention_epoch_by_job.get(request.job_id, 0)
+            or (cancellation is not None and cancellation.is_set())
+        ):
+            raise _PacketFinalizationStopped
         _finalized_packet_invoice_cache[packet_cache_key] = invoice.model_copy(deep=True)
+        _finalized_packet_cache_owners[packet_cache_key] = request.session_id
         while len(_finalized_packet_invoice_cache) > _BATCH_FINALIZED_PACKET_CACHE_LIMIT:
             oldest_key = next(iter(_finalized_packet_invoice_cache))
             _finalized_packet_invoice_cache.pop(oldest_key, None)
+            _finalized_packet_cache_owners.pop(oldest_key, None)
     await _run_packet_finalization_stage(
         request,
         stage=PacketFinalizationStage.INVOICE_BUILD,
@@ -5223,7 +5496,11 @@ def _run_confirmed_batch_finalization(
         pass
     finally:
         with _confirmed_finalization_lock:
-            _confirmed_finalization_threads.pop(request.job_id, None)
+            if _confirmed_finalization_threads.get(
+                request.job_id
+            ) is threading.current_thread():
+                _confirmed_finalization_threads.pop(request.job_id, None)
+                _confirmed_finalization_cancellations.pop(request.job_id, None)
 
 
 def _launch_confirmed_batch_finalization(
@@ -5235,12 +5512,14 @@ def _launch_confirmed_batch_finalization(
         existing = _confirmed_finalization_threads.get(request.job_id)
         if existing is not None and existing.is_alive():
             return
+        cancellation = threading.Event()
         thread = threading.Thread(
             target=_run_confirmed_batch_finalization,
             args=(request,),
             daemon=True,
             name=f"batch-finalize-{request.job_id[:8]}",
         )
+        _confirmed_finalization_cancellations[request.job_id] = cancellation
         _confirmed_finalization_threads[request.job_id] = thread
         thread.start()
 
@@ -5605,7 +5884,13 @@ async def post(files: list[UploadFile], session):
                 try:
                     validated = validate_upload(f.filename, content, current_session_bytes)
                 except UploadValidationError as e:
-                    logger.warning("Upload rejected: %s", e)
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "app.upload_rejected",
+                        content=f.filename,
+                        error=e,
+                    )
                     return ErrorState(str(e), "upload-error")
                 validated_key = _batch_upload_key(
                     validated.filename,
@@ -5667,28 +5952,26 @@ def delete(id: int, session):
     if deleted_row is None:
         return PlainTextResponse("Not found", status_code=404)
     deleted_was_primary = bool(_batch_row_value(deleted_row, "is_primary", False))
-    task = _ocr_task_cache.pop(id, None)
-    if task is not None and not task.done():
-        task.cancel()
-    _ocr_cache.pop(id, None)
-    _ocr_page_text_cache.pop(id, None)
-    _ocr_page_result_cache.pop(id, None)
-    _ocr_layout_artifact_cache.pop(id, None)
-    _triage_cache.pop(id, None)
-    _document_bundle_cache.pop(id, None)
-    _ocr_execution_state.pop(id, None)
-    _ocr_failure_text_cache.pop(id, None)
-    _ocr_verified_file_ids.discard(id)
-    _ocr_cancelled_file_ids.add(id)
-    _document_enrichment_complete_ids.discard(id)
-    for queue in _ocr_queues.values():
-        queue.cancel(id)
-    _session_file_map.pop(id, None)
-    scoped_delete = getattr(batch_files, "delete_for_owner", None)
-    if callable(scoped_delete):
-        scoped_delete(session_id, id)
+    if (
+        batch_retention_service is not None
+        and batch_retention_service.raw_repository is batch_files
+    ):
+        deleted = batch_retention_service.delete_file(
+            owner_id=session_id,
+            tenant_id="default",
+            file_id=id,
+        )
     else:
-        safe_delete(batch_files, session_id, ("id = ?", [id]))
+        scoped_delete = getattr(batch_files, "delete_for_owner", None)
+        if callable(scoped_delete):
+            deleted = bool(scoped_delete(session_id, id))
+        else:
+            safe_delete(batch_files, session_id, ("id = ?", [id]))
+            deleted = _get_session_batch_file(session_id, id) is None
+        if deleted:
+            _clear_ocr_file_cache(id)
+    if not deleted:
+        return PlainTextResponse("Retention protected", status_code=409)
     remaining = list(get_session_batch_files(session_id))
     if not remaining:
         _emit_broker_event(
@@ -6075,6 +6358,11 @@ async def post(request, session):
         tenant_id="default",
         intake_idempotency_key=idempotency_key,
         packet_input_hash=packet_input_hash,
+        source_file_ids=tuple(
+            file_id
+            for row in files
+            if (file_id := _batch_row_id(row)) is not None
+        ),
     )
     finalization_request = _ConfirmedBatchFinalizationRequest(
         job_id=reservation.job_id,
@@ -6086,6 +6374,7 @@ async def post(request, session):
         regulatory_context=regulatory_context,
         language=language,
         packet_input_hash=packet_input_hash,
+        retention_epoch=_retention_epoch_by_job.get(reservation.job_id, 0),
     )
     if reservation.created:
         _launch_confirmed_batch_finalization(finalization_request)
@@ -8296,7 +8585,14 @@ async def recompute_batch_item_after_origin_change(
             item.status = ItemStatus.SUCCESS
         return item
     except Exception as exc:
-        logger.error("Origin-dependent recompute failed for job=%s line=%s: %s", job.job_id, item.line_number, exc)
+        log_safe_event(
+            logger,
+            logging.ERROR,
+            "app.origin_dependent_recompute_failed",
+            content=job.job_id,
+            error=exc,
+            metrics={"line_number": item.line_number},
+        )
         item.status = ItemStatus.REQUIRES_INPUT
         item.error_message = "Origin/TARIC/valuation recomputation failed; reviewer action required."
         return item
@@ -8459,7 +8755,13 @@ async def attach_and_extract_origin_evidence(
             target_indices=target_indices,
         )
     except Exception as exc:
-        logger.warning("Supplemental Origin evidence extraction failed for job=%s: %s", job.job_id, exc)
+        log_safe_event(
+            logger,
+            logging.WARNING,
+            "app.supplemental_origin_evidence_failed",
+            content=job.job_id,
+            error=exc,
+        )
         pending = None
         base_attachment = _origin_attachment_from_pending(
             upload,

@@ -10,6 +10,7 @@ from typing import Literal, cast
 from fasthtml.common import *
 from pydantic import BaseModel
 
+import app.state as app_state
 from app.db.batch_files import BatchFileRepository
 from app.i18n import get_lang, t
 from app.pages.shared.citations import (
@@ -236,9 +237,12 @@ def CardBody(*c, **kwargs):
     )
 
 
-# Raw batch files use operation-local stdlib SQLite connections. The repository
-# object is safe to share because it never retains a connection or cursor.
-batch_files = BatchFileRepository(get_config().batch_file_repository_path)
+# Production shares the operation-local repository from ``app.state``. Isolated
+# route harnesses may provide only the legacy assistant/processor globals.
+batch_files = getattr(app_state, "batch_files", None) or BatchFileRepository(
+    get_config().batch_file_repository_path
+)
+batch_retention_service = getattr(app_state, "batch_retention_service", None)
 
 
 def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
@@ -1546,6 +1550,11 @@ def _regulatory_review_status(item_data: dict[str, object]) -> str:
 
 def get_session_batch_files(session_id: str) -> list[dict[str, object]]:
     """Return all batch files for a given session, ordered by id."""
+    if batch_retention_service is not None:
+        batch_retention_service.touch_sources(
+            owner_id=session_id,
+            tenant_id="default",
+        )
     return batch_files.list_for_owner(session_id)
 
 

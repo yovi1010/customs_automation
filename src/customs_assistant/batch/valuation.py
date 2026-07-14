@@ -18,6 +18,7 @@ from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message, prompt_response_instruction, taric_web_language
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.models import EvidenceProvenance, TaricMeasureRisk, ValuationCascadeReview, ValuationResult
 from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.services import ValuationService
@@ -445,7 +446,12 @@ JSON ONLY. No markdown."""
                         f"incoterm={ctx.incoterm_mentioned}, related={ctx.buyer_seller_related}")
             return ctx
         except Exception as e:
-            logger.warning(f"Supporting context extraction failed: {e}, using raw text fallback")
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "batch.supporting_context_extraction_failed",
+                error=e,
+            )
             return SupportingDocContext(raw_summary=additional_context_text[:3000])
 
     def _generate_duty_breakdown(self, val_result, item: ProcessedLineItem, language: str = "en") -> str:
@@ -890,12 +896,13 @@ JSON ONLY. No markdown."""
                 target_currency,
                 invoice_date,
             )
-        except Exception:
-            logger.warning(
-                "Could not convert supporting-document money field %s from %s to invoice currency",
-                field_key,
-                source_currency,
-                exc_info=True,
+        except Exception as exc:
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "valuation.supporting_money_conversion_failed",
+                content=f"{field_key}|{source_currency}",
+                error=exc,
             )
             return None, f"{field_key}_currency"
 
@@ -1338,7 +1345,7 @@ JSON ONLY. No markdown."""
                 )
                 logger.info("Transport data merged into batch valuation input")
             except Exception as e:
-                logger.warning(f"Failed to merge transport data in batch: {e}")
+                log_safe_event(logger, logging.WARNING, "batch.valuation_transport_merge_failed", error=e)
 
         if sup:
             blocked = await self._apply_supporting_adjustments(
@@ -1439,10 +1446,12 @@ JSON ONLY. No markdown."""
             item.valuation_decided_at = val_result.decided_at
             item.valuation_correlation_id = val_result.correlation_id
             item.valuation_cascade_review = self._extract_cascade_review(val_result)
-            logger.warning(
-                "Item %s: valuation requires input/review before finalisation: %s",
-                item.line_number,
-                item.error_message,
+            log_safe_event(
+                logger,
+                logging.WARNING,
+                "valuation.item_requires_review",
+                content=item.error_message or "",
+                metrics={"line_number": item.line_number},
             )
             return item
 

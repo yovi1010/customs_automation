@@ -6,9 +6,11 @@ import asyncio
 import logging
 import os
 import threading
+import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from customs_assistant.batch.aggregator import ResultAggregator
 from customs_assistant.batch.classification import BatchClassifier
@@ -73,10 +75,12 @@ from customs_assistant.batch.orchestration import (
     StageAttempt,
 )
 from customs_assistant.batch.rate_limiter import RateLimiter
+from customs_assistant.batch.retention import BatchRetentionService
 from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvider
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.observability.document_ai import (
@@ -97,6 +101,13 @@ _NO_NORMALIZED_LINES_MESSAGE = (
 )
 _STAGE_LEASE_SECONDS = 3600
 _STAGE_HEARTBEAT_INTERVAL_SECONDS = 300.0
+
+
+async def _wait_for_thread_event(event: threading.Event) -> None:
+    """Bridge a cooperative thread cancellation event into an async worker."""
+
+    while not event.is_set():
+        await asyncio.sleep(0.05)
 
 
 @dataclass(frozen=True)
@@ -444,6 +455,7 @@ class BatchProcessor:
         declaration_valuation_provider: DeclarationValuationProvider | None = None,
         declaration_taric_risk_provider: DeclarationTaricRiskProvider | None = None,
         job_repository: BatchJobRepository | None = None,
+        retention_service: BatchRetentionService | None = None,
     ):
         """
         Initialize batch processor.
@@ -469,12 +481,17 @@ class BatchProcessor:
             job_repository if job_repository is not None else {}
         )
         self.job_repository = job_repository
+        self.retention_service = retention_service
         self.stage_orchestrator = (
             DurableStageOrchestrator(job_repository)
             if job_repository is not None
             else None
         )
         self._lock = threading.Lock()
+        self._active_job_cancellations: dict[
+            str, tuple[str, str, threading.Event]
+        ] = {}
+        self._active_job_condition = threading.Condition(self._lock)
         self._assistant = assistant
 
         self.extractor = DocumentExtractor()
@@ -535,7 +552,11 @@ class BatchProcessor:
 
     def _cleanup_stale_jobs(self, max_age_minutes: int = 120):
         """Remove jobs older than max_age_minutes."""
-        cutoff_time = datetime.now() - timedelta(minutes=max_age_minutes)
+        retention_service = getattr(self, "retention_service", None)
+        if retention_service is not None:
+            retention_service.cleanup_expired()
+            return
+        cutoff_time = datetime.now(UTC) - timedelta(minutes=max_age_minutes)
         with self._lock:
             if self.job_repository is not None:
                 self.job_repository.cleanup_expired(cutoff_time)
@@ -559,6 +580,12 @@ class BatchProcessor:
 
     def clear_owner_jobs(self, *, owner_id: str, tenant_id: str = "default") -> int:
         """Clear unprotected jobs belonging to exactly one owner scope."""
+        retention_service = getattr(self, "retention_service", None)
+        if retention_service is not None:
+            return retention_service.clear_owner(
+                owner_id=owner_id,
+                tenant_id=tenant_id,
+            ).deleted_count
         with self._lock:
             if self.job_repository is not None:
                 return self.job_repository.clear_owner(owner_id=owner_id, tenant_id=tenant_id)
@@ -578,19 +605,28 @@ class BatchProcessor:
         owner_id: str = "legacy",
         tenant_id: str = "default",
         regulatory_context: TaricRegulatoryContext | None = None,
+        source_file_ids: tuple[int, ...] | None = None,
     ) -> str:
         """
         Submit an invoice for batch processing.
         Returns job_id.
         """
-        reservation = self.reserve_job(
-            origin_config=origin_config,
-            language=language,
-            owner_id=owner_id,
-            tenant_id=tenant_id,
-            regulatory_context=regulatory_context,
+        retention_service = getattr(self, "retention_service", None)
+        coordination = (
+            retention_service.coordinated_operation()
+            if retention_service is not None
+            else nullcontext()
         )
-        self.start_reserved_job(reservation.job_id, invoice)
+        with coordination:
+            reservation = self.reserve_job(
+                origin_config=origin_config,
+                language=language,
+                owner_id=owner_id,
+                tenant_id=tenant_id,
+                regulatory_context=regulatory_context,
+                source_file_ids=source_file_ids,
+            )
+            self.start_reserved_job(reservation.job_id, invoice)
         return reservation.job_id
 
     def reserve_job(
@@ -603,6 +639,7 @@ class BatchProcessor:
         regulatory_context: TaricRegulatoryContext | None = None,
         intake_idempotency_key: str = "",
         packet_input_hash: str = "",
+        source_file_ids: tuple[int, ...] | None = None,
     ) -> BatchJobReservation:
         """Reserve and persist a job before packet finalization starts.
 
@@ -614,6 +651,8 @@ class BatchProcessor:
             regulatory_context: Typed TARIC legal context.
             intake_idempotency_key: Stable confirmation request key.
             packet_input_hash: Hash of packet content and reviewer state.
+            source_file_ids: Exact raw source IDs in the confirmed packet snapshot,
+                or None for the legacy owner-packet linkage behavior.
 
         Returns:
             Reservation identifying whether a new job was created.
@@ -634,40 +673,107 @@ class BatchProcessor:
             if intake_idempotency_key
             else str(uuid.uuid4())
         )
-        with self._lock:
-            existing = self.jobs.get(job_id)
-            if existing is not None:
-                if existing.owner_id != owner_id or existing.tenant_id != tenant_id:
-                    raise PermissionError("batch job is not accessible")
-                if (
-                    packet_input_hash
-                    and existing.packet_finalization.input_hash
-                    and packet_input_hash != existing.packet_finalization.input_hash
-                ):
-                    raise ValueError("batch confirmation key was reused for different input")
-                return BatchJobReservation(job_id=job_id, created=False)
+        retention_service = getattr(self, "retention_service", None)
+        coordination = (
+            retention_service.coordinated_operation()
+            if retention_service is not None
+            else nullcontext()
+        )
+        created = False
+        with coordination:
+            if retention_service is not None:
+                retention_service.assert_owner_mutation_allowed(
+                    owner_id=owner_id,
+                    tenant_id=tenant_id,
+                )
+            with self._lock:
+                existing = self.jobs.get(job_id)
+                if existing is not None:
+                    if existing.owner_id != owner_id or existing.tenant_id != tenant_id:
+                        raise PermissionError("batch job is not accessible")
+                    if (
+                        packet_input_hash
+                        and existing.packet_finalization.input_hash
+                        and packet_input_hash != existing.packet_finalization.input_hash
+                    ):
+                        raise ValueError("batch confirmation key was reused for different input")
+                else:
+                    now = datetime.now()
+                    job = BatchJob(
+                        job_id=job_id,
+                        owner_id=owner_id,
+                        tenant_id=tenant_id,
+                        status=JobStatus.PROCESSING,
+                        language=language,
+                        regulatory_context=regulatory_context or TaricRegulatoryContext(),
+                        packet_finalization=PacketFinalizationProgress(
+                            stage=PacketFinalizationStage.QUEUED,
+                            status=PacketFinalizationStatus.QUEUED,
+                            percent=0,
+                            idempotency_key=intake_idempotency_key,
+                            input_hash=packet_input_hash,
+                            safe_message="Packet finalization is queued.",
+                            updated_at=now,
+                        ),
+                    )
+                    self._apply_submission_context(job, origin_config)
+                    self.jobs[job_id] = job
+                    created = True
+            if retention_service is not None:
+                requested_file_ids = (
+                    None
+                    if source_file_ids is None
+                    else tuple(sorted(set(source_file_ids)))
+                )
+                try:
+                    linked = retention_service.link_owner_packet(
+                        owner_id=owner_id,
+                        tenant_id=tenant_id,
+                        job_id=job_id,
+                        file_ids=requested_file_ids,
+                    )
+                except Exception:
+                    if created:
+                        self._compensate_unlinked_reservation(
+                            job_id=job_id,
+                            owner_id=owner_id,
+                            tenant_id=tenant_id,
+                            retention_service=retention_service,
+                        )
+                    raise
+                if requested_file_ids is not None and linked != len(requested_file_ids):
+                    if created:
+                        self._compensate_unlinked_reservation(
+                            job_id=job_id,
+                            owner_id=owner_id,
+                            tenant_id=tenant_id,
+                            retention_service=retention_service,
+                        )
+                    raise RuntimeError("confirmed packet source linkage is incomplete")
+        return BatchJobReservation(job_id=job_id, created=created)
 
-            now = datetime.now()
-            job = BatchJob(
-                job_id=job_id,
-                owner_id=owner_id,
-                tenant_id=tenant_id,
-                status=JobStatus.PROCESSING,
-                language=language,
-                regulatory_context=regulatory_context or TaricRegulatoryContext(),
-                packet_finalization=PacketFinalizationProgress(
-                    stage=PacketFinalizationStage.QUEUED,
-                    status=PacketFinalizationStatus.QUEUED,
-                    percent=0,
-                    idempotency_key=intake_idempotency_key,
-                    input_hash=packet_input_hash,
-                    safe_message="Packet finalization is queued.",
-                    updated_at=now,
-                ),
-            )
-            self._apply_submission_context(job, origin_config)
-            self.jobs[job_id] = job
-        return BatchJobReservation(job_id=job_id, created=True)
+    def _compensate_unlinked_reservation(
+        self,
+        *,
+        job_id: str,
+        owner_id: str,
+        tenant_id: str,
+        retention_service: BatchRetentionService,
+    ) -> None:
+        """Remove a new durable reservation after source linkage fails."""
+
+        try:
+            with self._lock:
+                if self.job_repository is not None:
+                    self.job_repository.delete_unlinked_reservation(
+                        job_id,
+                        owner_id=owner_id,
+                        tenant_id=tenant_id,
+                    )
+                else:
+                    self.jobs.pop(job_id, None)
+        finally:
+            retention_service.raw_repository.unlink_job(job_id)
 
     @staticmethod
     def _apply_submission_context(job: BatchJob, origin_config: dict | None) -> None:
@@ -742,12 +848,24 @@ class BatchProcessor:
             stage_orchestrator = getattr(self, "stage_orchestrator", None)
             if stage_orchestrator is not None:
                 stage_orchestrator.enqueue(job_id, "packet_pipeline", invoice)
+            cancellation = threading.Event()
+            self._active_job_cancellations[job_id] = (
+                job.owner_id,
+                job.tenant_id,
+                cancellation,
+            )
 
         # Start processing in background thread
         thread = threading.Thread(
-            target=self._run_async_job, args=(job_id, invoice), daemon=True
+            target=self._run_async_job,
+            args=(job_id, invoice),
+            daemon=True,
         )
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            self._unregister_job_cancellation(job_id, cancellation)
+            raise
         return True
 
     def update_packet_finalization(
@@ -844,6 +962,9 @@ class BatchProcessor:
         """
         if self.stage_orchestrator is None:
             return 0
+        retention_service = getattr(self, "retention_service", None)
+        if retention_service is not None:
+            retention_service.cleanup_expired()
         launched = 0
         for stage in self.stage_orchestrator.recoverable():
             if stage.stage != "packet_pipeline":
@@ -851,36 +972,60 @@ class BatchProcessor:
             invoice = UploadedInvoice.model_validate(
                 self.stage_orchestrator.input_value(stage)
             )
+            cancellation = self._register_job_cancellation(stage.job_id)
+            if cancellation is None:
+                continue
             thread = threading.Thread(
                 target=self._run_async_job,
                 args=(stage.job_id, invoice),
                 daemon=True,
             )
-            thread.start()
+            try:
+                thread.start()
+            except Exception:
+                self._unregister_job_cancellation(stage.job_id, cancellation)
+                raise
             launched += 1
         return launched
 
-    def _run_async_job(self, job_id: str, invoice: UploadedInvoice):
+    def _run_async_job(
+        self,
+        job_id: str,
+        invoice: UploadedInvoice,
+        cancellation: threading.Event | None = None,
+    ) -> None:
         """Run async processing in a new event loop (for thread safety)."""
+        if cancellation is None:
+            with self._lock:
+                registered = self._active_job_cancellations.get(job_id)
+                cancellation = registered[2] if registered is not None else None
+        cancellation = cancellation or self._register_job_cancellation(job_id)
+        if cancellation is None:
+            return
         attempt: StageAttempt | None = None
-        if self.stage_orchestrator is not None:
-            queued = self.stage_orchestrator.enqueue(
-                job_id, "packet_pipeline", invoice
-            )
-            attempt = self.stage_orchestrator.claim(
-                job_id,
-                "packet_pipeline",
-                queued.input_key,
-                f"thread-{threading.get_ident()}",
-                lease_seconds=_STAGE_LEASE_SECONDS,
-            )
-            if attempt is None:
-                return
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
+            if self.stage_orchestrator is not None:
+                queued = self.stage_orchestrator.enqueue(
+                    job_id, "packet_pipeline", invoice
+                )
+                attempt = self.stage_orchestrator.claim(
+                    job_id,
+                    "packet_pipeline",
+                    queued.input_key,
+                    f"thread-{threading.get_ident()}",
+                    lease_seconds=_STAGE_LEASE_SECONDS,
+                )
+                if attempt is None:
+                    return
             loop.run_until_complete(
-                self._process_job_with_lease(job_id, invoice, attempt)
+                self._process_job_with_lease(
+                    job_id,
+                    invoice,
+                    attempt,
+                    cancellation,
+                )
             )
             if attempt is not None and self.stage_orchestrator is not None:
                 job = self.jobs[job_id]
@@ -892,9 +1037,13 @@ class BatchProcessor:
                         {"job_id": job_id, "status": job.status.value},
                         job=job,
                     )
-        except LeaseLostError:
-            logger.warning("Stopped batch job %s after durable stage lease loss", job_id)
+        except (LeaseLostError, asyncio.CancelledError):
+            logger.warning(
+                "Stopped batch job %s after lease loss or retention cancellation",
+                job_id,
+            )
         finally:
+            cancellation.set()
             # Properly clean up async resources before closing loop
             try:
                 # Shutdown async generators
@@ -907,33 +1056,51 @@ class BatchProcessor:
                         asyncio.gather(*pending, return_exceptions=True)
                     )
             except Exception as e:
-                logger.debug(f"Error during event loop cleanup: {e}")
+                log_safe_event(logger, logging.DEBUG, "batch.event_loop_cleanup_failed", error=e)
             finally:
                 loop.close()
+                self._unregister_job_cancellation(job_id, cancellation)
 
     async def _process_job_with_lease(
         self,
         job_id: str,
         invoice: UploadedInvoice,
         attempt: StageAttempt | None,
+        cancellation: threading.Event,
     ) -> None:
         """Run processing while renewing and enforcing durable lease ownership."""
 
-        if attempt is None or self.stage_orchestrator is None:
-            await self._process_job(job_id, invoice, stage_attempt=attempt)
-            return
-
-        stop_heartbeat = asyncio.Event()
         processing = asyncio.create_task(
             self._process_job(job_id, invoice, stage_attempt=attempt)
         )
+        cancel_wait = asyncio.create_task(_wait_for_thread_event(cancellation))
+        if attempt is None or self.stage_orchestrator is None:
+            try:
+                completed, _ = await asyncio.wait(
+                    {processing, cancel_wait}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if cancel_wait in completed and not processing.done():
+                    processing.cancel()
+                await processing
+            finally:
+                if not processing.done():
+                    processing.cancel()
+                await asyncio.gather(processing, return_exceptions=True)
+                cancel_wait.cancel()
+                await asyncio.gather(cancel_wait, return_exceptions=True)
+            return
+
+        stop_heartbeat = asyncio.Event()
         heartbeat = asyncio.create_task(
             self._renew_stage_lease(attempt, stop_heartbeat)
         )
         try:
             completed, _ = await asyncio.wait(
-                {processing, heartbeat}, return_when=asyncio.FIRST_COMPLETED
+                {processing, heartbeat, cancel_wait},
+                return_when=asyncio.FIRST_COMPLETED,
             )
+            if cancel_wait in completed and not processing.done():
+                processing.cancel()
             if heartbeat in completed:
                 await heartbeat
                 if not processing.done():
@@ -945,6 +1112,92 @@ class BatchProcessor:
                 processing.cancel()
             await asyncio.gather(processing, return_exceptions=True)
             await asyncio.gather(heartbeat, return_exceptions=True)
+            cancel_wait.cancel()
+            await asyncio.gather(cancel_wait, return_exceptions=True)
+
+    def cancel_owner_work(
+        self,
+        *,
+        owner_id: str,
+        tenant_id: str,
+        job_ids: tuple[str, ...] = (),
+        wait_timeout_seconds: float = 2.0,
+    ) -> int:
+        """Cancel active packet workers and wait briefly for them to unwind."""
+
+        requested = set(job_ids)
+        cancelled = 0
+        targets: set[str] = set()
+        deadline = time.monotonic() + max(0.0, wait_timeout_seconds)
+        with self._active_job_condition:
+            for job_id, (job_owner, job_tenant, event) in tuple(
+                self._active_job_cancellations.items()
+            ):
+                if job_owner != owner_id or job_tenant != tenant_id:
+                    continue
+                if requested and job_id not in requested:
+                    continue
+                targets.add(job_id)
+                if not event.is_set():
+                    event.set()
+                    cancelled += 1
+            while targets.intersection(self._active_job_cancellations):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._active_job_condition.wait(timeout=min(0.05, remaining))
+        return cancelled
+
+    def _register_job_cancellation(
+        self,
+        job_id: str,
+    ) -> threading.Event | None:
+        """Register one active worker unless its durable job was already deleted."""
+
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                return None
+            event = threading.Event()
+            self._active_job_cancellations[job_id] = (
+                job.owner_id,
+                job.tenant_id,
+                event,
+            )
+            return event
+
+    def owner_work_active(
+        self,
+        *,
+        owner_id: str,
+        tenant_id: str,
+        job_ids: tuple[str, ...] = (),
+    ) -> bool:
+        """Return whether matching processor work remains registered."""
+
+        requested = set(job_ids)
+        with self._active_job_condition:
+            return any(
+                job_owner == owner_id
+                and job_tenant == tenant_id
+                and (not requested or job_id in requested)
+                for job_id, (job_owner, job_tenant, _event) in (
+                    self._active_job_cancellations.items()
+                )
+            )
+
+    def _unregister_job_cancellation(
+        self,
+        job_id: str,
+        event: threading.Event,
+    ) -> None:
+        """Remove one worker generation without clobbering a newer retry."""
+
+        with self._active_job_condition:
+            current = self._active_job_cancellations.get(job_id)
+            if current is not None and current[2] is event:
+                self._active_job_cancellations.pop(job_id, None)
+                self._active_job_condition.notify_all()
 
     async def _renew_stage_lease(
         self,
@@ -977,13 +1230,25 @@ class BatchProcessor:
         """Get job status and results."""
         if owner_id is None and os.getenv("CUSTOMS_USE_MOCK_LLM", "").lower() != "true":
             return None
+        retention_service = getattr(self, "retention_service", None)
+        if (
+            owner_id is not None
+            and self.job_repository is not None
+            and retention_service is not None
+        ):
+            return retention_service.touch_job(
+                owner_id=owner_id,
+                tenant_id=tenant_id,
+                job_id=job_id,
+                accessed_at=datetime.now(UTC),
+            )
         with self._lock:
             if owner_id is not None and self.job_repository is not None:
                 job = self.job_repository.touch_scoped(
                     job_id,
                     owner_id=owner_id,
                     tenant_id=tenant_id,
-                    accessed_at=datetime.now(),
+                    accessed_at=datetime.now(UTC),
                 )
             else:
                 job = self.jobs.get(job_id)
@@ -992,8 +1257,15 @@ class BatchProcessor:
             ):
                 job = None
             if job and self.job_repository is None:
-                job.last_accessed = datetime.now()
-            return job
+                job.last_accessed = datetime.now(UTC)
+        if job and owner_id is not None and retention_service is not None:
+            retention_service.touch_job_sources(
+                owner_id=owner_id,
+                tenant_id=tenant_id,
+                job_id=job_id,
+                accessed_at=job.last_accessed,
+            )
+        return job
 
     def snapshot_jobs(self) -> list[BatchJob]:
         """Return deep-copied jobs for read-only operations dashboards.
@@ -1059,8 +1331,11 @@ class BatchProcessor:
                                 try:
                                     v = ConfidenceLevel(v.lower())
                                 except ValueError:
-                                    logger.warning(
-                                        f"Invalid confidence value '{v}' for {k}"
+                                    log_safe_event(
+                                        logger,
+                                        logging.WARNING,
+                                        "batch.invalid_confidence_update",
+                                        content=f"{k}|{v}",
                                     )
                                     continue
                             setattr(item, k, v)
@@ -1178,10 +1453,11 @@ class BatchProcessor:
                         if invoice.document_bundle is not None
                         else None
                     )
-                    logger.warning(
-                        "Batch job %s blocked before item processing: %s",
-                        job_id,
-                        message,
+                    log_safe_event(
+                        logger,
+                        logging.WARNING,
+                        "batch.job_blocked_before_processing",
+                        content=message,
                     )
                     with self._lock:
                         job.status = JobStatus.BLOCKED_BEFORE_DECISION
@@ -1354,10 +1630,11 @@ class BatchProcessor:
                 job.invoice_date = invoice_date
                 self._checkpoint_progress(job)
             if not invoice_date:
-                logger.warning(
-                    "Invoice date not extracted from %s; valuation will require "
-                    "a reviewer-supplied invoice date",
-                    invoice.filename,
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "batch.invoice_date_missing",
+                    content=invoice.filename,
                 )
 
             # 1b. Extract structured context from linked supporting documents.
@@ -1481,7 +1758,13 @@ class BatchProcessor:
                         )
                         return result
                     except Exception as e:
-                        logger.error(f"Item {idx + 1} raised exception: {e}")
+                        log_safe_event(
+                            logger,
+                            logging.ERROR,
+                            "batch.item_processing_failed",
+                            error=e,
+                            metrics={"item_index": idx + 1},
+                        )
                         with self._lock:
                             completed_count += 1
                             job.processed_items = completed_count
@@ -1506,7 +1789,12 @@ class BatchProcessor:
             persist_final = False
             raise
         except Exception as e:
-            logger.error(f"Job {job_id} failed completely: {e}", exc_info=True)
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "batch.job_processing_failed",
+                error=e,
+            )
             with self._lock:
                 job.status = JobStatus.ERROR
                 job.error = str(e)

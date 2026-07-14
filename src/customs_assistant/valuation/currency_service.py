@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.core.config import ECBConfig, get_ecb_config
+from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.money import MoneyAmount
 
 logger = logging.getLogger(__name__)
@@ -189,7 +190,13 @@ class CurrencyService:
             self._cache_rate(currency, rate, ref_date, source_date=fetched_date)
             return rate
         except Exception as e:
-            logger.error(f"Failed to fetch rate for {currency} on {ref_date}: {e}")
+            log_safe_event(
+                logger,
+                logging.ERROR,
+                "valuation.currency_rate_fetch_failed",
+                content=f"{currency}|{ref_date}",
+                error=e,
+            )
 
             # Fallback to last known rate
             fallback = self._get_latest_cached_before(currency, ref_date)
@@ -426,8 +433,12 @@ class CurrencyService:
 
             except (httpx.TimeoutException, httpx.NetworkError) as e:
                 last_exception = e
-                logger.warning(
-                    f"Network error fetching from ECB (attempt {attempt+1}/{max_retries}): {e}"
+                log_safe_event(
+                    logger,
+                    logging.WARNING,
+                    "valuation.ecb_network_error",
+                    error=e,
+                    metrics={"attempt": attempt + 1, "max_retries": max_retries},
                 )
                 if attempt < max_retries - 1:
                     await asyncio.sleep(1 * (2**attempt))
