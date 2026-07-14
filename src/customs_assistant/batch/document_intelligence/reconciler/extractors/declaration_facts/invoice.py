@@ -14,6 +14,8 @@ from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    DeclarationAmountRecord,
+    DeclarationAmountSemanticLevel,
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
@@ -71,6 +73,28 @@ _ZERO_TAX_RATE_CONTEXT_RE = re.compile(
     r"(?<!\d)0(?:[,.]0+)?\s*%|%\s*0(?:[,.]0+)?",
     flags=re.IGNORECASE,
 )
+_PARTIAL_AMOUNT_SCOPE_RE = re.compile(
+    r"\b(?:partial|part[-\s]?shipment|per\s+(?:container|package|pallet|case|box)|"
+    r"one\s+of\s+\d+|page\s+\d+\s+of\s+\d+)\b",
+    flags=re.IGNORECASE,
+)
+_PACKET_TOTAL_SCOPE_RE = re.compile(
+    r"\b(?:packet|shipment|consignment)\s+(?:grand\s+)?total\b",
+    flags=re.IGNORECASE,
+)
+_DOCUMENT_TOTAL_SCOPE_RE = re.compile(
+    r"\b(?:invoice\s+total|grand\s+total|total\s+amount|amount\s+due|"
+    r"amount\s+payable|total\s+payable|total\s+due|sum\s+due)\b",
+    flags=re.IGNORECASE,
+)
+_SUBTOTAL_SCOPE_RE = re.compile(
+    r"\b(?:sub[\s-]?total|tax\s+base|vat\s+base|goods\s+subtotal)\b",
+    flags=re.IGNORECASE,
+)
+_LINE_AMOUNT_SCOPE_RE = re.compile(
+    r"\b(?:line|item|row|unit)\s+(?:amount|price|total|value)\b",
+    flags=re.IGNORECASE,
+)
 
 
 class InvoiceFactExtractorMixin:
@@ -120,13 +144,19 @@ class InvoiceFactExtractorMixin:
             + len(list(self._CURRENCY_PREFIX_RE.finditer(line)))
             >= 2
         )
-        is_goods_value = self._line_has_any_label(
+        has_goods_value_label = self._line_has_any_label(
             line,
-            [
-                *goods_value_aliases,
-                *line_item_aliases(language_codes, "total_price"),
-            ],
-        ) or (has_unit_price_label and has_multiple_currency_amounts)
+            goods_value_aliases,
+        )
+        has_line_total_label = self._line_has_any_label(
+            line,
+            line_item_aliases(language_codes, "total_price"),
+        )
+        is_goods_value = (
+            has_goods_value_label
+            or has_line_total_label
+            or (has_unit_price_label and has_multiple_currency_amounts)
+        )
         is_total = self._line_has_any_label(
             line,
             group_aliases(language_codes, "total_labels"),
@@ -171,7 +201,35 @@ class InvoiceFactExtractorMixin:
                 )
             ):
                 is_tax = False
-        if is_goods_value and bundle.invoice.goods_value is None:
+        semantic_level = self._invoice_amount_semantic_level(
+            line,
+            is_total=is_total,
+            is_tax=is_tax,
+            has_goods_value_label=has_goods_value_label,
+            has_line_total_label=has_line_total_label,
+        )
+        complete = _PARTIAL_AMOUNT_SCOPE_RE.search(line) is None
+        if semantic_level is not None:
+            self._append_invoice_amount_record(
+                bundle,
+                amount_text=tax_amount_text if is_tax else amount_text,
+                semantic_level=semantic_level,
+                complete=complete,
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+            )
+        selectable_goods_value = (
+            has_goods_value_label
+            and semantic_level
+            in {
+                DeclarationAmountSemanticLevel.SUBTOTAL,
+                DeclarationAmountSemanticLevel.DOCUMENT_TOTAL,
+            }
+            and complete
+        )
+        if selectable_goods_value and bundle.invoice.goods_value is None:
             bundle.invoice.goods_value = self._make_declaration_fact(
                 key="invoice.goods_value",
                 category=DeclarationFactCategory.INVOICE,
@@ -199,7 +257,12 @@ class InvoiceFactExtractorMixin:
                 material=True,
                 requires_confirmation=True,
             )
-        if is_total and bundle.invoice.total_amount is None:
+        if (
+            is_total
+            and semantic_level == DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+            and complete
+            and bundle.invoice.total_amount is None
+        ):
             bundle.invoice.total_amount = self._make_declaration_fact(
                 key="invoice.total_amount",
                 category=DeclarationFactCategory.INVOICE,
@@ -226,6 +289,88 @@ class InvoiceFactExtractorMixin:
                 confidence=reconciler_confidence("invoice_goods_value"),
                 material=True,
             )
+
+    @staticmethod
+    def _invoice_amount_semantic_level(
+        line: str,
+        *,
+        is_total: bool,
+        is_tax: bool,
+        has_goods_value_label: bool,
+        has_line_total_label: bool,
+    ) -> DeclarationAmountSemanticLevel | None:
+        """Return the explicit aggregation scope of one invoice amount line."""
+
+        if _PACKET_TOTAL_SCOPE_RE.search(line):
+            return DeclarationAmountSemanticLevel.PACKET_TOTAL
+        if _DOCUMENT_TOTAL_SCOPE_RE.search(line):
+            return DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+        if _SUBTOTAL_SCOPE_RE.search(line):
+            return DeclarationAmountSemanticLevel.SUBTOTAL
+        if _LINE_AMOUNT_SCOPE_RE.search(line) or (
+            has_line_total_label and not is_total and not has_goods_value_label
+        ):
+            return DeclarationAmountSemanticLevel.LINE
+        if is_total:
+            return DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+        if is_tax or has_goods_value_label:
+            return DeclarationAmountSemanticLevel.SUBTOTAL
+        if has_line_total_label:
+            return DeclarationAmountSemanticLevel.LINE
+        return None
+
+    def _append_invoice_amount_record(
+        self,
+        bundle: DeclarationFactBundle,
+        *,
+        amount_text: str,
+        semantic_level: DeclarationAmountSemanticLevel,
+        complete: bool,
+        filename: str,
+        source_type: str,
+        line: str,
+        line_number: int,
+    ) -> None:
+        """Append one source-scoped invoice amount without promoting its scope."""
+
+        digest = hashlib.sha256(
+            f"{filename}|{line_number}|{semantic_level.value}|{amount_text}".encode()
+        ).hexdigest()[:16]
+        record_id = f"amount-{digest}"
+        if any(record.record_id == record_id for record in bundle.invoice.amount_records):
+            return
+        label = semantic_level.value.replace("_", " ").title()
+        notes = (
+            "The source limits this amount to part of the document or shipment."
+            if not complete
+            else ""
+        )
+        bundle.invoice.amount_records.append(
+            DeclarationAmountRecord(
+                record_id=record_id,
+                semantic_level=semantic_level,
+                amount=self._make_declaration_fact(
+                    key=f"invoice.amount.{semantic_level.value}.{digest}",
+                    category=DeclarationFactCategory.INVOICE,
+                    value=amount_text,
+                    label=label,
+                    filename=filename,
+                    source_type=source_type,
+                    line=line,
+                    line_number=line_number,
+                    confidence=reconciler_confidence("invoice_amount"),
+                    material=True,
+                    requires_confirmation=(
+                        not complete
+                        or semantic_level
+                        != DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+                    ),
+                    notes=notes,
+                ),
+                complete=complete,
+                notes=notes,
+            )
+        )
 
     @staticmethod
     def _amount_match_is_column_marker(line: str, match: re.Match[str]) -> bool:

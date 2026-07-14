@@ -39,6 +39,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    PackageContainerRow,
     PrimaryInvoiceScope,
     PrimaryInvoiceScopeSegment,
     SupportingDocumentEvidenceItem,
@@ -947,8 +948,78 @@ class ReconcilerMergingMixin:
                 existing_alternative_keys.add(key)
             merged.conflicts.extend(conflict.model_copy(deep=True) for conflict in declaration.conflicts)
 
+            for record in declaration.invoice.amount_records:
+                source_document = (
+                    record.amount.anchors[0].source_document
+                    if record.amount.anchors
+                    else ""
+                )
+                if (
+                    primary_source_documents
+                    and source_document not in primary_source_documents
+                ):
+                    continue
+                if not any(
+                    existing.record_id == record.record_id
+                    for existing in merged.invoice.amount_records
+                ):
+                    merged.invoice.amount_records.append(record.model_copy(deep=True))
+
+            for row in declaration.packages.rows:
+                if not self._package_row_has_authoritative_source(
+                    row,
+                    source_types_by_document,
+                    source_roles_by_document,
+                ):
+                    continue
+                if not any(
+                    existing.row_id == row.row_id
+                    for existing in merged.packages.rows
+                ):
+                    merged.packages.rows.append(row.model_copy(deep=True))
+
+        self._resolve_package_totals(merged)
+        if len(
+            {
+                str(row.container_number.value).strip().upper()
+                for row in merged.packages.rows
+                if row.container_number is not None
+                and row.semantic_level.value in {"line", "document_total"}
+            }
+        ) > 1:
+            merged.conflicts = [
+                conflict
+                for conflict in merged.conflicts
+                if conflict.field_key != "transport.container_number"
+            ]
+
         self._attach_declaration_conflicts(merged, merged.conflicts)
         return merged
+
+    @staticmethod
+    def _package_row_has_authoritative_source(
+        row: PackageContainerRow,
+        source_types_by_document: dict[str, DocumentType],
+        source_roles_by_document: dict[str, DocumentRole],
+    ) -> bool:
+        """Return whether a package row comes from an eligible packet document."""
+
+        facts = row.facts()
+        source_document = (
+            facts[0].anchors[0].source_document
+            if facts and facts[0].anchors
+            else ""
+        )
+        if source_roles_by_document.get(source_document) == DocumentRole.IGNORE:
+            return False
+        return source_types_by_document.get(source_document) in {
+            DocumentType.COMMERCIAL_INVOICE,
+            DocumentType.PACKING_LIST,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        }
 
     @staticmethod
     def _declaration_goods_line_has_authoritative_source(
@@ -1023,6 +1094,8 @@ class ReconcilerMergingMixin:
         for field_name in type(target).model_fields:
             candidates = [incoming for source in sources if (incoming := getattr(source, field_name)) is not None]
             if not candidates:
+                continue
+            if isinstance(candidates[0], list):
                 continue
             field_key = candidates[0].key
             result = merge_declaration_fact_candidates(

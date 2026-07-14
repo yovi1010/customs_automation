@@ -87,6 +87,10 @@ class PacketConsistencyIssueType(StrEnum):
     ORIGIN_MISMATCH = "origin_mismatch"
     VALUE_MISMATCH = "value_mismatch"
     WEIGHT_MISMATCH = "weight_mismatch"
+    TOTAL_SCOPE_MISMATCH = "total_scope_mismatch"
+    PACKAGE_ROW_INCOMPLETE = "package_row_incomplete"
+    PACKAGE_TOTAL_SCOPE_GAP = "package_total_scope_gap"
+    PACKAGE_TOTAL_MISMATCH = "package_total_mismatch"
     PARTY_MISMATCH = "party_mismatch"
     INCOTERM_MISMATCH = "incoterm_mismatch"
     SEMANTIC_GOODS_CONFLICT = "semantic_goods_conflict"
@@ -176,13 +180,269 @@ class PacketConsistencyReviewer:
 
         observations = _collect_observations(bundle)
         issues: list[PacketConsistencyIssue] = []
+        issues.extend(self._amount_scope_issues(bundle))
         issues.extend(self._value_issues(bundle))
+        issues.extend(self._package_row_issues(bundle))
         issues.extend(self._weight_issues(observations))
         issues.extend(self._origin_issues(bundle, observations))
         issues.extend(self._party_issues(observations))
         report = _report_from_issues(issues)
         emit_packet_consistency_review_completed(report)
         return report
+
+    def _amount_scope_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[PacketConsistencyIssue]:
+        """Return blockers for partial amounts presented as declaration totals."""
+
+        issues: list[PacketConsistencyIssue] = []
+        for record in bundle.declaration_facts.invoice.amount_records:
+            if record.complete:
+                continue
+            observations = _observations_from_declaration_fact(record.amount)
+            issues.append(
+                _build_issue(
+                    issue_id=f"total_scope_mismatch:{record.record_id}",
+                    severity=PacketConsistencySeverity.BLOCKING,
+                    issue_type=PacketConsistencyIssueType.TOTAL_SCOPE_MISMATCH,
+                    field_keys=["invoice.total_amount"],
+                    observations=observations,
+                    explanation=(
+                        "An extracted amount is explicitly limited to part of the "
+                        "invoice or shipment and cannot be used as a declaration total."
+                    ),
+                    suggested_action=(
+                        "Confirm the complete invoice or packet total and identify which "
+                        "lines, packages, or containers the partial amount covers."
+                    ),
+                    evidence_snippets=[
+                        _text_snippet(observation) for observation in observations
+                    ],
+                )
+            )
+
+        selected_facts = (
+            bundle.declaration_facts.invoice.goods_value,
+            bundle.declaration_facts.invoice.total_amount,
+        )
+        existing_documents = {
+            reference.source_document
+            for issue in issues
+            for reference in issue.source_references
+        }
+        for fact in selected_facts:
+            if fact is None or not _fact_has_partial_total_scope(fact):
+                continue
+            observations = _observations_from_declaration_fact(fact)
+            source_documents = {
+                observation.source_document for observation in observations
+            }
+            if source_documents and source_documents <= existing_documents:
+                continue
+            issues.append(
+                _build_issue(
+                    issue_id=f"total_scope_mismatch:selected:{fact.key}",
+                    severity=PacketConsistencySeverity.BLOCKING,
+                    issue_type=PacketConsistencyIssueType.TOTAL_SCOPE_MISMATCH,
+                    field_keys=[fact.key],
+                    observations=observations,
+                    explanation=(
+                        "A selected declaration amount is labelled as a subtotal, "
+                        "per-container value, or other partial amount."
+                    ),
+                    suggested_action=(
+                        "Remove the partial selection and confirm the complete invoice "
+                        "or packet total before customs valuation."
+                    ),
+                    evidence_snippets=[
+                        _text_snippet(observation) for observation in observations
+                    ],
+                )
+            )
+        return issues
+
+    def _package_row_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[PacketConsistencyIssue]:
+        """Return targeted issues for package rows and aggregate reconciliation."""
+
+        rows = bundle.declaration_facts.packages.rows
+        if not rows:
+            return []
+        issues: list[PacketConsistencyIssue] = []
+        detail_rows = [
+            row
+            for row in rows
+            if row.semantic_level.value == "line"
+            or (
+                row.semantic_level.value == "document_total"
+                and row.container_number is not None
+            )
+        ]
+        total_rows = [
+            row
+            for row in rows
+            if row.semantic_level.value == "packet_total"
+            or (
+                row.semantic_level.value == "document_total"
+                and row.container_number is None
+            )
+        ]
+
+        for row in rows:
+            if row.complete:
+                continue
+            observations = [
+                observation
+                for fact in row.facts()
+                for observation in _observations_from_declaration_fact(
+                    fact,
+                    line_id=row.row_id,
+                )
+            ]
+            issues.append(
+                _build_issue(
+                    issue_id=f"package_row_incomplete:{row.row_id}",
+                    severity=PacketConsistencySeverity.BLOCKING,
+                    issue_type=PacketConsistencyIssueType.PACKAGE_ROW_INCOMPLETE,
+                    field_keys=[
+                        "package.package_count",
+                        "package.package_type",
+                        "package.net_weight",
+                        "package.gross_weight",
+                    ],
+                    observations=observations,
+                    explanation=(
+                        "A package/container row lacks count, type, net mass, or gross mass "
+                        "needed for safe shipment-total reconciliation."
+                    ),
+                    suggested_action=(
+                        "Complete the missing package-row fields or confirm an explicit "
+                        "B/L or packing-list total before declaration preparation."
+                    ),
+                    evidence_snippets=[
+                        _text_snippet(observation) for observation in observations
+                    ],
+                )
+            )
+
+        detail_groups: dict[str, list[object]] = {}
+        for row in detail_rows:
+            identity = (
+                str(row.container_number.value).strip().upper()
+                if row.container_number is not None
+                else row.row_id
+            )
+            detail_groups.setdefault(identity, []).append(row)
+
+        if len(detail_groups) == 1 and not total_rows:
+            only_rows = next(iter(detail_groups.values()))
+            observations = [
+                observation
+                for row in only_rows
+                for fact in row.facts()
+                for observation in _observations_from_declaration_fact(
+                    fact,
+                    line_id=row.row_id,
+                )
+            ]
+            issues.append(
+                _build_issue(
+                    issue_id="package_total_scope_gap:single_container_row",
+                    severity=PacketConsistencySeverity.BLOCKING,
+                    issue_type=PacketConsistencyIssueType.PACKAGE_TOTAL_SCOPE_GAP,
+                    field_keys=[
+                        "package.package_count",
+                        "package.net_weight",
+                        "package.gross_weight",
+                    ],
+                    observations=observations,
+                    explanation=(
+                        "Only one container-scoped package row is available and the "
+                        "source does not establish that it is the shipment total."
+                    ),
+                    suggested_action=(
+                        "Confirm that the container row covers the complete shipment "
+                        "or provide an explicit B/L or packing-list total."
+                    ),
+                    evidence_snippets=[
+                        _text_snippet(observation) for observation in observations
+                    ],
+                )
+            )
+
+        for field_name in ("package_count", "net_weight", "gross_weight"):
+            issue = self._package_numeric_reconciliation_issue(
+                field_name,
+                detail_groups=list(detail_groups.values()),
+                total_rows=total_rows,
+            )
+            if issue is not None:
+                issues.append(issue)
+        return issues
+
+    def _package_numeric_reconciliation_issue(
+        self,
+        field_name: str,
+        *,
+        detail_groups: list[list[object]],
+        total_rows: list[object],
+    ) -> PacketConsistencyIssue | None:
+        """Return one issue when an aggregate package value conflicts with rows."""
+
+        detail_facts: list[tuple[object, DeclarationFact]] = []
+        for group in detail_groups:
+            facts = [
+                (row, fact)
+                for row in group
+                if (fact := getattr(row, field_name)) is not None
+            ]
+            if not facts:
+                return None
+            values = {
+                value
+                for _, fact in facts
+                if (value := _package_numeric_value(fact, field_name)) is not None
+            }
+            if len(values) != 1:
+                return _package_reconciliation_issue(
+                    field_name,
+                    [*facts],
+                    explanation=(
+                        "Repeated evidence for the same container has conflicting "
+                        f"{field_name.replace('_', ' ')} values."
+                    ),
+                )
+            detail_facts.append(facts[0])
+
+        total_facts = [
+            (row, fact)
+            for row in total_rows
+            if (fact := getattr(row, field_name)) is not None
+        ]
+        if not detail_facts or not total_facts:
+            return None
+        detail_sum = sum(
+            _package_numeric_value(fact, field_name) or Decimal("0")
+            for _, fact in detail_facts
+        )
+        total_values = {
+            value
+            for _, fact in total_facts
+            if (value := _package_numeric_value(fact, field_name)) is not None
+        }
+        if len(total_values) == 1 and detail_sum in total_values:
+            return None
+        return _package_reconciliation_issue(
+            field_name,
+            [*detail_facts, *total_facts],
+            explanation=(
+                f"The stated {field_name.replace('_', ' ')} total does not "
+                "reconcile with all distinct container rows."
+            ),
+        )
 
 
     def _value_issues(self, bundle: DocumentBundle) -> list[PacketConsistencyIssue]:
@@ -1785,6 +2045,83 @@ def _line_value_total_from_candidates(bundle: DocumentBundle) -> _LineValueTotal
                 )
             )
     return _LineValueTotal(amount=sum(amounts, Decimal("0")), observations=observations)
+
+
+def _fact_has_partial_total_scope(fact: DeclarationFact) -> bool:
+    """Return whether a selected amount fact is explicitly partial."""
+
+    text = " ".join(
+        [
+            fact.label,
+            fact.notes,
+            *(anchor.excerpt or "" for anchor in fact.anchors),
+        ]
+    )
+    return bool(
+        re.search(
+            r"\b(?:sub[\s-]?total|partial|part[-\s]?shipment|"
+            r"per\s+(?:container|package|pallet|case|box)|"
+            r"one\s+of\s+\d+|page\s+\d+\s+of\s+\d+)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _package_numeric_value(
+    fact: DeclarationFact,
+    field_name: str,
+) -> Decimal | None:
+    """Return a package count or mass normalized to kilograms."""
+
+    value = _decimal_from_value(fact.value)
+    if value is None:
+        return None
+    if field_name in {"net_weight", "gross_weight"} and re.search(
+        r"\b(?:t|tonne|tonnes)\b",
+        str(fact.value),
+        re.IGNORECASE,
+    ):
+        return value * Decimal("1000")
+    return value
+
+
+def _package_reconciliation_issue(
+    field_name: str,
+    row_facts: list[tuple[object, DeclarationFact]],
+    *,
+    explanation: str,
+) -> PacketConsistencyIssue:
+    """Build one targeted package/container reconciliation blocker."""
+
+    observations = [
+        observation
+        for row, fact in row_facts
+        for observation in _observations_from_declaration_fact(
+            fact,
+            line_id=str(getattr(row, "row_id", "")),
+        )
+    ]
+    return _build_issue(
+        issue_id=f"package_total_mismatch:{field_name}",
+        severity=PacketConsistencySeverity.BLOCKING,
+        issue_type=PacketConsistencyIssueType.PACKAGE_TOTAL_MISMATCH,
+        field_keys=[f"package.{field_name}"],
+        observations=observations,
+        explanation=explanation,
+        suggested_action=(
+            "Confirm the B/L or packing-list total against all container rows "
+            "and correct the specific package or mass field before declaration preparation."
+        ),
+        evidence_snippets=[
+            _amount_snippet(
+                f"{field_name} from {observation.source_document}",
+                _decimal_from_value(observation.value) or Decimal("0"),
+                unit="kg" if field_name != "package_count" else "",
+            )
+            for observation in observations
+        ],
+    )
 
 
 def _numeric_observations_by_document(

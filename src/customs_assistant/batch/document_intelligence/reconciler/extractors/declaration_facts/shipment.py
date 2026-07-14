@@ -15,6 +15,7 @@ from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    DeclarationAmountSemanticLevel,
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
@@ -28,6 +29,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    PackageContainerRow,
     TransportEvidence,
     ValuationEvidence,
 )
@@ -186,6 +188,15 @@ class ShipmentFactExtractorMixin:
                     document_record.document_type == DocumentType.COMMERCIAL_INVOICE
                 ),
             )
+
+        self._extract_package_container_rows(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            document_type=document_record.document_type,
+        )
+        self._resolve_package_totals(bundle)
 
         self._extract_invoice_header_table_facts(
             bundle,
@@ -1061,6 +1072,522 @@ class ShipmentFactExtractorMixin:
                 requires_confirmation=True,
             ),
         )
+
+    def _extract_package_container_rows(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        document_type: DocumentType,
+    ) -> None:
+        """Preserve container/package/mass/marks facts at source-row scope."""
+
+        source_lines = normalized_text.splitlines()
+        container_context_by_value: dict[str, tuple[str, int]] = {}
+        for context_line_number, context_line in enumerate(source_lines, 1):
+            for context_match in self._CONTAINER_RE.finditer(context_line):
+                container_context_by_value.setdefault(
+                    context_match.group("value").upper(),
+                    (context_line.strip(), context_line_number),
+                )
+
+        for line_index, source_line in enumerate(source_lines):
+            line_number = line_index + 1
+            line = source_line.strip()
+            if not line:
+                continue
+            packet_total = bool(
+                re.search(
+                    r"^\s*(?:packet|shipment|consignment)\s+(?:grand\s+)?total\b",
+                    line,
+                    re.IGNORECASE,
+                )
+            )
+            document_total = bool(
+                re.search(r"^\s*(?:grand\s+)?total\b", line, re.IGNORECASE)
+            )
+            row_excerpt = line
+            if packet_total or document_total:
+                continuation_lines: list[str] = []
+                for continuation in source_lines[line_index + 1 : line_index + 5]:
+                    candidate = continuation.strip()
+                    if not candidate:
+                        continue
+                    if self._CONTAINER_RE.search(candidate) or re.search(
+                        r"^\s*(?:grand\s+)?total\b",
+                        candidate,
+                        re.IGNORECASE,
+                    ):
+                        break
+                    if (
+                        self._package_row_weight_match(candidate, gross=False)
+                        or self._package_row_weight_match(candidate, gross=True)
+                        or re.search(r"\bshipping\s+marks?\b", candidate, re.IGNORECASE)
+                    ):
+                        continuation_lines.append(candidate)
+                if continuation_lines:
+                    row_excerpt = " | ".join([line, *continuation_lines])
+
+            container_match = self._CONTAINER_RE.search(row_excerpt)
+            package_match = self._PACKAGE_RE.search(row_excerpt)
+            net_match = self._package_row_weight_match(row_excerpt, gross=False)
+            gross_match = self._package_row_weight_match(row_excerpt, gross=True)
+            marks_match = re.search(
+                r"\b(?:shipping\s+marks?|marks?(?:\s*(?:and|&)\s*numbers?)?)\b"
+                r"\s*[:#-]?\s*(?P<value>[^|;]{1,100})",
+                row_excerpt,
+                re.IGNORECASE,
+            )
+            context_container: tuple[str, str, int] | None = None
+            if (
+                container_match is None
+                and (packet_total or document_total)
+                and len(container_context_by_value) == 1
+            ):
+                context_value, (context_line, context_line_number) = next(
+                    iter(container_context_by_value.items())
+                )
+                context_container = (
+                    context_value,
+                    context_line,
+                    context_line_number,
+                )
+            if not (container_match or packet_total or document_total):
+                continue
+            if not any((package_match, net_match, gross_match, marks_match)):
+                continue
+
+            if packet_total or (
+                document_total
+                and document_type
+                in {
+                    DocumentType.BILL_OF_LADING,
+                    DocumentType.CMR,
+                    DocumentType.AIR_WAYBILL,
+                    DocumentType.TRANSPORT_DOCUMENT,
+                }
+                and context_container is None
+            ):
+                semantic_level = DeclarationAmountSemanticLevel.PACKET_TOTAL
+            elif document_total:
+                semantic_level = DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+            else:
+                semantic_level = DeclarationAmountSemanticLevel.LINE
+            digest = hashlib.sha256(
+                f"{filename}|{line_number}|{row_excerpt}".encode()
+            ).hexdigest()[:16]
+            row_id = f"package-row-{digest}"
+            if any(row.row_id == row_id for row in bundle.packages.rows):
+                continue
+
+            def fact(
+                field_name: str,
+                value: str,
+                label: str,
+                *,
+                anchor_line: str = row_excerpt,
+                anchor_line_number: int = line_number,
+            ) -> DeclarationFact:
+                return self._make_declaration_fact(
+                    key=f"package.row.{digest}.{field_name}",
+                    category=DeclarationFactCategory.PACKAGE,
+                    value=value,
+                    label=label,
+                    filename=filename,
+                    source_type=source_type,
+                    line=anchor_line,
+                    line_number=anchor_line_number,
+                    confidence=reconciler_confidence("shipment_package_fact"),
+                    material=True,
+                    requires_confirmation=True,
+                )
+
+            package_count = (
+                fact(
+                    "package_count",
+                    self._normalized_package_number(package_match.group("count")),
+                    "Row package count",
+                )
+                if package_match
+                else None
+            )
+            package_type = (
+                fact("package_type", package_match.group("type"), "Row package type")
+                if package_match
+                else None
+            )
+            net_weight = (
+                fact(
+                    "net_weight",
+                    self._normalized_package_mass(net_match.group("amount"), net_match.group("unit")),
+                    "Row net weight",
+                )
+                if net_match
+                else None
+            )
+            gross_weight = (
+                fact(
+                    "gross_weight",
+                    self._normalized_package_mass(
+                        gross_match.group("amount"), gross_match.group("unit")
+                    ),
+                    "Row gross weight",
+                )
+                if gross_match
+                else None
+            )
+            complete = all(
+                value is not None
+                for value in (
+                    package_count,
+                    package_type,
+                    net_weight,
+                    gross_weight,
+                )
+            )
+            bundle.packages.rows.append(
+                PackageContainerRow(
+                    row_id=row_id,
+                    semantic_level=semantic_level,
+                    container_number=(
+                        fact(
+                            "container_number",
+                            (
+                                container_match.group("value").upper()
+                                if container_match is not None
+                                else context_container[0]
+                            ),
+                            "Row container number",
+                            anchor_line=(
+                                line
+                                if container_match is not None
+                                else context_container[1]
+                            ),
+                            anchor_line_number=(
+                                line_number
+                                if container_match is not None
+                                else context_container[2]
+                            ),
+                        )
+                        if container_match is not None or context_container is not None
+                        else None
+                    ),
+                    package_count=package_count,
+                    package_type=package_type,
+                    net_weight=net_weight,
+                    gross_weight=gross_weight,
+                    shipping_marks=(
+                        fact(
+                            "shipping_marks",
+                            marks_match.group("value").strip(" .,:#-"),
+                            "Row shipping marks",
+                        )
+                        if marks_match
+                        else None
+                    ),
+                    complete=complete,
+                    notes=(
+                        "One or more package count, type, net mass, or gross mass fields are missing."
+                        if not complete
+                        else ""
+                    ),
+                )
+            )
+
+    def _package_row_weight_match(
+        self,
+        line: str,
+        *,
+        gross: bool,
+    ) -> re.Match[str] | None:
+        """Return a labelled gross or net mass match from one packing row."""
+
+        label = (
+            r"gross(?:\s+weight)?|brutto|bruto|brüt|бруто"
+            if gross
+            else r"net(?:\s+weight)?|netto|нето|нетно"
+        )
+        return re.search(
+            rf"\b(?:{label})\b\s*[:#-]?\s*"
+            rf"(?P<amount>{self._AMOUNT_PATTERN})\s*"
+            r"(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
+            line,
+            re.IGNORECASE,
+        )
+
+    def _resolve_package_totals(self, bundle: DeclarationFactBundle) -> None:
+        """Populate shipment scalars only from reconciled package-row totals."""
+
+        rows = bundle.packages.rows
+        if not rows:
+            return
+        bundle.packages.package_count = None
+        bundle.packages.package_type = None
+        bundle.packages.net_weight = None
+        bundle.packages.gross_weight = None
+
+        details = [
+            row
+            for row in rows
+            if row.semantic_level == DeclarationAmountSemanticLevel.LINE
+            or (
+                row.semantic_level
+                == DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+                and row.container_number is not None
+            )
+        ]
+        totals = [
+            row
+            for row in rows
+            if row.semantic_level == DeclarationAmountSemanticLevel.PACKET_TOTAL
+            or (
+                row.semantic_level
+                == DeclarationAmountSemanticLevel.DOCUMENT_TOTAL
+                and row.container_number is None
+            )
+        ]
+        detail_groups = self._distinct_package_detail_groups(details)
+        for field_name in ("package_count", "net_weight", "gross_weight"):
+            resolved = self._resolved_package_numeric_fact(
+                field_name,
+                detail_groups=detail_groups,
+                totals=totals,
+            )
+            if resolved is not None:
+                setattr(bundle.packages, field_name, resolved)
+
+        package_type = self._resolved_package_type_fact(
+            detail_groups=detail_groups,
+            totals=totals,
+        )
+        if package_type is not None:
+            bundle.packages.package_type = package_type
+
+        distinct_containers = {
+            str(row.container_number.value).strip().upper()
+            for row in details
+            if row.container_number is not None
+        }
+        if len(distinct_containers) > 1:
+            bundle.transport.container_number = None
+
+    @staticmethod
+    def _distinct_package_detail_groups(
+        details: list[PackageContainerRow],
+    ) -> list[list[PackageContainerRow]]:
+        """Group repeated representations of the same physical container."""
+
+        grouped: dict[str, list[PackageContainerRow]] = {}
+        for row in details:
+            identity = (
+                str(row.container_number.value).strip().upper()
+                if row.container_number is not None
+                else row.row_id
+            )
+            grouped.setdefault(identity, []).append(row)
+        return list(grouped.values())
+
+    def _resolved_package_numeric_fact(
+        self,
+        field_name: str,
+        *,
+        detail_groups: list[list[PackageContainerRow]],
+        totals: list[PackageContainerRow],
+    ) -> DeclarationFact | None:
+        """Resolve one numeric package total when all representations agree."""
+
+        detail_facts: list[DeclarationFact] = []
+        for group in detail_groups:
+            facts = [
+                fact
+                for row in group
+                if (fact := getattr(row, field_name)) is not None
+            ]
+            if not facts:
+                detail_facts = []
+                break
+            values = [self._package_numeric_value(fact, field_name) for fact in facts]
+            if any(value is None for value in values) or len(set(values)) != 1:
+                return None
+            detail_facts.append(facts[0])
+
+        total_facts = [
+            fact
+            for row in totals
+            if (fact := getattr(row, field_name)) is not None
+        ]
+        total_values = [self._package_numeric_value(fact, field_name) for fact in total_facts]
+        if any(value is None for value in total_values) or len(set(total_values)) > 1:
+            return None
+        detail_sum = (
+            sum(
+                (
+                    self._package_numeric_value(fact, field_name)
+                    for fact in detail_facts
+                ),
+                start=0,
+            )
+            if detail_facts
+            else None
+        )
+        explicit_total = total_values[0] if total_values else None
+        if explicit_total is not None:
+            if detail_sum is not None and detail_sum != explicit_total:
+                return None
+            return self._package_scalar_fact(
+                total_facts[0],
+                field_name=field_name,
+            )
+        if len(detail_facts) < 2 or detail_sum is None:
+            return None
+        return self._derived_package_scalar_fact(
+            detail_facts,
+            field_name=field_name,
+            value=detail_sum,
+        )
+
+    def _resolved_package_type_fact(
+        self,
+        *,
+        detail_groups: list[list[PackageContainerRow]],
+        totals: list[PackageContainerRow],
+    ) -> DeclarationFact | None:
+        """Resolve package type only when detail and aggregate rows agree."""
+
+        detail_facts: list[DeclarationFact] = []
+        for group in detail_groups:
+            group_facts = [
+                row.package_type
+                for row in group
+                if row.package_type is not None
+            ]
+            if not group_facts:
+                continue
+            if len(
+                {
+                    str(fact.value).strip().casefold()
+                    for fact in group_facts
+                }
+            ) != 1:
+                return None
+            detail_facts.append(group_facts[0])
+        total_facts = [row.package_type for row in totals if row.package_type is not None]
+        normalized = {
+            str(fact.value).strip().casefold()
+            for fact in [*detail_facts, *total_facts]
+        }
+        if not normalized or len(normalized) != 1:
+            return None
+        selected = total_facts[0] if total_facts else (
+            detail_facts[0] if len(detail_facts) >= 2 else None
+        )
+        if selected is None:
+            return None
+        return selected.model_copy(
+            update={
+                "key": "package.package_type",
+                "label": "Package type",
+                "notes": "Resolved from linked package/container rows.",
+            },
+            deep=True,
+        )
+
+    def _package_numeric_value(
+        self,
+        fact: DeclarationFact,
+        field_name: str,
+    ) -> float | None:
+        """Return a package count or mass normalized for reconciliation."""
+
+        amount_match = re.search(self._AMOUNT_PATTERN, str(fact.value))
+        parsed = (
+            self._parse_decimal_amount(amount_match.group(0))
+            if amount_match is not None
+            else None
+        )
+        if parsed is None:
+            return None
+        if field_name in {"net_weight", "gross_weight"} and re.search(
+            r"\b(?:t|tonne|tonnes)\b",
+            str(fact.value),
+            re.IGNORECASE,
+        ):
+            return parsed * 1000
+        return parsed
+
+    def _package_scalar_fact(
+        self,
+        fact: DeclarationFact,
+        *,
+        field_name: str,
+    ) -> DeclarationFact:
+        """Copy an explicit aggregate row fact into the shipment scalar."""
+
+        return fact.model_copy(
+            update={
+                "key": f"package.{field_name}",
+                "label": self._package_scalar_label(field_name),
+                "value": fact.value,
+                "notes": "Resolved from an explicit aggregate package row.",
+            },
+            deep=True,
+        )
+
+    def _derived_package_scalar_fact(
+        self,
+        facts: list[DeclarationFact],
+        *,
+        field_name: str,
+        value: float,
+    ) -> DeclarationFact:
+        """Build a shipment scalar from all distinct complete container rows."""
+
+        anchors = [
+            anchor.model_copy(deep=True)
+            for fact in facts
+            for anchor in fact.anchors
+        ]
+        return DeclarationFact(
+            key=f"package.{field_name}",
+            category=DeclarationFactCategory.PACKAGE,
+            value=self._package_scalar_value(field_name, value),
+            label=self._package_scalar_label(field_name),
+            confidence=min(fact.confidence for fact in facts),
+            anchors=anchors,
+            material=True,
+            requires_confirmation=True,
+            notes="Derived by summing all distinct linked container rows.",
+        )
+
+    @staticmethod
+    def _package_scalar_label(field_name: str) -> str:
+        """Return the declaration label for one package scalar."""
+
+        return {
+            "package_count": "Package count",
+            "net_weight": "Net weight",
+            "gross_weight": "Gross weight",
+        }[field_name]
+
+    @staticmethod
+    def _package_scalar_value(field_name: str, value: float) -> str:
+        """Return a stable declaration value for one package scalar."""
+
+        normalized = f"{value:.6f}".rstrip("0").rstrip(".")
+        return normalized if field_name == "package_count" else f"{normalized} KG"
+
+    def _normalized_package_number(self, value: str) -> str:
+        """Normalize a package count without losing decimal precision."""
+
+        parsed = self._parse_decimal_amount(value)
+        return self._package_scalar_value("package_count", parsed) if parsed is not None else value
+
+    def _normalized_package_mass(self, amount: str, unit: str) -> str:
+        """Preserve one source mass while reconciliation normalizes internally."""
+
+        return f"{amount} {unit.upper()}"
 
     def _extract_transport_declaration_facts(
         self,

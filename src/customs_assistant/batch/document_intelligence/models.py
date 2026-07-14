@@ -2222,6 +2222,76 @@ class DeclarationFact(BaseModel):
         )
 
 
+class DeclarationAmountSemanticLevel(StrEnum):
+    """Aggregation scope carried by an extracted monetary or packing value."""
+
+    LINE = "line"
+    SUBTOTAL = "subtotal"
+    DOCUMENT_TOTAL = "document_total"
+    PACKET_TOTAL = "packet_total"
+
+
+class DeclarationAmountRecord(BaseModel):
+    """One invoice amount with explicit aggregation scope and provenance.
+
+    Args:
+        record_id: Stable source-derived amount identifier.
+        semantic_level: Whether the amount is a line, subtotal, document total,
+            or packet total.
+        amount: Extracted amount fact with source anchors.
+        complete: Whether the source says the amount covers its stated scope.
+        related_line_ids: Goods line identifiers represented by the amount.
+        notes: Reviewer-facing scope explanation.
+    """
+
+    record_id: str = Field(min_length=1)
+    semantic_level: DeclarationAmountSemanticLevel
+    amount: DeclarationFact
+    complete: bool = True
+    related_line_ids: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class PackageContainerRow(BaseModel):
+    """Package, mass, container, and marks facts linked to one source row.
+
+    Args:
+        row_id: Stable source-derived row identifier.
+        semantic_level: Detail-row or aggregate scope stated by the source.
+        container_number: Container identifier linked to this row.
+        package_count: Package count linked to this row.
+        package_type: Package type linked to this row.
+        net_weight: Net mass linked to this row.
+        gross_weight: Gross mass linked to this row.
+        shipping_marks: Shipping marks linked to this row.
+        complete: Whether the row contains enough facts for safe aggregation.
+        notes: Reviewer-facing scope explanation.
+    """
+
+    row_id: str = Field(min_length=1)
+    semantic_level: DeclarationAmountSemanticLevel = DeclarationAmountSemanticLevel.LINE
+    container_number: DeclarationFact | None = None
+    package_count: DeclarationFact | None = None
+    package_type: DeclarationFact | None = None
+    net_weight: DeclarationFact | None = None
+    gross_weight: DeclarationFact | None = None
+    shipping_marks: DeclarationFact | None = None
+    complete: bool = True
+    notes: str = ""
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated facts linked to this package row."""
+
+        return _present_facts(
+            self.container_number,
+            self.package_count,
+            self.package_type,
+            self.net_weight,
+            self.gross_weight,
+            self.shipping_marks,
+        )
+
+
 class ShipmentDeclarationFacts(BaseModel):
     """Shipment-level declaration facts."""
 
@@ -2283,6 +2353,7 @@ class PackageDeclarationFacts(BaseModel):
     package_type: DeclarationFact | None = None
     gross_weight: DeclarationFact | None = None
     net_weight: DeclarationFact | None = None
+    rows: list[PackageContainerRow] = Field(default_factory=list)
 
     def facts(self) -> list[DeclarationFact]:
         """Return populated package facts.
@@ -2291,12 +2362,15 @@ class PackageDeclarationFacts(BaseModel):
             Non-empty declaration facts.
         """
 
-        return _present_facts(
+        facts = _present_facts(
             self.package_count,
             self.package_type,
             self.gross_weight,
             self.net_weight,
         )
+        for row in self.rows:
+            facts.extend(row.facts())
+        return facts
 
 
 class TransportDeclarationFacts(BaseModel):
@@ -2336,6 +2410,7 @@ class InvoiceDeclarationFacts(BaseModel):
     goods_value: DeclarationFact | None = None
     tax_amount: DeclarationFact | None = None
     total_amount: DeclarationFact | None = None
+    amount_records: list[DeclarationAmountRecord] = Field(default_factory=list)
 
     def facts(self) -> list[DeclarationFact]:
         """Return populated invoice facts.
@@ -2344,13 +2419,15 @@ class InvoiceDeclarationFacts(BaseModel):
             Non-empty declaration facts.
         """
 
-        return _present_facts(
+        facts = _present_facts(
             self.invoice_number,
             self.invoice_date,
             self.goods_value,
             self.tax_amount,
             self.total_amount,
         )
+        facts.extend(record.amount for record in self.amount_records)
+        return facts
 
 
 class CurrencyDeclarationFacts(BaseModel):
