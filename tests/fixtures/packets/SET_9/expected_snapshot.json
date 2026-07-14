@@ -246,7 +246,7 @@
     }
   ],
   "valuation_worksheet": {
-    "can_approve": true,
+    "can_approve": false,
     "currency": "EUR",
     "declaration_currency": "BGN",
     "declaration_exchange_rate": "1.95583",
@@ -297,7 +297,7 @@
       },
       {
         "action_id": "docbundle-8f1b2c09272d:charge:freight-to-border",
-        "blocking": false,
+        "blocking": true,
         "field_path": "valuation.freight_amount"
       },
       {

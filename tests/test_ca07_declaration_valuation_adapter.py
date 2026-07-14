@@ -340,9 +340,11 @@ async def test_set6_style_worksheet_explains_every_charge_decision() -> None:
     assert port_charge.review_required is True
     assert any(
         action.action_id.endswith(f"charge:{port_charge.charge_id}")
-        and action.severity == "review_required"
+        and action.severity == "blocking"
+        and action.blocking
         for action in worksheet.review_actions
     )
+    assert worksheet.can_approve is False
     inland_transport = next(
         charge
         for charge in charges

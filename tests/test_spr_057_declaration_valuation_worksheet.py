@@ -498,7 +498,11 @@ async def test_internal_eu_freight_override_refreshes_deduction_ledger() -> None
     assert override_charge.amount == Decimal("55.00")
     assert override_charge.decision == "exclude"
     assert override_charge.legal_category == "UCC Article 72(a)"
-    assert override_charge.review_required is False
+    assert override_charge.review_required is True
+    assert override_charge.customs_value_decision == "exclude"
+    assert override_charge.customs_value_review_required is False
+    assert override_charge.import_vat_decision == "review_required"
+    assert override_charge.import_vat_review_required is True
     assert original_charge.decision == "review_required"
     assert original_charge.review_required is True
     assert "superseded" in original_charge.reason.casefold()

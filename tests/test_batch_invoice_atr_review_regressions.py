@@ -1650,7 +1650,7 @@ async def test_set5_invoice_date_and_freight_value_convert_to_bgn() -> None:
         declaration_currency="BGN",
     )
 
-    assert worksheet.lines[0].valuation_result.customs_value == Decimal("21500.00")
+    assert worksheet.lines[0].valuation_result.customs_value == Decimal("20250.00")
     assert worksheet.lines[0].valuation_input.allow_insurance_estimate is False
     assert worksheet.lines[0].valuation_input.insurance_estimated is False
     assert worksheet.lines[0].valuation_input.additions.insurance == Decimal("0")
@@ -1658,11 +1658,18 @@ async def test_set5_invoice_date_and_freight_value_convert_to_bgn() -> None:
         "insurance_cost_missing_no_estimate" in warning
         for warning in worksheet.lines[0].valuation_input.warnings
     )
-    assert worksheet.total_customs_value_eur == Decimal("21500.00")
+    assert worksheet.total_customs_value_eur == Decimal("20250.00")
     assert worksheet.declaration_currency == "BGN"
-    assert worksheet.total_customs_value_declaration_currency == Decimal("42050.35")
+    assert worksheet.total_customs_value_declaration_currency == Decimal("39605.56")
     assert worksheet.lines[0].declaration_currency_output is not None
-    assert worksheet.lines[0].declaration_currency_output.customs_value == Decimal("42050.35")
+    assert worksheet.lines[0].declaration_currency_output.customs_value == Decimal("39605.56")
+    assert worksheet.can_approve is False
+    assert any(
+        action.blocking
+        and "pre-entry" in action.reason
+        and "post-entry" in action.reason
+        for action in worksheet.review_actions
+    )
 
 
 def test_atr_movement_certificate_reports_atr_proof() -> None:
