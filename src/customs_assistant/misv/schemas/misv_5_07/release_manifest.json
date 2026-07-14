@@ -22,6 +22,7 @@
     {"artifact_id":"xsd-cusdec","relative_path":"xsd/cusdec.xsd","availability":"available","sha256":"d2cced2ba1dcff601c94cc990ace8f324d3ca9b84c70c3136299097a3c533a8f","source_status":"inspected"},
     {"artifact_id":"xsd-types","relative_path":"xsd/types.xsd","availability":"available","sha256":"0f643b01d70ce30ae03d8a964ca3a20b303090bf2ee1d12021ebf6a9364e9371","source_status":"inspected"},
     {"artifact_id":"xsd-xmldsig","relative_path":"xsd/xmldsig-core-schema.xsd","availability":"available","sha256":"89e9556662a4d3bff0ff34acac02bcb2611dbc2ecd2cc3ce9f853883ed06d837","source_status":"inspected"},
+    {"artifact_id":"release-archive","availability":"unavailable","source_status":"not_checked","reason":"The archive filename and reported digest are recorded, but exact retained bytes or an approved external retention reference are unavailable."},
     {"artifact_id":"business-rules-workbook","availability":"unavailable","source_status":"not_checked","reason":"Workbook storage/reference rights and exact bytes are not approved in this repository."},
     {"artifact_id":"wsdl","availability":"unavailable","source_status":"not_checked","reason":"WSDL is outside the unsigned local-draft scope."},
     {"artifact_id":"release-notes","availability":"unavailable","source_status":"not_checked","reason":"Release-note bytes and publisher provenance are not retained."}

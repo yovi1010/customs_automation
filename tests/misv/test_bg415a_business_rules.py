@@ -38,6 +38,8 @@ def test_rules_are_stable_and_cite_sources() -> None:
     for rule_id, clause in (
         ("BG415A.BR.TOTAL_ITEMS.001", "LC-ITEM-COUNT-001"),
         ("BG415A.BR.GROSS_MASS.001", "LC-GROSS-MASS-001"),
+        ("BG415A.BR.NET_MASS.001", "LC-NET-MASS-001"),
+        ("BG415A.BR.TOTAL_PACKAGES.001", "LC-PACKAGE-COUNT-001"),
         ("BG415A.BR.INVOICE_TOTAL.001", "LC-INVOICE-TOTAL-001"),
         ("BG415A.BR.NET_LE_GROSS.001", "LC-NET-GROSS-001"),
     ):
@@ -79,7 +81,12 @@ def test_mass_rules_fail_deterministically() -> None:
     changed = declaration.model_copy(
         update={
             "dechea": declaration.dechea.model_copy(
-                update={"total_gross_mass_kg": Decimal("1.00"), "total_number_of_items": 99}
+                update={
+                    "total_gross_mass_kg": Decimal("1.00"),
+                    "total_net_mass_kg": Decimal("1.00"),
+                    "total_number_of_items": 99,
+                    "total_packages": 99,
+                }
             ),
             "goods_shipment": shipment,
         }
@@ -89,7 +96,9 @@ def test_mass_rules_fail_deterministically() -> None:
     by_id = {result.rule_id: result for result in results}
 
     assert by_id["BG415A.BR.GROSS_MASS.001"].status is ConformanceStatus.FAILED
+    assert by_id["BG415A.BR.NET_MASS.001"].status is ConformanceStatus.FAILED
     assert by_id["BG415A.BR.NET_LE_GROSS.001"].status is ConformanceStatus.FAILED
+    assert by_id["BG415A.BR.TOTAL_PACKAGES.001"].status is ConformanceStatus.FAILED
     assert by_id["BG415A.BR.TOTAL_ITEMS.001"].status is ConformanceStatus.FAILED
 
 

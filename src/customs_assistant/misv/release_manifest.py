@@ -13,6 +13,16 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from customs_assistant.misv.bg415a.business_rules import REQUIRED_BG415A_RULE_FAMILIES
+
+REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES = {
+    "root_xsd": frozenset({"bg415a-xsd", "xsd-bg415a"}),
+    "release_archive": frozenset({"release-archive"}),
+    "business_rules_workbook": frozenset({"business-rules-workbook"}),
+    "wsdl": frozenset({"wsdl"}),
+    "release_notes": frozenset({"release-notes"}),
+}
+
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -20,6 +30,7 @@ class _Model(BaseModel):
 
 class ArtifactAvailability(StrEnum):
     AVAILABLE = "available"
+    REFERENCED = "referenced"
     UNAVAILABLE = "unavailable"
     NOT_CHECKED = "not_checked"
 
@@ -33,16 +44,38 @@ class MisvArtifactRecord(_Model):
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     source_status: Literal["inspected", "not_checked"]
     reason: str | None = None
+    external_reference: str | None = None
+    retention_policy_id: str | None = None
+    retention_status: Literal["approved", "not_checked"] = "not_checked"
 
     @model_validator(mode="after")
     def validate_availability(self) -> Self:
         if self.availability is ArtifactAvailability.AVAILABLE:
             if not self.relative_path or not self.sha256 or self.source_status != "inspected":
                 raise ValueError("available artifact requires an inspected path and checksum")
+            if self.external_reference or self.retention_policy_id or self.retention_status != "not_checked":
+                raise ValueError("locally available artifact cannot claim external retention")
             path = Path(self.relative_path)
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError("artifact path must remain within the release root")
-        elif self.relative_path is not None or self.sha256 is not None:
+        elif self.availability is ArtifactAvailability.REFERENCED:
+            if (
+                self.relative_path is not None
+                or not self.sha256
+                or self.source_status != "inspected"
+                or not self.external_reference
+                or not self.retention_policy_id
+                or self.retention_status != "approved"
+                or self.reason is not None
+            ):
+                raise ValueError("referenced artifact requires a checksum and approved retention reference")
+        elif (
+            self.relative_path is not None
+            or self.sha256 is not None
+            or self.external_reference is not None
+            or self.retention_policy_id is not None
+            or self.retention_status != "not_checked"
+        ):
             raise ValueError("unavailable or not-checked artifact cannot claim a stored file")
         elif self.source_status != "not_checked" or not self.reason:
             raise ValueError("unavailable artifact requires an explicit not_checked reason")
@@ -104,13 +137,50 @@ class PromotionGateReport(_Model):
     checked_count: int = Field(ge=0)
     failed_count: int = Field(ge=0)
     blocking_not_checked_count: int = Field(ge=0)
+    accepted_fixture_count: int = Field(default=0, ge=0)
+    rejected_fixture_count: int = Field(default=0, ge=0)
+    fixture_corpus_id: str | None = None
+    fixture_corpus_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    covered_rule_families: tuple[str, ...] = ()
     passed: bool
 
     @model_validator(mode="after")
     def validate_result(self) -> Self:
-        expected = self.checked_count > 0 and self.failed_count == 0 and self.blocking_not_checked_count == 0
+        fixture_coverage = True
+        if self.gate_id == "fixtures":
+            fixture_coverage = (
+                self.accepted_fixture_count > 0
+                and self.rejected_fixture_count > 0
+                and self.checked_count >= self.accepted_fixture_count + self.rejected_fixture_count
+                and bool(self.fixture_corpus_id)
+                and self.fixture_corpus_sha256 is not None
+            )
+        elif (
+            self.accepted_fixture_count
+            or self.rejected_fixture_count
+            or self.fixture_corpus_id is not None
+            or self.fixture_corpus_sha256 is not None
+        ):
+            raise ValueError("fixture corpus evidence is only valid for the fixtures gate")
+
+        conformance_coverage = True
+        if self.gate_id == "conformance":
+            conformance_coverage = set(REQUIRED_BG415A_RULE_FAMILIES) <= set(
+                self.covered_rule_families
+            ) and self.checked_count >= len(REQUIRED_BG415A_RULE_FAMILIES)
+        elif self.covered_rule_families:
+            raise ValueError("rule-family coverage is only valid for the conformance gate")
+
+        expected = (
+            self.checked_count > 0
+            and self.failed_count == 0
+            and self.blocking_not_checked_count == 0
+            and fixture_coverage
+            and conformance_coverage
+        )
         if self.passed != expected:
             raise ValueError("promotion gate pass state does not match its counts")
+        object.__setattr__(self, "covered_rule_families", tuple(sorted(set(self.covered_rule_families))))
         return self
 
 
@@ -153,6 +223,8 @@ class ReleasePromotionEvidence(_Model):
 
     gates: tuple[PromotionGateRecord, ...]
     specialist_approval_id: str
+    specialist_jurisdiction: Literal["BG", "not_checked"] = "not_checked"
+    specialist_rule_coverage_status: Literal["approved", "not_checked"] = "not_checked"
     rollback_release_id: str | None = None
 
     @model_validator(mode="after")
@@ -304,9 +376,13 @@ def evaluate_release_promotion(
     gates.update(
         {
             "specialist": bool(evidence.specialist_approval_id),
+            "specialist_jurisdiction": evidence.specialist_jurisdiction == "BG",
+            "specialist_rule_coverage": evidence.specialist_rule_coverage_status == "approved",
             "manifest_specialist_status": manifest.specialist_approval_status == "approved",
             "effective_date": manifest.effective_date_status == "verified",
             "authority": manifest.authority_status == "authoritative_verified",
+            "required_artifacts": _required_release_artifacts_ready(manifest),
+            "retention": _required_release_retention_ready(manifest),
         }
     )
     failed = tuple(name for name, passed in gates.items() if not passed)
@@ -316,6 +392,43 @@ def evaluate_release_promotion(
         failed_gates=failed,
         rollback_release_id=evidence.rollback_release_id,
     )
+
+
+def _required_release_artifacts_ready(manifest: MisvReleaseManifest) -> bool:
+    return all(
+        any(
+            artifact.artifact_id in artifact_ids
+            and artifact.availability in {ArtifactAvailability.AVAILABLE, ArtifactAvailability.REFERENCED}
+            and artifact.source_status == "inspected"
+            and artifact.sha256 is not None
+            for artifact in manifest.artifacts
+        )
+        for artifact_ids in REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES.values()
+    )
+
+
+def _required_release_retention_ready(manifest: MisvReleaseManifest) -> bool:
+    if manifest.storage_rights_status != "approved_subset":
+        return False
+    for artifact_ids in REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES.values():
+        retained = next(
+            (
+                artifact
+                for artifact in manifest.artifacts
+                if artifact.artifact_id in artifact_ids
+                and artifact.availability in {ArtifactAvailability.AVAILABLE, ArtifactAvailability.REFERENCED}
+            ),
+            None,
+        )
+        if retained is None:
+            return False
+        if retained.availability is ArtifactAvailability.REFERENCED and (
+            retained.retention_status != "approved"
+            or not retained.retention_policy_id
+            or not retained.external_reference
+        ):
+            return False
+    return True
 
 
 def load_misv_release_manifest(path: str | Path) -> MisvReleaseManifest:
@@ -370,6 +483,7 @@ def misv_release_manifest_sha256(manifest: MisvReleaseManifest) -> str:
 
 
 __all__ = [
+    "REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES",
     "ArtifactAvailability",
     "ManifestVerificationIssue",
     "ManifestVerificationResult",

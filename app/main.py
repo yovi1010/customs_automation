@@ -6254,10 +6254,15 @@ def _bg415a_stored_profiles(owner_id: str) -> list[object]:
 def _bg415a_readiness_panel(readiness_view) -> object:
     """Render grouped BG415A readiness blockers and warnings."""
 
+    xsd_notice = P(
+        "Local XSD validation checks XML structure only; it does not mean Bulgarian Customs accepted the declaration.",
+        style="color:#92400E; font-size:12px; margin:8px 0 0;",
+    )
     if not readiness_view.sections:
         return Div(
             H3("Readiness", style="font-size:16px; font-weight:700; color:#0F172A;"),
             P("No blocking readiness issues were found.", style="color:#166534; margin:0;"),
+            xsd_notice,
             id="bg415a-readiness",
             style=_bg415a_panel_style(),
         )
@@ -6267,6 +6272,7 @@ def _bg415a_readiness_panel(readiness_view) -> object:
             f"{readiness_view.blocking_count} blockers, {readiness_view.review_count} review items",
             style="color:#64748B; font-size:13px; margin-bottom:16px;",
         ),
+        xsd_notice,
         *[
             Div(
                 H4(section.title, style="font-size:14px; font-weight:700; color:#334155;"),

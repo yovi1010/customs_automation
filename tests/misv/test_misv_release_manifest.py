@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from customs_assistant.misv.bg415a.business_rules import REQUIRED_BG415A_RULE_FAMILIES
 from customs_assistant.misv.release_manifest import (
     ArtifactAvailability,
     MisvArtifactRecord,
@@ -51,6 +52,33 @@ def _manifest(checksum: str) -> dict[str, object]:
             },
         ],
     }
+
+
+def _promotable_manifest(checksum: str) -> dict[str, object]:
+    """Return synthetic evidence-complete metadata for activation tests only."""
+
+    payload = _manifest(checksum)
+    payload["artifacts"] = [
+        payload["artifacts"][0],  # type: ignore[index]
+        *(
+            {
+                "artifact_id": artifact_id,
+                "availability": "referenced",
+                "sha256": digest * 64,
+                "source_status": "inspected",
+                "external_reference": f"retention://synthetic-misv-5.07/{artifact_id}",
+                "retention_policy_id": "synthetic-release-evidence-v1",
+                "retention_status": "approved",
+            }
+            for artifact_id, digest in (
+                ("release-archive", "b"),
+                ("business-rules-workbook", "c"),
+                ("wsdl", "d"),
+                ("release-notes", "e"),
+            )
+        ),
+    ]
+    return payload
 
 
 def test_manifest_load_is_typed_and_deterministic(tmp_path):
@@ -131,7 +159,7 @@ def test_durable_activation_blocks_failed_corpus_and_records_rollback(tmp_path):
     checksum = hashlib.sha256(b"schema").hexdigest()
     prior_manifest = MisvReleaseManifest.model_validate(
         {
-            **_manifest(checksum),
+            **_promotable_manifest(checksum),
             "release_id": "misv-5.06",
             "authority_status": "authoritative_verified",
             "specialist_approval_status": "approved",
@@ -182,7 +210,7 @@ def test_repeated_activation_appends_unique_events(tmp_path) -> None:
     artifact.write_bytes(b"schema")
     manifest = MisvReleaseManifest.model_validate(
         {
-            **_manifest(hashlib.sha256(b"schema").hexdigest()),
+            **_promotable_manifest(hashlib.sha256(b"schema").hexdigest()),
             "authority_status": "authoritative_verified",
             "specialist_approval_status": "approved",
         }
@@ -216,7 +244,7 @@ def test_activate_rollback_reactivate_cycle_preserves_every_occurrence(tmp_path)
     checksum = hashlib.sha256(b"schema").hexdigest()
     release_a = MisvReleaseManifest.model_validate(
         {
-            **_manifest(checksum),
+            **_promotable_manifest(checksum),
             "release_id": "misv-a",
             "authority_status": "authoritative_verified",
             "specialist_approval_status": "approved",
@@ -267,7 +295,7 @@ def test_concurrent_repeated_activation_keeps_all_events_and_valid_pointer(tmp_p
     artifact.write_bytes(b"schema")
     manifest = MisvReleaseManifest.model_validate(
         {
-            **_manifest(hashlib.sha256(b"schema").hexdigest()),
+            **_promotable_manifest(hashlib.sha256(b"schema").hexdigest()),
             "authority_status": "authoritative_verified",
             "specialist_approval_status": "approved",
         }
@@ -308,14 +336,29 @@ def _promotion_evidence(
                     runner_id=f"synthetic-{gate_id}-runner",
                     runner_version="v1",
                     checked_at=datetime(2026, 7, 12, tzinfo=UTC),
-                    checked_count=1,
+                    checked_count=(
+                        2
+                        if gate_id == "fixtures"
+                        else len(REQUIRED_BG415A_RULE_FAMILIES)
+                        if gate_id == "conformance"
+                        else 1
+                    ),
                     failed_count=1 if gate_id == "corpus" and not corpus_passed else 0,
                     blocking_not_checked_count=0,
+                    accepted_fixture_count=1 if gate_id == "fixtures" else 0,
+                    rejected_fixture_count=1 if gate_id == "fixtures" else 0,
+                    fixture_corpus_id=(
+                        "synthetic-anonymized-bg415a-accepted-rejected-v1" if gate_id == "fixtures" else None
+                    ),
+                    fixture_corpus_sha256="f" * 64 if gate_id == "fixtures" else None,
+                    covered_rule_families=(REQUIRED_BG415A_RULE_FAMILIES if gate_id == "conformance" else ()),
                     passed=corpus_passed if gate_id == "corpus" else True,
                 )
             )
             for gate_id in ("schema", "fixtures", "corpus", "conformance")
         ),
         specialist_approval_id=specialist_id,
+        specialist_jurisdiction="BG",
+        specialist_rule_coverage_status="approved",
         rollback_release_id=rollback_release_id,
     )

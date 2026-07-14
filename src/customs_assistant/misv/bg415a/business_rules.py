@@ -7,13 +7,31 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from customs_assistant.misv.bg415a.models import Bg415ADraftCheckStatus, Bg415ADraftDeclaration
+if TYPE_CHECKING:
+    from customs_assistant.misv.bg415a.models import Bg415ADraftDeclaration
 
 LOCAL_POLICY_SOURCE: Final = "docs/misv_bg415a_limitations.md#versioned-conformance-evidence"
+REQUIRED_BG415A_RULE_FAMILIES: Final = (
+    "AUTHORIZATION",
+    "CURRENCY",
+    "CUSTOMS_OFFICE",
+    "DOCUMENT_CODE",
+    "GROSS_MASS",
+    "GUARANTEE",
+    "INVOICE_TOTAL",
+    "NET_LE_GROSS",
+    "NET_MASS",
+    "PARTY_IDENTIFIER",
+    "PROCEDURE_PREFERENCE",
+    "SUPPLEMENTARY_UNIT",
+    "TARIC_NTM_CURRENTNESS",
+    "TOTAL_ITEMS",
+    "TOTAL_PACKAGES",
+)
 
 
 class ConformanceStatus(StrEnum):
@@ -155,6 +173,24 @@ def evaluate_bg415a_business_rules(
             "Header gross mass equals the sum of item gross masses.",
             affected=tuple(item.line_id for item in items),
         ),
+        _optional_total_result(
+            rule_id="BG415A.BR.NET_MASS.001",
+            header_value=declaration.dechea.total_net_mass_kg,
+            component_values=tuple(item.measures.net_mass_kg for item in items),
+            field_path="DECHEA.total_net_mass_kg",
+            source=f"{LOCAL_POLICY_SOURCE} clause LC-NET-MASS-001",
+            message="Header net mass equals the sum of item net masses.",
+            affected=tuple(item.line_id for item in items),
+        ),
+        _optional_total_result(
+            rule_id="BG415A.BR.TOTAL_PACKAGES.001",
+            header_value=declaration.dechea.total_packages,
+            component_values=tuple(package.number_of_packages for item in items for package in item.packages),
+            field_path="DECHEA.total_packages",
+            source=f"{LOCAL_POLICY_SOURCE} clause LC-PACKAGE-COUNT-001",
+            message="Header package count equals the sum of item package counts.",
+            affected=tuple(item.line_id for item in items),
+        ),
         _result(
             "BG415A.BR.INVOICE_TOTAL.001",
             declaration.dechea.total_amount_invoiced is not None
@@ -250,6 +286,39 @@ def _result(
     )
 
 
+def _optional_total_result(
+    *,
+    rule_id: str,
+    header_value: Decimal | int | None,
+    component_values: tuple[Decimal | int | None, ...],
+    field_path: str,
+    source: str,
+    message: str,
+    affected: tuple[str, ...],
+) -> BusinessRuleResult:
+    """Reconcile an optional header total without treating absent data as checked."""
+
+    if header_value is None or any(value is None for value in component_values):
+        return BusinessRuleResult(
+            rule_id=rule_id,
+            status=ConformanceStatus.NOT_CHECKED,
+            severity=RuleSeverity.BLOCKING,
+            field_path=field_path,
+            source_reference=source,
+            message=f"Not checked: {message} Required total components are missing.",
+            reviewer_action=("Complete the approved declaration snapshot and rerun conformance."),
+            affected_line_ids=affected,
+        )
+    return _result(
+        rule_id,
+        sum(component_values, Decimal(0)) == header_value,
+        field_path,
+        source,
+        message,
+        affected=affected,
+    )
+
+
 def _currency_result(
     declaration: Bg415ADraftDeclaration,
     codes: CodeListSnapshot | None,
@@ -300,32 +369,36 @@ def _currency_result(
 
 
 def _scope_results(declaration: Bg415ADraftDeclaration) -> list[BusinessRuleResult]:
+    del declaration  # Scope inventory is blocking until authoritative sources are implemented.
     areas = (
         (
             "SUPPLEMENTARY_UNIT",
             "supplementary-unit applicability requires an authoritative TARIC measure",
-            declaration.draft_scope.taric_enrichment.status,
         ),
         (
             "DOCUMENT_CODE",
             "document-code conditions require the authoritative workbook and current TARIC/NTM",
-            declaration.draft_scope.ntm_enrichment.status,
         ),
         (
             "PROCEDURE_PREFERENCE",
             "procedure/preference combinations require the authoritative workbook",
-            Bg415ADraftCheckStatus.NOT_CHECKED,
         ),
-        ("GUARANTEE", "guarantee applicability is not implemented", declaration.draft_scope.guarantee.status),
+        ("GUARANTEE", "guarantee applicability is not implemented"),
         (
             "AUTHORIZATION",
             "authorization applicability is deferred",
-            declaration.draft_scope.authorization_request_8f.status,
         ),
         (
             "TARIC_NTM_CURRENTNESS",
             "current TARIC/NTM enrichment is required",
-            declaration.draft_scope.taric_enrichment.status,
+        ),
+        (
+            "PARTY_IDENTIFIER",
+            "party identifier formats and role requirements need approved national rules and code lists",
+        ),
+        (
+            "CUSTOMS_OFFICE",
+            "customs-office validity needs an approved current national office code list",
         ),
     )
     return [
@@ -338,7 +411,7 @@ def _scope_results(declaration: Bg415ADraftDeclaration) -> list[BusinessRuleResu
             message=message,
             reviewer_action="Provide approved, version-pinned source evidence and implement the cited rule before promotion.",
         )
-        for name, message, _status in areas
+        for name, message in areas
     ]
 
 

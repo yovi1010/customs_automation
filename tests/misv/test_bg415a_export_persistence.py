@@ -9,6 +9,8 @@ from customs_assistant.misv.bg415a.snapshot_export import (
 )
 from customs_assistant.misv.bg415a.xsd_validator import bundled_bg415a_xsd_dir
 from customs_assistant.misv.release_manifest import (
+    ArtifactAvailability,
+    MisvArtifactRecord,
     MisvReleaseActivationStore,
     load_misv_release_manifest,
 )
@@ -84,7 +86,8 @@ def test_active_release_pointer_changes_export_lineage(tmp_path):
     release_root = bundled_bg415a_xsd_dir().parent
     active_root = tmp_path / "misv-5.08"
     shutil.copytree(release_root / "xsd", active_root / "xsd")
-    manifest = load_misv_release_manifest(release_root / "release_manifest.json").model_copy(
+    base_manifest = load_misv_release_manifest(release_root / "release_manifest.json")
+    manifest = base_manifest.model_copy(
         update={
             "release_id": "misv-5.08-synthetic-rollout",
             "misv_version": "5.08",
@@ -92,6 +95,20 @@ def test_active_release_pointer_changes_export_lineage(tmp_path):
             "effective_date": NOW.date(),
             "effective_date_status": "verified",
             "specialist_approval_status": "approved",
+            "artifacts": tuple(
+                artifact
+                if artifact.availability is ArtifactAvailability.AVAILABLE
+                else MisvArtifactRecord(
+                    artifact_id=artifact.artifact_id,
+                    availability=ArtifactAvailability.REFERENCED,
+                    sha256="a" * 64,
+                    source_status="inspected",
+                    external_reference=(f"retention://synthetic-misv-5.08/{artifact.artifact_id}"),
+                    retention_policy_id="synthetic-release-evidence-v1",
+                    retention_status="approved",
+                )
+                for artifact in base_manifest.artifacts
+            ),
         }
     )
     release_store = MisvReleaseActivationStore(path)
