@@ -1681,16 +1681,18 @@ def _persist_review_state(
     for file_id, fields in state.items():
         if file_id not in session_file_ids or stored.get(file_id) == fields:
             continue
-        batch_files.update(
-            {
-                "review_state_json": json.dumps(
-                    fields,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
-            },
-            file_id,
-        )
+        values = {
+            "review_state_json": json.dumps(
+                fields,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        }
+        scoped_update = getattr(batch_files, "update_for_owner", None)
+        if callable(scoped_update):
+            scoped_update(session_id, file_id, values)
+        else:
+            batch_files.update(values, file_id)
         _document_bundle_cache.pop(file_id, None)
         changed_ids.add(file_id)
     return changed_ids
@@ -3901,6 +3903,9 @@ def _set_primary_batch_file(session_id: str, file_id: int) -> bool:
         True when the target file was found and updated.
     """
 
+    scoped_primary = getattr(batch_files, "set_primary_for_owner", None)
+    if callable(scoped_primary):
+        return bool(scoped_primary(session_id, file_id))
     existing = list(get_session_batch_files(session_id))
     if not any(_batch_row_id(row) == file_id for row in existing):
         return False
@@ -5141,6 +5146,8 @@ async def post(files: list[UploadFile], session):
 def delete(id: int, session):
     session_id = session.get("session_id") or ""
     deleted_row = _get_session_batch_file(session_id, id)
+    if deleted_row is None:
+        return PlainTextResponse("Not found", status_code=404)
     deleted_was_primary = bool(_batch_row_value(deleted_row, "is_primary", False))
     task = _ocr_task_cache.pop(id, None)
     if task is not None and not task.done():
@@ -5152,7 +5159,11 @@ def delete(id: int, session):
     _triage_cache.pop(id, None)
     _document_bundle_cache.pop(id, None)
     _session_file_map.pop(id, None)
-    safe_delete(batch_files, session_id, ("id = ?", [id]))
+    scoped_delete = getattr(batch_files, "delete_for_owner", None)
+    if callable(scoped_delete):
+        scoped_delete(session_id, id)
+    else:
+        safe_delete(batch_files, session_id, ("id = ?", [id]))
     remaining = list(get_session_batch_files(session_id))
     if not remaining:
         _emit_broker_event(

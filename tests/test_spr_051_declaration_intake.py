@@ -4,23 +4,22 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from typing import TYPE_CHECKING
 
 import pytest
 from fastcore.xml import to_xml
-from fasthtml.common import database
 from openpyxl import load_workbook
 
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 import app.main as app_main
+from app.db.batch_files import BatchFileRepository
 from app.i18n import set_lang
-from app.pages.batch.fasthtml_routes import (
-    FileQueueItem,
-    _add_batch_file_column,
-    _is_duplicate_column_error,
-)
+from app.pages.batch.fasthtml_routes import FileQueueItem
 from customs_assistant.batch.export import generate_excel
 from customs_assistant.batch.models import ProcessedLineItem, UploadedInvoice
 from customs_assistant.batch.processor import BatchProcessor
@@ -30,6 +29,9 @@ from customs_assistant.core.declaration_intake import (
     declaration_upload_actor,
     infer_declaration_source_type,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_declaration_intake_record_adds_checksum_job_and_lineage() -> None:
@@ -275,30 +277,12 @@ def test_batch_job_and_export_retain_declaration_lineage(
 
 
 def test_batch_file_helpers_use_real_session_scoped_db(
-    tmp_path: object,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Session-scoped file lookup and primary updates work against real rows."""
 
-    db = database(str(tmp_path / "batch_files_test.db"))
-    table = db.t.batch_files
-    table.create(
-        id=int,
-        filename=str,
-        content=bytes,
-        is_primary=bool,
-        session_id=str,
-        checksum_sha256=str,
-        source_type=str,
-        upload_actor=str,
-        intake_job_id=str,
-        evidence_id=str,
-        mime_type=str,
-        size_bytes=int,
-        storage_uri=str,
-        immutable_lineage_json=str,
-        pk="id",
-    )
+    table = BatchFileRepository(tmp_path / "batch_files_test.db")
     own_record = create_declaration_intake_record(
         filename="own.pdf",
         content=b"%PDF-1.4 own",
@@ -343,13 +327,13 @@ def test_batch_file_helpers_use_real_session_scoped_db(
         storage_uri=other_record.storage_uri or "",
         immutable_lineage_json=other_record.lineage_json(),
     )
-    own_id = next(table.rows_where("session_id = ?", ["session-a"]))["id"]
-    other_id = next(table.rows_where("session_id = ?", ["session-b"]))["id"]
+    own_id = table.list_for_owner("session-a")[0]["id"]
+    other_id = table.list_for_owner("session-b")[0]["id"]
     monkeypatch.setattr(app_main, "batch_files", table)
     monkeypatch.setattr(
         app_main,
         "get_session_batch_files",
-        lambda session_id: table.rows_where("session_id = ?", [session_id], order_by="id"),
+        table.list_for_owner,
     )
 
     assert app_main._get_session_batch_file("session-a", own_id) is not None
@@ -357,26 +341,32 @@ def test_batch_file_helpers_use_real_session_scoped_db(
     assert app_main._set_primary_batch_file("session-a", other_id) is False
 
 
-def test_batch_schema_migration_ignores_duplicate_column_races(
-    monkeypatch: pytest.MonkeyPatch,
+def test_batch_schema_migration_is_concurrency_safe(
+    tmp_path: Path,
 ) -> None:
-    """Existing-DB migrations tolerate another worker adding the same column."""
+    """Concurrent startup migrates one legacy table without duplicate-column races."""
 
-    class DuplicateColumnDb:
-        def execute(self, sql: str) -> None:
-            raise RuntimeError("duplicate column name: checksum_sha256")
+    path = tmp_path / "legacy_batch_files.db"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE batch_files (id INTEGER PRIMARY KEY, filename TEXT, "
+        "content BLOB, is_primary INTEGER, session_id TEXT)"
+    )
+    connection.execute(
+        "INSERT INTO batch_files(filename, content, is_primary, session_id) "
+        "VALUES (?, ?, ?, ?)",
+        ("legacy.pdf", b"legacy", 1, "owner-legacy"),
+    )
+    connection.commit()
+    connection.close()
 
-    class BrokenDb:
-        def execute(self, sql: str) -> None:
-            raise RuntimeError("database is locked")
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        repositories = list(
+            executor.map(lambda _index: BatchFileRepository(path), range(4))
+        )
 
-    import app.pages.batch.fasthtml_routes as batch_routes
-
-    assert _is_duplicate_column_error(RuntimeError("duplicate column name: foo")) is True
-
-    monkeypatch.setattr(batch_routes, "db", DuplicateColumnDb())
-    _add_batch_file_column("checksum_sha256", "TEXT")
-
-    monkeypatch.setattr(batch_routes, "db", BrokenDb())
-    with pytest.raises(RuntimeError, match="database is locked"):
-        _add_batch_file_column("checksum_sha256", "TEXT")
+    rows = repositories[0].list_for_owner("owner-legacy")
+    assert len(rows) == 1
+    assert rows[0]["filename"] == "legacy.pdf"
+    assert rows[0]["tenant_id"] == "default"
+    assert "review_state_json" in rows[0]

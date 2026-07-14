@@ -403,6 +403,13 @@ class CustomsConfig(BaseModel):
         ),
         description="Writable SQLite path for durable batch jobs and stage artifacts.",
     )
+    batch_file_repository_path: str = Field(
+        default_factory=lambda: os.getenv(
+            "CUSTOMS_BATCH_FILE_REPOSITORY_PATH",
+            str(Path("data") / "batch_files.db"),
+        ),
+        description="Writable SQLite path for owner-scoped raw batch documents.",
+    )
 
     # Classification task (TARIC code determination)
     classification: ModelConfig = Field(

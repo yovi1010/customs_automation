@@ -10,6 +10,7 @@ from typing import Literal, cast
 from fasthtml.common import *
 from pydantic import BaseModel
 
+from app.db.batch_files import BatchFileRepository
 from app.i18n import get_lang, t
 from app.pages.shared.citations import (
     coerce_source_citation,
@@ -224,83 +225,10 @@ def CardBody(*c, **kwargs):
     )
 
 
-def _is_duplicate_column_error(exc: Exception) -> bool:
-    """Return whether a schema error is a harmless duplicate-column race.
+# Raw batch files use operation-local stdlib SQLite connections. The repository
+# object is safe to share because it never retains a connection or cursor.
+batch_files = BatchFileRepository(get_config().batch_file_repository_path)
 
-    Args:
-        exc: Exception raised by the database layer.
-
-    Returns:
-        True when another worker already added the requested column.
-    """
-
-    return "duplicate column name" in str(exc).lower()
-
-
-def _add_batch_file_column(column_name: str, column_type: str) -> None:
-    """Add a batch_files column while tolerating concurrent startup races.
-
-    Args:
-        column_name: Trusted schema column name.
-        column_type: SQLite column type.
-
-    Returns:
-        None.
-
-    Raises:
-        Exception: If the schema change fails for any reason other than a
-            duplicate column created by another worker.
-    """
-
-    try:
-        db.execute(f"ALTER TABLE batch_files ADD COLUMN {column_name} {column_type}")
-    except Exception as exc:
-        if not _is_duplicate_column_error(exc):
-            raise
-
-
-# Database for batch files
-db = database("data/batch_files.db")
-batch_files = db.t.batch_files
-if batch_files not in db.t:
-    batch_files.create(
-        id=int,
-        filename=str,
-        content=bytes,
-        is_primary=bool,
-        session_id=str,
-        checksum_sha256=str,
-        source_type=str,
-        upload_actor=str,
-        intake_job_id=str,
-        evidence_id=str,
-        mime_type=str,
-        size_bytes=int,
-        storage_uri=str,
-        immutable_lineage_json=str,
-        review_state_json=str,
-        pk="id",
-    )
-else:
-    with db.conn:
-        cols = [c.name for c in batch_files.columns]
-        if "session_id" not in cols:
-            _add_batch_file_column("session_id", "TEXT")
-            db.execute("UPDATE batch_files SET session_id = 'legacy' WHERE session_id IS NULL")
-        for column_name, column_type in {
-            "checksum_sha256": "TEXT",
-            "source_type": "TEXT",
-            "upload_actor": "TEXT",
-            "intake_job_id": "TEXT",
-            "evidence_id": "TEXT",
-            "mime_type": "TEXT",
-            "size_bytes": "INTEGER",
-            "storage_uri": "TEXT",
-            "immutable_lineage_json": "TEXT",
-            "review_state_json": "TEXT",
-        }.items():
-            if column_name not in cols:
-                _add_batch_file_column(column_name, column_type)
 
 def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
     """Build a link to the EU TARIC measures page for a given code."""
@@ -1605,9 +1533,9 @@ def _regulatory_review_status(item_data: dict[str, object]) -> str:
     return t("batch.regulatory_review_complete")
 
 
-def get_session_batch_files(session_id: str):
+def get_session_batch_files(session_id: str) -> list[dict[str, object]]:
     """Return all batch files for a given session, ordered by id."""
-    return batch_files.rows_where("session_id = ?", [session_id], order_by="id")
+    return batch_files.list_for_owner(session_id)
 
 
 def WorkflowHeader(active_step="upload"):
