@@ -74,6 +74,17 @@ class DocumentRole(StrEnum):
     UNKNOWN = "unknown"
 
 
+class SegmentEvidenceAuthority(StrEnum):
+    """Whether a reviewed page segment may feed declaration domains."""
+
+    DECLARATION_SOURCE = "declaration_source"
+    SUPPORTING_SOURCE = "supporting_source"
+    REVIEW_ONLY = "review_only"
+    HARD_NEGATIVE = "hard_negative"
+    UNKNOWN = "unknown"
+    NOT_SEGMENTED = "not_segmented"
+
+
 class PacketDocumentChecklistStatus(StrEnum):
     """Presence status for one expected packet document family."""
 
@@ -1142,6 +1153,10 @@ class DocumentInput(BaseModel):
             page segmentation.
         table_metadata: Bounded table shape and checksum metadata retained from
             raw OCR table markup.
+        segment_authority: Authoritative downstream-use state for a reviewed
+            page segment.
+        segment_hard_negative_reason: Deterministic reason the segment is
+            barred from declaration-domain fact routing.
     """
 
     filename: str
@@ -1165,6 +1180,8 @@ class DocumentInput(BaseModel):
     source_page_texts: list[DocumentSegmentPageText] = Field(default_factory=list)
     table_metadata: list[DocumentSegmentTableMetadata] = Field(default_factory=list)
     layout_artifacts: list[OcrLayoutArtifact] = Field(default_factory=list)
+    segment_authority: SegmentEvidenceAuthority = SegmentEvidenceAuthority.NOT_SEGMENTED
+    segment_hard_negative_reason: str = ""
 
 
 class DocumentTriageDecision(BaseModel):
@@ -1449,6 +1466,8 @@ class DocumentRecord(BaseModel):
     source_artifact_ids: list[str] = Field(default_factory=list)
     source_page_ids: list[str] = Field(default_factory=list)
     source_table_ids: list[str] = Field(default_factory=list)
+    segment_authority: SegmentEvidenceAuthority = SegmentEvidenceAuthority.NOT_SEGMENTED
+    segment_hard_negative_reason: str = ""
 
 
 class DocumentPageSegment(BaseModel):
@@ -1484,6 +1503,9 @@ class DocumentPageSegment(BaseModel):
             segment.
         table_metadata: Bounded table shape and checksum metadata retained from
             raw OCR table markup.
+        evidence_authority: Authoritative downstream-use state for the segment.
+        hard_negative_reason: Deterministic reason the segment cannot create
+            declaration-domain facts.
     """
 
     segment_id: str
@@ -1509,6 +1531,20 @@ class DocumentPageSegment(BaseModel):
     source_page_texts: list[DocumentSegmentPageText] = Field(default_factory=list)
     table_metadata: list[DocumentSegmentTableMetadata] = Field(default_factory=list)
     layout_artifacts: list[OcrLayoutArtifact] = Field(default_factory=list)
+    evidence_authority: SegmentEvidenceAuthority = SegmentEvidenceAuthority.UNKNOWN
+    hard_negative_reason: str = ""
+
+
+class DocumentFileRoleSummary(BaseModel):
+    """Read-only file-role summary derived from authoritative segments."""
+
+    summary_role: DocumentRole = DocumentRole.UNKNOWN
+    segment_roles: dict[str, DocumentRole] = Field(default_factory=dict)
+    declaration_segment_ids: list[str] = Field(default_factory=list)
+    supporting_segment_ids: list[str] = Field(default_factory=list)
+    review_only_segment_ids: list[str] = Field(default_factory=list)
+    hard_negative_segment_ids: list[str] = Field(default_factory=list)
+    unknown_segment_ids: list[str] = Field(default_factory=list)
 
 
 class GoodsLineCandidate(BaseModel):
@@ -2122,6 +2158,8 @@ class DeclarationSourceAnchor(BaseModel):
             audit trails.
         authority_reason: Source-authority decision that selected or retained
             this fact.
+        source_segment_id: Stable page-segment identifier when available.
+        source_region: Stable page-local region label.
     """
 
     source_document: str = ""
@@ -2138,6 +2176,8 @@ class DeclarationSourceAnchor(BaseModel):
     source_role: DocumentRole = DocumentRole.UNKNOWN
     excerpt_hash: str = ""
     authority_reason: str = ""
+    source_segment_id: str = ""
+    source_region: str = ""
 
     def to_provenance(self) -> EvidenceProvenance:
         """Convert the anchor into the shared evidence provenance contract.
@@ -2155,6 +2195,8 @@ class DeclarationSourceAnchor(BaseModel):
             table_id=self.table_id,
             row_number=self.row_number,
             line_number=self.line_number,
+            source_segment_id=self.source_segment_id,
+            source_region=self.source_region,
             confidence=self.confidence,
         )
 

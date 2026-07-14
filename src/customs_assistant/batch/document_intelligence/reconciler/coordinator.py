@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
+    DeclarationFactBundle,
     DocumentBundle,
     DocumentEvidenceUse,
     DocumentInput,
+    DocumentOriginEvidence,
     DocumentRecord,
     DocumentReviewSchema,
     DocumentRole,
@@ -26,12 +28,17 @@ from customs_assistant.batch.document_intelligence.models import (
     InvoiceLineExtractionState,
     InvoiceLineStrategyAttempt,
     SchemaExtractionResult,
+    SegmentEvidenceAuthority,
+    TransportEvidence,
     ValuationEvidence,
     document_evidence_uses,
     document_legal_function,
 )
 from customs_assistant.batch.document_intelligence.legal_evidence_policy import (
     legal_evidence_hard_negative_reason,
+)
+from customs_assistant.batch.document_intelligence.segment_authority import (
+    segment_evidence_authority,
 )
 from customs_assistant.batch.document_intelligence.entity_graph import GraphEntity, PacketEntityGraph
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
@@ -1504,8 +1511,19 @@ class DocumentReconciler(
     ) -> InvoiceLineExtractionResult:
         """Return packet-level invoice line extraction diagnostics."""
 
-        child_states = [bundle.invoice_line_extraction.state for bundle in child_bundles]
-        unresolved_gaps = [gap for bundle in child_bundles for gap in bundle.invoice_line_extraction.unresolved_gaps]
+        routed_bundles = [
+            bundle
+            for bundle in child_bundles
+            if not bundle.documents
+            or bundle.documents[0].segment_authority
+            not in {
+                SegmentEvidenceAuthority.HARD_NEGATIVE,
+                SegmentEvidenceAuthority.REVIEW_ONLY,
+                SegmentEvidenceAuthority.UNKNOWN,
+            }
+        ]
+        child_states = [bundle.invoice_line_extraction.state for bundle in routed_bundles]
+        unresolved_gaps = [gap for bundle in routed_bundles for gap in bundle.invoice_line_extraction.unresolved_gaps]
         state = (
             InvoiceLineExtractionState.BLOCKED
             if not candidates
@@ -1526,18 +1544,18 @@ class DocumentReconciler(
             candidates=[candidate.model_copy(deep=True) for candidate in candidates],
             tables=[
                 table.model_copy(deep=True)
-                for bundle in child_bundles
+                for bundle in routed_bundles
                 for table in bundle.invoice_line_extraction.tables
             ],
-            warnings=[warning for bundle in child_bundles for warning in bundle.invoice_line_extraction.warnings],
+            warnings=[warning for bundle in routed_bundles for warning in bundle.invoice_line_extraction.warnings],
             strategy_attempts=[
                 attempt.model_copy(deep=True)
-                for bundle in child_bundles
+                for bundle in routed_bundles
                 for attempt in bundle.invoice_line_extraction.strategy_attempts
             ],
             merge_diagnostics=[
                 diagnostic.model_copy(deep=True)
-                for bundle in child_bundles
+                for bundle in routed_bundles
                 for diagnostic in bundle.invoice_line_extraction.merge_diagnostics
             ],
             state=state,
@@ -1668,9 +1686,26 @@ class DocumentReconciler(
             record.document_type = document.confirmed_document_type
         if document.confirmed_role is not None:
             record.role = document.confirmed_role
-        hard_negative_reason = legal_evidence_hard_negative_reason(document.text)
+        legal_hard_negative_reason = legal_evidence_hard_negative_reason(document.text)
+        hard_negative_reason = legal_hard_negative_reason
+        if document.segment_id:
+            computed_authority, computed_reason = segment_evidence_authority(
+                document.text,
+                document_type=record.document_type,
+                role=record.role,
+            )
+            if document.segment_authority == SegmentEvidenceAuthority.HARD_NEGATIVE:
+                computed_authority = SegmentEvidenceAuthority.HARD_NEGATIVE
+                computed_reason = document.segment_hard_negative_reason or computed_reason
+            record.segment_authority = computed_authority
+            record.segment_hard_negative_reason = computed_reason
+            if computed_authority == SegmentEvidenceAuthority.HARD_NEGATIVE:
+                hard_negative_reason = computed_reason or "segment_hard_negative"
+        else:
+            record.segment_authority = SegmentEvidenceAuthority.NOT_SEGMENTED
         if hard_negative_reason is not None:
-            record.document_type = DocumentType.RULES_OR_GUIDANCE
+            if legal_hard_negative_reason is not None:
+                record.document_type = DocumentType.RULES_OR_GUIDANCE
             record.role = DocumentRole.IGNORE
         record.legal_function = document_legal_function(record.document_type)
         record.usable_for = document_evidence_uses(record.document_type, record.role)
@@ -1709,12 +1744,25 @@ class DocumentReconciler(
             if document.page_range:
                 provenance.page_number = document.page_range[0]
         if document.page_range:
-            self._apply_page_number_to_bundle_facts(bundle, document.page_range[0])
+            self._apply_page_number_to_bundle_facts(
+                bundle,
+                document.page_range[0],
+                segment_id=document.segment_id,
+            )
         if hard_negative_reason is not None:
             self._downgrade_legal_evidence_hard_negative_bundle(
                 bundle,
                 record,
                 reason=hard_negative_reason,
+            )
+        elif record.segment_authority in {
+            SegmentEvidenceAuthority.REVIEW_ONLY,
+            SegmentEvidenceAuthority.UNKNOWN,
+        }:
+            self._suppress_non_authoritative_segment_bundle(
+                bundle,
+                record,
+                reason=record.segment_authority.value,
             )
         elif self._has_unconfirmed_material_triage_disagreement(document):
             self._downgrade_unconfirmed_material_triage_bundle(bundle, record)
@@ -1773,10 +1821,9 @@ class DocumentReconciler(
         *,
         reason: str,
     ) -> None:
-        """Bar guidance, samples, and disclaimed forms from positive evidence use."""
+        """Bar a hard-negative segment or document from positive evidence use."""
 
-        record.usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
-        warning = f"Legal-evidence hard negative ({reason}); document is review-only guidance."
+        warning = f"Segment hard negative ({reason}); extracted facts are review-only and not routed."
         if warning not in record.warnings:
             record.warnings.append(warning)
         self._move_origin_evidence_to_review(
@@ -1787,12 +1834,28 @@ class DocumentReconciler(
                 "a specimen, or a template; retained for review only."
             ),
         )
+        self._suppress_non_authoritative_segment_bundle(bundle, record, reason=reason)
+
+    @staticmethod
+    def _suppress_non_authoritative_segment_bundle(
+        bundle: DocumentBundle,
+        record: DocumentRecord,
+        *,
+        reason: str,
+    ) -> None:
+        """Keep the record visible while preventing all extracted fact routing."""
+
+        record.usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
+        warning = f"Segment authority is {reason}; declaration-domain facts were suppressed."
+        if warning not in record.warnings:
+            record.warnings.append(warning)
         bundle.goods_candidates = []
         bundle.merged_goods_candidates = []
-        bundle.declaration_facts.goods.lines = []
-        countries = bundle.declaration_facts.countries
-        if self._declaration_fact_from_record(countries.origin_country, record):
-            countries.origin_country = None
+        bundle.declaration_facts = DeclarationFactBundle()
+        bundle.valuation_evidence = ValuationEvidence()
+        bundle.origin_evidence = DocumentOriginEvidence()
+        bundle.transport_evidence = TransportEvidence()
+        bundle.confirmation_requests = []
 
     @staticmethod
     def _move_origin_evidence_to_review(
@@ -1837,17 +1900,78 @@ class DocumentReconciler(
         self,
         bundle: DocumentBundle,
         page_number: int,
+        *,
+        segment_id: str = "",
     ) -> None:
-        """Attach segment page metadata to extracted evidence and facts."""
+        """Attach segment, page, and region metadata to extracted facts."""
 
         for fact in self._bundle_evidence_facts(bundle):
             for provenance in fact.provenance:
                 if provenance.page_number is None:
                     provenance.page_number = page_number
+                self._apply_segment_provenance(provenance, segment_id=segment_id)
+        for candidate in bundle.goods_candidates:
+            for provenance in candidate.provenance:
+                if provenance.page_number is None:
+                    provenance.page_number = page_number
+                self._apply_segment_provenance(provenance, segment_id=segment_id)
         for fact in [*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives]:
             for anchor in fact.anchors:
                 if anchor.page_number is None:
                     anchor.page_number = page_number
+                anchor.source_segment_id = segment_id
+                if not anchor.source_region:
+                    anchor.source_region = self._source_region(
+                        page_number=anchor.page_number,
+                        table_id=anchor.table_id,
+                        row_number=anchor.row_number,
+                        line_number=anchor.line_number,
+                    )
+        for row in [
+            *bundle.declaration_facts.certificate_goods_rows,
+            *bundle.declaration_facts.technical_analysis_rows,
+        ]:
+            for provenance in row.source_provenance:
+                if provenance.page_number is None:
+                    provenance.page_number = page_number
+                self._apply_segment_provenance(provenance, segment_id=segment_id)
+
+    @classmethod
+    def _apply_segment_provenance(
+        cls,
+        provenance: EvidenceProvenance,
+        *,
+        segment_id: str,
+    ) -> None:
+        """Populate stable segment and page-local region lineage."""
+
+        provenance.source_segment_id = segment_id
+        if not provenance.source_region:
+            provenance.source_region = cls._source_region(
+                page_number=provenance.page_number,
+                table_id=provenance.table_id,
+                row_number=provenance.row_number,
+                line_number=provenance.line_number,
+            )
+
+    @staticmethod
+    def _source_region(
+        *,
+        page_number: int | None,
+        table_id: str | None,
+        row_number: int | None,
+        line_number: int | None,
+    ) -> str:
+        """Return a deterministic page-local region label."""
+
+        if table_id:
+            suffix = f":row:{row_number}" if row_number is not None else ""
+            return f"table:{table_id}{suffix}"
+        if row_number is not None:
+            return f"row:{row_number}"
+        if line_number is not None:
+            return f"line:{line_number}"
+        return f"page:{page_number}" if page_number is not None else "page:unknown"
 
     def _bundle_evidence_facts(
         self,

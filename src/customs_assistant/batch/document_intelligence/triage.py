@@ -30,6 +30,9 @@ from customs_assistant.batch.document_intelligence.models import (
     document_legal_function,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
+from customs_assistant.batch.document_intelligence.segment_authority import (
+    has_positive_air_waybill_structure,
+)
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     REQUIRED_LANGUAGE_CODES,
     group_aliases,
@@ -1211,6 +1214,8 @@ class DocumentTriageClassifier:
             return "transit declaration" in text.casefold() or "ncts" in text.casefold()
         if document_type == DocumentType.BILL_OF_LADING:
             return self._has_clear_bill_of_lading_structure(text, language_codes)
+        if document_type == DocumentType.AIR_WAYBILL:
+            return has_positive_air_waybill_structure(text)
         if document_type == DocumentType.CMR:
             return self._has_cmr_structure(text, language_codes)
         if document_type == DocumentType.TRANSPORT_DOCUMENT:
@@ -1672,6 +1677,23 @@ class DocumentTriageClassifier:
             applied_language_packs=applied_language_packs,
             signal_explanation=signal_explanation,
         )
+        if decision.document_type == DocumentType.AIR_WAYBILL and not has_positive_air_waybill_structure(normalized):
+            decision = decision.model_copy(
+                update={
+                    "document_type": DocumentType.UNKNOWN,
+                    "role": DocumentRole.UNKNOWN,
+                    "confidence": min(decision.confidence, max(0.0, self.confidence_threshold - 0.01)),
+                    "missing_signals": self._dedupe_strings(
+                        [*decision.missing_signals, "air_waybill_positive_structure_missing"],
+                        limit=8,
+                    ),
+                    "recommended_extraction_profile": ExtractionProfile.GENERIC,
+                    "needs_human_review": True,
+                    "rationale": "Air-waybill wording lacked the required transport-form structure.",
+                    "legal_function": self._legal_function_for_document_type(DocumentType.UNKNOWN),
+                    "usable_for": [DocumentEvidenceUse.REVIEW_ONLY],
+                }
+            )
         return self._apply_candidate_calibration(decision)
 
     def _legal_evidence_hard_negative_decision(

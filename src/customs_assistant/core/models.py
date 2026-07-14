@@ -508,6 +508,10 @@ class EvidenceProvenance(BaseModel):
         table_id: OCR table identifier when available.
         row_number: One-based row number within a table when available.
         line_number: One-based text line number when available.
+        source_segment_id: Stable page-segment identifier when the source was
+            split from a mixed-content upload.
+        source_region: Stable page-local region label such as a table, row,
+            line, or full-page fallback.
         confidence: Extraction confidence from 0.0 to 1.0.
     """
 
@@ -519,6 +523,8 @@ class EvidenceProvenance(BaseModel):
     table_id: str | None = None
     row_number: int | None = None
     line_number: int | None = None
+    source_segment_id: str = ""
+    source_region: str = ""
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     observation_ids: list[str] = Field(
         default_factory=list,

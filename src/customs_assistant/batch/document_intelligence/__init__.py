@@ -17,6 +17,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationSourceAnchor,
     DocumentBundle,
     DocumentEvidenceUse,
+    DocumentFileRoleSummary,
     DocumentInput,
     DocumentLink,
     DocumentLinkApplicability,
@@ -63,6 +64,7 @@ from customs_assistant.batch.document_intelligence.models import (
     ReviewTotalsPolicy,
     ReviewUiSection,
     SchemaExtractionResult,
+    SegmentEvidenceAuthority,
     SchemaFieldValue,
     SchemaLineItem,
     SchemaValidationIssue,
@@ -137,6 +139,12 @@ from customs_assistant.batch.document_intelligence.review_summary import (
     packet_review_status_from_validation,
     route_packet_review_issue,
 )
+from customs_assistant.batch.document_intelligence.segment_authority import (
+    has_positive_air_waybill_structure,
+    segment_evidence_authority,
+    segment_hard_negative_reason,
+    summarize_file_role,
+)
 from customs_assistant.batch.document_intelligence.snapshots import (
     ApprovedPacketSnapshot,
     DerivedArtifact,
@@ -183,6 +191,7 @@ __all__ = [
     "DerivedArtifactKind",
     "DocumentBundle",
     "DocumentEvidenceUse",
+    "DocumentFileRoleSummary",
     "DocumentInput",
     "DocumentLink",
     "DocumentLinkApplicability",
@@ -268,6 +277,7 @@ __all__ = [
     "ReviewUiSection",
     "ReviewedPacketSnapshot",
     "SchemaExtractionResult",
+    "SegmentEvidenceAuthority",
     "SchemaFieldValue",
     "SchemaLineItem",
     "SchemaValidationIssue",
@@ -292,6 +302,7 @@ __all__ = [
     "build_packet_readiness_state",
     "build_packet_review_issue_sections",
     "build_packet_review_summary",
+    "has_positive_air_waybill_structure",
     "build_evidence_specific_review_questions",
     "build_review_queue",
     "compute_invalidation",
@@ -302,6 +313,9 @@ __all__ = [
     "mark_packet_exported",
     "packet_review_status_from_validation",
     "route_packet_review_issue",
+    "segment_evidence_authority",
+    "segment_hard_negative_reason",
+    "summarize_file_role",
     "summarize_human_correction_events",
     "supported_review_document_types",
 ]

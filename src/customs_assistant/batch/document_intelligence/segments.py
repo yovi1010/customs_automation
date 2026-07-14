@@ -16,6 +16,11 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
+    SegmentEvidenceAuthority,
+)
+from customs_assistant.batch.document_intelligence.segment_authority import (
+    segment_evidence_authority,
+    segment_hard_negative_reason,
 )
 from customs_assistant.batch.ocr_quality import ocr_source_decision
 from customs_assistant.batch.text_normalization import (
@@ -150,7 +155,10 @@ def build_document_page_segments(
     segment_pages = [_segment_source_text(text) for text in raw_pages]
     segment_full_text = _segment_source_text(full_text)
     page_count = max(len(segment_pages), len(page_results or []))
-    groups = _base_groups(filename, normalized_pages, normalized_full_text, triage_result)
+    groups = _split_groups_at_authority_boundaries(
+        _base_groups(filename, normalized_pages, normalized_full_text, triage_result),
+        normalized_pages,
+    )
     fields = review_fields or {}
     segments: list[DocumentPageSegment] = []
 
@@ -189,6 +197,15 @@ def build_document_page_segments(
         segment_id = _segment_id(file_id, page_range or group.page_range or [index])
         segment_filename = _segment_filename(filename, page_range)
         text = _segment_text(page_range, segment_pages, segment_full_text)
+        evidence_authority, hard_negative_reason = segment_evidence_authority(
+            text,
+            document_type=document_type,
+            role=role,
+        )
+        if evidence_authority == SegmentEvidenceAuthority.HARD_NEGATIVE:
+            role = DocumentRole.IGNORE
+            is_primary = False
+            tentative_primary = False
         source_summary, quality_warnings, quality_score = _segment_quality_metadata(
             page_range,
             page_results or [],
@@ -203,6 +220,11 @@ def build_document_page_segments(
         table_metadata = _segment_table_metadata(source_page_texts)
         needs_review = (
             group.needs_human_review
+            or evidence_authority
+            in {
+                SegmentEvidenceAuthority.HARD_NEGATIVE,
+                SegmentEvidenceAuthority.UNKNOWN,
+            }
             or bool(quality_warnings)
             or source_summary in {
                 "mistral_ocr",
@@ -239,6 +261,8 @@ def build_document_page_segments(
                 source_page_texts=source_page_texts,
                 table_metadata=table_metadata,
                 layout_artifacts=_segment_layout_artifacts(page_range, layout_artifacts or []),
+                evidence_authority=evidence_authority,
+                hard_negative_reason=hard_negative_reason,
             )
         )
 
@@ -287,6 +311,8 @@ def document_inputs_from_page_segments(
                 source_page_texts=list(segment.source_page_texts),
                 table_metadata=list(segment.table_metadata),
                 layout_artifacts=list(segment.layout_artifacts),
+                segment_authority=segment.evidence_authority,
+                segment_hard_negative_reason=segment.hard_negative_reason,
             )
         )
     return inputs
@@ -354,6 +380,51 @@ def _base_groups(
             rationale="Page OCR was unavailable; reviewer must verify manually.",
         )
     ]
+
+
+def _split_groups_at_authority_boundaries(
+    groups: Sequence[DocumentTriageGroup],
+    page_texts: Sequence[str],
+) -> list[DocumentTriageGroup]:
+    """Split aggregate groups where individual pages are hard negatives."""
+
+    split_groups: list[DocumentTriageGroup] = []
+    for group in groups:
+        pages = list(group.page_range)
+        if len(pages) <= 1 or not page_texts:
+            split_groups.append(group)
+            continue
+
+        runs: list[tuple[str, list[int]]] = []
+        for page_number in pages:
+            page_text = page_texts[page_number - 1] if 1 <= page_number <= len(page_texts) else ""
+            reason = segment_hard_negative_reason(
+                page_text,
+                document_type=group.document_type,
+            ) or ""
+            if runs and runs[-1][0] == reason:
+                runs[-1][1].append(page_number)
+            else:
+                runs.append((reason, [page_number]))
+
+        if len(runs) == 1:
+            split_groups.append(group)
+            continue
+        for reason, run_pages in runs:
+            rationale = group.rationale
+            if reason:
+                rationale = f"{rationale} Segment isolated by hard-negative policy: {reason}.".strip()
+            split_groups.append(
+                group.model_copy(
+                    deep=True,
+                    update={
+                        "page_range": run_pages,
+                        "needs_human_review": group.needs_human_review or bool(reason),
+                        "rationale": rationale[:500],
+                    },
+                )
+            )
+    return split_groups
 
 
 def _review_page_range(
@@ -434,9 +505,7 @@ def _segment_reviewer_confirmed(
         except ValueError:
             return True
     raw_page_range = _field_value(fields, index, "page_range")
-    if raw_page_range not in (None, "") and list(page_range) != list(detected_page_range):
-        return True
-    return False
+    return raw_page_range not in (None, "") and list(page_range) != list(detected_page_range)
 
 
 def _field_value(
