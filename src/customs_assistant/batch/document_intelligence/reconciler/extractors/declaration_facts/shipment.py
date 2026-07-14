@@ -2057,6 +2057,7 @@ class ShipmentFactExtractorMixin:
 
         return DeclarationSourceAnchor(
             source_document=provenance.source_document,
+            source_document_id=provenance.source_document_id,
             source_type=provenance.source_type,
             field_path=provenance.field_path,
             excerpt=provenance.excerpt,

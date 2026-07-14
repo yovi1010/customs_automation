@@ -76,6 +76,7 @@ class ReviewFact(_SurfaceModel):
     confidence: float | None = Field(default=None, ge=0, le=1)
     sources: tuple[SourceLink, ...] = ()
     state: Literal["confirmed", "ambiguous", "missing"] = "confirmed"
+    value_origin: Literal["printed", "calculated", "reviewer"] = "printed"
 
 
 class ReviewRow(_SurfaceModel):
@@ -353,7 +354,14 @@ def _fact_card(fact: ReviewFact):
         for source in fact.sources
     )
     return Article(
-        Div(Strong(fact.label), Span(fact.state, cls=f"badge text-bg-{badge}"), cls="d-flex gap-2"),
+        Div(
+            Strong(fact.label),
+            Span(fact.state, cls=f"badge text-bg-{badge}"),
+            Span("Calculated", cls="badge text-bg-info")
+            if fact.value_origin == "calculated"
+            else "",
+            cls="d-flex gap-2",
+        ),
         P(fact.value or "Not provided", cls="mb-1"),
         Small(f"Confidence {fact.confidence:.0%}", cls="text-body-secondary d-block")
         if fact.confidence is not None
@@ -362,6 +370,7 @@ def _fact_card(fact: ReviewFact):
         cls="border rounded p-2 mb-2",
         data_field_key=fact.field_key,
         data_evidence_state=fact.state,
+        data_value_origin=fact.value_origin,
     )
 
 

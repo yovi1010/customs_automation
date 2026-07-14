@@ -659,6 +659,7 @@ class DocumentReconciler(
             transport_evidence=transport_evidence,
             language_codes=language_codes,
         )
+        excluded_tax = self._exclude_unusable_invoice_tax(declaration_facts)
         self._sync_evidence_from_declaration_facts(
             declaration_facts,
             valuation_evidence=valuation_evidence,
@@ -673,6 +674,21 @@ class DocumentReconciler(
             )
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
+
+        if excluded_tax is not None:
+            retained_tax, exclusion_reason = excluded_tax
+            missing_information.append("invoice.tax_amount_review")
+            confirmations.append(
+                ConfirmationRequest(
+                    confirmation_id="confirm_excluded_invoice_tax",
+                    field_key="invoice.tax_amount",
+                    proposed_value=retained_tax.value,
+                    question="Confirm or correct the tax amount from the commercial invoice.",
+                    reason=exclusion_reason,
+                    evidence=[retained_tax.to_evidence_fact()],
+                    required=True,
+                )
+            )
 
         if self._should_prompt_for_supporting_goods_confirmation(document_record) and goods_candidates:
             missing_information.append("commercial_invoice_value")
@@ -1764,6 +1780,29 @@ class DocumentReconciler(
             for fact in (*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives):
                 for anchor in fact.anchors:
                     anchor.source_document_id = record.document_id
+            provenance_groups = [record.provenance]
+            provenance_groups.extend(
+                candidate.provenance
+                for candidate in [
+                    *bundle.goods_candidates,
+                    *bundle.merged_goods_candidates,
+                    *bundle.invoice_line_extraction.candidates,
+                ]
+            )
+            provenance_groups.extend(
+                fact.provenance for fact in self._bundle_evidence_facts(bundle)
+            )
+            provenance_groups.extend(
+                row.source_provenance
+                for row in [
+                    *bundle.declaration_facts.certificate_goods_rows,
+                    *bundle.declaration_facts.technical_analysis_rows,
+                ]
+            )
+            for provenance_group in provenance_groups:
+                for provenance in provenance_group:
+                    if provenance.source_document in {"", record.filename}:
+                        provenance.source_document_id = record.document_id
         record.page_range = list(document.page_range)
         record.page_source_summary = document.page_source_summary
         record.quality_warnings = list(document.quality_warnings)

@@ -81,3 +81,28 @@ def test_missing_evidence_is_visibly_distinct() -> None:
     assert "No source anchor" in html
     assert "No page layout is available" in html
     assert 'disabled="1"' in html or "disabled" in html
+
+
+def test_calculated_material_value_is_explicitly_badged_for_review() -> None:
+    surface = PacketReviewSurface(
+        packet_id="packet-1",
+        revision=0,
+        snapshot_id="snapshot-0",
+        snapshot_sha256="c" * 64,
+        readiness="needs_review",
+        header_facts=(
+            ReviewFact(
+                field_key="goods.unit_price",
+                label="Unit price",
+                value="1.25 USD",
+                state="ambiguous",
+                value_origin="calculated",
+            ),
+        ),
+    )
+
+    html = to_xml(render_packet_review_surface(surface))
+
+    assert "Calculated" in html
+    assert 'data-value-origin="calculated"' in html
+    assert 'data-evidence-state="ambiguous"' in html

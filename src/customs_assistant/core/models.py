@@ -500,7 +500,8 @@ class EvidenceProvenance(BaseModel):
     """Source location for a fact extracted from a user document.
 
     Args:
-        source_document: File name or logical document identifier.
+        source_document: Display file name or logical document label.
+        source_document_id: Immutable upload/segment identifier used for joins.
         source_type: OCR, user text, table, model inference, or deterministic parser.
         field_path: Stable field key the evidence supports.
         excerpt: Short source excerpt shown to reviewers.
@@ -516,6 +517,7 @@ class EvidenceProvenance(BaseModel):
     """
 
     source_document: str = ""
+    source_document_id: str = ""
     source_type: str = "ocr"
     field_path: str = ""
     excerpt: str = ""

@@ -53,6 +53,7 @@ from customs_assistant.batch.trade_dates import (
     parse_trade_document_date,
 )
 from customs_assistant.core.config import get_config
+from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.models import (
     ConfirmationRequest,
     EvidenceConflict,
@@ -222,6 +223,7 @@ class InvoiceFactExtractorMixin:
             )
         selectable_goods_value = (
             has_goods_value_label
+            and not is_tax
             and semantic_level
             in {
                 DeclarationAmountSemanticLevel.SUBTOTAL,
@@ -243,7 +245,7 @@ class InvoiceFactExtractorMixin:
                 material=True,
                 requires_confirmation=True,
             )
-        if is_tax and bundle.invoice.tax_amount is None and not is_goods_value:
+        if is_tax and bundle.invoice.tax_amount is None:
             bundle.invoice.tax_amount = self._make_declaration_fact(
                 key="invoice.tax_amount",
                 category=DeclarationFactCategory.INVOICE,
@@ -289,6 +291,89 @@ class InvoiceFactExtractorMixin:
                 confidence=reconciler_confidence("invoice_goods_value"),
                 material=True,
             )
+
+    def _exclude_unusable_invoice_tax(
+        self,
+        bundle: DeclarationFactBundle,
+    ) -> tuple[DeclarationFact, str] | None:
+        """Remove a semantically invalid or impossible tax from arithmetic use."""
+
+        tax_fact = bundle.invoice.tax_amount
+        if tax_fact is None:
+            return None
+        currency_fact = bundle.currencies.transaction_currency
+        default_currency = str(currency_fact.value) if currency_fact is not None else None
+        source_excerpt = tax_fact.anchors[0].excerpt if tax_fact.anchors else ""
+        parsed_tax = parse_money_amount(
+            str(tax_fact.value),
+            default_currency,
+            source_excerpt=source_excerpt,
+            field_key=tax_fact.key,
+        )
+        if parsed_tax is None and (
+            _ZERO_TAX_RATE_CONTEXT_RE.search(source_excerpt)
+            or _TAX_EXEMPT_CONTEXT_RE.search(source_excerpt)
+        ):
+            zero_tax = parse_money_amount(
+                str(tax_fact.value),
+                default_currency,
+                field_key=tax_fact.key,
+            )
+            if zero_tax is not None and zero_tax.amount == 0:
+                parsed_tax = zero_tax
+        reason = ""
+        if parsed_tax is None or parsed_tax.currency is None:
+            reason = "Tax evidence is not a usable amount/currency pair."
+        else:
+            total_fact = bundle.invoice.total_amount
+            total_excerpt = total_fact.anchors[0].excerpt if total_fact and total_fact.anchors else ""
+            parsed_total = (
+                parse_money_amount(
+                    str(total_fact.value),
+                    default_currency,
+                    source_excerpt=total_excerpt,
+                    field_key=total_fact.key,
+                )
+                if total_fact is not None
+                else None
+            )
+            if (
+                parsed_total is None
+                or parsed_total.currency is None
+                or parsed_total.amount <= 0
+                or parsed_tax.currency != parsed_total.currency
+                or parsed_tax.amount <= parsed_total.amount
+            ):
+                return None
+            reason = "Tax amount exceeds the document total and is an impossible outlier."
+
+        retained = tax_fact.model_copy(deep=True)
+        retained.material = False
+        retained.requires_confirmation = True
+        retained.notes = self._append_fact_note(
+            retained.notes,
+            f"Excluded from declaration arithmetic: {reason}",
+        )
+        bundle.alternatives.append(retained)
+        bundle.invoice.tax_amount = None
+        tax_anchor_keys = {
+            (anchor.source_document, anchor.line_number, anchor.excerpt)
+            for anchor in tax_fact.anchors
+        }
+        bundle.invoice.amount_records = [
+            record
+            for record in bundle.invoice.amount_records
+            if not (
+                str(record.amount.value) == str(tax_fact.value)
+                and tax_anchor_keys.intersection(
+                    {
+                        (anchor.source_document, anchor.line_number, anchor.excerpt)
+                        for anchor in record.amount.anchors
+                    }
+                )
+            )
+        ]
+        return retained, reason
 
     @staticmethod
     def _invoice_amount_semantic_level(

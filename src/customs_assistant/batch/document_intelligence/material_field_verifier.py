@@ -127,6 +127,7 @@ class MaterialFieldVerifier:
         *,
         ocr_text: str,
         filename: str,
+        document_id: str = "",
         schema: DocumentReviewSchema,
         candidates: list[SchemaFieldValue | SchemaLineItem],
         language: str | None = None,
@@ -157,7 +158,7 @@ class MaterialFieldVerifier:
             candidate_count=len(verifier_candidates),
         )
         if not verifier_candidates:
-            batch = FieldVerificationBatch(filename=filename)
+            batch = FieldVerificationBatch(document_id=document_id, filename=filename)
             self._emit_verification_completed(
                 batch,
                 document_type=document_type,
@@ -188,6 +189,7 @@ class MaterialFieldVerifier:
             batch = self._not_checked_batch(
                 verifier_candidates,
                 filename=filename,
+                document_id=document_id,
                 reason="Field verifier failed before returning a reviewable result.",
             )
             self._emit_verification_completed(
@@ -202,6 +204,7 @@ class MaterialFieldVerifier:
             batch = self._not_checked_batch(
                 verifier_candidates,
                 filename=filename,
+                document_id=document_id,
                 reason="Field verifier returned invalid JSON.",
             )
             self._emit_verification_completed(
@@ -214,6 +217,7 @@ class MaterialFieldVerifier:
             payload,
             candidates=verifier_candidates,
             filename=filename,
+            document_id=document_id,
             ocr_text=bounded_ocr,
         )
         self._emit_verification_completed(
@@ -273,7 +277,7 @@ class MaterialFieldVerifier:
                     candidate,
                     column_specs=column_specs,
                     always_verify_high_impact=self._schema_always_verifies_high_impact(schema),
-                    line_index=index,
+                    line_index=candidate.source_line_index or index,
                 )
             )
         return verifier_candidates[: self.max_candidates]
@@ -412,7 +416,7 @@ Document schema:
 }, ensure_ascii=False)}
 
 Candidate fields:
-{json.dumps(candidate_payload, ensure_ascii=False)}
+{json.dumps(candidate_payload, ensure_ascii=False, default=str)}
 
 Return JSON with exactly this shape:
 {{
@@ -488,6 +492,7 @@ Bounded OCR text:
         *,
         candidates: list[_VerificationCandidate],
         filename: str,
+        document_id: str,
         ocr_text: str,
     ) -> FieldVerificationBatch:
         """Convert parsed verifier payload into a source-backed batch."""
@@ -497,6 +502,7 @@ Bounded OCR text:
             return self._not_checked_batch(
                 candidates,
                 filename=filename,
+                document_id=document_id,
                 reason="Field verifier JSON did not include a results list.",
             )
 
@@ -520,6 +526,7 @@ Bounded OCR text:
                     raw_result,
                     candidate=candidate,
                     filename=filename,
+                    document_id=document_id,
                     ocr_text=ocr_text,
                 )
             )
@@ -528,10 +535,12 @@ Bounded OCR text:
                 self._not_checked_result(
                     candidate,
                     filename=filename,
+                    document_id=document_id,
                     reason="Field verifier did not return a result for this candidate.",
                 )
             )
         return FieldVerificationBatch(
+            document_id=document_id,
             filename=filename,
             results=results,
             review_issues=self._review_issues(results),
@@ -563,6 +572,7 @@ Bounded OCR text:
         *,
         candidate: _VerificationCandidate,
         filename: str,
+        document_id: str,
         ocr_text: str,
     ) -> FieldVerificationResult:
         """Build a verification result without trusting model overwrites."""
@@ -579,7 +589,10 @@ Bounded OCR text:
         if verifier_value is None and verdict == FieldVerificationVerdict.CONFIRMED:
             verifier_value = candidate.deterministic_value
         return FieldVerificationResult(
+            candidate_id=candidate.candidate_id,
             field_key=candidate.field_key,
+            field_path=candidate.field_path,
+            line_index=candidate.line_index,
             deterministic_value=candidate.deterministic_value,
             verifier_value=self._metadata_value(verifier_value),
             verdict=verdict,
@@ -592,6 +605,7 @@ Bounded OCR text:
             source_provenance=self._source_provenance(
                 candidate,
                 filename=filename,
+                document_id=document_id,
                 evidence_excerpt=evidence_excerpt,
                 confidence=confidence,
             ),
@@ -602,15 +616,22 @@ Bounded OCR text:
         candidates: list[_VerificationCandidate],
         *,
         filename: str,
+        document_id: str,
         reason: str,
     ) -> FieldVerificationBatch:
         """Return not_checked results for each candidate."""
 
         results = [
-            self._not_checked_result(candidate, filename=filename, reason=reason)
+            self._not_checked_result(
+                candidate,
+                filename=filename,
+                document_id=document_id,
+                reason=reason,
+            )
             for candidate in candidates
         ]
         return FieldVerificationBatch(
+            document_id=document_id,
             filename=filename,
             results=results,
             review_issues=self._review_issues(results),
@@ -621,13 +642,17 @@ Bounded OCR text:
         candidate: _VerificationCandidate,
         *,
         filename: str,
+        document_id: str,
         reason: str,
     ) -> FieldVerificationResult:
         """Return one review-required not_checked result."""
 
         evidence_excerpt = self._bounded_text(candidate.source_excerpt)
         return FieldVerificationResult(
+            candidate_id=candidate.candidate_id,
             field_key=candidate.field_key,
+            field_path=candidate.field_path,
+            line_index=candidate.line_index,
             deterministic_value=candidate.deterministic_value,
             verifier_value=None,
             verdict=FieldVerificationVerdict.NOT_CHECKED,
@@ -640,6 +665,7 @@ Bounded OCR text:
             source_provenance=self._source_provenance(
                 candidate,
                 filename=filename,
+                document_id=document_id,
                 evidence_excerpt=evidence_excerpt,
                 confidence=0.0,
             ),
@@ -661,6 +687,7 @@ Bounded OCR text:
                     message=self._review_issue_message(result),
                     severity="review_required",
                     source_excerpt=result.evidence_excerpt,
+                    line_index=result.line_index,
                 )
             )
         return issues
@@ -737,6 +764,7 @@ Bounded OCR text:
         candidate: _VerificationCandidate,
         *,
         filename: str,
+        document_id: str,
         evidence_excerpt: str,
         confidence: float,
     ) -> list[EvidenceProvenance]:
@@ -747,12 +775,14 @@ Bounded OCR text:
             provenance.excerpt = evidence_excerpt or self._bounded_text(provenance.excerpt)
             provenance.field_path = candidate.field_path
             provenance.confidence = confidence
+            provenance.source_document_id = provenance.source_document_id or document_id
             return [provenance]
         if not evidence_excerpt:
             return []
         return [
             EvidenceProvenance(
                 source_document=filename,
+                source_document_id=document_id,
                 source_type="llm_field_verification",
                 field_path=candidate.field_path,
                 excerpt=evidence_excerpt,

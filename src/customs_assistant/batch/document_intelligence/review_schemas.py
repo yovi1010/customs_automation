@@ -91,7 +91,7 @@ def _column(
 
 
 _CLASSIFICATION_LINE_COLUMNS = [
-    _column("document_hs_code", "Document HS/CN", material=True),
+    _column("document_hs_code", "Document HS/CN", ReviewFieldType.IDENTIFIER, material=True),
     _column("trade_name", "Trade name", material=True),
     _column("material_family", "Material", material=True),
     _column("polymer_type", "Polymer type", material=True),
@@ -123,6 +123,7 @@ _GOODS_CLASSIFICATION_FIELDS = [
     _field(
         "goods.document_hs_code",
         "Document HS/CN code",
+        ReviewFieldType.IDENTIFIER,
         material=True,
         section=ReviewUiSection.GOODS,
         source_priority=[
@@ -244,6 +245,7 @@ _INSPECTION_TECHNICAL_FIELDS = [
     _field(
         "goods.batch_number",
         "Batch / lot number",
+        ReviewFieldType.IDENTIFIER,
         section=ReviewUiSection.GOODS,
         source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
         form_field="field_goods_batch_number",
@@ -277,6 +279,7 @@ _INSPECTION_TECHNICAL_FIELDS = [
     _field(
         "goods.mfr",
         "MFR",
+        ReviewFieldType.RATE,
         material=True,
         section=ReviewUiSection.GOODS,
         source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
@@ -285,6 +288,7 @@ _INSPECTION_TECHNICAL_FIELDS = [
     _field(
         "goods.melt_flow_rate",
         "Melt flow rate",
+        ReviewFieldType.RATE,
         material=True,
         section=ReviewUiSection.GOODS,
         source_priority=[DocumentType.INSPECTION_CERTIFICATE, DocumentType.TECHNICAL_SHEET],
@@ -327,6 +331,7 @@ _COMMERCIAL_FIELDS = [
     _field(
         "invoice.invoice_number",
         "Invoice number",
+        ReviewFieldType.IDENTIFIER,
         required=True,
         material=True,
         source_priority=[DocumentType.COMMERCIAL_INVOICE],
@@ -478,8 +483,8 @@ _CERTIFICATE_ORIGIN_GOODS_COLUMNS = [
     _column("quantity", "Quantity", ReviewFieldType.QUANTITY, material=True),
     _column("unit", "Unit", material=True),
     _column("origin_country", "Origin country", ReviewFieldType.COUNTRY, required=True, material=True),
-    _column("document_hs_code", "Printed HS/CN", material=True),
-    _column("certificate_reference", "Certificate reference", material=True),
+    _column("document_hs_code", "Printed HS/CN", ReviewFieldType.IDENTIFIER, material=True),
+    _column("certificate_reference", "Certificate reference", ReviewFieldType.IDENTIFIER, material=True),
     _column("issuing_authority", "Issuing authority", material=True),
 ]
 
@@ -499,6 +504,7 @@ _TRANSPORT_FIELDS = [
     _field(
         "reference.transport_reference",
         "Transport reference",
+        ReviewFieldType.IDENTIFIER,
         required=True,
         material=True,
         section=ReviewUiSection.TRANSPORT,
@@ -542,6 +548,7 @@ _TRANSPORT_FIELDS = [
     _field(
         "transport.container_number",
         "Container number",
+        ReviewFieldType.IDENTIFIER,
         section=ReviewUiSection.TRANSPORT,
         source_priority=[DocumentType.BILL_OF_LADING, DocumentType.TRANSPORT_DOCUMENT],
         form_field="field_container_number",
@@ -570,6 +577,7 @@ _PACKING_FIELDS = [
     _field(
         "reference.invoice_number",
         "Invoice reference",
+        ReviewFieldType.IDENTIFIER,
         section=ReviewUiSection.PACKING,
         source_priority=[DocumentType.PACKING_LIST],
         form_field="field_invoice_reference",
@@ -577,7 +585,7 @@ _PACKING_FIELDS = [
     _field(
         "package.package_count",
         "Package count",
-        ReviewFieldType.QUANTITY,
+        ReviewFieldType.PACKAGE_COUNT,
         required=True,
         material=True,
         section=ReviewUiSection.PACKING,
@@ -587,6 +595,7 @@ _PACKING_FIELDS = [
     _field(
         "package.package_type",
         "Package type",
+        ReviewFieldType.PACKAGE_TYPE,
         material=True,
         section=ReviewUiSection.PACKING,
         source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
@@ -595,7 +604,7 @@ _PACKING_FIELDS = [
     _field(
         "package.pallet_count",
         "Pallet count",
-        ReviewFieldType.QUANTITY,
+        ReviewFieldType.PACKAGE_COUNT,
         material=True,
         section=ReviewUiSection.PACKING,
         source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
@@ -604,7 +613,7 @@ _PACKING_FIELDS = [
     _field(
         "package.bags_count",
         "Bags count",
-        ReviewFieldType.QUANTITY,
+        ReviewFieldType.PACKAGE_COUNT,
         material=True,
         section=ReviewUiSection.PACKING,
         source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
@@ -651,6 +660,7 @@ _TRANSPORT_GOODS_FIELDS = [
     _field(
         "goods.document_hs_code",
         "Document HS/CN code",
+        ReviewFieldType.IDENTIFIER,
         material=True,
         section=ReviewUiSection.GOODS,
         source_priority=[
@@ -821,6 +831,7 @@ _CERTIFICATE_ORIGIN_HEADER_FIELDS = [
     _field(
         "certificate.reference",
         "Certificate reference",
+        ReviewFieldType.IDENTIFIER,
         material=True,
         section=ReviewUiSection.ORIGIN,
         source_priority=[DocumentType.CERTIFICATE_OF_ORIGIN],
@@ -857,6 +868,7 @@ _ATR_MOVEMENT_FIELDS = [
     _field(
         "origin.movement_certificate_number",
         "Movement certificate number",
+        ReviewFieldType.IDENTIFIER,
         material=True,
         section=ReviewUiSection.ORIGIN,
         source_priority=[DocumentType.ATR_MOVEMENT_CERTIFICATE],
@@ -1014,15 +1026,15 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         fields=[*_PACKING_FIELDS, *_GOODS_CLASSIFICATION_FIELDS],
         line_item_columns=[
             _column("description", "Description", required=True),
-            _column("document_hs_code", "Document HS/CN", material=True),
+            _column("document_hs_code", "Document HS/CN", ReviewFieldType.IDENTIFIER, material=True),
             _column("trade_name", "Trade name", material=True),
             _column("product_form", "Product form", material=True),
             _column("package_form", "Package form", material=True),
             _column("quantity", "Qty", ReviewFieldType.QUANTITY, form_suffix="_quantity"),
             _column("unit", "Unit", form_suffix="_unit"),
-            _column("package_count", "Packages", ReviewFieldType.QUANTITY),
-            _column("pallet_count", "Pallets", ReviewFieldType.QUANTITY, material=True),
-            _column("bags_count", "Bags", ReviewFieldType.QUANTITY, material=True),
+            _column("package_count", "Packages", ReviewFieldType.PACKAGE_COUNT),
+            _column("pallet_count", "Pallets", ReviewFieldType.PACKAGE_COUNT, material=True),
+            _column("bags_count", "Bags", ReviewFieldType.PACKAGE_COUNT, material=True),
             _column("net_weight", "Net weight", ReviewFieldType.QUANTITY, material=True),
             _column("gross_weight", "Gross weight", ReviewFieldType.QUANTITY, material=True),
         ],

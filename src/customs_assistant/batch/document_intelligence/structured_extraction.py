@@ -27,8 +27,10 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentReviewSchema,
     DocumentRole,
     DocumentType,
+    FieldValueOrigin,
     FieldVerificationBatch,
     FieldVerificationResult,
+    FieldVerificationVerdict,
     GoodsLineCandidate,
     ReviewFieldSpec,
     ReviewFieldType,
@@ -58,8 +60,10 @@ from customs_assistant.core.models import (
 from customs_assistant.core.money import (
     MoneyReconciliationInput,
     money_candidate_rejection_reason,
+    parse_money_amount,
     reconcile_money_equations,
 )
+from customs_assistant.core.observations import ExactCustomsNumber
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -337,8 +341,17 @@ def _line_item_example_value(key: str, field_type: str) -> object:
         return False
     if key in {"finished_article_indicators", "primary_form_indicators"}:
         return ["string"]
-    if field_type in {ReviewFieldType.QUANTITY.value, ReviewFieldType.NUMBER.value, ReviewFieldType.MONEY.value}:
-        return 1.0
+    if field_type in {
+        ReviewFieldType.QUANTITY.value,
+        ReviewFieldType.NUMBER.value,
+        ReviewFieldType.MONEY.value,
+        ReviewFieldType.PACKAGE_COUNT.value,
+    }:
+        return "1.0"
+    if field_type == ReviewFieldType.PERCENTAGE.value:
+        return "12.5%"
+    if field_type == ReviewFieldType.RATE.value:
+        return "1.2 g/10 min"
     if field_type == ReviewFieldType.COUNTRY.value:
         return "country or null"
     if field_type == ReviewFieldType.CURRENCY.value:
@@ -1095,7 +1108,7 @@ class DocumentObjectExtractionAgent:
         unit_price = self._parse_layout_decimal(unit_price_text)
         line_value = self._parse_layout_decimal(line_value_text)
         if line_value is None and unit_price is not None and quantity is not None:
-            line_value = float(Decimal(str(unit_price)) * Decimal(str(quantity)))
+            line_value = unit_price * quantity
         if not description or line_value is None:
             return None
         currency = self._currency_from_layout_text(f"{unit_price_text} {line_value_text}")
@@ -1616,13 +1629,12 @@ class DocumentObjectExtractionAgent:
         evidence = _currency_evidence_from_text(token or "")
         return evidence.code if evidence is not None else token.strip().upper()
 
-    def _parse_layout_decimal(self, text: str) -> float | None:
+    def _parse_layout_decimal(self, text: str) -> Decimal | None:
         """Parse a localized layout money or number token."""
 
-        parsed = self._parse_decimal(text)
-        return float(parsed) if parsed is not None else None
+        return self._parse_decimal(text)
 
-    def _parse_layout_quantity(self, text: str, unit: str | None) -> float | None:
+    def _parse_layout_quantity(self, text: str, unit: str | None) -> Decimal | None:
         """Parse a quantity while preserving metric-ton decimal precision."""
 
         match = _AMOUNT_TOKEN_RE.search(text or "")
@@ -1633,13 +1645,13 @@ class DocumentObjectExtractionAgent:
         if unit_key in {"mt", "t", "ton", "tons", "tonne", "tonnes"}:
             if "." in token and "," not in token and len(token.rsplit(".", 1)[-1]) == 3:
                 try:
-                    return float(token)
-                except ValueError:
+                    return Decimal(token)
+                except InvalidOperation:
                     return None
             if "," in token and "." not in token and len(token.rsplit(",", 1)[-1]) == 3:
                 try:
-                    return float(token.replace(",", "."))
-                except ValueError:
+                    return Decimal(token.replace(",", "."))
+                except InvalidOperation:
                     return None
         return self._parse_layout_decimal(token)
 
@@ -1808,10 +1820,19 @@ class DocumentObjectExtractionAgent:
         verifier = self._material_field_verifier or MaterialFieldVerifier(
             llm_provider=self._llm_provider,
         )
+        document_id = next(
+            (
+                document.document_id
+                for document in candidate_bundle.documents
+                if document.document_id
+            ),
+            "",
+        )
         try:
             batch = await verifier.verify(
                 ocr_text=ocr_text,
                 filename=filename,
+                document_id=document_id,
                 schema=schema,
                 candidates=candidates,
                 language=language,
@@ -1933,7 +1954,10 @@ class DocumentObjectExtractionAgent:
 
         seen_lines: set[tuple[object, ...]] = set()
         for line_index, goods_candidate in enumerate(bundle.primary_extraction_candidates(), start=1):
-            item = self._schema_line_item_from_candidate(goods_candidate)
+            item = self._schema_line_item_from_candidate(
+                goods_candidate,
+                line_index=line_index,
+            )
             if item is None:
                 continue
             field_keys = self._verifiable_line_item_keys(item, schema)
@@ -2015,6 +2039,8 @@ class DocumentObjectExtractionAgent:
     def _schema_line_item_from_candidate(
         self,
         candidate: GoodsLineCandidate,
+        *,
+        line_index: int,
     ) -> SchemaLineItem | None:
         """Convert a deterministic goods candidate into a schema line item."""
 
@@ -2033,14 +2059,21 @@ class DocumentObjectExtractionAgent:
         return SchemaLineItem(
             description=candidate.description,
             quantity=candidate.quantity,
+            exact_quantity=candidate.exact_quantity,
             unit=candidate.unit,
             unit_price=candidate.unit_price,
+            exact_unit_price=candidate.exact_unit_price,
             line_value=candidate.value,
+            exact_line_value=candidate.exact_value,
             currency=candidate.currency,
             origin_country=candidate.origin_country,
             source_excerpt=source_excerpt,
             confidence=candidate.confidence,
             source_provenance=provenance,
+            unit_price_origin=candidate.unit_price_origin,
+            verification_status=candidate.verification_status,
+            requires_confirmation=candidate.requires_confirmation,
+            source_line_index=line_index,
         )
 
     def _verifiable_line_item_keys(
@@ -2147,7 +2180,24 @@ class DocumentObjectExtractionAgent:
         """Attach verifier results as audit data and review-required actions."""
 
         bundle.field_verifications.append(batch.model_copy(deep=True))
+        line_verdicts: dict[int, FieldVerificationVerdict] = {}
         for result in batch.results:
+            if result.line_index is not None:
+                line_verdicts[result.line_index] = self._worse_verification_verdict(
+                    line_verdicts.get(result.line_index),
+                    result.verdict,
+                )
+                self._apply_line_field_verdict(bundle, batch, result)
+            else:
+                for fact in [
+                    *bundle.declaration_facts.all_facts(),
+                    *bundle.declaration_facts.alternatives,
+                ]:
+                    if fact.key != result.field_key:
+                        continue
+                    if not self._verification_fact_matches_document(fact, batch, result):
+                        continue
+                    fact.verification_status = result.verdict
             if not result.needs_human_review:
                 continue
             message = self._field_verification_review_message(result)
@@ -2172,6 +2222,110 @@ class DocumentObjectExtractionAgent:
                     required=False,
                 )
             )
+        primary_candidates = bundle.primary_extraction_candidates()
+        for line_index, verdict in line_verdicts.items():
+            if line_index > len(primary_candidates):
+                continue
+            candidate = primary_candidates[line_index - 1]
+            if batch.document_id and not any(
+                provenance.source_document_id == batch.document_id
+                for provenance in candidate.provenance
+            ):
+                continue
+            candidate.verification_status = verdict
+
+    def _apply_line_field_verdict(
+        self,
+        bundle: DocumentBundle,
+        batch: FieldVerificationBatch,
+        result: FieldVerificationResult,
+    ) -> None:
+        """Apply one verifier result only to its immutable source row."""
+
+        if result.line_index is None or result.line_index > len(bundle.declaration_facts.goods.lines):
+            return
+        key = {
+            "goods.description": "description",
+            "goods.quantity": "quantity",
+            "goods.unit": "unit",
+            "goods.line_value": "value",
+            "goods.currency": "currency",
+            "goods.origin_country": "origin_country",
+            "goods.document_hs_code": "hs_code",
+            "goods.package_count": "package_count",
+        }.get(result.field_key)
+        line = bundle.declaration_facts.goods.lines[result.line_index - 1]
+        direct_fact = getattr(line, key, None) if key is not None else None
+        matching_facts = [direct_fact] if direct_fact is not None else []
+        if not matching_facts:
+            matching_facts = [
+                fact
+                for fact in line.supporting_facts
+                if fact.key == result.field_key
+            ]
+        for fact in matching_facts:
+            if not self._verification_fact_matches_document(fact, batch, result):
+                continue
+            fact.verification_status = result.verdict
+
+    @staticmethod
+    def _verification_fact_matches_document(
+        fact: DeclarationFact,
+        batch: FieldVerificationBatch,
+        result: FieldVerificationResult,
+    ) -> bool:
+        """Match verifier evidence without using a mutable display filename as a join."""
+
+        provenance_ids = {
+            provenance.source_document_id
+            for provenance in result.source_provenance
+            if provenance.source_document_id
+        }
+        expected_ids = provenance_ids or ({batch.document_id} if batch.document_id else set())
+        if expected_ids:
+            return any(
+                anchor.source_document_id in expected_ids
+                for anchor in fact.anchors
+                if anchor.source_document_id
+            )
+        for anchor in fact.anchors:
+            for provenance in result.source_provenance:
+                same_location = (
+                    anchor.page_number == provenance.page_number
+                    and anchor.line_number == provenance.line_number
+                    and anchor.table_id == provenance.table_id
+                    and anchor.source_segment_id == provenance.source_segment_id
+                )
+                has_location = any(
+                    value is not None and value != ""
+                    for value in (
+                        anchor.page_number,
+                        anchor.line_number,
+                        anchor.table_id,
+                        anchor.source_segment_id,
+                    )
+                )
+                if same_location and has_location:
+                    return True
+        return False
+
+    @staticmethod
+    def _worse_verification_verdict(
+        current: FieldVerificationVerdict | None,
+        proposed: FieldVerificationVerdict,
+    ) -> FieldVerificationVerdict:
+        """Return the most review-conservative line-level verifier outcome."""
+
+        priority = {
+            FieldVerificationVerdict.CONFIRMED: 0,
+            FieldVerificationVerdict.NOT_CHECKED: 1,
+            FieldVerificationVerdict.AMBIGUOUS: 2,
+            FieldVerificationVerdict.MISSING: 3,
+            FieldVerificationVerdict.DISPUTED: 4,
+        }
+        if current is None or priority[proposed] > priority[current]:
+            return proposed
+        return current
 
     @staticmethod
     def _field_verification_review_message(result: FieldVerificationResult) -> str:
@@ -2783,14 +2937,14 @@ OCR text:
         """Parse model JSON with legacy payload fallback."""
 
         try:
-            payload = json.loads(raw)
+            payload = json.loads(raw, parse_float=Decimal)
         except json.JSONDecodeError:
             match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
             if not match:
                 logger.warning("document_object_agent.invalid_json")
                 return None
             try:
-                payload = json.loads(match.group(0))
+                payload = json.loads(match.group(0), parse_float=Decimal)
             except json.JSONDecodeError:
                 logger.warning("document_object_agent.invalid_json_fallback")
                 return None
@@ -2983,7 +3137,7 @@ OCR text:
 
         if isinstance(value, bool):
             return 0.65
-        if isinstance(value, (int, float)):
+        if isinstance(value, (int, float, Decimal)):
             number = float(value)
         elif isinstance(value, str):
             text = value.strip().casefold()
@@ -3014,13 +3168,15 @@ OCR text:
         *,
         unit: str | None,
         quantity: bool,
-    ) -> float | None:
-        """Return a float from number or localized OCR amount text."""
+    ) -> Decimal | None:
+        """Return an exact Decimal from a numeric or localized OCR token."""
 
         if value in (None, "") or isinstance(value, bool):
             return None
+        if isinstance(value, Decimal):
+            return value
         if isinstance(value, (int, float)):
-            return float(value)
+            return Decimal(str(value))
         if not isinstance(value, str):
             return None
         if quantity:
@@ -3110,9 +3266,12 @@ OCR text:
                 SchemaLineItem(
                     description=item.description,
                     quantity=item.quantity,
+                    exact_quantity=getattr(item, "exact_quantity", None),
                     unit=item.unit,
                     unit_price=item.unit_price,
+                    exact_unit_price=getattr(item, "exact_unit_price", None),
                     line_value=item.line_value,
+                    exact_line_value=getattr(item, "exact_line_value", None),
                     currency=item.currency,
                     origin_country=item.origin_country,
                     document_hs_code=item.document_hs_code,
@@ -3122,11 +3281,24 @@ OCR text:
                     product_form=item.product_form,
                     grade_or_application=item.grade_or_application,
                     package_form=item.package_form,
+                    package_count=getattr(item, "package_count", None),
+                    pallet_count=getattr(item, "pallet_count", None),
+                    bags_count=getattr(item, "bags_count", None),
+                    net_weight=getattr(item, "net_weight", None),
+                    gross_weight=getattr(item, "gross_weight", None),
                     article_dimensions_present=item.article_dimensions_present,
                     finished_article_indicators=item.finished_article_indicators,
                     primary_form_indicators=item.primary_form_indicators,
                     source_excerpt=item.source_excerpt,
                     confidence=item.confidence,
+                    unit_price_origin=getattr(item, "unit_price_origin", FieldValueOrigin.PRINTED),
+                    line_value_origin=getattr(item, "line_value_origin", FieldValueOrigin.PRINTED),
+                    verification_status=getattr(
+                        item,
+                        "verification_status",
+                        "not_checked",
+                    ),
+                    requires_confirmation=getattr(item, "requires_confirmation", False),
                 )
                 for item in extraction.line_items
             ],
@@ -3185,6 +3357,8 @@ OCR text:
             filename=filename,
         )
         issues.extend(line_issues)
+        issues.extend(self._derive_implied_unit_prices(valid.line_items))
+        issues.extend(self._exclude_impossible_money_outliers(valid))
         if schema.totals_policy.mode == ReviewTotalsMode.COMMERCIAL_INVOICE:
             issues.extend(self._line_total_issues(valid, schema))
         if emit_warnings:
@@ -3837,6 +4011,14 @@ OCR text:
                 filename=filename,
                 line_index=index,
             )
+            type_issue = self._line_item_type_issue(
+                item,
+                schema=schema,
+                line_index=index,
+            )
+            if type_issue is not None:
+                issues.append(type_issue)
+                continue
             context_issue = self._line_item_context_issue(item, line_index=index)
             if context_issue is not None:
                 issues.append(context_issue)
@@ -3886,6 +4068,40 @@ OCR text:
                 continue
             valid.append(item)
         return valid, issues
+
+    def _line_item_type_issue(
+        self,
+        item: SchemaLineItem,
+        *,
+        schema: DocumentReviewSchema,
+        line_index: int,
+    ) -> SchemaValidationIssue | None:
+        """Return the first typed-column failure for one source-backed row."""
+
+        for column in schema.line_item_columns:
+            value = getattr(item, column.key, None)
+            if value in (None, "", []):
+                if column.required:
+                    return SchemaValidationIssue(
+                        field_key=f"goods.{column.key}",
+                        message=f"Required line field {column.label} is missing.",
+                        severity="review_required",
+                        source_excerpt=item.source_excerpt,
+                        line_index=line_index,
+                        rule_id="line_item:required_typed_field",
+                    )
+                continue
+            if self._value_matches_type(value, column.field_type):
+                continue
+            return SchemaValidationIssue(
+                field_key=f"goods.{column.key}",
+                message=f"Line field {column.label} is not a valid {column.field_type.value} value.",
+                severity="review_required",
+                source_excerpt=item.source_excerpt,
+                line_index=line_index,
+                rule_id="line_item:invalid_typed_field",
+            )
+        return None
 
     @staticmethod
     def _certificate_instruction_line_item_issue(
@@ -4253,6 +4469,126 @@ OCR text:
                 return True
         return False
 
+    def _derive_implied_unit_prices(
+        self,
+        line_items: list[SchemaLineItem],
+    ) -> list[SchemaValidationIssue]:
+        """Derive exact unit prices only from anchored quantity and line total."""
+
+        issues: list[SchemaValidationIssue] = []
+        for index, item in enumerate(line_items, start=1):
+            if item.unit_price is not None or item.exact_unit_price is not None:
+                continue
+            quantity = self._exact_schema_number(item.exact_quantity, item.quantity)
+            line_total = self._exact_schema_number(item.exact_line_value, item.line_value)
+            if quantity is None or line_total is None or quantity <= 0:
+                continue
+            unit_price = line_total / quantity
+            if unit_price * quantity != line_total:
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="goods.unit_price",
+                        message=(
+                            "Unit price could not be represented exactly from the printed quantity "
+                            "and line total. Confirm the row values."
+                        ),
+                        severity="review_required",
+                        source_excerpt=item.source_excerpt,
+                        line_index=index,
+                        rule_id="invoice_arithmetic:unit_price_not_exact",
+                    )
+                )
+                continue
+            currency = (item.currency or "").strip().upper() or None
+            item.unit_price = float(unit_price)
+            item.exact_unit_price = ExactCustomsNumber.parse(
+                format(unit_price, "f"),
+                locale="en",
+                currency=currency,
+            )
+            item.unit_price_origin = FieldValueOrigin.CALCULATED
+            item.requires_confirmation = True
+        return issues
+
+    def _exclude_impossible_money_outliers(
+        self,
+        extraction: SchemaExtractionResult,
+    ) -> list[SchemaValidationIssue]:
+        """Retain impossible charges for review but exclude them from arithmetic."""
+
+        selected = [*extraction.fields, *extraction.totals]
+        by_key = {field.key: field for field in selected}
+        currency_field = by_key.get("currency.transaction_currency")
+        default_currency = (
+            str(currency_field.value).strip().upper()
+            if currency_field is not None and currency_field.value
+            else None
+        )
+        total_field = by_key.get("invoice.total_amount")
+        total = (
+            parse_money_amount(
+                str(total_field.value),
+                default_currency=default_currency,
+                source_excerpt=total_field.source_excerpt,
+                field_key=total_field.key,
+            )
+            if total_field is not None
+            else None
+        )
+        issues: list[SchemaValidationIssue] = []
+        for key in ("invoice.tax_amount", "valuation.service_tax_amount"):
+            candidate = by_key.get(key)
+            if candidate is None:
+                continue
+            parsed = parse_money_amount(
+                str(candidate.value),
+                default_currency=default_currency,
+                source_excerpt=candidate.source_excerpt,
+                field_key=key,
+            )
+            reason = ""
+            if parsed is None or parsed.currency is None:
+                reason = "Tax/charge amount requires a valid amount and currency structure."
+            elif (
+                total is not None
+                and total.currency
+                and parsed.currency == total.currency
+                and parsed.amount > total.amount
+            ):
+                reason = "Tax/charge amount exceeds the document total and is an impossible outlier."
+            if not reason:
+                continue
+            extraction.fields = [field for field in extraction.fields if field is not candidate]
+            extraction.totals = [field for field in extraction.totals if field is not candidate]
+            if candidate not in extraction.alternatives:
+                extraction.alternatives.append(candidate)
+            issues.append(
+                SchemaValidationIssue(
+                    field_key=key,
+                    message=reason,
+                    severity="review_required",
+                    source_excerpt=candidate.source_excerpt,
+                    rule_id="money_semantics:impossible_outlier",
+                )
+            )
+        return issues
+
+    @staticmethod
+    def _exact_schema_number(
+        exact: ExactCustomsNumber | None,
+        legacy: Decimal | float | None,
+    ) -> Decimal | None:
+        """Return an exact schema number without binary-float arithmetic."""
+
+        if exact is not None and exact.value is not None:
+            return exact.value
+        if legacy is None:
+            return None
+        try:
+            return Decimal(str(legacy))
+        except (InvalidOperation, ValueError):
+            return None
+
     def _line_total_issues(
         self,
         extraction: SchemaExtractionResult,
@@ -4262,11 +4598,33 @@ OCR text:
 
         if not extraction.line_items:
             return []
+        issues: list[SchemaValidationIssue] = []
+        for index, item in enumerate(extraction.line_items, start=1):
+            quantity = self._exact_schema_number(item.exact_quantity, item.quantity)
+            unit_price = self._exact_schema_number(item.exact_unit_price, item.unit_price)
+            line_value = self._exact_schema_number(item.exact_line_value, item.line_value)
+            if quantity is None or unit_price is None or line_value is None:
+                continue
+            expected = quantity * unit_price
+            if expected != line_value:
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="goods.line_value",
+                        message=(
+                            f"Line {index} total {line_value} does not equal exact quantity "
+                            f"{quantity} × unit price {unit_price} ({expected})."
+                        ),
+                        severity="blocked",
+                        source_excerpt=item.source_excerpt,
+                        line_index=index,
+                        rule_id="invoice_arithmetic:line_quantity_unit_price",
+                    )
+                )
         line_total = sum(
             (
-                Decimal(str(item.line_value))
+                self._exact_schema_number(item.exact_line_value, item.line_value) or Decimal("0")
                 for item in extraction.line_items
-                if item.line_value is not None
+                if item.exact_line_value is not None or item.line_value is not None
             ),
             Decimal("0"),
         )
@@ -4288,7 +4646,7 @@ OCR text:
                 document_total=invoice_total,
             )
         )
-        return [
+        issues.extend(
             SchemaValidationIssue(
                 field_key="invoice.total_reconciliation",
                 message=failure.message,
@@ -4296,7 +4654,8 @@ OCR text:
                 rule_id=failure.issue_id,
             )
             for failure in result.failures
-        ]
+        )
+        return issues
 
     def _apply_schema_record(
         self,
@@ -4772,6 +5131,7 @@ OCR text:
         anchors = [
             DeclarationSourceAnchor(
                 source_document=provenance.source_document or filename,
+                source_document_id=provenance.source_document_id,
                 source_type=source_type,
                 field_path=spec.key,
                 excerpt=(provenance.excerpt or value.source_excerpt)[:240],
@@ -4811,6 +5171,8 @@ OCR text:
             anchors=anchors,
             material=spec.material,
             requires_confirmation=selected and spec.material,
+            value_origin=value.value_origin,
+            verification_status=value.verification_status,
             notes=notes,
         )
 
@@ -4868,10 +5230,13 @@ OCR text:
         return GoodsLineCandidate(
             description=description,
             value=item.line_value,
+            exact_value=item.exact_line_value,
             currency=item.currency or currency,
             quantity=item.quantity,
+            exact_quantity=item.exact_quantity,
             unit=item.unit,
             unit_price=item.unit_price,
+            exact_unit_price=item.exact_unit_price,
             origin_country=item.origin_country,
             source_document_type=document_type,
             confidence=calibrated_confidence,
@@ -4881,9 +5246,18 @@ OCR text:
                 filename=filename,
                 source_type=source_type,
             ),
-            requires_confirmation=source_type in {"llm_inferred", "llm_extraction"},
+            requires_confirmation=(
+                item.requires_confirmation
+                or source_type in {"llm_inferred", "llm_extraction"}
+            ),
+            unit_price_origin=item.unit_price_origin,
+            verification_status=item.verification_status,
             strategy_name="schema_line_item",
-            strategy_reason="Accepted from schema-aware line-item extraction.",
+            strategy_reason=(
+                "Unit price calculated exactly from reviewed quantity and line total."
+                if item.unit_price_origin is FieldValueOrigin.CALCULATED
+                else "Accepted from schema-aware line-item extraction."
+            ),
         )
 
     def _supporting_facts_from_item(
@@ -4897,6 +5271,7 @@ OCR text:
 
         field_specs: tuple[tuple[str, str, DeclarationFactCategory], ...] = (
             ("description", "goods.description", DeclarationFactCategory.GOODS),
+            ("unit_price", "goods.unit_price", DeclarationFactCategory.GOODS),
             ("origin_country", "goods.origin_country", DeclarationFactCategory.GOODS),
             ("document_hs_code", "goods.document_hs_code", DeclarationFactCategory.GOODS),
             ("trade_name", "goods.trade_name", DeclarationFactCategory.GOODS),
@@ -4905,6 +5280,11 @@ OCR text:
             ("product_form", "goods.product_form", DeclarationFactCategory.GOODS),
             ("grade_or_application", "goods.grade_or_application", DeclarationFactCategory.GOODS),
             ("package_form", "goods.package_form", DeclarationFactCategory.GOODS),
+            ("package_count", "goods.package_count", DeclarationFactCategory.PACKAGE),
+            ("pallet_count", "goods.pallet_count", DeclarationFactCategory.PACKAGE),
+            ("bags_count", "goods.bags_count", DeclarationFactCategory.PACKAGE),
+            ("net_weight", "goods.net_weight", DeclarationFactCategory.PACKAGE),
+            ("gross_weight", "goods.gross_weight", DeclarationFactCategory.PACKAGE),
             ("article_dimensions_present", "goods.article_dimensions_present", DeclarationFactCategory.GOODS),
             ("finished_article_indicators", "goods.finished_article_indicators", DeclarationFactCategory.GOODS),
             ("primary_form_indicators", "goods.primary_form_indicators", DeclarationFactCategory.GOODS),
@@ -4917,11 +5297,12 @@ OCR text:
             value = getattr(item, attr_name)
             if value in (None, "", []):
                 continue
+            fact_value = format(value, "f") if isinstance(value, Decimal) else value
             facts.append(
                 DeclarationFact(
                     key=field_key,
                     category=category,
-                    value=value,
+                    value=fact_value,
                     label=field_key.rsplit(".", 1)[-1].replace("_", " ").title(),
                     confidence=calibrated_confidence,
                     anchors=self._item_anchors(
@@ -4931,6 +5312,17 @@ OCR text:
                         field_path=field_key,
                     ),
                     material=True,
+                    requires_confirmation=(
+                        item.requires_confirmation
+                        if field_key == "goods.unit_price"
+                        else False
+                    ),
+                    value_origin=(
+                        item.unit_price_origin
+                        if field_key == "goods.unit_price"
+                        else FieldValueOrigin.PRINTED
+                    ),
+                    verification_status=item.verification_status,
                     notes="Persisted from schema-aware line-item extraction.",
                 )
             )
@@ -4950,6 +5342,7 @@ OCR text:
         anchors = [
             DeclarationSourceAnchor(
                 source_document=provenance.source_document or filename,
+                source_document_id=provenance.source_document_id,
                 source_type=source_type,
                 field_path=field_path,
                 excerpt=(provenance.excerpt or item.source_excerpt or item.description)[:240],
@@ -5097,6 +5490,7 @@ OCR text:
                     field_path="goods.description",
                 ),
                 material=True,
+                verification_status=item.verification_status,
                 notes="Persisted from schema-aware line-item extraction.",
             )
             if description
@@ -5119,6 +5513,26 @@ OCR text:
                 notes="Persisted from schema-aware line-item extraction.",
             )
             if item.quantity is not None
+            else None
+        )
+        package_count_fact = (
+            DeclarationFact(
+                key="goods.package_count",
+                category=DeclarationFactCategory.PACKAGE,
+                value=format(item.package_count, "f"),
+                label="Package count",
+                confidence=min(item.confidence, 0.72),
+                anchors=self._item_anchors(
+                    item,
+                    filename=filename,
+                    source_type=source_type,
+                    field_path="goods.package_count",
+                ),
+                material=True,
+                verification_status=item.verification_status,
+                notes="Persisted from schema-aware line-item extraction.",
+            )
+            if item.package_count is not None
             else None
         )
         unit_fact = (
@@ -5206,6 +5620,7 @@ OCR text:
             value=value_fact,
             currency=currency_fact,
             origin_country=origin_fact,
+            package_count=package_count_fact,
             supporting_facts=[fact.model_copy(deep=True) for fact in supporting_facts],
             source_document_type=document_type,
             confidence=min(item.confidence, 0.72),
@@ -5420,8 +5835,52 @@ OCR text:
                 return bool(_COUNTRY_HINT_RE.match(text))
             case ReviewFieldType.INCOTERM:
                 return bool(_INCOTERM_RE.match(text))
-            case ReviewFieldType.QUANTITY | ReviewFieldType.NUMBER:
-                return self._parse_decimal(text) is not None
+            case ReviewFieldType.NUMBER:
+                return bool(re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", text))
+            case ReviewFieldType.QUANTITY:
+                return bool(
+                    re.fullmatch(
+                        r"[+-]?\d+(?:[.,]\d+)?(?:\s*(?:kgm?|g|mt|t|pcs?|pieces?|units?))?",
+                        text,
+                        flags=re.IGNORECASE,
+                    )
+                )
+            case ReviewFieldType.RATE:
+                return bool(
+                    re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", text)
+                    or re.fullmatch(
+                        r"[+-]?\d+(?:[.,]\d+)?\s*[\wµμ³^]+(?:/[\wµμ³^ -]+|\s+per\s+[\wµμ³^ -]+)",
+                        text,
+                        flags=re.IGNORECASE,
+                    )
+                )
+            case ReviewFieldType.PERCENTAGE:
+                if not re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?\s*%", text):
+                    return False
+                parsed = self._parse_decimal(text)
+                return parsed is not None and Decimal("0") <= parsed <= Decimal("100")
+            case ReviewFieldType.IDENTIFIER:
+                return (
+                    len(text) <= 120
+                    and bool(text)
+                    and text[0].isalnum()
+                    and any(character.isalnum() for character in text)
+                    and all(
+                        character.isalnum() or character in " ._:/-"
+                        for character in text
+                    )
+                )
+            case ReviewFieldType.PACKAGE_COUNT:
+                return bool(re.fullmatch(r"\+?\d+", text))
+            case ReviewFieldType.PACKAGE_TYPE:
+                return bool(
+                    len(text) <= 80
+                    and any(character.isalpha() for character in text)
+                    and all(
+                        character.isalpha() or character in " -/"
+                        for character in text
+                    )
+                )
             case _:
                 return bool(text)
 

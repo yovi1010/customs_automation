@@ -40,6 +40,7 @@ from customs_assistant.batch.document_intelligence.source_priority import source
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import EvidenceConflict, EvidenceProvenance
 from customs_assistant.core.money import normalize_monetary_currency, parse_money_amount
+from customs_assistant.core.observations import ExactCustomsNumber
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +334,7 @@ class DeclarationDocumentReference(BaseModel):
     """
 
     source_document: str = ""
+    source_document_id: str = ""
     field_path: str = ""
     excerpt: str = ""
     page_number: int | None = None
@@ -349,6 +351,7 @@ class DeclarationDocumentReference(BaseModel):
 
         return EvidenceProvenance(
             source_document=self.source_document,
+            source_document_id=self.source_document_id,
             field_path=self.field_path,
             excerpt=self.excerpt,
             page_number=self.page_number,
@@ -609,12 +612,15 @@ class NormalizedDeclarationLine(BaseModel):
     sku: str | None = None
     description: str
     quantity: float | None = None
+    exact_quantity: ExactCustomsNumber | None = None
     unit: str | None = None
+    exact_unit_price: ExactCustomsNumber | None = None
     net_mass: str | None = None
     gross_mass: str | None = None
     package_count: str | None = None
     package_type: str | None = None
     value: str | None = None
+    exact_value: ExactCustomsNumber | None = None
     currency: str = "EUR"
     origin_country: str | None = None
     supplier: str | None = None
@@ -1720,19 +1726,31 @@ def _normalize_goods_line(
     match = _match_product_master(description, supplier, product_master)
     sku = _extract_sku(description) or (match.sku if match else None)
     line_id = f"decl-line-{index:03d}"
+    unit_price_fact = next(
+        (fact for fact in goods_line.supporting_facts if fact.key == "goods.unit_price"),
+        None,
+    )
+    line_currency = _goods_line_currency(goods_line, fact_bundle)
     line = NormalizedDeclarationLine(
         line_id=line_id,
         source_line_id=goods_line.line_id,
         sku=sku,
         description=description,
         quantity=_fact_float(goods_line.quantity),
+        exact_quantity=_exact_fact_number(goods_line.quantity),
         unit=_fact_text(goods_line.unit) or (match.unit if match else None),
+        exact_unit_price=_exact_fact_number(unit_price_fact, currency=line_currency),
         net_mass=_fact_text(fact_bundle.packages.net_weight) or _inline_mass_text(raw_description, "net"),
         gross_mass=_fact_text(fact_bundle.packages.gross_weight) or _inline_mass_text(raw_description, "gross"),
         package_count=_fact_text(goods_line.package_count) or _fact_text(fact_bundle.packages.package_count),
         package_type=_fact_text(fact_bundle.packages.package_type),
         value=line_value_override or _fact_text(goods_line.value),
-        currency=_goods_line_currency(goods_line, fact_bundle),
+        exact_value=_exact_fact_number(
+            goods_line.value,
+            currency=line_currency,
+            override=line_value_override,
+        ),
+        currency=line_currency,
         origin_country=_origin_country_for_line(
             goods_line,
             fact_bundle,
@@ -2425,6 +2443,7 @@ def _certificate_row_fact(
     anchors = [
         DeclarationSourceAnchor(
             source_document=provenance.source_document,
+            source_document_id=provenance.source_document_id,
             source_type=provenance.source_type,
             field_path=key,
             excerpt=provenance.excerpt,
@@ -3654,13 +3673,15 @@ def _document_references_for_line(
     seen: set[tuple[str, str, int | None]] = set()
     for fact in goods_line.facts():
         for anchor in fact.anchors:
-            key = (anchor.source_document, anchor.field_path, anchor.line_number)
+            source_identity = anchor.source_document_id or anchor.source_document
+            key = (source_identity, anchor.field_path, anchor.line_number)
             if key in seen:
                 continue
             seen.add(key)
             references.append(
                 DeclarationDocumentReference(
                     source_document=anchor.source_document,
+                    source_document_id=anchor.source_document_id,
                     field_path=anchor.field_path,
                     excerpt=anchor.excerpt,
                     page_number=anchor.page_number,
@@ -3742,6 +3763,29 @@ def _fact_float(fact: DeclarationFact | None) -> float | None:
         return None
     try:
         return float(text.replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _exact_fact_number(
+    fact: DeclarationFact | None,
+    *,
+    currency: str | None = None,
+    override: str | None = None,
+) -> ExactCustomsNumber | None:
+    """Return an exact decimal companion for a declaration fact."""
+
+    text = override or _fact_text(fact)
+    if text is None:
+        return None
+    if currency:
+        parsed_money = parse_money_amount(text, default_currency=currency)
+        if parsed_money is None:
+            return None
+        text = format(parsed_money.amount, "f")
+        currency = parsed_money.currency or currency
+    try:
+        return ExactCustomsNumber.parse(text.replace(" ", ""), locale="en", currency=currency)
     except ValueError:
         return None
 

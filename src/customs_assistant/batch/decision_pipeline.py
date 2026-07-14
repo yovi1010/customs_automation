@@ -352,7 +352,11 @@ class BatchDecisionPipeline:
                 document_bundle,
                 job.packet_snapshot_ledger.current_snapshot.reviewed_rows,
             )
-        lines = apply_reviewed_rows_to_normalized_lines(normalization.lines, reviewed_rows)
+        lines = apply_reviewed_rows_to_normalized_lines(
+            normalization.lines,
+            reviewed_rows,
+            change_events=job.line_set_change_events,
+        )
         lines = attach_prior_customs_classification_evidence(
             lines,
             document_bundle.prior_customs_outputs,

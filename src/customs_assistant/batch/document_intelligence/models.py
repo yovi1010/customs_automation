@@ -1680,6 +1680,24 @@ class DocumentFileRoleSummary(BaseModel):
     unknown_segment_ids: list[str] = Field(default_factory=list)
 
 
+class FieldVerificationVerdict(StrEnum):
+    """Stable verifier outcome for one material extraction field."""
+
+    CONFIRMED = "confirmed"
+    DISPUTED = "disputed"
+    MISSING = "missing"
+    AMBIGUOUS = "ambiguous"
+    NOT_CHECKED = "not_checked"
+
+
+class FieldValueOrigin(StrEnum):
+    """How a material value entered the reviewable declaration workflow."""
+
+    PRINTED = "printed"
+    CALCULATED = "calculated"
+    REVIEWER = "reviewer"
+
+
 class GoodsLineCandidate(BaseModel):
     """Potential classifiable goods line extracted from uploaded documents.
 
@@ -1720,6 +1738,8 @@ class GoodsLineCandidate(BaseModel):
     supporting_facts: list["DeclarationFact"] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
+    unit_price_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
+    verification_status: FieldVerificationVerdict = FieldVerificationVerdict.NOT_CHECKED
     strategy_name: str = "deterministic_goods_extractor"
     strategy_reason: str = ""
 
@@ -1786,6 +1806,11 @@ class StructuredDocumentLineItem(BaseModel):
     product_form: str | None = None
     grade_or_application: str | None = None
     package_form: str | None = None
+    package_count: Decimal | None = Field(default=None, ge=0)
+    pallet_count: Decimal | None = Field(default=None, ge=0)
+    bags_count: Decimal | None = Field(default=None, ge=0)
+    net_weight: Decimal | None = Field(default=None, ge=0)
+    gross_weight: Decimal | None = Field(default=None, ge=0)
     article_dimensions_present: bool | None = None
     finished_article_indicators: list[str] = Field(default_factory=list)
     primary_form_indicators: list[str] = Field(default_factory=list)
@@ -1843,6 +1868,11 @@ class ReviewFieldType(StrEnum):
     INCOTERM = "incoterm"
     QUANTITY = "quantity"
     NUMBER = "number"
+    RATE = "rate"
+    PERCENTAGE = "percentage"
+    IDENTIFIER = "identifier"
+    PACKAGE_COUNT = "package_count"
+    PACKAGE_TYPE = "package_type"
 
 
 class ReviewUiSection(StrEnum):
@@ -1978,6 +2008,8 @@ class SchemaFieldValue(BaseModel):
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    value_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
+    verification_status: FieldVerificationVerdict = FieldVerificationVerdict.NOT_CHECKED
 
 
 class SchemaLineItem(BaseModel):
@@ -2015,9 +2047,12 @@ class SchemaLineItem(BaseModel):
 
     description: str = ""
     quantity: float | None = None
+    exact_quantity: ExactCustomsNumber | None = None
     unit: str | None = None
     unit_price: float | None = None
+    exact_unit_price: ExactCustomsNumber | None = None
     line_value: float | None = None
+    exact_line_value: ExactCustomsNumber | None = None
     currency: str | None = None
     origin_country: str | None = None
     document_hs_code: str | None = None
@@ -2027,6 +2062,11 @@ class SchemaLineItem(BaseModel):
     product_form: str | None = None
     grade_or_application: str | None = None
     package_form: str | None = None
+    package_count: Decimal | None = Field(default=None, ge=0)
+    pallet_count: Decimal | None = Field(default=None, ge=0)
+    bags_count: Decimal | None = Field(default=None, ge=0)
+    net_weight: Decimal | None = Field(default=None, ge=0)
+    gross_weight: Decimal | None = Field(default=None, ge=0)
     article_dimensions_present: bool | None = None
     finished_article_indicators: list[str] = Field(default_factory=list)
     primary_form_indicators: list[str] = Field(default_factory=list)
@@ -2041,6 +2081,39 @@ class SchemaLineItem(BaseModel):
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    unit_price_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
+    line_value_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
+    verification_status: FieldVerificationVerdict = FieldVerificationVerdict.NOT_CHECKED
+    requires_confirmation: bool = False
+    source_line_index: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_exact_numbers(cls, value: object) -> object:
+        """Capture exact companions before coercing the legacy float view."""
+
+        if not isinstance(value, dict):
+            return value
+        migrated = dict(value)
+        currency = str(migrated.get("currency") or "").strip().upper() or None
+        for legacy_key, exact_key in (
+            ("quantity", "exact_quantity"),
+            ("unit_price", "exact_unit_price"),
+            ("line_value", "exact_line_value"),
+        ):
+            raw = migrated.get(legacy_key)
+            if raw is None or migrated.get(exact_key) is not None:
+                continue
+            try:
+                canonical = format(Decimal(str(raw)), "f")
+                migrated[exact_key] = ExactCustomsNumber.parse(
+                    canonical,
+                    locale="en",
+                    currency=currency if legacy_key != "quantity" else None,
+                )
+            except (ArithmeticError, ValueError):
+                continue
+        return migrated
 
 
 class SchemaValidationIssue(BaseModel):
@@ -2062,16 +2135,6 @@ class SchemaValidationIssue(BaseModel):
     rule_id: str = Field(default="", exclude=True)
 
 
-class FieldVerificationVerdict(StrEnum):
-    """Stable verifier outcome for one material extraction field."""
-
-    CONFIRMED = "confirmed"
-    DISPUTED = "disputed"
-    MISSING = "missing"
-    AMBIGUOUS = "ambiguous"
-    NOT_CHECKED = "not_checked"
-
-
 class FieldVerificationResult(BaseModel):
     """Verifier result for one deterministic material field.
 
@@ -2089,7 +2152,10 @@ class FieldVerificationResult(BaseModel):
         source_provenance: Structured source anchors behind the verdict.
     """
 
+    candidate_id: str = ""
     field_key: str
+    field_path: str = ""
+    line_index: int | None = Field(default=None, ge=1)
     deterministic_value: CustomsMetadataValue = None
     verifier_value: CustomsMetadataValue = None
     verdict: FieldVerificationVerdict = FieldVerificationVerdict.NOT_CHECKED
@@ -2321,6 +2387,7 @@ class DeclarationSourceAnchor(BaseModel):
 
         return EvidenceProvenance(
             source_document=self.source_document,
+            source_document_id=self.source_document_id,
             source_type=self.source_type,
             field_path=self.field_path,
             excerpt=self.excerpt,
@@ -2377,6 +2444,8 @@ class DeclarationFact(BaseModel):
     anchors: list[DeclarationSourceAnchor] = Field(default_factory=list)
     material: bool = False
     requires_confirmation: bool = False
+    value_origin: FieldValueOrigin = FieldValueOrigin.PRINTED
+    verification_status: FieldVerificationVerdict = FieldVerificationVerdict.NOT_CHECKED
     contradictions: list[str] = Field(default_factory=list)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
     notes: str = ""

@@ -47,6 +47,7 @@ class LineSetChangeType(StrEnum):
     MERGE = "merge"
     DUPLICATE = "duplicate"
     RECOVERY = "recovery"
+    DROP = "drop"
 
 
 class LineSetIntegrityStatus(StrEnum):
@@ -67,6 +68,7 @@ class LineSetEntry(_LineSetModel):
     sequence: int = Field(ge=1)
     source_line_id: str = Field(min_length=1)
     line_id: str = Field(min_length=1)
+    description: str = ""
     quantity: Decimal | None = None
     quantity_unit: str = ""
     amount: Decimal | None = None
@@ -78,6 +80,7 @@ class LineSetEntry(_LineSetModel):
         return {
             "sequence": self.sequence,
             "source_line_id": self.source_line_id,
+            "description": " ".join(self.description.split()),
             "quantity": _decimal_text(self.quantity),
             "quantity_unit": self.quantity_unit.strip().upper(),
             "amount": _decimal_text(self.amount),
@@ -200,6 +203,10 @@ class LineSetChangeEvent(_LineSetModel):
             raise ValueError("duplicate event requires one source and at least one result line")
         if self.change_type is LineSetChangeType.RECOVERY and not self.result_line_ids:
             raise ValueError("recovery event requires a result line")
+        if self.change_type is LineSetChangeType.DROP and not (
+            self.source_line_ids and not self.result_line_ids
+        ):
+            raise ValueError("drop event requires source lines and no result lines")
         return self
 
 
@@ -256,6 +263,7 @@ def line_set_snapshot_from_goods_lines(
                 sequence=index,
                 source_line_id=line.line_id,
                 line_id=line.line_id,
+                description=_fact_text(line.description),
                 quantity=_fact_decimal(line.quantity),
                 quantity_unit=_fact_text(line.unit),
                 amount=_fact_money(line.value, currency=_fact_text(line.currency)),
@@ -302,6 +310,7 @@ def line_set_snapshot_from_goods_candidates(
                 sequence=sequence,
                 source_line_id=source_line_id,
                 line_id=source_line_id,
+                description=candidate.description,
                 quantity=_exact_decimal(candidate.exact_quantity)
                 or _decimal_value(candidate.quantity),
                 quantity_unit=(candidate.unit or ""),
@@ -326,6 +335,7 @@ def line_set_snapshot_from_reviewed_rows(
                 sequence=index,
                 source_line_id=row.line_id,
                 line_id=row.line_id,
+                description=row.description,
                 quantity=_exact_decimal(row.quantity),
                 quantity_unit=(row.unit or ""),
                 amount=_exact_decimal(row.line_value),
@@ -350,9 +360,11 @@ def line_set_snapshot_from_normalized_lines(
                 sequence=index,
                 source_line_id=line.source_line_id,
                 line_id=line.line_id,
-                quantity=_decimal_value(line.quantity),
+                description=line.description,
+                quantity=_exact_decimal(line.exact_quantity) or _decimal_value(line.quantity),
                 quantity_unit=(line.unit or ""),
-                amount=_money_text_decimal(line.value, currency=line.currency),
+                amount=_exact_decimal(line.exact_value)
+                or _money_text_decimal(line.value, currency=line.currency),
                 currency=(normalize_monetary_currency(line.currency) or ""),
             )
             for index, line in enumerate(lines, start=1)
@@ -374,6 +386,7 @@ def line_set_snapshot_from_processed_items(
                 sequence=index,
                 source_line_id=(item.source_line_id or item.line_id or f"unmatched-final-{index}"),
                 line_id=(item.line_id or f"final-line-{index}"),
+                description=item.description,
                 quantity=_decimal_value(item.quantity),
                 quantity_unit=(item.unit or ""),
                 amount=_decimal_value(item.invoice_value),
@@ -458,7 +471,8 @@ def build_line_set_integrity_report(
         covered_removed = {
             line_id
             for event in transition_events
-            if event.change_type in {LineSetChangeType.SPLIT, LineSetChangeType.MERGE}
+            if event.change_type
+            in {LineSetChangeType.SPLIT, LineSetChangeType.MERGE, LineSetChangeType.DROP}
             for line_id in event.source_line_ids
         }
         covered_added = {
@@ -581,37 +595,74 @@ def reviewed_rows_for_normalization(
 def apply_reviewed_rows_to_normalized_lines(
     lines: Sequence[NormalizedDeclarationLine],
     reviewed_rows: Sequence[ReviewedGoodsRow],
+    *,
+    change_events: Sequence[LineSetChangeEvent] = (),
 ) -> list[NormalizedDeclarationLine]:
-    """Apply immutable reviewed row values before any decision provider runs."""
+    """Overlay reviewed rows without silently discarding untouched source rows."""
 
-    if not reviewed_rows:
+    dropped_source_ids: set[str] = set()
+    for event in change_events:
+        if event.change_type is LineSetChangeType.DROP:
+            dropped_source_ids.update(event.source_line_ids)
+        elif event.change_type is LineSetChangeType.RECOVERY:
+            dropped_source_ids.difference_update(event.result_line_ids)
+    if not reviewed_rows and not dropped_source_ids:
         return list(lines)
-    by_source_id = {line.source_line_id: line for line in lines}
+    rows_by_source_id = {row.line_id: row for row in reviewed_rows}
     reviewed: list[NormalizedDeclarationLine] = []
-    for row in reviewed_rows:
-        existing = by_source_id.get(row.line_id)
+    applied_row_ids: set[str] = set()
+    ordered_rows: list[tuple[ReviewedGoodsRow | None, NormalizedDeclarationLine | None]] = []
+    for existing in lines:
+        if existing.source_line_id in dropped_source_ids:
+            continue
+        row = rows_by_source_id.get(existing.source_line_id)
+        if row is None:
+            ordered_rows.append((None, existing))
+            continue
+        ordered_rows.append((row, existing))
+        applied_row_ids.add(row.line_id)
+    ordered_rows.extend(
+        (row, None)
+        for row in reviewed_rows
+        if row.line_id not in applied_row_ids and row.line_id not in dropped_source_ids
+    )
+    for row, existing in ordered_rows:
+        if row is None:
+            if existing is not None:
+                reviewed.append(existing)
+            continue
         updates: dict[str, object] = {}
         if existing is None or row.description != existing.description:
             updates["description"] = row.description
-        if (
-            row.quantity
-            and row.quantity.value is not None
-            and (existing is None or _decimal_value(existing.quantity) != row.quantity.value)
-        ):
-            updates["quantity"] = float(row.quantity.value)
+        if row.quantity and row.quantity.value is not None:
+            updates["exact_quantity"] = row.quantity
+            if existing is None or _decimal_value(existing.quantity) != row.quantity.value:
+                updates["quantity"] = float(row.quantity.value)
+        if row.unit_price is not None:
+            updates["exact_unit_price"] = row.unit_price
         if row.unit is not None and (existing is None or row.unit != existing.unit):
             updates["unit"] = row.unit
+        reviewed_currency = row.currency or getattr(row.line_value, "currency", None)
         if row.line_value and row.line_value.value is not None:
+            canonical_line_value = row.line_value.model_copy(
+                update={"currency": reviewed_currency or row.line_value.currency},
+                deep=True,
+            )
+            updates["exact_value"] = canonical_line_value
             existing_amount = (
                 None
                 if existing is None
                 else _money_text_decimal(existing.value, currency=existing.currency)
             )
-            if existing_amount != row.line_value.value:
-                amount_text = _decimal_text(row.line_value.value) or ""
-                amount_currency = row.currency or row.line_value.currency or ""
+            existing_currency = (
+                normalize_monetary_currency(existing.currency)
+                if existing is not None
+                else None
+            )
+            if existing_amount != row.line_value.value or existing_currency != reviewed_currency:
+                amount_text = row.line_value.canonical or _decimal_text(row.line_value.value) or ""
+                amount_currency = reviewed_currency or ""
                 updates["value"] = f"{amount_text} {amount_currency}".strip()
-        reviewed_currency = row.currency or getattr(row.line_value, "currency", None)
         if reviewed_currency and (
             existing is None
             or normalize_monetary_currency(existing.currency) != reviewed_currency

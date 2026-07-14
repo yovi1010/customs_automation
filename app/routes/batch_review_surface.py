@@ -35,7 +35,12 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
     invalidate_for_snapshot_change,
 )
-from customs_assistant.batch.line_set_integrity import line_set_snapshot_from_reviewed_rows
+from customs_assistant.batch.line_set_integrity import (
+    LineSetChangeEvent,
+    LineSetChangeType,
+    LineSetStage,
+    line_set_snapshot_from_reviewed_rows,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -60,11 +65,12 @@ def build_packet_review_surface(
     bundle = job.document_bundle
     artifacts = _load_document_artifacts(bundle, artifact_loader)
     document_ids = {
-        document.filename: document.segment_id or document.filename for document in (bundle.documents if bundle else ())
+        document.filename: document.document_id or document.segment_id or document.filename
+        for document in (bundle.documents if bundle else ())
     }
     documents = tuple(
         ReviewDocument(
-            document_id=document.segment_id or document.filename,
+            document_id=document.document_id or document.segment_id or document.filename,
             title=document.title or document.filename,
             role=_enum_value(document.role),
             extraction_state=("confirmed" if document.reviewer_confirmed else "machine extracted"),
@@ -403,8 +409,57 @@ def append_packet_review_command(
     job.packet_review_command_log = updated_log
     job.packet_snapshot_ledger = ledger.add_snapshot(current)
     job.derived_snapshot_artifacts = [*invalidation.stale_artifacts, *invalidation.reusable_artifacts]
+    derivation_event = _line_set_derivation_event(command, previous)
+    if derivation_event is not None and all(
+        existing.event_id != derivation_event.event_id
+        for existing in job.line_set_change_events
+    ):
+        job.line_set_change_events.append(derivation_event)
     _refresh_readiness_after_review_commands(job)
     return True
+
+
+def _line_set_derivation_event(
+    command: PacketReviewCommand,
+    previous: ReviewedPacketSnapshot,
+) -> LineSetChangeEvent | None:
+    """Translate attributable row add/drop commands into line-set audit events."""
+
+    previous_ids = {row.line_id for row in previous.reviewed_rows}
+    if command.command_type is ReviewCommandType.ADD_GOODS_ROW and command.target_id not in previous_ids:
+        return LineSetChangeEvent(
+            event_id=f"line-set:{command.command_id}",
+            change_type=LineSetChangeType.RECOVERY,
+            from_stage=LineSetStage.EXTRACTION,
+            to_stage=LineSetStage.REVIEW,
+            result_line_ids=(command.target_id,),
+            actor_id=command.actor_id,
+            reason=command.reason,
+            occurred_at=command.occurred_at,
+        )
+    if command.command_type is ReviewCommandType.REOPEN_GOODS_ROW and command.target_id not in previous_ids:
+        return LineSetChangeEvent(
+            event_id=f"line-set:{command.command_id}",
+            change_type=LineSetChangeType.RECOVERY,
+            from_stage=LineSetStage.EXTRACTION,
+            to_stage=LineSetStage.REVIEW,
+            result_line_ids=(command.target_id,),
+            actor_id=command.actor_id,
+            reason=command.reason,
+            occurred_at=command.occurred_at,
+        )
+    if command.command_type is ReviewCommandType.DELETE_GOODS_ROW and command.target_id in previous_ids:
+        return LineSetChangeEvent(
+            event_id=f"line-set:{command.command_id}",
+            change_type=LineSetChangeType.DROP,
+            from_stage=LineSetStage.EXTRACTION,
+            to_stage=LineSetStage.REVIEW,
+            source_line_ids=(command.target_id,),
+            actor_id=command.actor_id,
+            reason=command.reason,
+            occurred_at=command.occurred_at,
+        )
+    return None
 
 
 def _unchanged_review_successor(
@@ -525,7 +580,10 @@ def _review_fact(
             fact,
             anchor,
             artifacts.get(anchor.source_document),
-            document_id=document_ids.get(anchor.source_document, anchor.source_document),
+            document_id=(
+                getattr(anchor, "source_document_id", "")
+                or document_ids.get(anchor.source_document, anchor.source_document)
+            ),
         )
         for anchor in anchors
         if anchor.source_document
@@ -542,6 +600,7 @@ def _review_fact(
         confidence=fact.confidence,
         sources=sources,
         state="ambiguous" if ambiguous else "confirmed" if sources else "missing",
+        value_origin=_enum_value(getattr(fact, "value_origin", "printed")),
     )
 
 
@@ -554,6 +613,7 @@ def _reviewed_row(row: ReviewedGoodsRow, extracted: ReviewRow | None) -> ReviewR
             value=row.description,
             sources=source_by_key.get("goods.description", ()),
             state="confirmed" if row.observation_ids else "ambiguous",
+            value_origin="reviewer",
         ),
     )
     return ReviewRow(

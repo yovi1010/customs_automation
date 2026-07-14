@@ -1347,24 +1347,32 @@ window.switchVerifyTab = function(fileId, idx, total) {
 
 window.switchVerifyDocumentOption = function(option) {
     if (!option) return;
+    if (window.__batchVerifySwitchPending) return;
     if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
     var fileId = parseInt(option.getAttribute('data-file-id'), 10);
     var idx = parseInt(option.getAttribute('data-index') || '1', 10);
     var total = parseInt(option.getAttribute('data-total') || String(batchOcrDocumentOptions().length), 10);
-    window.switchVerifyTab(fileId, idx, total);
     if (window.htmx) {
+        window.__batchVerifySwitchPending = true;
         window.setBatchOcrConfirmBusy(true);
         var swap = htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-review-panels', swap: 'outerHTML' });
         if (swap && typeof swap.then === 'function') {
             swap.then(function() {
+                var submittedId = document.getElementById('document-file-id');
+                if (!submittedId || String(submittedId.value) !== String(fileId)) {
+                    throw new Error('Verified document identity mismatch after panel swap.');
+                }
                 window.switchVerifyTab(fileId, idx, total);
                 if (window.restoreBatchReviewFields) window.restoreBatchReviewFields(fileId);
                 if (window.applyBatchVerifyMode) window.applyBatchVerifyMode(window.__batchVerifyMode || 'side-by-side');
+                window.__batchVerifySwitchPending = false;
                 window.setBatchOcrConfirmBusy(false);
             }).catch(function() {
+                window.__batchVerifySwitchPending = false;
                 window.setBatchOcrConfirmBusy(false);
             });
         } else {
+            window.__batchVerifySwitchPending = false;
             window.setBatchOcrConfirmBusy(false);
         }
     }
@@ -2418,15 +2426,20 @@ def _build_verified_documents_context(
 
     active_file_id = _active_document_id_from_form(form)
     active_filename = _form_text(form, "document_filename")
-    if active_file_id is None and active_filename:
-        active_file_id = next(
-            (
-                int(file_record["id"])
-                for file_record in files
-                if str(file_record["filename"]) == active_filename
-            ),
-            None,
+    if active_file_id is None:
+        raise ValueError("document_file_id is required for immutable document identity")
+    active_file = next(
+        (
+            file_record
+            for file_record in files
+            if int(file_record["id"]) == active_file_id
+        ),
+        None,
     )
+    if active_file is None:
+        raise ValueError("document_file_id is not part of the active upload session")
+    if active_filename and str(active_file["filename"]) != active_filename:
+        raise ValueError("immutable document identity does not match the display filename")
     submitted_summary = _form_summary_lines(form)
     review_state = _review_state_from_form(form, files)
     if ocr_page_text_cache is not None and triage_cache is not None:
@@ -4925,10 +4938,15 @@ async def _build_review_document_bundle(
             ]
         )
     else:
-        base_bundle = reconciler.reconcile_text(
-            normalize_ocr_review_text(text_data),
-            filename=filename,
-            source_type=source_type,
+        base_bundle = reconciler.reconcile_documents(
+            [
+                DocumentInput(
+                    filename=filename,
+                    text=normalize_ocr_review_text(text_data),
+                    file_id=file_id,
+                    source_type=source_type,
+                )
+            ]
         )
     try:
         bundle = await DocumentObjectExtractionAgent().enrich_bundle(
