@@ -823,9 +823,12 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
     job = BatchJob(
         job_id="taric-enrichment-pipeline",
         document_bundle=bundle,
-        regulatory_effective_date=date(2024, 2, 9),
-        customs_procedure="4000",
-        preference_claim="none",
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=date(2024, 2, 9),
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
     )
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
         job=job,
@@ -834,6 +837,7 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
     )
 
     assert provider.calls == [("3901209000", "DE")]
+    assert job.regulatory_context.audit_key == "2024-02-09/DE/BG/4000/none"
     assert [enrichment.line_id for enrichment in result.taric_enrichments] == [approved.line_id]
     assert len(result.group_taric_statuses) == 1
     status = result.group_taric_statuses[0]

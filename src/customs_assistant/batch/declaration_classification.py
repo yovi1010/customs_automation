@@ -652,6 +652,18 @@ def build_declaration_classification_workbench(
     )
     review_actions = _review_actions(line, result, candidates, decision_record)
     context = _line_regulatory_context(line, regulatory_context)
+    if _regulatory_origin_conflict(line, regulatory_context):
+        review_actions.append(
+            DeclarationClassificationReviewAction(
+                action_id="regulatory_origin_country_conflict",
+                label="Resolve origin-country conflict",
+                reason=(
+                    "The reviewed declaration-line origin conflicts with the "
+                    "declaration regulatory-context origin. Confirm the applicable "
+                    "origin before TARIC evaluation."
+                ),
+            )
+        )
     if _historical_nomenclature_not_checked(
         line,
         reference_date=context.effective_date,
@@ -1393,10 +1405,32 @@ def _line_regulatory_context(
     """Bind shared regulatory context to a line's evidence-backed origin."""
 
     base = context or TaricRegulatoryContext()
+    line_origin = TaricRegulatoryContext(
+        origin_country=line.origin_country
+    ).origin_country
+    origin_country = (
+        None
+        if _regulatory_origin_conflict(line, base)
+        else line_origin or base.origin_country
+    )
     return base.model_copy(
-        update={"origin_country": line.origin_country or base.origin_country},
+        update={"origin_country": origin_country},
         deep=True,
     )
+
+
+def _regulatory_origin_conflict(
+    line: NormalizedDeclarationLine,
+    context: TaricRegulatoryContext | None,
+) -> bool:
+    """Return whether explicit declaration and line origins disagree."""
+
+    if context is None or context.origin_country is None or line.origin_country is None:
+        return False
+    line_origin = TaricRegulatoryContext(
+        origin_country=line.origin_country
+    ).origin_country
+    return line_origin is not None and line_origin != context.origin_country
 
 
 def _historical_nomenclature_not_checked(

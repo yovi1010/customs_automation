@@ -237,6 +237,7 @@ from customs_assistant.core.models import (
     SharedShipmentDocumentContext,
     ValuationCascadeReview,
 )
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.core.startup_diagnostics import build_startup_diagnostics_sync
 from customs_assistant.observability import (
     BrokerWorkflowEvent,
@@ -1448,6 +1449,14 @@ _document_bundle_cache: dict[int, DocumentBundle] = {}
 _session_file_map: dict[int, str] = {}
 _ocr_task_cache: dict[int, asyncio.Task[str]] = {}
 _BATCH_ORIGIN_CONFIG_SESSION_KEY = "batch_origin_config"
+_BATCH_REGULATORY_CONTEXT_SESSION_KEY = "batch_regulatory_context"
+_BATCH_REGULATORY_FORM_FIELDS = (
+    "regulatory_effective_date",
+    "regulatory_origin_country",
+    "regulatory_destination_country",
+    "customs_procedure",
+    "preference_claim",
+)
 
 
 def _clear_session_ocr_cache(session_id: str):
@@ -1510,6 +1519,56 @@ def _batch_origin_config_from_form(
         "trade_agreement": _form_text(form, "trade_agreement"),
         "manufacturing_location": _form_text(form, "manufacturing_location"),
     }
+
+
+def _batch_regulatory_context_from_form(
+    form: Mapping[str, object],
+    fallback: TaricRegulatoryContext | Mapping[str, object] | None = None,
+) -> TaricRegulatoryContext:
+    """Build the typed declaration context without inferring a legal date.
+
+    Args:
+        form: Upload or OCR-confirmation form values.
+        fallback: Context captured before the OCR verification step.
+
+    Returns:
+        Typed, possibly incomplete context for reviewable TARIC processing.
+    """
+
+    base = (
+        TaricRegulatoryContext.model_validate(fallback)
+        if fallback is not None
+        else TaricRegulatoryContext()
+    )
+    if not any(field in form for field in _BATCH_REGULATORY_FORM_FIELDS):
+        return base.model_copy(deep=True)
+    return TaricRegulatoryContext(
+        effective_date=(
+            _form_text(form, "regulatory_effective_date")
+            if "regulatory_effective_date" in form
+            else base.effective_date
+        ),
+        origin_country=(
+            _form_text(form, "regulatory_origin_country")
+            if "regulatory_origin_country" in form
+            else base.origin_country
+        ),
+        destination_country=(
+            _form_text(form, "regulatory_destination_country")
+            if "regulatory_destination_country" in form
+            else base.destination_country
+        ),
+        customs_procedure=(
+            _form_text(form, "customs_procedure")
+            if "customs_procedure" in form
+            else base.customs_procedure
+        ),
+        preference=(
+            _form_text(form, "preference_claim")
+            if "preference_claim" in form
+            else base.preference
+        ),
+    )
 
 
 def _form_summary_lines(form) -> list[str]:
@@ -4767,7 +4826,11 @@ async def post(request, session):
         ext = primary_file["filename"].split(".")[-1].lower()
         needs_ocr = _batch_file_is_ocr_supported(primary_file)
         origin_config = _batch_origin_config_from_form(form)
+        regulatory_context = _batch_regulatory_context_from_form(form)
         session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
+        session[_BATCH_REGULATORY_CONTEXT_SESSION_KEY] = regulatory_context.model_dump(
+            mode="json"
+        )
         if needs_ocr:
             return _ocr_loading_container_for_files(files)
         if selected_primary_file is None:
@@ -4787,6 +4850,7 @@ async def post(request, session):
         job_id = batch_processor.submit_job(
             invoice,
             origin_config=origin_config,
+            regulatory_context=regulatory_context,
             language=get_lang(),
             owner_id=session_id,
             tenant_id="default",
@@ -4860,9 +4924,18 @@ async def post(request, session):
     form = await request.form()
     ocr_text = normalize_ocr_review_text(str(form.get("ocr_text", "")))
     stored_origin_config = session.get(_BATCH_ORIGIN_CONFIG_SESSION_KEY)
+    stored_regulatory_context = session.get(_BATCH_REGULATORY_CONTEXT_SESSION_KEY)
     origin_config = _batch_origin_config_from_form(
         form,
         fallback=stored_origin_config if isinstance(stored_origin_config, dict) else None,
+    )
+    regulatory_context = _batch_regulatory_context_from_form(
+        form,
+        fallback=(
+            stored_regulatory_context
+            if isinstance(stored_regulatory_context, dict)
+            else None
+        ),
     )
 
     files = list(get_session_batch_files(session_id))
@@ -5042,6 +5115,7 @@ async def post(request, session):
     job_id = batch_processor.submit_job(
         invoice,
         origin_config=origin_config,
+        regulatory_context=regulatory_context,
         language=get_lang(),
         owner_id=session_id,
         tenant_id="default",

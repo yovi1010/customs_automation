@@ -450,13 +450,16 @@ async def enrich_declaration_taric_line(
         context,
         regulatory_context,
     )
-    if missing_discovery_inputs:
-        return _emit_taric_enrichment_telemetry(
-            _regulatory_context_not_checked(context, missing_discovery_inputs)
-        )
     missing_applicability_inputs = _missing_taric_applicability_preconditions(
         regulatory_context
     )
+    if missing_discovery_inputs:
+        return _emit_taric_enrichment_telemetry(
+            _regulatory_context_not_checked(
+                context,
+                [*missing_discovery_inputs, *missing_applicability_inputs],
+            )
+        )
     service = duty_service or TaricDutyService()
     result = await service.get_duty_rate_with_warnings(
         context.taric_code,

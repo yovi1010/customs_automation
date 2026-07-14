@@ -14680,6 +14680,97 @@ def BatchOriginControls(trade_direction: str = "import") -> object:
             cls="small text-slate-500 mb-3",
         ),
         Div(
+            H5(
+                t("batch.regulatory_context_title"),
+                cls="h6 fw-semibold text-slate-900 mb-1",
+            ),
+            P(t("batch.regulatory_context_copy"), cls="small text-slate-500 mb-3"),
+            Div(
+                Div(
+                    Label(
+                        t("batch.regulatory_effective_date"),
+                        fr="regulatory-effective-date",
+                        cls="upload-context-label",
+                    ),
+                    Input(
+                        type="date",
+                        id="regulatory-effective-date",
+                        name="regulatory_effective_date",
+                        cls="form-control",
+                    ),
+                    P(
+                        t("batch.regulatory_effective_date_help"),
+                        cls="vibe-inherited-helper",
+                    ),
+                    cls="col-md-6",
+                ),
+                Div(
+                    Label(
+                        t("batch.destination_country"),
+                        fr="regulatory-destination-country",
+                        cls="upload-context-label",
+                    ),
+                    Input(
+                        type="text",
+                        id="regulatory-destination-country",
+                        name="regulatory_destination_country",
+                        placeholder=t("batch.country_code_placeholder"),
+                        cls="form-control",
+                    ),
+                    cls="col-md-6",
+                ),
+                Div(
+                    Label(
+                        t("batch.origin_country_label"),
+                        fr="regulatory-origin-country",
+                        cls="upload-context-label",
+                    ),
+                    Input(
+                        type="text",
+                        id="regulatory-origin-country",
+                        name="regulatory_origin_country",
+                        placeholder=t("batch.origin_country_optional_placeholder"),
+                        cls="form-control",
+                    ),
+                    cls="col-md-6",
+                ),
+                Div(
+                    Label(
+                        t("batch.customs_procedure"),
+                        fr="regulatory-customs-procedure",
+                        cls="upload-context-label",
+                    ),
+                    Input(
+                        type="text",
+                        id="regulatory-customs-procedure",
+                        name="customs_procedure",
+                        placeholder="4000",
+                        cls="form-control font-monospace",
+                    ),
+                    cls="col-md-3",
+                ),
+                Div(
+                    Label(
+                        t("batch.preference_claim"),
+                        fr="regulatory-preference-claim",
+                        cls="upload-context-label",
+                    ),
+                    Select(
+                        Option(t("batch.preference_select"), value="", selected=True),
+                        Option(t("batch.preference_none"), value="none"),
+                        Option(t("batch.preference_claimed"), value="claimed"),
+                        id="regulatory-preference-claim",
+                        name="preference_claim",
+                        cls="form-select",
+                    ),
+                    cls="col-md-3",
+                ),
+                cls="row g-3",
+            ),
+            id="batch-regulatory-context-fields",
+            cls="vibe-batch-origin-toggle-card mb-3",
+        ),
+        Div(
             Div(
                 Label(t("batch.trade_direction"), cls="upload-context-label"),
                 Input(type="hidden", name="trade_direction", value=inherited_direction),

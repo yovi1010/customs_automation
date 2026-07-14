@@ -39,12 +39,13 @@ from customs_assistant.batch.document_intelligence.validation import (  # noqa: 
     DocumentValidationReport,
 )
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment  # noqa: TC001
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.valuation.declaration_worksheet import (  # noqa: TC001
     DeclarationValuationWorksheet,
 )
 
 PacketDecisionTraceOutcome = Literal["complete", "blocked", "error", "processing"]
-_TRACE_VERSION = "packet_decision_trace.v1"
+_TRACE_VERSION = "packet_decision_trace.v2"
 _NOT_CHECKED = "not_checked"
 
 
@@ -204,6 +205,9 @@ class PacketDecisionTrace(BaseModel):
         default_factory=list
     )
     validation_issues: list[DocumentValidationIssue] = Field(default_factory=list)
+    regulatory_context: TaricRegulatoryContext = Field(
+        default_factory=TaricRegulatoryContext
+    )
     extracted_facts: list[PacketTraceFact] = Field(default_factory=list)
     candidate_facts_considered: list[PacketTraceFact] = Field(default_factory=list)
     rejected_facts: list[PacketTraceRejectedFact] = Field(default_factory=list)
@@ -237,6 +241,7 @@ def build_packet_decision_trace(
     valuation_worksheet: DeclarationValuationWorksheet | None = None,
     origin_workbench: Sequence[DeclarationOriginPreferenceResult] | None = None,
     decision_synthesis: BatchDecisionSynthesis | None = None,
+    regulatory_context: TaricRegulatoryContext | None = None,
 ) -> PacketDecisionTrace:
     """Build the persisted packet decision trace from existing run state.
 
@@ -254,6 +259,7 @@ def build_packet_decision_trace(
         valuation_worksheet: Valuation worksheet output.
         origin_workbench: Origin preference outputs.
         decision_synthesis: Broker-facing decision synthesis output.
+        regulatory_context: Typed legal context used for dated TARIC decisions.
 
     Returns:
         A single Pydantic artifact suitable for job snapshots and audit export.
@@ -300,6 +306,9 @@ def build_packet_decision_trace(
                 validation_report.issues if validation_report is not None else []
             )
         ],
+        regulatory_context=(regulatory_context or TaricRegulatoryContext()).model_copy(
+            deep=True
+        ),
         extracted_facts=extracted_facts,
         candidate_facts_considered=candidate_facts,
         rejected_facts=rejected_facts,

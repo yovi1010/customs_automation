@@ -103,11 +103,11 @@ from customs_assistant.core.models import (
     OriginEvidence,
     ValuationResult,
 )
-from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationWorksheet  # noqa: TC001
 
 if TYPE_CHECKING:
     from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
+    from customs_assistant.core.regulatory_context import TaricRegulatoryContext
     from customs_assistant.valuation.declaration_worksheet import (
         DeclarationValuationLineWorksheet,
         DeclarationValuationProvider,
@@ -355,6 +355,12 @@ class BatchDecisionPipeline:
         normalization = normalization.model_copy(update={"lines": lines}, deep=True)
         job.document_bundle = document_bundle
         job.invoice_date = job.invoice_date or _invoice_date_from_bundle(document_bundle)
+        regulatory_context = _resolve_job_regulatory_context(
+            job,
+            document_bundle,
+            lines=lines,
+        )
+        job.regulatory_context = regulatory_context
         line_set_integrity = pipeline_line_set_integrity_report(
             bundle=document_bundle,
             normalization=normalization,
@@ -378,12 +384,7 @@ class BatchDecisionPipeline:
                 classification_groups,
                 classifier=effective_classifier,
                 document_code_expansion_provider=document_code_expansion_provider,
-                regulatory_context=TaricRegulatoryContext(
-                    effective_date=job.regulatory_effective_date,
-                    destination_country=_taric_destination_country(job, document_bundle),
-                    customs_procedure=job.customs_procedure,
-                    preference=job.preference_claim or job.trade_agreement,
-                ),
+                regulatory_context=regulatory_context,
                 language=language,
             )
             if lines
@@ -410,6 +411,7 @@ class BatchDecisionPipeline:
             job=job,
             bundle=document_bundle,
             valuation_provider=valuation_provider,
+            regulatory_context=regulatory_context,
         )
         valuation_by_line = _valuation_line_map(valuation_worksheet)
         for item in processed_items:
@@ -427,12 +429,17 @@ class BatchDecisionPipeline:
                 item.error_message = "Invoice date is required before declaration valuation."
                 _append_missing(item, "invoice_date")
 
-        taric_enrichments = await self._enrich_taric_lines(
+        taric_lines = _taric_lines_with_reviewed_origins(
             classified_lines,
+            processed_items,
+            regulatory_context,
+        )
+        taric_enrichments = await self._enrich_taric_lines(
+            taric_lines,
             workbenches=workbenches,
             job=job,
-            bundle=document_bundle,
             taric_risk_provider=taric_risk_provider,
+            regulatory_context=regulatory_context,
         )
         self._apply_taric_enrichments_to_items(processed_items, taric_enrichments)
         group_taric_statuses = build_group_taric_enrichment_statuses(
@@ -545,6 +552,7 @@ class BatchDecisionPipeline:
         job: BatchJob,
         bundle: DocumentBundle,
         valuation_provider: DeclarationValuationProvider | None,
+        regulatory_context: TaricRegulatoryContext,
     ) -> DeclarationValuationWorksheet | None:
         if not lines:
             return None
@@ -581,7 +589,7 @@ class BatchDecisionPipeline:
             duty_treatment_country=_duty_treatment_country_from_bundle(bundle),
             method_a_evidence=method_a_evidence,
             declaration_currency=declaration_currency,
-            customs_date=job.regulatory_effective_date,
+            customs_date=regulatory_context.effective_date,
         )
 
     async def _enrich_taric_lines(
@@ -590,8 +598,8 @@ class BatchDecisionPipeline:
         *,
         workbenches: list[DeclarationClassificationWorkbench],
         job: BatchJob,
-        bundle: DocumentBundle,
         taric_risk_provider: DeclarationTaricRiskProvider | None,
+        regulatory_context: TaricRegulatoryContext,
     ) -> list[DeclarationTaricEnrichment]:
         provider = taric_risk_provider or self.default_taric_risk_provider
         preferential_agreements = [job.trade_agreement] if job.trade_agreement else []
@@ -599,10 +607,10 @@ class BatchDecisionPipeline:
             lines,
             workbenches,
             duty_service=provider,
-            reference_date=job.regulatory_effective_date,
-            destination_country=_taric_destination_country(job, bundle),
-            customs_procedure=job.customs_procedure,
-            preference=job.preference_claim or job.trade_agreement,
+            reference_date=regulatory_context.effective_date,
+            destination_country=regulatory_context.destination_country,
+            customs_procedure=regulatory_context.customs_procedure,
+            preference=regulatory_context.preference,
             preferential_agreements=preferential_agreements,
             include_provisional=True,
         )
@@ -833,8 +841,12 @@ def _apply_duty_treatment_resolution(
         DutyTreatmentResolverInput(
             line_id=item.line_id or str(item.line_number),
             taric_code=item.taric_code or "",
-            declaration_date=job.regulatory_effective_date,
-            import_member_state=job.target_market or "EU",
+            declaration_date=(
+                job.regulatory_context.effective_date or job.regulatory_effective_date
+            ),
+            import_member_state=(
+                job.regulatory_context.destination_country or job.target_market or "EU"
+            ),
             dispatch_country=_dispatch_country_from_bundle(bundle),
             non_preferential_origin=item.origin_country,
             proof_types=_dedupe_strings(
@@ -1245,6 +1257,74 @@ def _taric_destination_country(job: BatchJob, bundle: DocumentBundle) -> str | N
         if normalized:
             return normalized
     return None
+
+
+def _resolve_job_regulatory_context(
+    job: BatchJob,
+    bundle: DocumentBundle,
+    *,
+    lines: list[NormalizedDeclarationLine],
+) -> TaricRegulatoryContext:
+    """Resolve one persisted context without substituting the invoice date.
+
+    Explicit UI values win. Verified packet facts may fill country fields, while
+    legacy job fields remain compatibility inputs for existing stored jobs.
+    """
+
+    base = job.regulatory_context
+    derived_origins = {
+        country
+        for value in (
+            *(line.origin_country for line in lines),
+            _fact_text(bundle.declaration_facts.countries.origin_country),
+        )
+        if (country := normalize_country_code(value or ""))
+    }
+    derived_origin = next(iter(derived_origins)) if len(derived_origins) == 1 else None
+    return base.model_copy(
+        update={
+            "effective_date": base.effective_date or job.regulatory_effective_date,
+            "origin_country": base.origin_country or derived_origin,
+            "destination_country": (
+                base.destination_country or _taric_destination_country(job, bundle)
+            ),
+            "customs_procedure": base.customs_procedure or job.customs_procedure,
+            "preference": (
+                base.preference or job.preference_claim or job.trade_agreement
+            ),
+        },
+        deep=True,
+    )
+
+
+def _taric_lines_with_reviewed_origins(
+    lines: list[NormalizedDeclarationLine],
+    items: list[ProcessedLineItem],
+    regulatory_context: TaricRegulatoryContext,
+) -> list[NormalizedDeclarationLine]:
+    """Bind reviewed item origins to TARIC-only line copies and block conflicts."""
+
+    item_by_line = {item.line_id: item for item in items if item.line_id}
+    bound_lines: list[NormalizedDeclarationLine] = []
+    for line in lines:
+        item = item_by_line.get(line.line_id)
+        line_origin = _normalized_origin_country(line.origin_country)
+        item_origin = _normalized_origin_country(item.origin_country) if item else None
+        context_origin = _normalized_origin_country(regulatory_context.origin_country)
+        origins = {value for value in (line_origin, item_origin, context_origin) if value}
+        if item is not None and item.origin_review_required:
+            _append_missing(item, "regulatory_context.origin_country")
+            bound_origin = None
+        elif len(origins) > 1:
+            if item is not None:
+                _append_missing(item, "regulatory_context.origin_country_conflict")
+            bound_origin = None
+        else:
+            bound_origin = item_origin or line_origin or context_origin
+        bound_lines.append(
+            line.model_copy(update={"origin_country": bound_origin}, deep=True)
+        )
+    return bound_lines
 
 
 def _origin_proof_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvidence]:

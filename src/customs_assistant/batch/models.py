@@ -55,6 +55,7 @@ from customs_assistant.core.models import (
     TaricMeasureRisk,
     ValuationCascadeReview,
 )
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.misv.bg415a.export_state import Bg415AExportJobState
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationLineWorksheet,
@@ -988,6 +989,9 @@ class BatchJob(BaseModel):
     # Invoice metadata (extracted from document)
     invoice_date: date | None = None  # Extracted invoice date for FX rate lookup
     regulatory_effective_date: date | None = None  # Explicit legal date for TARIC/customs rules
+    regulatory_context: TaricRegulatoryContext = Field(
+        default_factory=TaricRegulatoryContext
+    )
 
     # Structured context from supporting documents (extracted once by LLM)
     supporting_context: SupportingDocContext | None = None

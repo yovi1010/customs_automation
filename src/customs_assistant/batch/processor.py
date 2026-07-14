@@ -72,6 +72,7 @@ from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvide
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.observability.document_ai import (
     document_packet_metadata,
@@ -571,6 +572,7 @@ class BatchProcessor:
         language: str = "en",
         owner_id: str = "legacy",
         tenant_id: str = "default",
+        regulatory_context: TaricRegulatoryContext | None = None,
     ) -> str:
         """
         Submit an invoice for batch processing.
@@ -586,6 +588,7 @@ class BatchProcessor:
             status=JobStatus.PROCESSING,
             language=language,
             declaration_evidence_lineage=invoice.declaration_evidence_lineage,
+            regulatory_context=regulatory_context or TaricRegulatoryContext(),
         )
         if origin_config:
             job.check_origin = origin_config.get("check_origin", False)
@@ -593,6 +596,13 @@ class BatchProcessor:
             job.trade_agreement = origin_config.get("trade_agreement")
             job.manufacturing_location = origin_config.get("manufacturing_location")
             job.trade_direction = origin_config.get("trade_direction")
+        # Keep legacy consumers readable while the typed context remains the
+        # authoritative persisted contract for new batch submissions.
+        job.regulatory_effective_date = job.regulatory_context.effective_date
+        job.customs_procedure = job.regulatory_context.customs_procedure
+        job.preference_claim = job.regulatory_context.preference
+        if job.target_market is None:
+            job.target_market = job.regulatory_context.destination_country
         if invoice.transport_data:
             job.transport_data = invoice.transport_data
         if invoice.document_bundle is not None:
@@ -965,6 +975,7 @@ class BatchProcessor:
                             validation_report=validation_report,
                             outcome="blocked",
                             blocker_reason=message,
+                            regulatory_context=job.regulatory_context,
                         )
                         if invoice.document_bundle is not None
                         else None
@@ -1043,6 +1054,7 @@ class BatchProcessor:
                             outcome="blocked",
                             blocker_reason=str(exc),
                             normalized_lines=job.normalized_declaration_lines,
+                            regulatory_context=job.regulatory_context,
                         )
                         _refresh_job_domain_readiness(job)
                         self._checkpoint_progress(job)
@@ -1102,6 +1114,7 @@ class BatchProcessor:
                             valuation_worksheet=result.valuation_worksheet,
                             origin_workbench=result.origin_preferences,
                             decision_synthesis=result.synthesis,
+                            regulatory_context=job.regulatory_context,
                         )
                         _refresh_job_domain_readiness(job)
                         return
@@ -1119,6 +1132,7 @@ class BatchProcessor:
                         valuation_worksheet=result.valuation_worksheet,
                         origin_workbench=result.origin_preferences,
                         decision_synthesis=result.synthesis,
+                        regulatory_context=job.regulatory_context,
                     )
                     _refresh_job_domain_readiness(job)
                     self._update_eta(job)
