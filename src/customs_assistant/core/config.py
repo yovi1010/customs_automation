@@ -24,6 +24,128 @@ class LLMProvider(StrEnum):
     OLLAMA = "ollama"  # Local models via Ollama (free, requires local setup)
 
 
+class DeploymentEnvironment(StrEnum):
+    """Supported application deployment environments."""
+
+    DEVELOPMENT = "dev"
+    DEMO = "demo"
+    BETA = "beta"
+    PRODUCTION = "prod"
+
+
+DEVELOPMENT_SESSION_SECRET = "customs-assistant-dev-secret"
+_DEPLOYMENT_ENVIRONMENT_ALIASES = {
+    "dev": DeploymentEnvironment.DEVELOPMENT,
+    "development": DeploymentEnvironment.DEVELOPMENT,
+    "local": DeploymentEnvironment.DEVELOPMENT,
+    "demo": DeploymentEnvironment.DEMO,
+    "beta": DeploymentEnvironment.BETA,
+    "prod": DeploymentEnvironment.PRODUCTION,
+    "production": DeploymentEnvironment.PRODUCTION,
+}
+
+
+def resolve_deployment_environment(value: str | DeploymentEnvironment | None = None) -> DeploymentEnvironment:
+    """Resolve a configured deployment environment without permissive fallbacks.
+
+    Args:
+        value: Explicit environment value. When omitted, ``CUSTOMS_ENV`` is
+            read and defaults to development.
+
+    Returns:
+        Canonical deployment environment.
+
+    Raises:
+        ValueError: If the configured value is not recognized.
+    """
+
+    if isinstance(value, DeploymentEnvironment):
+        return value
+    raw = value if value is not None else os.getenv("CUSTOMS_ENV", "dev")
+    normalized = raw.strip().casefold()
+    try:
+        return _DEPLOYMENT_ENVIRONMENT_ALIASES[normalized]
+    except KeyError as exc:
+        raise ValueError("CUSTOMS_ENV must be one of dev, demo, beta, or prod") from exc
+
+
+def validate_session_secret(
+    environment: str | DeploymentEnvironment | None = None,
+    session_secret: str | None = None,
+) -> str:
+    """Validate the session secret for the resolved deployment environment.
+
+    Args:
+        environment: Explicit environment or ``CUSTOMS_ENV`` when omitted.
+        session_secret: Explicit secret or ``SESSION_SECRET`` when omitted.
+
+    Returns:
+        Accepted session secret, or the development fallback in development.
+
+    Raises:
+        ValueError: If a protected environment has a missing, blank, or known
+            development fallback secret.
+    """
+
+    resolved_environment = resolve_deployment_environment(environment)
+    configured_secret = session_secret if session_secret is not None else os.getenv("SESSION_SECRET")
+    normalized_secret = configured_secret.strip() if configured_secret is not None else ""
+    if resolved_environment is DeploymentEnvironment.DEVELOPMENT:
+        return normalized_secret or DEVELOPMENT_SESSION_SECRET
+    if not normalized_secret or normalized_secret == DEVELOPMENT_SESSION_SECRET:
+        raise ValueError(
+            "SESSION_SECRET must be set to a non-development value in protected environments"
+        )
+    return normalized_secret
+
+
+def llm_provider_credentials_configured(
+    provider: LLMProvider,
+    *,
+    nvidia_api_key: str | None = None,
+) -> bool:
+    """Return whether a remote LLM provider has non-network credentials.
+
+    This helper intentionally checks configuration only. It never constructs a
+    provider client or performs a billable/network request.
+
+    Args:
+        provider: Provider selected by an enabled LLM task.
+        nvidia_api_key: Optional already-resolved NVIDIA credential.
+
+    Returns:
+        True when the provider has the configuration needed to attempt calls.
+    """
+
+    if provider is LLMProvider.OPENAI:
+        return _nonblank_env("OPENAI_API_KEY")
+    if provider is LLMProvider.DEEPSEEK:
+        return _nonblank_env("DEEPSEEK_API_KEY")
+    if provider is LLMProvider.ANTHROPIC:
+        return _nonblank_env("ANTHROPIC_API_KEY")
+    if provider is LLMProvider.GOOGLE:
+        api_key_configured = _nonblank_env("GOOGLE_API_KEY", "GEMINI_API_KEY")
+        vertex_configured = (
+            os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").strip().casefold()
+            in {"1", "true", "yes"}
+            and _nonblank_env("GOOGLE_CLOUD_PROJECT")
+            and _nonblank_env("GOOGLE_CLOUD_LOCATION")
+        )
+        return api_key_configured or vertex_configured
+    if provider is LLMProvider.NVIDIA:
+        return bool(
+            (nvidia_api_key or "").strip()
+            or _nonblank_env("NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY")
+        )
+    return False
+
+
+def _nonblank_env(*names: str) -> bool:
+    """Return whether any named environment value contains non-whitespace text."""
+
+    return any((os.getenv(name) or "").strip() for name in names)
+
+
 class ECJSearchMode(StrEnum):
     """ECJ search mode: local (embeddings) vs llm (web search)."""
     LOCAL = "local"  # Uses local embeddings - cheap, fast, offline
@@ -368,6 +490,18 @@ def _model_config_from_env(
     )
 
 
+def _global_model_config_from_env() -> ModelConfig:
+    """Resolve the model used by runtime call sites without a task config."""
+
+    provider = LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER") or LLMProvider.OPENAI.value)
+    configured_model = (os.getenv("CUSTOMS_LLM_MODEL") or "").strip()
+    if provider is LLMProvider.NVIDIA and configured_model in {"", "gpt-5-mini"}:
+        model = _default_nvidia_model_selector()
+    else:
+        model = configured_model or "gpt-5-mini"
+    return ModelConfig(provider=provider, model=model)
+
+
 class ECBConfig(BaseModel):
     """Configuration for ECB exchange rates."""
     api_url: str = Field(
@@ -414,6 +548,15 @@ class CustomsConfig(BaseModel):
         default_factory=lambda: _env_int("CUSTOMS_BATCH_RETENTION_TTL_MINUTES", 120),
         ge=1,
         description="Shared inactivity TTL for raw batch sources and derived jobs.",
+    )
+    active_misv_release_manifest_path: str | None = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_ACTIVE_MISV_RELEASE_MANIFEST") or None,
+        description="Read-only manifest path for the explicitly active authoritative MISV release.",
+    )
+
+    global_llm: ModelConfig = Field(
+        default_factory=_global_model_config_from_env,
+        description="Model used by legacy/runtime LLM calls without a task-specific config.",
     )
 
     # Classification task (TARIC code determination)

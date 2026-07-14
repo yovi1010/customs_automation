@@ -1043,8 +1043,11 @@ def get_llm_provider(
     if config:
         provider = config.provider
         model = config.model
+    elif provider is None:
+        global_config = get_config().global_llm
+        provider = global_config.provider
+        model = model or global_config.model
     else:
-        provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
         if model is None:
             env_model = os.getenv("CUSTOMS_LLM_MODEL")
             if str(provider) == LLMProvider.NVIDIA.value and (env_model is None or env_model == "gpt-5-mini"):

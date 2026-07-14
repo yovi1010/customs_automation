@@ -463,9 +463,10 @@ async def test_startup_diagnostics_warn_for_missing_optional_indexes(tmp_path: P
     report = await build_startup_diagnostics(config=config)
 
     statuses = {item.component: item.status for item in report.items}
-    assert statuses[StartupComponent.REGULATORY_CONTENT] is StartupComponentStatus.AVAILABLE
+    # A manifest without the runtime SQLite bundle is not healthy TARIC content.
+    assert statuses[StartupComponent.REGULATORY_CONTENT] is StartupComponentStatus.MISSING
     assert statuses[StartupComponent.PRODUCT_MASTER] is StartupComponentStatus.MISSING
-    assert statuses[StartupComponent.ORIGIN_VECTOR_INDEX] is StartupComponentStatus.CONFIGURED_MISSING
+    assert statuses[StartupComponent.ORIGIN_VECTOR_INDEX] is StartupComponentStatus.MISSING
 
     required_report = await build_startup_diagnostics(
         config=config,

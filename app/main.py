@@ -15,24 +15,30 @@ for p in paths_to_add:
         sys.path.insert(0, p)
 
 # --- Session secret guard ---
-_CUSTOMS_ENV = os.getenv("CUSTOMS_ENV", "dev").lower()
-_SESSION_SECRET = os.getenv("SESSION_SECRET")
+from customs_assistant.core.config import (
+    DEVELOPMENT_SESSION_SECRET,
+    DeploymentEnvironment,
+    resolve_deployment_environment,
+    validate_session_secret,
+)
+
+try:
+    _DEPLOYMENT_ENVIRONMENT = resolve_deployment_environment()
+    _SESSION_SECRET = validate_session_secret(_DEPLOYMENT_ENVIRONMENT)
+except ValueError as exc:
+    sys.stderr.write(f"\n!!! FATAL: {exc}. !!!\n\n")
+    sys.exit(1)
+
 _CHAT_TABS = {"classification", "origin", "valuation"}
 _NO_NORMALIZED_LINES_ERROR_FRAGMENT = "no normalized declaration lines"
 
-if _CUSTOMS_ENV in ("prod", "demo") and not _SESSION_SECRET:
-    sys.stderr.write(
-        "\n!!! FATAL: SESSION_SECRET is not set. !!!\n"
-        "In prod/demo environments, session forgery is a security risk.\n"
-        "Set SESSION_SECRET before starting the server.\n\n"
-    )
-    sys.exit(1)
-
-if not _SESSION_SECRET:
-    _SESSION_SECRET = "customs-assistant-dev-secret"
+if (
+    _DEPLOYMENT_ENVIRONMENT is DeploymentEnvironment.DEVELOPMENT
+    and _SESSION_SECRET == DEVELOPMENT_SESSION_SECRET
+):
     logging.warning(
-        "SESSION_SECRET not set -- using dev fallback. "
-        "Set SESSION_SECRET in production!"
+        "Development session secret is active. Configure a protected secret "
+        "before production use."
     )
 
 import asyncio
@@ -91,7 +97,7 @@ def _uvicorn_loop_name() -> str:
 from fasthtml.common import *
 from fasthtml.core import to_xml
 from starlette.datastructures import UploadFile
-from starlette.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 import app.state as app_state
 from app.components.banner import build_footer, demo_banner
@@ -251,7 +257,7 @@ from customs_assistant.core.declaration_intake import (
     declaration_upload_actor,
 )
 from customs_assistant.core.countries import normalize_country_code
-from customs_assistant.core.config import get_settings
+from customs_assistant.core.config import get_config, get_settings
 from customs_assistant.core.logging_config import setup_logging
 from customs_assistant.core.log_safety import log_safe_event, safe_artifact_dir
 from customs_assistant.core.models import (
@@ -265,7 +271,10 @@ from customs_assistant.core.models import (
     ValuationCascadeReview,
 )
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
-from customs_assistant.core.startup_diagnostics import build_startup_diagnostics_sync
+from customs_assistant.core.startup_diagnostics import (
+    ProductionReadinessReport,
+    build_production_readiness_sync,
+)
 from customs_assistant.observability import (
     BrokerWorkflowEvent,
     BrokerWorkflowEventName,
@@ -275,7 +284,10 @@ from customs_assistant.observability import (
     build_broker_workflow_event,
     build_operations_snapshot,
     emit_broker_workflow_event,
+    health_registry,
 )
+from customs_assistant.observability.models import HealthStatus
+from customs_assistant.observability.readiness import publish_production_readiness
 from customs_assistant.observability.document_ai import (
     document_packet_metadata,
     validation_report_metadata,
@@ -1060,20 +1072,64 @@ logger = logging.getLogger(__name__)
 logger.info(f"Customs Assistant FastHTML starting - logs: {log_file}")
 
 
-def _log_startup_diagnostics() -> None:
-    """Emit startup diagnostics for optional declaration-readiness assets."""
+_runtime_readiness_lock = threading.RLock()
+_runtime_readiness_report: ProductionReadinessReport | None = None
+_runtime_readiness_task: asyncio.Task[None] | None = None
 
+
+def _refresh_runtime_readiness() -> ProductionReadinessReport | None:
+    """Refresh and publish the content-safe six-capability readiness report."""
+
+    global _runtime_readiness_report
     try:
-        report = build_startup_diagnostics_sync()
+        report = build_production_readiness_sync(environment=_DEPLOYMENT_ENVIRONMENT)
     except Exception as exc:
-        log_safe_event(logger, logging.WARNING, "app.startup_diagnostics_failed", error=exc)
-        return
-    for message in report.messages():
-        log = logger.info if ": available" in message else logger.warning
-        log("Startup diagnostic: %s", message)
+        with _runtime_readiness_lock:
+            _runtime_readiness_report = None
+        health_registry.record(
+            "platform.readiness",
+            HealthStatus.FAILING,
+            message="Runtime readiness report is unavailable.",
+        )
+        log_safe_event(logger, logging.WARNING, "app.runtime_readiness_refresh_failed", error=exc)
+        return None
+    with _runtime_readiness_lock:
+        previous = _runtime_readiness_report
+        publish_production_readiness(report, previous=previous)
+        _runtime_readiness_report = report
+    log = logger.info if report.production_ready else logger.warning
+    log(
+        "Runtime readiness: mode=%s capabilities=%d degraded=%d",
+        report.mode.value,
+        len(report.components),
+        len(report.degraded_components),
+    )
+    return report
 
 
-_log_startup_diagnostics()
+def _current_runtime_readiness() -> ProductionReadinessReport | None:
+    """Return the latest immutable public readiness report."""
+
+    with _runtime_readiness_lock:
+        return _runtime_readiness_report
+
+
+def _runtime_readiness_refresh_interval_seconds() -> float:
+    """Refresh before operations health records become stale."""
+
+    stale_seconds = max(2, get_config().observability_health_stale_seconds)
+    return max(1.0, min(240.0, stale_seconds / 2))
+
+
+async def _runtime_readiness_loop() -> None:
+    """Refresh dependency readiness throughout the application lifetime."""
+
+    while True:
+        await asyncio.sleep(_runtime_readiness_refresh_interval_seconds())
+        await asyncio.to_thread(_refresh_runtime_readiness)
+
+
+_refresh_runtime_readiness()
 
 # -- Header and Styling --
 # Include standard Bootstrap 5, Icons, and our custom styles
@@ -3180,7 +3236,7 @@ async def _retention_maintenance_loop() -> None:
 async def _startup_batch_runtime() -> None:
     """Apply retention before recovery and launch periodic maintenance."""
 
-    global _retention_maintenance_task, _retention_runtime_loop
+    global _retention_maintenance_task, _retention_runtime_loop, _runtime_readiness_task
     _retention_runtime_loop = asyncio.get_running_loop()
     await asyncio.to_thread(_run_retention_maintenance_once)
     if callable(_recover_pending_batch_jobs):
@@ -3193,19 +3249,28 @@ async def _startup_batch_runtime() -> None:
             _retention_maintenance_loop(),
             name="batch-retention-maintenance",
         )
+    if _runtime_readiness_task is None or _runtime_readiness_task.done():
+        _runtime_readiness_task = asyncio.create_task(
+            _runtime_readiness_loop(),
+            name="runtime-readiness-refresh",
+        )
 
 
 async def _shutdown_batch_runtime() -> None:
     """Stop periodic retention maintenance cleanly."""
 
-    global _retention_maintenance_task, _retention_runtime_loop
+    global _retention_maintenance_task, _retention_runtime_loop, _runtime_readiness_task
     task = _retention_maintenance_task
+    readiness_task = _runtime_readiness_task
     _retention_maintenance_task = None
-    if task is None:
+    _runtime_readiness_task = None
+    if task is None and readiness_task is None:
         _retention_runtime_loop = None
         return
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    tasks = tuple(candidate for candidate in (task, readiness_task) if candidate is not None)
+    for candidate in tasks:
+        candidate.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     _retention_runtime_loop = None
 
 
@@ -3480,6 +3545,25 @@ async def post_sprint_login(request, session):
         session[SPRINT_SESSION_KEY] = True
         return render_sprint_page()
     return render_sprint_login(invalid=True)
+
+
+@rt("/health/readiness")
+def get_runtime_readiness():
+    """Return the content-safe runtime readiness contract without a session."""
+
+    report = _current_runtime_readiness()
+    if report is None:
+        return JSONResponse(
+            {"status": "unavailable", "production_ready": False},
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    return Response(
+        content=report.model_dump_json(),
+        media_type="application/json",
+        status_code=200 if report.review_available else 503,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @rt("/operations")
@@ -4192,7 +4276,11 @@ async def get_batch(session):
     session_id = session.get("session_id") or ""
     trade_direction = _validated_trade_direction(session.get("trade_direction")) or "import"
     return layout(
-        render_batch_page(session_id=session_id, trade_direction=trade_direction),
+        render_batch_page(
+            session_id=session_id,
+            trade_direction=trade_direction,
+            runtime_readiness=_current_runtime_readiness(),
+        ),
         show_demo_banner=False,
     )
 

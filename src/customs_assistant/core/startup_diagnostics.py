@@ -3,15 +3,34 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
+import os
+import re
 import sqlite3
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-from customs_assistant.core.config import CustomsConfig, get_config
+from customs_assistant.core.config import (
+    CustomsConfig,
+    DeploymentEnvironment,
+    LLMProvider,
+    ModelConfig,
+    get_config,
+    llm_provider_credentials_configured,
+    resolve_deployment_environment,
+)
+from customs_assistant.core.content.validation import validate_content_bundle
+from customs_assistant.misv.bg415a.xsd_validator import compile_bg415a_schema
+from customs_assistant.misv.release_manifest import (
+    REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES,
+    ArtifactAvailability,
+    load_misv_release_manifest,
+    verify_misv_release_manifest,
+)
 from customs_assistant.observability.models import HealthStatus
 
 
@@ -19,10 +38,104 @@ class StartupComponent(StrEnum):
     """Startup components reported by readiness diagnostics."""
 
     PRODUCT_MASTER = "product_master"
-    ORIGIN_VECTOR_INDEX = "origin_vector_index"
+    ORIGIN_INDEX = "origin_index"
+    ORIGIN_VECTOR_INDEX = "origin_index"
+    OCR = "ocr"
+    LLM = "llm"
+    TARIC_CONTENT = "taric_content"
+    REGULATORY_CONTENT = "taric_content"
+    SCHEMA_RELEASE = "schema_release"
+
+    # Retained for compatibility with callers that inspect these optional
+    # assets directly. They are not production-readiness capabilities.
     ECJ_LOCAL_INDEX = "ecj_local_index"
     BTI_DUCKDB = "bti_duckdb"
-    REGULATORY_CONTENT = "regulatory_content"
+
+
+PRODUCTION_READINESS_COMPONENTS = (
+    StartupComponent.PRODUCT_MASTER,
+    StartupComponent.ORIGIN_INDEX,
+    StartupComponent.OCR,
+    StartupComponent.LLM,
+    StartupComponent.TARIC_CONTENT,
+    StartupComponent.SCHEMA_RELEASE,
+)
+
+_ORIGIN_BASELINE_TABLES = (
+    "trade_agreements",
+    "agreement_aliases",
+    "agreement_articles",
+    "origin_psr_rules",
+    "origin_core_rules",
+    "origin_content_chunks",
+    "origin_content_chunks_fts",
+)
+_ORIGIN_REQUIRED_COLUMNS = {
+    "trade_agreements": {"slug", "display_name", "coverage_status"},
+    "agreement_aliases": {"alias", "agreement_slug"},
+    "agreement_articles": {"agreement_slug", "article_number", "text"},
+    "origin_psr_rules": {"agreement_slug", "hs_range", "rule_text", "is_ex_rule"},
+    "origin_core_rules": {"agreement_slug", "rule_type", "text"},
+    "origin_content_chunks": {
+        "chunk_id",
+        "agreement_slug",
+        "content_type",
+        "text",
+        "checksum",
+    },
+    "origin_content_chunks_fts": {
+        "chunk_id",
+        "agreement_slug",
+        "content_type",
+        "text",
+    },
+}
+_TARIC_BASELINE_TABLES = (
+    "content_manifest",
+    "source_documents",
+    "nomenclature_nodes",
+    "taric_measures",
+)
+_TARIC_REQUIRED_COLUMNS = {
+    "content_manifest": {"corpus_version", "schema_version"},
+    "source_documents": {"id", "url_or_path", "title"},
+    "nomenclature_nodes": {"code", "description", "declarable"},
+    "taric_measures": {
+        "code",
+        "origin_country",
+        "additional_code",
+        "valid_from",
+        "duty_expression",
+        "quota_metadata",
+        "restriction_metadata",
+    },
+}
+_PUBLIC_VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+,-]{0,127}$")
+_PRODUCT_MASTER_REQUIRED_COLUMNS = {
+    "product_id",
+    "display_name",
+    "description",
+    "status",
+    "payload_json",
+    "payload_checksum",
+}
+
+_LLM_PROVIDER_MODULES = {
+    LLMProvider.OPENAI: "openai",
+    LLMProvider.DEEPSEEK: "openai",
+    LLMProvider.ANTHROPIC: "anthropic",
+    LLMProvider.GOOGLE: "google.genai",
+    LLMProvider.NVIDIA: "httpx",
+    LLMProvider.OLLAMA: "ollama",
+}
+
+
+class ProductionReadinessMode(StrEnum):
+    """Reviewer-facing runtime readiness modes."""
+
+    DEVELOPER = "developer"
+    DEGRADED_REVIEW = "degraded_review"
+    PRODUCTION_READY = "production_ready"
 
 
 class StartupComponentStatus(StrEnum):
@@ -120,10 +233,41 @@ class StartupDiagnosticsReport(BaseModel):
         )
 
 
+class PublicStartupDiagnosticItem(BaseModel):
+    """Content-safe public status for one production capability."""
+
+    component: StartupComponent
+    status: StartupComponentStatus
+    severity: StartupDiagnosticSeverity
+    required: bool
+    version: str | None = None
+    row_count: int | None = Field(default=None, ge=0)
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _content_safe_version(cls, value: object) -> str | None:
+        """Drop version values that could encode paths or free text."""
+
+        return _safe_public_version(value if isinstance(value, str) else None)
+
+
+class ProductionReadinessReport(BaseModel):
+    """Content-safe deployment readiness contract for health and reviewer UI."""
+
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC).replace(microsecond=0))
+    environment: DeploymentEnvironment
+    mode: ProductionReadinessMode
+    production_ready: bool
+    review_available: bool = True
+    components: tuple[PublicStartupDiagnosticItem, ...] = Field(default_factory=tuple)
+    degraded_components: tuple[StartupComponent, ...] = Field(default_factory=tuple)
+
+
 async def build_startup_diagnostics(
     *,
     config: CustomsConfig | None = None,
     required_components: set[StartupComponent] | None = None,
+    active_schema_release_manifest_path: str | Path | None = None,
 ) -> StartupDiagnosticsReport:
     """Build startup diagnostics without failing optional components.
 
@@ -131,6 +275,8 @@ async def build_startup_diagnostics(
         config: Optional config override for tests.
         required_components: Components that should block startup readiness if
             missing.
+        active_schema_release_manifest_path: Optional explicit read-only path
+            to the active authoritative MISV release manifest.
 
     Returns:
         Startup diagnostics report.
@@ -140,10 +286,15 @@ async def build_startup_diagnostics(
     required = required_components or set()
     items = await asyncio.gather(
         _product_master_item(resolved_config, required),
-        _regulatory_content_item(resolved_config, required),
-        _origin_vector_item(resolved_config, required),
-        _ecj_local_index_item(resolved_config, required),
-        _bti_duckdb_item(resolved_config, required),
+        _origin_index_item(resolved_config, required),
+        _ocr_item(resolved_config, required),
+        _llm_item(resolved_config, required),
+        _taric_content_item(resolved_config, required),
+        _schema_release_item(
+            resolved_config,
+            required,
+            active_schema_release_manifest_path=active_schema_release_manifest_path,
+        ),
     )
     overall = (
         HealthStatus.FAILING
@@ -159,6 +310,7 @@ def build_startup_diagnostics_sync(
     *,
     config: CustomsConfig | None = None,
     required_components: set[StartupComponent] | None = None,
+    active_schema_release_manifest_path: str | Path | None = None,
 ) -> StartupDiagnosticsReport:
     """Build startup diagnostics from synchronous startup code.
 
@@ -166,6 +318,8 @@ def build_startup_diagnostics_sync(
         config: Optional config override for tests.
         required_components: Components that should block startup readiness if
             missing.
+        active_schema_release_manifest_path: Optional explicit read-only path
+            to the active authoritative MISV release manifest.
 
     Returns:
         Startup diagnostics report.
@@ -178,6 +332,81 @@ def build_startup_diagnostics_sync(
         build_startup_diagnostics(
             config=config,
             required_components=required_components,
+            active_schema_release_manifest_path=active_schema_release_manifest_path,
+        )
+    )
+
+
+async def build_production_readiness(
+    *,
+    config: CustomsConfig | None = None,
+    environment: str | DeploymentEnvironment | None = None,
+    active_schema_release_manifest_path: str | Path | None = None,
+) -> ProductionReadinessReport:
+    """Build the public six-capability deployment readiness report.
+
+    Args:
+        config: Optional configuration override for tests.
+        environment: Explicit deployment environment or ``CUSTOMS_ENV``.
+        active_schema_release_manifest_path: Optional explicit read-only path
+            to the active authoritative MISV release manifest.
+
+    Returns:
+        Content-safe readiness report with no paths or raw provider errors.
+    """
+
+    resolved_environment = resolve_deployment_environment(environment)
+    required = set(PRODUCTION_READINESS_COMPONENTS)
+    diagnostics = await build_startup_diagnostics(
+        config=config,
+        required_components=required,
+        active_schema_release_manifest_path=active_schema_release_manifest_path,
+    )
+    public_components = tuple(
+        PublicStartupDiagnosticItem(
+            component=item.component,
+            status=item.status,
+            severity=item.severity,
+            required=True,
+            version=_safe_public_version(item.version),
+            row_count=item.row_count,
+        )
+        for item in diagnostics.items
+    )
+    degraded = tuple(
+        item.component
+        for item in public_components
+        if item.status is not StartupComponentStatus.AVAILABLE
+    )
+    if resolved_environment is DeploymentEnvironment.DEVELOPMENT:
+        mode = ProductionReadinessMode.DEVELOPER
+    elif resolved_environment is DeploymentEnvironment.PRODUCTION and not degraded:
+        mode = ProductionReadinessMode.PRODUCTION_READY
+    else:
+        mode = ProductionReadinessMode.DEGRADED_REVIEW
+    return ProductionReadinessReport(
+        generated_at=diagnostics.generated_at,
+        environment=resolved_environment,
+        mode=mode,
+        production_ready=mode is ProductionReadinessMode.PRODUCTION_READY,
+        components=public_components,
+        degraded_components=degraded,
+    )
+
+
+def build_production_readiness_sync(
+    *,
+    config: CustomsConfig | None = None,
+    environment: str | DeploymentEnvironment | None = None,
+    active_schema_release_manifest_path: str | Path | None = None,
+) -> ProductionReadinessReport:
+    """Build deployment readiness from synchronous startup code."""
+
+    return asyncio.run(
+        build_production_readiness(
+            config=config,
+            environment=environment,
+            active_schema_release_manifest_path=active_schema_release_manifest_path,
         )
     )
 
@@ -204,7 +433,7 @@ def _inspect_product_master(path: Path, required: bool) -> StartupDiagnosticItem
             message="Product master database is not present; repeat-product reuse remains disabled.",
         )
     try:
-        with sqlite3.connect(path) as conn:
+        with sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='product_master_records'"
             ).fetchone()
@@ -215,6 +444,20 @@ def _inspect_product_master(path: Path, required: bool) -> StartupDiagnosticItem
                     required=required,
                     path=str(path),
                     message="Product master database exists but has no product_master_records table.",
+                )
+            columns = {
+                str(column[1])
+                for column in conn.execute(
+                    "PRAGMA table_info('product_master_records')"
+                ).fetchall()
+            }
+            if not _PRODUCT_MASTER_REQUIRED_COLUMNS.issubset(columns):
+                return StartupDiagnosticItem(
+                    component=StartupComponent.PRODUCT_MASTER,
+                    status=StartupComponentStatus.ERROR,
+                    required=required,
+                    path=str(path),
+                    message="Product master database schema is incomplete.",
                 )
             count = int(conn.execute("SELECT COUNT(*) FROM product_master_records").fetchone()[0])
     except sqlite3.Error as exc:
@@ -235,111 +478,406 @@ def _inspect_product_master(path: Path, required: bool) -> StartupDiagnosticItem
     )
 
 
-async def _regulatory_content_item(
+async def _taric_content_item(
     config: CustomsConfig,
     required: set[StartupComponent],
 ) -> StartupDiagnosticItem:
-    manifest_path = Path(config.regulatory_content_manifest_path)
     return await asyncio.to_thread(
-        _inspect_regulatory_manifest,
-        manifest_path,
-        StartupComponent.REGULATORY_CONTENT in required,
+        _inspect_taric_content,
+        config,
+        StartupComponent.TARIC_CONTENT in required,
     )
 
 
-def _inspect_regulatory_manifest(path: Path, required: bool) -> StartupDiagnosticItem:
-    if not path.exists():
+def _inspect_taric_content(config: CustomsConfig, required: bool) -> StartupDiagnosticItem:
+    db_path = Path(config.regulatory_content_db_path)
+    manifest_path = Path(config.regulatory_content_manifest_path)
+    if not db_path.exists() or not manifest_path.exists():
         return StartupDiagnosticItem(
-            component=StartupComponent.REGULATORY_CONTENT,
+            component=StartupComponent.TARIC_CONTENT,
             status=StartupComponentStatus.MISSING,
             required=required,
-            path=str(path),
-            message="Regulatory content manifest is missing.",
+            path=str(db_path),
+            message="TARIC content database or manifest is missing.",
         )
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        diagnostics = validate_content_bundle(
+            db_path,
+            manifest_path,
+            minimum_table_counts={table: 1 for table in _TARIC_BASELINE_TABLES},
+        )
+        with sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True) as conn:
+            columns = {
+                table: {
+                    str(row[1])
+                    for row in conn.execute(f"PRAGMA table_info('{table}')").fetchall()
+                }
+                for table in _TARIC_BASELINE_TABLES
+            }
+    except Exception:
         return StartupDiagnosticItem(
-            component=StartupComponent.REGULATORY_CONTENT,
+            component=StartupComponent.TARIC_CONTENT,
             status=StartupComponentStatus.ERROR,
             required=required,
-            path=str(path),
-            message=f"Regulatory content manifest is not readable: {exc}",
+            path=str(db_path),
+            message="TARIC content validation failed.",
         )
-    version = str(payload.get("corpus_version") or payload.get("schema_version") or "unknown")
-    row_count = _optional_int(payload.get("taric_measure_count"))
+    measure_count = diagnostics.taric_measure_coverage.total_measure_count
+    table_checks_ok = all(check.ok for check in diagnostics.table_checks)
+    manifest_readable = bool(diagnostics.corpus_version or diagnostics.schema_version)
+    schema_complete = all(
+        required_columns.issubset(columns.get(table, set()))
+        for table, required_columns in _TARIC_REQUIRED_COLUMNS.items()
+    )
+    if not table_checks_ok or not manifest_readable or not schema_complete:
+        status = StartupComponentStatus.ERROR
+        message = "TARIC content failed integrity validation."
+    elif measure_count <= 0 or diagnostics.taric_measure_coverage.code_count <= 0:
+        status = StartupComponentStatus.EMPTY
+        message = "TARIC content contains no measures."
+    else:
+        status = StartupComponentStatus.AVAILABLE
+        message = "TARIC content database passed integrity validation."
     return StartupDiagnosticItem(
-        component=StartupComponent.REGULATORY_CONTENT,
-        status=StartupComponentStatus.AVAILABLE,
+        component=StartupComponent.TARIC_CONTENT,
+        status=status,
         required=required,
-        path=str(path),
-        message=f"Regulatory content manifest loaded at version {version}.",
-        version=version,
-        row_count=row_count,
+        path=str(db_path),
+        message=message,
+        version=diagnostics.corpus_version,
+        row_count=measure_count,
     )
 
 
-async def _origin_vector_item(
+async def _origin_index_item(
     config: CustomsConfig,
     required: set[StartupComponent],
 ) -> StartupDiagnosticItem:
-    manifest_path = Path(config.regulatory_content_manifest_path)
     return await asyncio.to_thread(
-        _inspect_origin_vector,
-        manifest_path,
-        StartupComponent.ORIGIN_VECTOR_INDEX in required,
+        _inspect_origin_index,
+        Path(config.regulatory_content_db_path),
+        Path(config.regulatory_content_manifest_path),
+        StartupComponent.ORIGIN_INDEX in required,
     )
 
 
-def _inspect_origin_vector(manifest_path: Path, required: bool) -> StartupDiagnosticItem:
+def _inspect_origin_index(
+    db_path: Path,
+    manifest_path: Path,
+    required: bool,
+) -> StartupDiagnosticItem:
+    if not db_path.exists():
+        return StartupDiagnosticItem(
+            component=StartupComponent.ORIGIN_INDEX,
+            status=StartupComponentStatus.MISSING,
+            required=required,
+            path=str(db_path),
+            message="Origin SQLite/FTS index is missing.",
+        )
+    try:
+        diagnostics = validate_content_bundle(
+            db_path,
+            manifest_path,
+            minimum_table_counts={table: 1 for table in _ORIGIN_BASELINE_TABLES},
+        )
+        counts = diagnostics.row_counts
+        checks = {check.table: check for check in diagnostics.table_checks}
+        with sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True) as conn:
+            fts_sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='origin_content_chunks_fts'"
+            ).fetchone()
+            columns = {
+                table: {
+                    str(row[1])
+                    for row in conn.execute(f"PRAGMA table_info('{table}')").fetchall()
+                }
+                for table in _ORIGIN_BASELINE_TABLES
+            }
+    except (OSError, sqlite3.Error):
+        return StartupDiagnosticItem(
+            component=StartupComponent.ORIGIN_INDEX,
+            status=StartupComponentStatus.ERROR,
+            required=required,
+            path=str(db_path),
+            message="Origin SQLite/FTS index is not readable.",
+        )
+    if set(checks) != set(_ORIGIN_BASELINE_TABLES) or any(not check.ok for check in checks.values()):
+        return StartupDiagnosticItem(
+            component=StartupComponent.ORIGIN_INDEX,
+            status=StartupComponentStatus.MISSING,
+            required=required,
+            path=str(db_path),
+            message="Origin exact-rule or SQLite/FTS baseline tables are missing.",
+        )
+    if any(
+        not required_columns.issubset(columns.get(table, set()))
+        for table, required_columns in _ORIGIN_REQUIRED_COLUMNS.items()
+    ):
+        return StartupDiagnosticItem(
+            component=StartupComponent.ORIGIN_INDEX,
+            status=StartupComponentStatus.ERROR,
+            required=required,
+            path=str(db_path),
+            message="Origin exact-rule or SQLite/FTS schema is incomplete.",
+        )
+    chunk_count = counts.get("origin_content_chunks", 0)
+    fts_count = counts.get("origin_content_chunks_fts", 0)
+    fts_sql = str(fts_sql_row[0] or "").casefold() if fts_sql_row else ""
+    is_fts5 = "virtual table" in fts_sql and "fts5" in fts_sql
+    if chunk_count <= 0 or fts_count != chunk_count or not is_fts5:
+        return StartupDiagnosticItem(
+            component=StartupComponent.ORIGIN_INDEX,
+            status=StartupComponentStatus.EMPTY,
+            required=required,
+            path=str(db_path),
+            message="Origin SQLite/FTS index is empty or incomplete.",
+            version="sqlite_fts",
+            row_count=chunk_count,
+        )
+    return StartupDiagnosticItem(
+        component=StartupComponent.ORIGIN_INDEX,
+        status=StartupComponentStatus.AVAILABLE,
+        required=required,
+        path=str(db_path),
+        message="Origin SQLite/FTS index is populated.",
+        version="sqlite_fts",
+        row_count=chunk_count,
+    )
+
+
+async def _ocr_item(
+    config: CustomsConfig,
+    required: set[StartupComponent],
+) -> StartupDiagnosticItem:
+    return _inspect_ocr(config, StartupComponent.OCR in required)
+
+
+def _inspect_ocr(config: CustomsConfig, required: bool) -> StartupDiagnosticItem:
+    provider = config.ocr_primary_provider.strip().casefold()
+    if provider not in {"mistral", "mistral_ocr"}:
+        return StartupDiagnosticItem(
+            component=StartupComponent.OCR,
+            status=StartupComponentStatus.ERROR,
+            required=required,
+            message="Configured OCR provider is unsupported by the production readiness probe.",
+            version=config.ocr_provider_config_version,
+        )
+    if not _module_available("mistralai"):
+        return StartupDiagnosticItem(
+            component=StartupComponent.OCR,
+            status=StartupComponentStatus.MISSING,
+            required=required,
+            message="OCR provider SDK is not installed.",
+            version=config.ocr_provider_config_version,
+        )
+    if not (config.mistral_api_key or "").strip():
+        return StartupDiagnosticItem(
+            component=StartupComponent.OCR,
+            status=StartupComponentStatus.MISSING,
+            required=required,
+            message="OCR provider credentials are not configured.",
+            version=config.ocr_provider_config_version,
+        )
+    if config.ocr_fallback_enabled:
+        fallback = (config.ocr_fallback_provider or "").strip().casefold()
+        return StartupDiagnosticItem(
+            component=StartupComponent.OCR,
+            status=(
+                StartupComponentStatus.CONFIGURED_MISSING
+                if not fallback
+                else StartupComponentStatus.WARNING
+            ),
+            required=required,
+            message=(
+                "OCR fallback is enabled without a configured provider."
+                if not fallback
+                else "Configured OCR fallback has no production provider wiring."
+            ),
+            version=config.ocr_provider_config_version,
+        )
+    return StartupDiagnosticItem(
+        component=StartupComponent.OCR,
+        status=StartupComponentStatus.AVAILABLE,
+        required=required,
+        message="OCR provider configuration is present; reachability is checked at runtime.",
+        version=config.ocr_provider_config_version,
+    )
+
+
+async def _llm_item(
+    config: CustomsConfig,
+    required: set[StartupComponent],
+) -> StartupDiagnosticItem:
+    return _inspect_llm(config, StartupComponent.LLM in required)
+
+
+def _inspect_llm(config: CustomsConfig, required: bool) -> StartupDiagnosticItem:
+    providers = tuple(
+        sorted(
+            {model.provider for model in _enabled_llm_model_configs(config)},
+            key=lambda provider: provider.value,
+        )
+    )
+    version = ",".join(provider.value for provider in providers)
+    mock_override = os.getenv("CUSTOMS_USE_MOCK_LLM", "").casefold() in {"1", "true", "yes"}
+    if mock_override or any(provider in {LLMProvider.MOCK, LLMProvider.OLLAMA} for provider in providers):
+        return StartupDiagnosticItem(
+            component=StartupComponent.LLM,
+            status=StartupComponentStatus.WARNING,
+            required=required,
+            message="LLM tasks are configured for a non-production provider path.",
+            version=version,
+        )
+    if any(
+        not _module_available(_LLM_PROVIDER_MODULES[provider])
+        for provider in providers
+        if provider in _LLM_PROVIDER_MODULES
+    ):
+        return StartupDiagnosticItem(
+            component=StartupComponent.LLM,
+            status=StartupComponentStatus.MISSING,
+            required=required,
+            message="One or more enabled LLM provider SDKs are not installed.",
+            version=version,
+        )
+    if any(
+        not llm_provider_credentials_configured(
+            provider,
+            nvidia_api_key=config.nvidia_api_key,
+        )
+        for provider in providers
+    ):
+        return StartupDiagnosticItem(
+            component=StartupComponent.LLM,
+            status=StartupComponentStatus.MISSING,
+            required=required,
+            message="One or more enabled LLM providers have no configured credentials.",
+            version=version,
+        )
+    return StartupDiagnosticItem(
+        component=StartupComponent.LLM,
+        status=StartupComponentStatus.AVAILABLE,
+        required=required,
+        message="Enabled LLM provider configuration is present; reachability is checked at runtime.",
+        version=version,
+    )
+
+
+def _enabled_llm_model_configs(config: CustomsConfig) -> tuple[ModelConfig, ...]:
+    """Return every model configuration reachable in the current runtime."""
+
+    enabled = [config.global_llm, config.classification, config.origin, config.valuation]
+    if config.ecj_search_mode.value == "llm":
+        enabled.append(config.ecj_search)
+    if config.semantic_packet_reviewer_enabled:
+        enabled.append(config.semantic_packet_reviewer)
+    return tuple(enabled)
+
+
+def _module_available(module_name: str) -> bool:
+    """Return whether an optional provider module is importable without importing it."""
+
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+def _safe_public_version(value: str | None) -> str | None:
+    """Return only compact developer-owned version labels for public output."""
+
+    if value is None:
+        return None
+    normalized = value.strip()
+    return normalized if _PUBLIC_VERSION_PATTERN.fullmatch(normalized) else None
+
+
+async def _schema_release_item(
+    config: CustomsConfig,
+    required: set[StartupComponent],
+    *,
+    active_schema_release_manifest_path: str | Path | None,
+) -> StartupDiagnosticItem:
+    configured_path = active_schema_release_manifest_path or config.active_misv_release_manifest_path
+    is_explicitly_active = configured_path is not None
+    path = (
+        Path(configured_path)
+        if configured_path is not None
+        else Path(__file__).parents[1] / "misv" / "schemas" / "misv_5_07" / "release_manifest.json"
+    )
+    return await asyncio.to_thread(
+        _inspect_schema_release,
+        path,
+        StartupComponent.SCHEMA_RELEASE in required,
+        is_explicitly_active,
+    )
+
+
+def _inspect_schema_release(
+    manifest_path: Path,
+    required: bool,
+    is_explicitly_active: bool,
+) -> StartupDiagnosticItem:
     if not manifest_path.exists():
         return StartupDiagnosticItem(
-            component=StartupComponent.ORIGIN_VECTOR_INDEX,
+            component=StartupComponent.SCHEMA_RELEASE,
             status=StartupComponentStatus.MISSING,
             required=required,
             path=str(manifest_path),
-            message="Origin vector index cannot be checked because the content manifest is missing.",
+            message="MISV schema release manifest is missing.",
         )
     try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        manifest = load_misv_release_manifest(manifest_path)
+        verification = verify_misv_release_manifest(
+            manifest,
+            artifact_root=manifest_path.parent,
+        )
+    except Exception:
         return StartupDiagnosticItem(
-            component=StartupComponent.ORIGIN_VECTOR_INDEX,
+            component=StartupComponent.SCHEMA_RELEASE,
             status=StartupComponentStatus.ERROR,
             required=required,
             path=str(manifest_path),
-            message=f"Origin vector index manifest fields are not readable: {exc}",
+            message="MISV schema release manifest validation failed.",
         )
-    configured_path = _optional_text(payload.get("origin_vector_index_path"))
-    version = _optional_text(payload.get("origin_vector_index_version"))
-    if configured_path is None:
-        return StartupDiagnosticItem(
-            component=StartupComponent.ORIGIN_VECTOR_INDEX,
-            status=StartupComponentStatus.MISSING,
-            required=required,
-            path=None,
-            message="Origin vector index is not configured; exact rules and FTS retrieval remain enabled.",
-            version=version,
-        )
-    resolved_path = Path(configured_path)
-    if not resolved_path.is_absolute():
-        resolved_path = manifest_path.parent / resolved_path
-    if not resolved_path.exists():
-        return StartupDiagnosticItem(
-            component=StartupComponent.ORIGIN_VECTOR_INDEX,
-            status=StartupComponentStatus.CONFIGURED_MISSING,
-            required=required,
-            path=str(resolved_path),
-            message="Origin vector index is configured but missing on disk.",
-            version=version,
-        )
+    root_schema_ids = REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES["root_xsd"]
+    root_artifact = next(
+        (
+            artifact
+            for artifact in manifest.artifacts
+            if artifact.artifact_id in root_schema_ids
+            and artifact.availability is ArtifactAvailability.AVAILABLE
+        ),
+        None,
+    )
+    schema_compiled = False
+    if verification.valid and root_artifact is not None and root_artifact.relative_path:
+        root_path = manifest_path.parent / root_artifact.relative_path
+        schema_compiled = compile_bg415a_schema(
+            schema_dir=root_path.parent,
+            root_schema=root_path.name,
+        ).compiled
+    root_schema_available = root_artifact is not None
+    is_ready = (
+        is_explicitly_active
+        and verification.valid
+        and root_schema_available
+        and schema_compiled
+        and manifest.authority_status == "authoritative_verified"
+        and manifest.effective_date_status == "verified"
+        and manifest.specialist_approval_status == "approved"
+    )
     return StartupDiagnosticItem(
-        component=StartupComponent.ORIGIN_VECTOR_INDEX,
-        status=StartupComponentStatus.AVAILABLE,
+        component=StartupComponent.SCHEMA_RELEASE,
+        status=(StartupComponentStatus.AVAILABLE if is_ready else StartupComponentStatus.WARNING),
         required=required,
-        path=str(resolved_path),
-        message="Origin vector index is configured and present.",
-        version=version,
+        path=str(manifest_path),
+        message=(
+            "Active authoritative MISV schema release passed local verification."
+            if is_ready
+            else "MISV schema release is local, inactive, or not authoritatively verified."
+        ),
+        version=manifest.release_id,
     )
 
 

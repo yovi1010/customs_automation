@@ -11,6 +11,7 @@ from fasthtml.common import *
 from pydantic import BaseModel
 
 import app.state as app_state
+from app.components.runtime_readiness import RuntimeReadinessBanner
 from app.db.batch_files import BatchFileRepository
 from app.i18n import get_lang, t
 from app.pages.shared.citations import (
@@ -87,6 +88,7 @@ from customs_assistant.core.models import (
     TaricAdditionalCode,
     TaricMeasureRisk,
 )
+from customs_assistant.core.startup_diagnostics import ProductionReadinessReport
 
 _TARIC_NOMENCLATURE_DESCRIPTIONS: dict[str, str] | None = None
 _ALTERNATIVE_REASON_COLLAPSE_CHAR_LIMIT = 150
@@ -16019,9 +16021,16 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     )
 
 
-def render_batch_page(session_id: str = "", trade_direction: str = "import"):
+def render_batch_page(
+    session_id: str = "",
+    trade_direction: str = "import",
+    runtime_readiness: ProductionReadinessReport | None = None,
+) -> object:
+    """Render the batch entry page with persistent runtime readiness."""
+
     return Div(
         WorkflowHeader("upload"),
+        RuntimeReadinessBanner(runtime_readiness),
         Div(
             Div(
                 UploadZone(),

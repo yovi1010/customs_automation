@@ -35,6 +35,8 @@ def create_app(
         hdrs=hdrs,
         live=live,
         static_path=static_path,
-        before=Beforeware(before_hook),
+        # Health probes must not create or mutate a browser session.  FastHTML
+        # evaluates these patterns with ``re.fullmatch``.
+        before=Beforeware(before_hook, skip=[r"/health/.*"]),
         secret_key=secret_key,
     )

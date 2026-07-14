@@ -1,0 +1,174 @@
+"""Reviewer-facing runtime capability readiness banner."""
+
+from __future__ import annotations
+
+from fasthtml.common import Div, I, Li, Span, Strong, Ul
+
+from app.i18n import t
+from customs_assistant.core.startup_diagnostics import (
+    ProductionReadinessMode,
+    ProductionReadinessReport,
+    StartupComponent,
+)
+
+_COMPONENT_LABEL_KEYS: dict[StartupComponent, str] = {
+    StartupComponent.PRODUCT_MASTER: "runtime_readiness.component.product_master",
+    StartupComponent.ORIGIN_INDEX: "runtime_readiness.component.origin_index",
+    StartupComponent.OCR: "runtime_readiness.component.ocr",
+    StartupComponent.LLM: "runtime_readiness.component.llm",
+    StartupComponent.TARIC_CONTENT: "runtime_readiness.component.taric_content",
+    StartupComponent.SCHEMA_RELEASE: "runtime_readiness.component.schema_release",
+    StartupComponent.ECJ_LOCAL_INDEX: "runtime_readiness.component.ecj_local_index",
+    StartupComponent.BTI_DUCKDB: "runtime_readiness.component.bti_duckdb",
+}
+
+
+def RuntimeReadinessBanner(report: ProductionReadinessReport | None) -> object:
+    """Render content-safe runtime capability status for declaration reviewers.
+
+    Args:
+        report: Public readiness contract, or ``None`` when the check failed.
+
+    Returns:
+        A localized FastHTML banner for the current readiness mode.
+    """
+
+    if report is None:
+        return _banner(
+            mode="unavailable",
+            title=t("runtime_readiness.unavailable.title"),
+            impact=t("runtime_readiness.unavailable.impact"),
+            action=t("runtime_readiness.unavailable.action"),
+            icon="bi bi-exclamation-octagon",
+            role="alert",
+            colors=("#FEF9C3", "#FDE68A", "#854D0E"),
+        )
+
+    if report.mode is ProductionReadinessMode.DEVELOPER:
+        return _banner(
+            mode=report.mode,
+            title=t("runtime_readiness.developer.title"),
+            impact=t("runtime_readiness.developer.impact"),
+            action=t("runtime_readiness.developer.action"),
+            icon="bi bi-code-slash",
+            role="status",
+            colors=("#EFF6FF", "#BFDBFE", "#1E40AF"),
+        )
+
+    if report.mode is ProductionReadinessMode.PRODUCTION_READY:
+        return _banner(
+            mode=report.mode,
+            title=t("runtime_readiness.production_ready.title"),
+            impact=t("runtime_readiness.production_ready.impact"),
+            action=t("runtime_readiness.production_ready.action"),
+            icon="bi bi-check-circle",
+            role="status",
+            colors=("#DCFCE7", "#BBF7D0", "#166534"),
+            compact=True,
+        )
+
+    degraded_labels = _degraded_component_labels(report)
+    component_list = (
+        Ul(
+            *(Li(label) for label in degraded_labels),
+            cls="mb-2 ps-4",
+            aria_label=t("runtime_readiness.degraded.components_label"),
+        )
+        if degraded_labels
+        else None
+    )
+    return _banner(
+        mode=report.mode,
+        title=t("runtime_readiness.degraded.title"),
+        impact=t("runtime_readiness.degraded.impact"),
+        action=t("runtime_readiness.degraded.action"),
+        icon="bi bi-exclamation-triangle",
+        role="alert",
+        colors=("#FEF9C3", "#FDE68A", "#854D0E"),
+        component_list=component_list,
+    )
+
+
+def _degraded_component_labels(report: ProductionReadinessReport) -> tuple[str, ...]:
+    """Return stable localized labels without exposing diagnostic details."""
+
+    label_keys = tuple(
+        dict.fromkeys(
+            _COMPONENT_LABEL_KEYS.get(
+                component,
+                "runtime_readiness.component.other",
+            )
+            for component in report.degraded_components
+        )
+    )
+    return tuple(t(key) for key in label_keys)
+
+
+def _banner(
+    *,
+    mode: ProductionReadinessMode | str,
+    title: str,
+    impact: str,
+    action: str,
+    icon: str,
+    role: str,
+    colors: tuple[str, str, str],
+    compact: bool = False,
+    component_list: object | None = None,
+) -> object:
+    """Build one consistent banner surface for a readiness mode."""
+
+    background, border, foreground = colors
+    detail = (
+        Span(
+            impact,
+            " ",
+            Strong(t("runtime_readiness.action_label")),
+            f" {action}",
+            cls="d-block",
+        )
+        if compact
+        else Div(
+            Span(
+                Strong(t("runtime_readiness.impact_label")),
+                f" {impact}",
+                cls="d-block mb-2",
+            ),
+            component_list,
+            Span(
+                Strong(t("runtime_readiness.action_label")),
+                f" {action}",
+                cls="d-block",
+            ),
+        )
+    )
+    return Div(
+        Div(
+            I(
+                cls=f"{icon} flex-shrink-0",
+                style=f"color:{foreground};font-size:1rem;margin-top:2px;",
+                aria_hidden="true",
+            ),
+            Div(
+                Strong(title, cls="d-block mb-1", style="color:#0F172A;"),
+                detail,
+                Span(
+                    t("runtime_readiness.human_review_notice"),
+                    cls="d-block mt-2",
+                    style="font-size:0.75rem;color:#475569;",
+                ),
+                cls="flex-grow-1",
+            ),
+            cls="d-flex align-items-start gap-3",
+        ),
+        id="runtime-readiness-banner",
+        cls="runtime-readiness-banner workflow-content",
+        role=role,
+        aria_live="polite",
+        data_readiness_mode=mode.value if isinstance(mode, ProductionReadinessMode) else mode,
+        style=(
+            f"background:{background};border:1px solid {border};color:{foreground};"
+            f"border-radius:8px;padding:{'12px 16px' if compact else '16px'};"
+            "font-size:0.875rem;line-height:1.5;margin-bottom:24px;"
+        ),
+    )
