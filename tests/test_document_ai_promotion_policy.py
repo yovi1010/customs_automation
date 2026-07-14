@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from customs_assistant.testing.document_ai_eval import (
     EvaluationCohort,
+    EvaluationEvidence,
     EvaluationReport,
     LiveEvalMetadata,
     MetricResult,
     PromotionPolicy,
     detect_drift,
     evaluate_promotion,
+    evaluate_report_thresholds,
 )
 
 
@@ -23,18 +25,42 @@ def _metadata(version: str) -> LiveEvalMetadata:
     )
 
 
-def _report(*, safety: float = 1.0, samples: int = 100, invoice_recall: float = 0.98) -> EvaluationReport:
+def _report(
+    *,
+    safety: float = 1.0,
+    samples: int = 2_000,
+    invoice_recall: float = 0.98,
+    lower_bounds: dict[str, float] | None = None,
+) -> EvaluationReport:
+    lower_bounds = lower_bounds or {}
+
+    def metric(name: str, value: float) -> MetricResult:
+        return MetricResult(
+            value=value,
+            sample_count=samples,
+            confidence_interval_95=(lower_bounds.get(name, value), value),
+        )
+
     metrics = {
-        "line_item_recall": MetricResult(value=0.98, sample_count=samples, confidence_interval_95=(0.95, 0.99)),
-        "line_item_precision": MetricResult(value=0.98, sample_count=samples, confidence_interval_95=(0.95, 0.99)),
-        "exact_money_currency_match": MetricResult(value=0.99, sample_count=samples, confidence_interval_95=(0.96, 1.0)),
-        "auto_accept_precision": MetricResult(value=safety, sample_count=samples, confidence_interval_95=(safety, safety)),
-        "classifier_calibration": MetricResult(value=0.95, sample_count=samples, confidence_interval_95=(0.92, 0.97)),
-        "provider_success_rate": MetricResult(value=0.99, sample_count=samples, confidence_interval_95=(0.97, 1.0)),
+        "line_item_recall": metric("line_item_recall", 0.98),
+        "line_item_precision": metric("line_item_precision", 0.99),
+        "exact_money_currency_match": metric("exact_money_currency_match", 0.995),
+        "auto_accept_precision": metric("auto_accept_precision", safety),
+        "classifier_calibration": metric("classifier_calibration", 0.95),
+        "provider_success_rate": metric("provider_success_rate", 0.99),
+        "silent_loss_rate": metric("silent_loss_rate", 0.0),
     }
     return EvaluationReport(
         metadata=_metadata("candidate"),
         rollback_metadata=_metadata("baseline"),
+        evidence=EvaluationEvidence(
+            evaluation_kind="golden",
+            population="synthetic_golden",
+            prediction_source="runtime_workflow",
+            evaluated_packet_count=samples,
+            required_packet_count=samples,
+            evaluated_required_packet_count=samples,
+        ),
         sample_count=samples,
         metrics=metrics,
         cohorts=[
@@ -42,7 +68,14 @@ def _report(*, safety: float = 1.0, samples: int = 100, invoice_recall: float = 
                 document_family="commercial_invoice",
                 template_cohort="digital",
                 sample_count=samples,
-                metrics={"line_item_recall": metrics["line_item_recall"].model_copy(update={"value": invoice_recall})},
+                metrics={
+                    "line_item_recall": metrics["line_item_recall"].model_copy(
+                        update={
+                            "value": invoice_recall,
+                            "confidence_interval_95": (invoice_recall, invoice_recall),
+                        }
+                    )
+                },
             )
         ],
         redacted_failure_ids=[],
@@ -60,6 +93,56 @@ def test_better_average_cannot_override_worse_safety_metric() -> None:
 def test_insufficient_sample_size_cannot_be_promoted() -> None:
     decision = evaluate_promotion(_report(samples=10), _report(), PromotionPolicy(minimum_sample_count=50))
     assert decision.status == "insufficient_evidence"
+
+
+def test_epic_threshold_defaults_are_not_weaker_than_issue_464() -> None:
+    policy = PromotionPolicy()
+
+    assert policy.minimum_metrics["line_item_recall"] == 0.95
+    assert policy.minimum_metrics["line_item_precision"] == 0.98
+    assert policy.minimum_metrics["exact_money_currency_match"] == 0.99
+    assert policy.minimum_metrics["auto_accept_precision"] == 0.998
+
+
+def test_point_estimate_cannot_pass_when_lower_confidence_bound_misses_floor() -> None:
+    report = _report(
+        lower_bounds={"line_item_precision": 0.979},
+    )
+
+    decision = evaluate_report_thresholds(report, PromotionPolicy())
+
+    assert decision.status == "insufficient_evidence"
+    assert "confidence_lower_bound:line_item_precision" in decision.blockers
+
+
+def test_missing_metric_denominator_is_not_checked_and_cannot_pass() -> None:
+    report = _report()
+    report.metrics["exact_money_currency_match"] = MetricResult.not_checked()
+
+    decision = evaluate_report_thresholds(report, PromotionPolicy())
+
+    assert decision.status == "insufficient_evidence"
+    assert "metric_evidence:exact_money_currency_match" in decision.blockers
+
+
+def test_silent_error_or_missing_required_packet_blocks_threshold_gate() -> None:
+    report = _report().model_copy(
+        update={
+            "evidence": _report().evidence.model_copy(
+                update={
+                    "critical_silent_error_count": 1,
+                    "missing_required_packet_ids": ["packet-opaque-001"],
+                    "evaluated_required_packet_count": 1_999,
+                }
+            )
+        }
+    )
+
+    decision = evaluate_report_thresholds(report, PromotionPolicy())
+
+    assert decision.status == "rejected"
+    assert "critical_silent_errors" in decision.blockers
+    assert "missing_required_packets" in decision.blockers
 
 
 def test_per_family_regression_blocks_global_promotion() -> None:

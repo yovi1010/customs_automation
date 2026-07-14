@@ -494,6 +494,8 @@ class CorpusReleaseGate(_StrictModel):
     """Fail-closed result for the declaration-grade release corpus."""
 
     can_promote: bool
+    required_packet_count: int = Field(ge=0)
+    evaluated_required_packet_count: int = Field(ge=0)
     critical_silent_error_count: int = Field(ge=0)
     missing_required_packet_ids: list[str]
     failed_required_packet_ids: list[str]
@@ -677,10 +679,13 @@ def evaluate_corpus(
     failed_required_packet_ids = sorted(
         packet.packet_id for packet in packets if packet.packet_id in required_packet_ids and not packet.passed
     )
+    evaluated_required_packet_count = sum(packet.packet_id in required_packet_ids for packet in packets)
     release_gate = CorpusReleaseGate(
         can_promote=(
             critical_silent_error_count == 0 and not missing_required_packet_ids and not failed_required_packet_ids
         ),
+        required_packet_count=len(required_packet_ids),
+        evaluated_required_packet_count=evaluated_required_packet_count,
         critical_silent_error_count=critical_silent_error_count,
         missing_required_packet_ids=missing_required_packet_ids,
         failed_required_packet_ids=failed_required_packet_ids,
@@ -810,7 +815,7 @@ def wilson_interval(successes: int, total: int, z: float = 1.959963984540054) ->
     denominator = 1 + z * z / total
     centre = (proportion + z * z / (2 * total)) / denominator
     margin = z * math.sqrt(proportion * (1 - proportion) / total + z * z / (4 * total * total)) / denominator
-    return (centre - margin, centre + margin)
+    return (max(0.0, centre - margin), min(1.0, centre + margin))
 
 
 def _ratio(numerator: int, denominator: int) -> QualityMetric:

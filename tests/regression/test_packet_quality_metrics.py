@@ -47,3 +47,8 @@ def test_wilson_interval_and_zero_denominator_are_explicit() -> None:
     assert metric.status == "not_checked"
     assert metric.value is None
     assert metric.confidence_interval_95 is None
+
+
+def test_wilson_interval_is_clamped_at_probability_boundaries() -> None:
+    assert wilson_interval(0, 74)[0] == 0.0
+    assert wilson_interval(74, 74)[1] == 1.0

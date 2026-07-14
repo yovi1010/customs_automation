@@ -34,3 +34,8 @@ wrong auto-accept is always an auto-accept precision failure. Declaration-grade
 release promotion additionally requires every required packet to run, every
 required packet to pass, and zero critical silent declaration deltas. Reports
 order packets and metrics by stable ID and serialize with sorted JSON keys.
+
+The release-gate payload records both the total required packet count and the
+evaluated required packet count. Those counts are carried into protected
+golden/live evaluation reports so a missing packet cannot be hidden by an
+aggregate metric denominator.
