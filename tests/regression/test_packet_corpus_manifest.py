@@ -24,7 +24,7 @@ def test_committed_manifest_is_valid_versioned_and_complete() -> None:
     manifest = load_corpus_manifest(CORPUS_ROOT / "manifest.json")
 
     assert manifest.schema_version == "packet_corpus.v1"
-    assert manifest.corpus_version == "2026-07-11"
+    assert manifest.corpus_version == "2026-07-14"
     assert manifest.license == "CC0-1.0"
     assert manifest.privacy_classification == "synthetic"
     assert {packet.split for packet in manifest.packets} == {"development", "held_out"}

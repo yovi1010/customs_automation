@@ -1,11 +1,18 @@
 {
   "schema_version": "packet_corpus.v1",
-  "corpus_version": "2026-07-11",
+  "corpus_version": "2026-07-14",
   "license": "CC0-1.0",
   "privacy_classification": "synthetic",
   "tier_1_document_families": ["commercial_invoice", "packing_list", "transport_document", "origin_evidence", "technical_sheet", "prior_declaration"],
   "supported_languages": ["bg", "de", "en", "tr"],
   "scan_quality_bands": ["clean", "minor_noise", "rotated", "table_fragmented", "low_confidence", "unreadable"],
+  "fixture_sets": [
+    {
+      "relative_path": "declaration_grade_set5_set8.json",
+      "sha256": "d312ddae1c14130143a24ca76df7ff0901f30c0085177f3b565dbddeee14f0c6",
+      "privacy_classification": "synthetic"
+    }
+  ],
   "packets": [
     {"packet_id":"invoice_ready_multi_currency","split":"development","packet_shape":"multi_invoice_credit_note_multi_currency","expected_readiness":"ready","documents":[{"document_id":"doc_inv_ready","source_hash":"sha256:01aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"en","scan_quality":"clean","page_range":[1,2]},{"document_id":"doc_inv_ready_credit","source_hash":"sha256:02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","document_type":"commercial_invoice","role":"supporting_credit_note","language":"en","scan_quality":"clean","page_range":[3]}],"expected_facts":[{"fact_id":"fact_inv_ready_currency","field_key":"currency","value":"EUR","source_refs":[{"document_id":"doc_inv_ready","page":1}]}],"expected_rows":[{"row_id":"row_inv_ready_001","description":"Synthetic polymer granules","amount":"1250.00","currency":"EUR","source_refs":[{"document_id":"doc_inv_ready","page":2,"region_id":"table:r1"}]}],"expected_links":[{"link_id":"link_inv_credit_001","source_document_id":"doc_inv_ready_credit","target_document_id":"doc_inv_ready","relationship":"adjusts_invoice_value"}],"expected_issues":[]},
     {"packet_id":"invoice_review_split_table","split":"held_out","packet_shape":"rotated_scan_split_table","expected_readiness":"needs_review","documents":[{"document_id":"doc_inv_review","source_hash":"sha256:03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"de","scan_quality":"table_fragmented","page_range":[1,2]}],"expected_facts":[{"fact_id":"fact_inv_review_total","field_key":"invoice_total","value":"2500.00","source_refs":[{"document_id":"doc_inv_review","page":2}]}],"expected_rows":[{"row_id":"row_inv_review_001","description":"Synthetic machine component","amount":"2500.00","currency":"EUR","source_refs":[{"document_id":"doc_inv_review","page":1,"region_id":"table:r1"}]}],"expected_links":[],"expected_issues":[{"issue_id":"issue_inv_review_table","status":"needs_review","source_refs":[{"document_id":"doc_inv_review","page":1}]}]},

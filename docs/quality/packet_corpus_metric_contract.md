@@ -1,6 +1,6 @@
 # Packet corpus metric contract
 
-Version: `packet_corpus.v1` (2026-07-11)
+Version: `packet_corpus.v1` (2026-07-14)
 
 The supported Tier-1 population is explicitly bounded by the languages,
 document families, scan-quality bands, and packet shapes in
@@ -25,10 +25,12 @@ All ratio metrics expose numerator, denominator, value, and a two-sided Wilson
 | readiness accuracy | packets with exact readiness state | evaluated packets |
 | auto-accept precision | correctly auto-accepted ready packets | all auto-accepted packets |
 | abstention rate | explicit abstentions | all evaluated decisions |
-| silent-loss rate | expected observations omitted without a produced match | expected observations |
+| silent-loss rate | expected observations omitted while the workflow reports ready | expected observations |
 
 Abstention is neither a correct answer nor an error. It is reported separately.
-Missing rows and pages are failures even if downstream processing returns a
-successful status. A wrong auto-accept is always an auto-accept precision
-failure. Reports order packets and metrics by stable ID and serialize with
-sorted JSON keys.
+Missing rows and pages are recall failures. They count as silent loss only when
+the workflow reports ready instead of surfacing review or blocking state. A
+wrong auto-accept is always an auto-accept precision failure. Declaration-grade
+release promotion additionally requires every required packet to run, every
+required packet to pass, and zero critical silent declaration deltas. Reports
+order packets and metrics by stable ID and serialize with sorted JSON keys.

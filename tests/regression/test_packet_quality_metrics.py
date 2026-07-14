@@ -10,7 +10,7 @@ def test_binary_counts_use_exact_hand_calculated_precision_and_recall() -> None:
 
     assert counts.precision().value == 0.75
     assert counts.recall().value == 0.6
-    assert counts.silent_loss_rate().value == 0.4
+    assert counts.silent_loss_rate().value == 0.0
 
 
 def test_abstention_is_separate_from_wrong_auto_accept() -> None:
@@ -29,13 +29,13 @@ def test_abstention_is_separate_from_wrong_auto_accept() -> None:
     assert counts.abstention_rate().denominator == 120
 
 
-def test_missing_rows_and_pages_are_silent_failures() -> None:
+def test_silent_missing_is_separate_from_surfaced_false_negative() -> None:
     counts = BinaryCounts(true_positive=8, false_negative=1, silent_missing=2)
 
     recall = counts.recall()
     silent_loss = counts.silent_loss_rate()
     assert (recall.numerator, recall.denominator, recall.value) == (8, 11, 8 / 11)
-    assert (silent_loss.numerator, silent_loss.denominator, silent_loss.value) == (3, 11, 3 / 11)
+    assert (silent_loss.numerator, silent_loss.denominator, silent_loss.value) == (2, 11, 2 / 11)
 
 
 def test_wilson_interval_and_zero_denominator_are_explicit() -> None:

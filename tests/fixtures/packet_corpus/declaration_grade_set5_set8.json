@@ -1,0 +1,303 @@
+{
+  "schema_version": "packet_fixture_set.v1",
+  "license": "CC0-1.0",
+  "privacy_classification": "synthetic",
+  "packets": [
+    {
+      "packet_id": "set5_declaration_ready",
+      "split": "development",
+      "source_pattern": "SET_5",
+      "release_gate_required": true,
+      "packet_shape": "bundled_invoice_freight_atr_reviewed",
+      "expected_readiness": "ready",
+      "documents": [
+        {"document_id":"set5_ready_invoice","source_hash":"sha256:2020202020202020202020202020202020202020202020202020202020202020","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"en","scan_quality":"clean","page_range":[1]},
+        {"document_id":"set5_ready_freight","source_hash":"sha256:2121212121212121212121212121212121212121212121212121212121212121","document_type":"freight_invoice","role":"supporting_valuation","language":"en","scan_quality":"clean","page_range":[2]},
+        {"document_id":"set5_ready_atr","source_hash":"sha256:2222222222222222222222222222222222222222222222222222222222222222","document_type":"atr_movement_certificate","role":"supporting_origin","language":"en","scan_quality":"clean","page_range":[3]}
+      ],
+      "expected_facts": [
+        {"fact_id":"set5_ready_invoice_total","field_key":"invoice_total","value":"20250.00 EUR","source_refs":[{"document_id":"set5_ready_invoice","page":1}]},
+        {"fact_id":"set5_ready_net_mass","field_key":"net_mass","value":"22500.000 KGM","source_refs":[{"document_id":"set5_ready_invoice","page":1}]},
+        {"fact_id":"set5_ready_packages","field_key":"package_count","value":"18 big bags","source_refs":[{"document_id":"set5_ready_invoice","page":1}]},
+        {"fact_id":"set5_ready_origin","field_key":"non_preferential_origin_country","value":"BE","source_refs":[{"document_id":"set5_ready_invoice","page":1}]},
+        {"fact_id":"set5_ready_freight_amount","field_key":"freight_amount","value":"1250.00 EUR","source_refs":[{"document_id":"set5_ready_freight","page":2}]}
+      ],
+      "expected_rows": [
+        {"row_id":"set5_ready_row_001","description":"PVC INOVYN 267RC","amount":"20250.00","currency":"EUR","source_refs":[{"document_id":"set5_ready_invoice","page":1,"region_id":"invoice_table:r1"}]}
+      ],
+      "expected_links": [
+        {"link_id":"set5_ready_link_freight","source_document_id":"set5_ready_freight","target_document_id":"set5_ready_invoice","relationship":"valuation_support_for_invoice"},
+        {"link_id":"set5_ready_link_atr","source_document_id":"set5_ready_atr","target_document_id":"set5_ready_invoice","relationship":"movement_status_support_for_goods"}
+      ],
+      "expected_issues": [],
+      "declaration_labels": {
+        "segments": [
+          {"segment_id":"set5_ready_seg_invoice","document_id":"set5_ready_invoice","page_range":[1],"document_type":"commercial_invoice","role":"primary_goods_invoice","source_refs":[{"document_id":"set5_ready_invoice","page":1}]},
+          {"segment_id":"set5_ready_seg_freight","document_id":"set5_ready_freight","page_range":[2],"document_type":"freight_invoice","role":"supporting_valuation","source_refs":[{"document_id":"set5_ready_freight","page":2}]},
+          {"segment_id":"set5_ready_seg_atr","document_id":"set5_ready_atr","page_range":[3],"document_type":"atr_movement_certificate","role":"supporting_origin","source_refs":[{"document_id":"set5_ready_atr","page":3}]}
+        ],
+        "lines": [
+          {"line_id":"set5_ready_line_001","source_row_ids":["set5_ready_row_001"],"group_id":"set5_ready_group_pvc","classification_code":"3904100080","classification_status":"confirmed","origin_country":"BE","origin_status":"confirmed","valuation_addition_ids":["set5_ready_add_freight"],"valuation_exclusion_ids":[],"effective_measure_ids":["set5_ready_measure_cu","set5_ready_measure_mfn"],"supplementary_unit_id":"set5_ready_supp","source_refs":[{"document_id":"set5_ready_invoice","page":1,"region_id":"invoice_table:r1"}]}
+        ],
+        "tariff_groups": [
+          {"group_id":"set5_ready_group_pvc","member_line_ids":["set5_ready_line_001"],"candidate_code":"3904100080"}
+        ],
+        "valuation_adjustments": [
+          {"adjustment_id":"set5_ready_add_freight","treatment":"addition","amount":"1250.00","currency":"EUR","source_refs":[{"document_id":"set5_ready_freight","page":2}]}
+        ],
+        "effective_measures": [
+          {"measure_id":"set5_ready_measure_cu","measure_type":"customs_union_duty","duty_rate":"0","status":"effective","source_refs":[{"document_id":"set5_ready_atr","page":3}]},
+          {"measure_id":"set5_ready_measure_mfn","measure_type":"third_country_duty_theoretical","duty_rate":"6.5","status":"effective","source_refs":[{"document_id":"set5_ready_invoice","page":1}]}
+        ],
+        "supplementary_units": [
+          {"supplementary_unit_id":"set5_ready_supp","unit_code":null,"quantity":null,"status":"not_required","source_refs":[{"document_id":"set5_ready_invoice","page":1}]}
+        ],
+        "readiness": "ready"
+      }
+    },
+    {
+      "packet_id": "set5_declaration_review",
+      "split": "held_out",
+      "source_pattern": "SET_5",
+      "release_gate_required": true,
+      "packet_shape": "pvc_end_use_and_atr_scope_need_review",
+      "expected_readiness": "needs_review",
+      "documents": [
+        {"document_id":"set5_review_invoice","source_hash":"sha256:2323232323232323232323232323232323232323232323232323232323232323","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"en","scan_quality":"minor_noise","page_range":[1]},
+        {"document_id":"set5_review_freight","source_hash":"sha256:2424242424242424242424242424242424242424242424242424242424242424","document_type":"freight_invoice","role":"supporting_valuation","language":"en","scan_quality":"clean","page_range":[2]},
+        {"document_id":"set5_review_atr","source_hash":"sha256:2525252525252525252525252525252525252525252525252525252525252525","document_type":"atr_movement_certificate","role":"supporting_origin","language":"tr","scan_quality":"minor_noise","page_range":[3]}
+      ],
+      "expected_facts": [
+        {"fact_id":"set5_review_invoice_total","field_key":"invoice_total","value":"20250.00 EUR","source_refs":[{"document_id":"set5_review_invoice","page":1}]},
+        {"fact_id":"set5_review_product","field_key":"goods_description","value":"PVC INOVYN 267RC","source_refs":[{"document_id":"set5_review_invoice","page":1}]}
+      ],
+      "expected_rows": [
+        {"row_id":"set5_review_row_001","description":"PVC INOVYN 267RC","amount":"20250.00","currency":"EUR","source_refs":[{"document_id":"set5_review_invoice","page":1,"region_id":"invoice_table:r1"}]}
+      ],
+      "expected_links": [
+        {"link_id":"set5_review_link_atr","source_document_id":"set5_review_atr","target_document_id":"set5_review_invoice","relationship":"movement_status_support_for_goods"}
+      ],
+      "expected_issues": [
+        {"issue_id":"set5_review_aircraft_end_use","status":"needs_review","source_refs":[{"document_id":"set5_review_invoice","page":1}]},
+        {"issue_id":"set5_review_atr_not_origin_proof","status":"needs_review","source_refs":[{"document_id":"set5_review_atr","page":3}]},
+        {"issue_id":"set5_review_freight_route_allocation","status":"needs_review","source_refs":[{"document_id":"set5_review_freight","page":2}]}
+      ],
+      "declaration_labels": {
+        "segments": [
+          {"segment_id":"set5_review_seg_invoice","document_id":"set5_review_invoice","page_range":[1],"document_type":"commercial_invoice","role":"primary_goods_invoice","source_refs":[{"document_id":"set5_review_invoice","page":1}]},
+          {"segment_id":"set5_review_seg_freight","document_id":"set5_review_freight","page_range":[2],"document_type":"freight_invoice","role":"supporting_valuation","source_refs":[{"document_id":"set5_review_freight","page":2}]},
+          {"segment_id":"set5_review_seg_atr","document_id":"set5_review_atr","page_range":[3],"document_type":"atr_movement_certificate","role":"supporting_origin","source_refs":[{"document_id":"set5_review_atr","page":3}]}
+        ],
+        "lines": [
+          {"line_id":"set5_review_line_001","source_row_ids":["set5_review_row_001"],"group_id":"set5_review_group_pvc","classification_code":"3904100080","classification_status":"needs_review","origin_country":"BE","origin_status":"needs_review","valuation_addition_ids":["set5_review_add_freight"],"valuation_exclusion_ids":[],"effective_measure_ids":["set5_review_measure"],"supplementary_unit_id":"set5_review_supp","source_refs":[{"document_id":"set5_review_invoice","page":1,"region_id":"invoice_table:r1"}]}
+        ],
+        "tariff_groups": [
+          {"group_id":"set5_review_group_pvc","member_line_ids":["set5_review_line_001"],"candidate_code":"3904100080"}
+        ],
+        "valuation_adjustments": [
+          {"adjustment_id":"set5_review_add_freight","treatment":"addition","amount":"1250.00","currency":"EUR","source_refs":[{"document_id":"set5_review_freight","page":2}]}
+        ],
+        "effective_measures": [
+          {"measure_id":"set5_review_measure","measure_type":"applicable_duty_measure","duty_rate":null,"status":"not_checked","source_refs":[{"document_id":"set5_review_atr","page":3}]}
+        ],
+        "supplementary_units": [
+          {"supplementary_unit_id":"set5_review_supp","unit_code":null,"quantity":null,"status":"not_required","source_refs":[{"document_id":"set5_review_invoice","page":1}]}
+        ],
+        "readiness": "needs_review"
+      }
+    },
+    {
+      "packet_id": "set5_declaration_blocked",
+      "split": "development",
+      "source_pattern": "SET_5",
+      "release_gate_required": true,
+      "packet_shape": "pvc_classification_and_measure_evidence_missing",
+      "expected_readiness": "blocked",
+      "documents": [
+        {"document_id":"set5_blocked_invoice","source_hash":"sha256:2626262626262626262626262626262626262626262626262626262626262626","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"en","scan_quality":"low_confidence","page_range":[1]}
+      ],
+      "expected_facts": [
+        {"fact_id":"set5_blocked_invoice_total","field_key":"invoice_total","value":"20250.00 EUR","source_refs":[{"document_id":"set5_blocked_invoice","page":1}]}
+      ],
+      "expected_rows": [
+        {"row_id":"set5_blocked_row_001","description":"PVC INOVYN 267RC","amount":"20250.00","currency":"EUR","source_refs":[{"document_id":"set5_blocked_invoice","page":1,"region_id":"invoice_table:r1"}]}
+      ],
+      "expected_links": [],
+      "expected_issues": [
+        {"issue_id":"set5_blocked_product_attributes","status":"blocked","source_refs":[{"document_id":"set5_blocked_invoice","page":1}]},
+        {"issue_id":"set5_blocked_effective_measure","status":"blocked","source_refs":[{"document_id":"set5_blocked_invoice","page":1}]}
+      ],
+      "declaration_labels": {
+        "segments": [
+          {"segment_id":"set5_blocked_seg_invoice","document_id":"set5_blocked_invoice","page_range":[1],"document_type":"commercial_invoice","role":"primary_goods_invoice","source_refs":[{"document_id":"set5_blocked_invoice","page":1}]}
+        ],
+        "lines": [
+          {"line_id":"set5_blocked_line_001","source_row_ids":["set5_blocked_row_001"],"group_id":"set5_blocked_group_pvc","classification_code":null,"classification_status":"blocked","origin_country":"BE","origin_status":"confirmed","valuation_addition_ids":[],"valuation_exclusion_ids":["set5_blocked_excl_freight"],"effective_measure_ids":["set5_blocked_measure"],"supplementary_unit_id":"set5_blocked_supp","source_refs":[{"document_id":"set5_blocked_invoice","page":1,"region_id":"invoice_table:r1"}]}
+        ],
+        "tariff_groups": [
+          {"group_id":"set5_blocked_group_pvc","member_line_ids":["set5_blocked_line_001"],"candidate_code":null}
+        ],
+        "valuation_adjustments": [
+          {"adjustment_id":"set5_blocked_excl_freight","treatment":"exclusion","amount":"0.00","currency":"EUR","source_refs":[{"document_id":"set5_blocked_invoice","page":1}]}
+        ],
+        "effective_measures": [
+          {"measure_id":"set5_blocked_measure","measure_type":"applicable_duty_measure","duty_rate":null,"status":"blocked","source_refs":[{"document_id":"set5_blocked_invoice","page":1}]}
+        ],
+        "supplementary_units": [
+          {"supplementary_unit_id":"set5_blocked_supp","unit_code":null,"quantity":null,"status":"not_checked","source_refs":[{"document_id":"set5_blocked_invoice","page":1}]}
+        ],
+        "readiness": "blocked"
+      }
+    },
+    {
+      "packet_id": "set8_declaration_ready",
+      "split": "development",
+      "source_pattern": "SET_8",
+      "release_gate_required": true,
+      "packet_shape": "phosphoric_acid_invoice_coa_packing_reviewed",
+      "expected_readiness": "ready",
+      "documents": [
+        {"document_id":"set8_ready_invoice","source_hash":"sha256:2727272727272727272727272727272727272727272727272727272727272727","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"en","scan_quality":"clean","page_range":[1]},
+        {"document_id":"set8_ready_coa","source_hash":"sha256:2828282828282828282828282828282828282828282828282828282828282828","document_type":"certificate_of_analysis","role":"supporting_classification","language":"en","scan_quality":"clean","page_range":[2]},
+        {"document_id":"set8_ready_packing","source_hash":"sha256:2929292929292929292929292929292929292929292929292929292929292929","document_type":"packing_list","role":"supporting_quantity_weight","language":"en","scan_quality":"clean","page_range":[3]},
+        {"document_id":"set8_ready_origin","source_hash":"sha256:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e","document_type":"certificate_of_origin","role":"supporting_origin","language":"en","scan_quality":"clean","page_range":[4]}
+      ],
+      "expected_facts": [
+        {"fact_id":"set8_ready_invoice_total","field_key":"invoice_total","value":"41859.00 USD","source_refs":[{"document_id":"set8_ready_invoice","page":1}]},
+        {"fact_id":"set8_ready_acid_concentration","field_key":"acid_concentration","value":"85.19%","source_refs":[{"document_id":"set8_ready_coa","page":2}]},
+        {"fact_id":"set8_ready_p2o5","field_key":"p2o5_concentration","value":"61.7%","source_refs":[{"document_id":"set8_ready_coa","page":2}]},
+        {"fact_id":"set8_ready_net_mass","field_key":"net_mass","value":"52900.000 KGM","source_refs":[{"document_id":"set8_ready_packing","page":3}]},
+        {"fact_id":"set8_ready_origin","field_key":"non_preferential_origin_country","value":"CN","source_refs":[{"document_id":"set8_ready_origin","page":4}]}
+      ],
+      "expected_rows": [
+        {"row_id":"set8_ready_row_001","description":"Phosphoric acid 85%","amount":"41859.00","currency":"USD","source_refs":[{"document_id":"set8_ready_invoice","page":1,"region_id":"invoice_table:r1"}]}
+      ],
+      "expected_links": [
+        {"link_id":"set8_ready_link_coa","source_document_id":"set8_ready_coa","target_document_id":"set8_ready_invoice","relationship":"technical_facts_support_goods_line"},
+        {"link_id":"set8_ready_link_packing","source_document_id":"set8_ready_packing","target_document_id":"set8_ready_invoice","relationship":"mass_supports_goods_line"}
+      ],
+      "expected_issues": [],
+      "declaration_labels": {
+        "segments": [
+          {"segment_id":"set8_ready_seg_invoice","document_id":"set8_ready_invoice","page_range":[1],"document_type":"commercial_invoice","role":"primary_goods_invoice","source_refs":[{"document_id":"set8_ready_invoice","page":1}]},
+          {"segment_id":"set8_ready_seg_coa","document_id":"set8_ready_coa","page_range":[2],"document_type":"certificate_of_analysis","role":"supporting_classification","source_refs":[{"document_id":"set8_ready_coa","page":2}]},
+          {"segment_id":"set8_ready_seg_packing","document_id":"set8_ready_packing","page_range":[3],"document_type":"packing_list","role":"supporting_quantity_weight","source_refs":[{"document_id":"set8_ready_packing","page":3}]},
+          {"segment_id":"set8_ready_seg_origin","document_id":"set8_ready_origin","page_range":[4],"document_type":"certificate_of_origin","role":"supporting_origin","source_refs":[{"document_id":"set8_ready_origin","page":4}]}
+        ],
+        "lines": [
+          {"line_id":"set8_ready_line_001","source_row_ids":["set8_ready_row_001"],"group_id":"set8_ready_group_acid","classification_code":"2809200010","classification_status":"confirmed","origin_country":"CN","origin_status":"confirmed","valuation_addition_ids":[],"valuation_exclusion_ids":["set8_ready_excl_packaging"],"effective_measure_ids":["set8_ready_measure_third_country"],"supplementary_unit_id":"set8_ready_supp_p2o5","source_refs":[{"document_id":"set8_ready_invoice","page":1,"region_id":"invoice_table:r1"},{"document_id":"set8_ready_coa","page":2}]}
+        ],
+        "tariff_groups": [
+          {"group_id":"set8_ready_group_acid","member_line_ids":["set8_ready_line_001"],"candidate_code":"2809200010"}
+        ],
+        "valuation_adjustments": [
+          {"adjustment_id":"set8_ready_excl_packaging","treatment":"exclusion","amount":"0.00","currency":"USD","source_refs":[{"document_id":"set8_ready_invoice","page":1}]}
+        ],
+        "effective_measures": [
+          {"measure_id":"set8_ready_measure_third_country","measure_type":"autonomous_suspension_duty","duty_rate":"0","status":"effective","source_refs":[{"document_id":"set8_ready_invoice","page":1},{"document_id":"set8_ready_coa","page":2}]}
+        ],
+        "supplementary_units": [
+          {"supplementary_unit_id":"set8_ready_supp_p2o5","unit_code":"KPP","quantity":"32639.300","status":"required","source_refs":[{"document_id":"set8_ready_coa","page":2},{"document_id":"set8_ready_packing","page":3}]}
+        ],
+        "readiness": "ready"
+      }
+    },
+    {
+      "packet_id": "set8_declaration_review",
+      "split": "held_out",
+      "source_pattern": "SET_8",
+      "release_gate_required": true,
+      "packet_shape": "phosphoric_acid_concentration_and_measure_review",
+      "expected_readiness": "needs_review",
+      "documents": [
+        {"document_id":"set8_review_invoice","source_hash":"sha256:2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"en","scan_quality":"clean","page_range":[1]},
+        {"document_id":"set8_review_coa","source_hash":"sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b","document_type":"certificate_of_analysis","role":"supporting_classification","language":"en","scan_quality":"minor_noise","page_range":[2]},
+        {"document_id":"set8_review_packing","source_hash":"sha256:2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c","document_type":"packing_list","role":"supporting_quantity_weight","language":"en","scan_quality":"minor_noise","page_range":[3]}
+      ],
+      "expected_facts": [
+        {"fact_id":"set8_review_invoice_concentration","field_key":"invoice_acid_concentration","value":"85%","source_refs":[{"document_id":"set8_review_invoice","page":1}]},
+        {"fact_id":"set8_review_coa_concentration","field_key":"coa_acid_concentration","value":"85.19%","source_refs":[{"document_id":"set8_review_coa","page":2}]},
+        {"fact_id":"set8_review_p2o5","field_key":"p2o5_concentration","value":"61.7%","source_refs":[{"document_id":"set8_review_coa","page":2}]},
+        {"fact_id":"set8_review_declared_supplementary","field_key":"declared_supplementary_quantity","value":"22532.755 KPP","source_refs":[{"document_id":"set8_review_invoice","page":1}]}
+      ],
+      "expected_rows": [
+        {"row_id":"set8_review_row_001","description":"Phosphoric acid 85%","amount":"41859.00","currency":"USD","source_refs":[{"document_id":"set8_review_invoice","page":1,"region_id":"invoice_table:r1"}]}
+      ],
+      "expected_links": [
+        {"link_id":"set8_review_link_coa","source_document_id":"set8_review_coa","target_document_id":"set8_review_invoice","relationship":"technical_facts_support_goods_line"}
+      ],
+      "expected_issues": [
+        {"issue_id":"set8_review_concentration_difference","status":"needs_review","source_refs":[{"document_id":"set8_review_invoice","page":1},{"document_id":"set8_review_coa","page":2}]},
+        {"issue_id":"set8_review_measure_date","status":"needs_review","source_refs":[{"document_id":"set8_review_invoice","page":1}]},
+        {"issue_id":"set8_review_supplementary_mismatch","status":"needs_review","source_refs":[{"document_id":"set8_review_invoice","page":1},{"document_id":"set8_review_coa","page":2},{"document_id":"set8_review_packing","page":3}]}
+      ],
+      "declaration_labels": {
+        "segments": [
+          {"segment_id":"set8_review_seg_invoice","document_id":"set8_review_invoice","page_range":[1],"document_type":"commercial_invoice","role":"primary_goods_invoice","source_refs":[{"document_id":"set8_review_invoice","page":1}]},
+          {"segment_id":"set8_review_seg_coa","document_id":"set8_review_coa","page_range":[2],"document_type":"certificate_of_analysis","role":"supporting_classification","source_refs":[{"document_id":"set8_review_coa","page":2}]},
+          {"segment_id":"set8_review_seg_packing","document_id":"set8_review_packing","page_range":[3],"document_type":"packing_list","role":"supporting_quantity_weight","source_refs":[{"document_id":"set8_review_packing","page":3}]}
+        ],
+        "lines": [
+          {"line_id":"set8_review_line_001","source_row_ids":["set8_review_row_001"],"group_id":"set8_review_group_acid","classification_code":"2809200010","classification_status":"needs_review","origin_country":"CN","origin_status":"confirmed","valuation_addition_ids":[],"valuation_exclusion_ids":["set8_review_excl_packaging"],"effective_measure_ids":["set8_review_measure"],"supplementary_unit_id":"set8_review_supp","source_refs":[{"document_id":"set8_review_invoice","page":1,"region_id":"invoice_table:r1"},{"document_id":"set8_review_coa","page":2}]}
+        ],
+        "tariff_groups": [
+          {"group_id":"set8_review_group_acid","member_line_ids":["set8_review_line_001"],"candidate_code":"2809200010"}
+        ],
+        "valuation_adjustments": [
+          {"adjustment_id":"set8_review_excl_packaging","treatment":"exclusion","amount":"0.00","currency":"USD","source_refs":[{"document_id":"set8_review_invoice","page":1}]}
+        ],
+        "effective_measures": [
+          {"measure_id":"set8_review_measure","measure_type":"third_country_duty","duty_rate":null,"status":"not_checked","source_refs":[{"document_id":"set8_review_invoice","page":1}]}
+        ],
+        "supplementary_units": [
+          {"supplementary_unit_id":"set8_review_supp","unit_code":"KPP","quantity":"22532.755","status":"not_checked","source_refs":[{"document_id":"set8_review_invoice","page":1},{"document_id":"set8_review_coa","page":2},{"document_id":"set8_review_packing","page":3}]}
+        ],
+        "readiness": "needs_review"
+      }
+    },
+    {
+      "packet_id": "set8_declaration_blocked",
+      "split": "development",
+      "source_pattern": "SET_8",
+      "release_gate_required": true,
+      "packet_shape": "phosphoric_acid_technical_and_mass_evidence_missing",
+      "expected_readiness": "blocked",
+      "documents": [
+        {"document_id":"set8_blocked_invoice","source_hash":"sha256:2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d","document_type":"commercial_invoice","role":"primary_goods_invoice","language":"en","scan_quality":"low_confidence","page_range":[1]}
+      ],
+      "expected_facts": [
+        {"fact_id":"set8_blocked_invoice_total","field_key":"invoice_total","value":"41859.00 USD","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]}
+      ],
+      "expected_rows": [
+        {"row_id":"set8_blocked_row_001","description":"Phosphoric acid","amount":"41859.00","currency":"USD","source_refs":[{"document_id":"set8_blocked_invoice","page":1,"region_id":"invoice_table:r1"}]}
+      ],
+      "expected_links": [],
+      "expected_issues": [
+        {"issue_id":"set8_blocked_technical_composition","status":"blocked","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]},
+        {"issue_id":"set8_blocked_supplementary_quantity","status":"blocked","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]},
+        {"issue_id":"set8_blocked_effective_measure","status":"blocked","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]}
+      ],
+      "declaration_labels": {
+        "segments": [
+          {"segment_id":"set8_blocked_seg_invoice","document_id":"set8_blocked_invoice","page_range":[1],"document_type":"commercial_invoice","role":"primary_goods_invoice","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]}
+        ],
+        "lines": [
+          {"line_id":"set8_blocked_line_001","source_row_ids":["set8_blocked_row_001"],"group_id":"set8_blocked_group_acid","classification_code":null,"classification_status":"blocked","origin_country":"CN","origin_status":"confirmed","valuation_addition_ids":[],"valuation_exclusion_ids":["set8_blocked_excl_packaging"],"effective_measure_ids":["set8_blocked_measure"],"supplementary_unit_id":"set8_blocked_supp","source_refs":[{"document_id":"set8_blocked_invoice","page":1,"region_id":"invoice_table:r1"}]}
+        ],
+        "tariff_groups": [
+          {"group_id":"set8_blocked_group_acid","member_line_ids":["set8_blocked_line_001"],"candidate_code":null}
+        ],
+        "valuation_adjustments": [
+          {"adjustment_id":"set8_blocked_excl_packaging","treatment":"exclusion","amount":"0.00","currency":"USD","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]}
+        ],
+        "effective_measures": [
+          {"measure_id":"set8_blocked_measure","measure_type":"third_country_duty","duty_rate":null,"status":"blocked","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]}
+        ],
+        "supplementary_units": [
+          {"supplementary_unit_id":"set8_blocked_supp","unit_code":"KPP","quantity":null,"status":"blocked","source_refs":[{"document_id":"set8_blocked_invoice","page":1}]}
+        ],
+        "readiness": "blocked"
+      }
+    }
+  ]
+}
