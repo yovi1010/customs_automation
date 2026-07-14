@@ -6,6 +6,7 @@ Calculates customs value according to EU Customs Code (UCC) valuation methods.
 import logging
 from decimal import Decimal
 
+from customs_assistant.core.money import MoneyAmount
 from customs_assistant.valuation.currency_service import CurrencyService
 from customs_assistant.valuation.models import MethodNotApplicable, ValuationBreakdown, ValuationInput, ValuationResult
 
@@ -62,10 +63,40 @@ class ValuationCalculator:
 
         steps: list[ValuationStep] = []
 
-        # 2. Convert base price to EUR
+        # 2. Convert base price to EUR. Declaration-grade runs use the typed,
+        # fail-closed quote; chat/advisory behavior retains the legacy service.
+        quote = None
         try:
-            rate = await self.currency_service.get_rate(input.currency, input.invoice_date)
-            base_eur = await self.currency_service.to_eur(input.base_price, input.currency, input.invoice_date)
+            if input.valuation_execution_mode == "batch_filing":
+                quote_getter = getattr(
+                    self.currency_service,
+                    "get_customs_exchange_rate_quote",
+                    None,
+                )
+                if not callable(quote_getter):
+                    raise ValueError(
+                        "Declaration-grade currency service does not provide strict customs quotes."
+                    )
+                quote = await quote_getter(
+                    input.currency,
+                    input.invoice_date,
+                    declaration_currency="EUR",
+                )
+                if quote.status != "available" or quote.rate is None:
+                    raise ValueError(
+                        "Historical customs exchange rate is unresolved and requires review."
+                    )
+                rate = quote.rate
+                base_eur = quote.convert(
+                    MoneyAmount(amount=input.base_price, currency=input.currency)
+                ).amount
+            else:
+                rate = await self.currency_service.get_rate(input.currency, input.invoice_date)
+                base_eur = await self.currency_service.to_eur(
+                    input.base_price,
+                    input.currency,
+                    input.invoice_date,
+                )
         except Exception as e:
             logger.error(f"Currency conversion failed: {e}")
             raise
@@ -116,7 +147,15 @@ class ValuationCalculator:
         additions_total_eur = Decimal(0)
         for field_name, val in input.additions.model_dump().items():
             if val:
-                val_eur = await self.currency_service.to_eur(val, input.currency, input.invoice_date)
+                val_eur = (
+                    quote.convert(MoneyAmount(amount=val, currency=input.currency)).amount
+                    if quote is not None
+                    else await self.currency_service.to_eur(
+                        val,
+                        input.currency,
+                        input.invoice_date,
+                    )
+                )
                 additions_total_eur += val_eur
                 running += val_eur
                 label = _addition_labels.get(field_name, field_name.replace("_", " ").title())
@@ -134,7 +173,15 @@ class ValuationCalculator:
         deductions_total_eur = Decimal(0)
         for field_name, val in input.deductions.model_dump().items():
             if val:
-                val_eur = await self.currency_service.to_eur(val, input.currency, input.invoice_date)
+                val_eur = (
+                    quote.convert(MoneyAmount(amount=val, currency=input.currency)).amount
+                    if quote is not None
+                    else await self.currency_service.to_eur(
+                        val,
+                        input.currency,
+                        input.invoice_date,
+                    )
+                )
                 deductions_total_eur += val_eur
                 running -= val_eur
                 label = _deduction_labels.get(field_name, field_name.replace("_", " ").title())

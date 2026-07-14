@@ -110,6 +110,7 @@ class ValuationReplayFixture(BaseModel):
     notes: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     review_required: bool = False
+    use_input_base_price: bool = False
 
 
 class TaricReplayFixture(BaseModel):
@@ -130,6 +131,7 @@ class PacketRegressionManifest(BaseModel):
     classifications: list[ClassificationReplayFixture]
     valuations: list[ValuationReplayFixture]
     taric: list[TaricReplayFixture] = Field(default_factory=list)
+    regulatory_effective_date: date | None = None
     expected_snapshot: str = "expected_snapshot.json"
     local_raw_document_note: str | None = None
 
@@ -219,20 +221,51 @@ class _ReplayValuationProvider:
         """Return the saved valuation decision for a normalized line."""
 
         decision = _match_fixture(self._decisions, item_info.description)
+        exchange_rate = _decimal_or_none(decision.exchange_rate_used)
+        transaction_value = (
+            Decimal(str(input_data.base_price))
+            if decision.use_input_base_price
+            else Decimal(decision.transaction_value)
+        )
+        customs_value = (
+            transaction_value
+            if decision.use_input_base_price
+            else Decimal(decision.customs_value)
+        )
+        result_currency = decision.currency
+        if (
+            decision.use_input_base_price
+            and decision.currency.upper() != "EUR"
+            and exchange_rate is not None
+        ):
+            transaction_value *= exchange_rate
+            customs_value *= exchange_rate
+            result_currency = "EUR"
+        duty_rate = _decimal_or_none(decision.duty_rate)
+        duty_amount = (
+            customs_value * duty_rate / Decimal("100")
+            if decision.use_input_base_price and duty_rate is not None
+            else _decimal_or_none(decision.duty_amount)
+        )
+        total_landed_cost = (
+            customs_value + duty_amount
+            if decision.use_input_base_price and duty_amount is not None
+            else _decimal_or_none(decision.total_landed_cost)
+        )
         return ValuationResult(
-            transaction_value=Decimal(decision.transaction_value),
-            currency=decision.currency,
-            customs_value=Decimal(decision.customs_value),
+            transaction_value=transaction_value,
+            currency=result_currency,
+            customs_value=customs_value,
             valuation_method=decision.valuation_method,
             confidence=ConfidenceLevel(decision.confidence),
             finality=decision.finality,
             notes=list(decision.notes),
             missing_information=list(decision.missing_information),
             review_required=decision.review_required,
-            duty_rate=_decimal_or_none(decision.duty_rate),
-            duty_amount=_decimal_or_none(decision.duty_amount),
-            total_landed_cost=_decimal_or_none(decision.total_landed_cost),
-            exchange_rate_used=_decimal_or_none(decision.exchange_rate_used),
+            duty_rate=duty_rate,
+            duty_amount=duty_amount,
+            total_landed_cost=total_landed_cost,
+            exchange_rate_used=exchange_rate,
             duty_measure_type_id=decision.duty_measure_type_id,
             duty_measure_description=decision.duty_measure_description,
             duty_measure_regulation_id=decision.duty_measure_regulation_id,
@@ -349,6 +382,7 @@ async def run_packet_regression(
     job.manufacturing_location = _string_or_none(origin_config.get("manufacturing_location"))
     job.customs_procedure = _string_or_none(manifest.origin_config.get("customs_procedure"))
     job.preference_claim = _string_or_none(manifest.origin_config.get("preference_claim"))
+    job.regulatory_effective_date = manifest.regulatory_effective_date
     processor.jobs[job_id] = job
     await processor._process_job(job_id, invoice)
     completed = processor.jobs[job_id].model_copy(deep=True)
@@ -677,6 +711,7 @@ def _sanitize_packet_snapshot(
         "duty_treatment": _duty_treatments(job),
         "valuation_worksheet": _valuation_worksheet(job),
         "taric_enrichment_state": _taric_enrichment_state(job),
+        "canonical_readiness": _canonical_readiness(job),
         "blocking_review_issues": _blocking_review_issues(job, validation),
     }
 
@@ -1100,7 +1135,12 @@ def _taric_enrichment_state(job: BatchJob) -> list[JsonDict]:
                 "line_id": line.line_id,
                 "taric_code": _digits(enrichment.taric_code),
                 "status": enrichment.status,
+                "discovery_status": enrichment.discovery_status,
+                "applicability_status": enrichment.applicability_status,
                 "mfn_duty_rate": enrichment.mfn_duty_rate,
+                "base_duty_rate": enrichment.base_duty_rate,
+                "candidate_duty_rate": enrichment.candidate_duty_rate,
+                "effective_duty_rate": enrichment.effective_duty_rate,
                 "blocking_action_count": enrichment.blocking_action_count,
                 "failure_reason": enrichment.failure_reason,
                 "alternative_candidate_codes": [
@@ -1109,6 +1149,22 @@ def _taric_enrichment_state(job: BatchJob) -> list[JsonDict]:
             }
         )
     return states
+
+
+def _canonical_readiness(job: BatchJob) -> JsonDict:
+    """Return the fail-closed job readiness without source payload content."""
+
+    readiness = job.domain_readiness
+    if readiness is None:
+        return {"status": "not_checked", "dimensions": {}, "issue_ids": []}
+    return {
+        "status": _enum_value(readiness.status),
+        "dimensions": {
+            _enum_value(state.dimension): _enum_value(state.status)
+            for state in readiness.dimensions
+        },
+        "issue_ids": [issue.issue_id for issue in readiness.issues],
+    }
 
 
 def _blocking_review_issues(job: BatchJob, validation) -> JsonDict:

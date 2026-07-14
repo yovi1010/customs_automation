@@ -210,6 +210,8 @@ async def test_telemetry_emits_each_lookup_outcome_as_safe_low_cardinality_metad
     assert emit.call_args.kwargs["metadata"] == {
         "taric_lookup_outcome": "successful_determination",
         "taric_enrichment_status": "checked",
+        "taric_discovery_status": "checked",
+        "taric_applicability_status": "resolved",
         "rate_available": True,
         "blocking_action_count": 0,
     }

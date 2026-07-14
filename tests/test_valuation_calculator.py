@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from customs_assistant.valuation.calculator import ValuationCalculator
-from customs_assistant.valuation.currency_service import CurrencyService
+from customs_assistant.valuation.currency_service import CurrencyService, CustomsExchangeRateQuote
 from customs_assistant.valuation.models import (
     Additions,
     Deductions,
@@ -84,6 +84,39 @@ async def test_calculate_usd_with_adjustments(mock_currency_service):
     assert result.breakdown.deductions_eur == Decimal("50.00")
     assert result.customs_value == Decimal("1050.00")
     assert result.exchange_rate_used == Decimal("1.1")
+
+
+@pytest.mark.asyncio
+async def test_batch_filing_uses_strict_typed_quote_without_intermediate_rounding(
+    mock_currency_service,
+):
+    customs_date = datetime.date(2020, 10, 2)
+    mock_currency_service.get_customs_exchange_rate_quote = AsyncMock(
+        return_value=CustomsExchangeRateQuote(
+            transaction_currency="USD",
+            declaration_currency="EUR",
+            requested_customs_date=customs_date,
+            customs_reference_date=datetime.date(2020, 9, 23),
+            observed_source_date=datetime.date(2020, 9, 23),
+            rate=Decimal("0.598"),
+            source="approved test quote",
+            status="available",
+        )
+    )
+    calculator = ValuationCalculator(currency_service=mock_currency_service)
+
+    result = await calculator.calculate(
+        ValuationInput(
+            base_price=Decimal("41859"),
+            currency="USD",
+            invoice_date=customs_date,
+            valuation_execution_mode="batch_filing",
+        )
+    )
+
+    assert result.customs_value == Decimal("25031.682")
+    assert result.exchange_rate_used == Decimal("0.598")
+    mock_currency_service.to_eur.assert_not_awaited()
 
 @pytest.mark.asyncio
 async def test_related_party_rejection(mock_currency_service):

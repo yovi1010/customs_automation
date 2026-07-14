@@ -1,6 +1,7 @@
 {
   "packet_id": "SET_8",
   "schema_version": 1,
+  "regulatory_effective_date": "2020-10-02",
   "origin_config": {
     "check_origin": "true",
     "trade_direction": "import",
@@ -17,7 +18,7 @@
       "pages": [
         {
           "page_number": 1,
-          "text": "Commercial Invoice\nInvoice Number: INV-SET8\nInvoice Date: 2026-03-12\nSeller: Synthetic Exporter CN\nBuyer: Synthetic Importer BG\nIncoterm CIF Varna\nCountry of origin China\nDispatch country China\nDestination country Bulgaria\nCurrency USD\nDescription of goods Quantity Unit price Amount\nphosphoric acid 85 pct 54000 KG 1.00 41,859.00 USD\nPackaging note: supplied in IBC containers, no separate charge.\nInvoice total 41,859.00 USD"
+          "text": "Commercial Invoice\nInvoice Number: INV-SET8\nInvoice Date: 2020-10-02\nSeller: Synthetic Exporter CN\nBuyer: Synthetic Importer BG\nIncoterm CIF Varna\nCountry of origin China\nDispatch country China\nDestination country Bulgaria\nCurrency USD\nDescription of goods Quantity Unit Unit price Amount\nphosphoric acid 85 pct 13.3 MT 810.00 10,773.00 USD\nphosphoric acid 85 pct 39.6 MT 785.00 31,086.00 USD\nPackaging note: supplied in IBC containers, no separate charge.\nInvoice total 41,859.00 USD"
         }
       ],
       "triage_groups": [
@@ -39,7 +40,7 @@
   "classifications": [
     {
       "match": "phosphoric acid",
-      "taric_code": "2809200000",
+      "taric_code": "2809200010",
       "description": "Phosphoric acid and polyphosphoric acids",
       "confidence": "high",
       "reasoning": "Offline replay for historical phosphoric acid padded-code regression."
@@ -54,8 +55,11 @@
       "duty_rate": "5.5",
       "duty_amount": "2302.25",
       "total_landed_cost": "44161.25",
+      "use_input_base_price": true,
+      "exchange_rate_used": "0.85528394594622231993578173972175495825301790032876",
       "notes": [
-        "packaging_note_not_classified_as_goods_line"
+        "packaging_note_not_classified_as_goods_line",
+        "approved_customs_quote=1.67279 BGN/USD"
       ]
     }
   ],

@@ -7,8 +7,10 @@ from itertools import permutations
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 
 from customs_assistant.core.duty_service import TaricDutyMeasure, TaricDutyService
+from customs_assistant.core.models import TaricConditionEvidence
 
 BASE_DUTY = TaricDutyMeasure(
     measure_type_id=103,
@@ -117,6 +119,42 @@ def test_unresolved_conditional_measure_has_questions_and_no_final_rate() -> Non
     assert evaluation.reviewer_questions == (
         "Confirm TARIC condition 'product_scope_confirmed' for autonomous tariff suspension.",
     )
+
+
+def test_deterministic_document_support_cannot_finalize_conditional_measure() -> None:
+    """COA matching remains review evidence until a reviewer confirms applicability."""
+
+    evidence = TaricConditionEvidence(
+        condition_key="product_scope_confirmed",
+        status="needs_review",
+        reason="COA assay supports the threshold; reviewer confirmation required.",
+        matched_attributes=["product_identity", "concentration"],
+    )
+
+    evaluation = TaricDutyService().evaluate_duty_measures(
+        [BASE_DUTY, SUSPENSION],
+        origin_country="CN",
+        reference_date=date(2020, 10, 2),
+        condition_evidence=[evidence],
+    )
+
+    assert evaluation.base_rate == 5.5
+    assert evaluation.candidate_measure == BASE_DUTY
+    assert evaluation.effective_rate is None
+    assert evaluation.is_final is False
+    assert evaluation.condition_evidence == (evidence,)
+
+
+def test_llm_suggestion_cannot_be_marked_as_satisfied_condition() -> None:
+    """An LLM suggestion cannot independently satisfy a legal TARIC condition."""
+
+    with pytest.raises(ValidationError):
+        TaricConditionEvidence(
+            condition_key="product_scope_confirmed",
+            status="satisfied",
+            determination_source="llm_suggestion",
+            reviewer_confirmed=False,
+        )
 
 
 def test_treatments_quotas_and_trade_remedies_are_preserved_not_overwritten() -> None:

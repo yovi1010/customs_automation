@@ -114,6 +114,9 @@ class DeclarationValuationChargeDecision(BaseModel):
         border_scope: Charge position relative to EU customs entry.
         first_destination_scope: Charge position relative to the import-VAT
             first destination.
+        net_amount: Net service amount when separately extracted.
+        gross_amount: Gross service amount when separately extracted.
+        service_scope: Source-described service or destination scope.
         tax_amount: Tax separately shown on the source charge document.
         tax_currency: Currency of the separately shown tax.
         tax_rate: Tax rate separately shown on the source document.
@@ -144,6 +147,9 @@ class DeclarationValuationChargeDecision(BaseModel):
     route_leg_id: str = ""
     border_scope: ValuationChargeBorderScope = "unknown"
     first_destination_scope: ValuationChargeFirstDestinationScope = "unknown"
+    net_amount: Decimal | None = Field(default=None, ge=0)
+    gross_amount: Decimal | None = Field(default=None, ge=0)
+    service_scope: str = ""
     tax_amount: Decimal | None = Field(default=None, ge=0)
     tax_currency: str = ""
     tax_rate: Decimal | None = Field(default=None, ge=0)
@@ -338,7 +344,8 @@ class DeclarationValuationShipmentInput(BaseModel):
 
     Args:
         shipment_id: Stable shipment or batch identifier.
-        invoice_date: Invoice date used for ECB customs exchange-rate lookup.
+        invoice_date: Commercial-invoice date retained as source evidence.
+        customs_date: Legal customs date used for historical exchange-rate lookup.
         currency: Default transaction currency for shipment-level amounts.
         incoterm: Shipment Incoterm code.
         incoterm_named_place: Named place associated with the Incoterm.
@@ -370,6 +377,7 @@ class DeclarationValuationShipmentInput(BaseModel):
 
     shipment_id: str
     invoice_date: date
+    customs_date: date | None = None
     currency: str = ""
     incoterm: str | None = None
     incoterm_named_place: str | None = None
@@ -960,7 +968,7 @@ def _valuation_input_for_line(
     valuation_input = ValuationCanonicalFacts(
         base_price=line.invoice_value,
         currency=line.currency or shipment.currency,
-        invoice_date=line.invoice_date or shipment.invoice_date,
+        invoice_date=shipment.customs_date or line.invoice_date or shipment.invoice_date,
         incoterm=line.incoterm or shipment.incoterm,
         incoterm_named_place=line.incoterm_named_place or shipment.incoterm_named_place,
         quantity=line.quantity,

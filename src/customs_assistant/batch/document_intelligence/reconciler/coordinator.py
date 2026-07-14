@@ -27,6 +27,7 @@ from customs_assistant.batch.document_intelligence.models import (
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
     InvoiceLineStrategyAttempt,
+    PrimaryInvoiceScope,
     SchemaExtractionResult,
     SegmentEvidenceAuthority,
     TransportEvidence,
@@ -1477,6 +1478,7 @@ class DocumentReconciler(
         invoice_line_extraction = self._merge_invoice_line_extraction_results(
             child_bundles,
             candidates=all_goods,
+            primary_invoice_scope=primary_invoice_scope,
         )
 
         if primary_record is None and merged_goods and "commercial_invoice_value" not in missing_information:
@@ -1528,25 +1530,35 @@ class DocumentReconciler(
         child_bundles: Sequence[DocumentBundle],
         *,
         candidates: Sequence[GoodsLineCandidate],
+        primary_invoice_scope: PrimaryInvoiceScope | None,
     ) -> InvoiceLineExtractionResult:
-        """Return packet-level invoice line extraction diagnostics."""
+        """Return diagnostics scoped to the reviewed primary-invoice segments."""
 
+        included_documents = {
+            segment.filename
+            for segment in primary_invoice_scope.included_segments
+        } if primary_invoice_scope is not None else set()
         routed_bundles = [
             bundle
             for bundle in child_bundles
-            if not bundle.documents
-            or bundle.documents[0].segment_authority
-            not in {
-                SegmentEvidenceAuthority.HARD_NEGATIVE,
-                SegmentEvidenceAuthority.REVIEW_ONLY,
-                SegmentEvidenceAuthority.UNKNOWN,
-            }
+            if any(
+                document.filename in included_documents
+                for document in bundle.documents
+            )
+        ]
+        scoped_candidates = [
+            candidate
+            for candidate in candidates
+            if any(
+                provenance.source_document in included_documents
+                for provenance in candidate.provenance
+            )
         ]
         child_states = [bundle.invoice_line_extraction.state for bundle in routed_bundles]
         unresolved_gaps = [gap for bundle in routed_bundles for gap in bundle.invoice_line_extraction.unresolved_gaps]
         state = (
             InvoiceLineExtractionState.BLOCKED
-            if not candidates
+            if not scoped_candidates or not routed_bundles
             else InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
             if any(
                 item
@@ -1561,7 +1573,7 @@ class DocumentReconciler(
             else InvoiceLineExtractionState.COMPLETE
         )
         return InvoiceLineExtractionResult(
-            candidates=[candidate.model_copy(deep=True) for candidate in candidates],
+            candidates=[candidate.model_copy(deep=True) for candidate in scoped_candidates],
             tables=[
                 table.model_copy(deep=True)
                 for bundle in routed_bundles

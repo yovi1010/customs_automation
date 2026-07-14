@@ -234,15 +234,34 @@
     {
       "filename": "custom_import_inv.pdf",
       "document_type": "service_invoice",
-      "role": "ignore",
+      "role": "supporting_valuation",
       "evidence_uses": ["review_only"],
-      "legal_function": "customs-service invoice; not goods-sale valuation evidence",
+      "legal_function": "service-charge evidence; never a goods-sale invoice",
       "ocr_snippets": [
         "SERVICE INVOICE",
         "Customs representation service",
         "No commercial goods sale lines"
       ],
-      "extracted_facts": []
+      "extracted_facts": [
+        {
+          "field": "valuation.service_net_amount",
+          "value": "95.00 BGN",
+          "page_number": 1,
+          "excerpt": "Service fee: 95.00 BGN"
+        },
+        {
+          "field": "currency.service_currency",
+          "value": "BGN",
+          "page_number": 1,
+          "excerpt": "Service fee: 95.00 BGN"
+        },
+        {
+          "field": "valuation.service_scope",
+          "value": "Customs representation service",
+          "page_number": 1,
+          "excerpt": "Customs representation service"
+        }
+      ]
     },
     {
       "filename": "declaration_temp_storage.pdf",

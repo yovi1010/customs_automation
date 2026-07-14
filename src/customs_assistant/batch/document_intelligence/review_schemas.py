@@ -932,9 +932,50 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
     ),
     DocumentType.SERVICE_INVOICE: DocumentReviewSchema(
         document_type=DocumentType.SERVICE_INVOICE,
-        role=DocumentRole.IGNORE,
+        role=DocumentRole.SUPPORTING_VALUATION,
         title="Service invoice",
-        fields=[],
+        fields=[
+            _field(
+                "valuation.service_net_amount",
+                "Service net amount",
+                ReviewFieldType.MONEY,
+                material=True,
+                source_priority=[DocumentType.SERVICE_INVOICE],
+            ),
+            _field(
+                "valuation.service_tax_amount",
+                "Service tax amount",
+                ReviewFieldType.MONEY,
+                material=True,
+                source_priority=[DocumentType.SERVICE_INVOICE],
+            ),
+            _field(
+                "valuation.service_gross_amount",
+                "Service gross amount",
+                ReviewFieldType.MONEY,
+                material=True,
+                source_priority=[DocumentType.SERVICE_INVOICE],
+            ),
+            _field(
+                "currency.service_currency",
+                "Service currency",
+                ReviewFieldType.CURRENCY,
+                material=True,
+                source_priority=[DocumentType.SERVICE_INVOICE],
+            ),
+            _field(
+                "valuation.service_scope",
+                "Service scope",
+                material=True,
+                source_priority=[DocumentType.SERVICE_INVOICE],
+            ),
+            _field(
+                "valuation.route_leg",
+                "Route leg",
+                material=True,
+                source_priority=[DocumentType.SERVICE_INVOICE],
+            ),
+        ],
     ),
     DocumentType.TRANSPORT_DOCUMENT: DocumentReviewSchema(
         document_type=DocumentType.TRANSPORT_DOCUMENT,

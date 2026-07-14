@@ -7,7 +7,7 @@ import html
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
@@ -25,7 +25,13 @@ from customs_assistant.core.content.repository import (
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
 from customs_assistant.core.localization import taric_web_language
-from customs_assistant.core.models import RegulatoryWarning, TaricMeasureRisk
+from customs_assistant.core.models import (
+    RegulatoryWarning,
+    TaricConditionEvidence,
+    TaricMeasureRisk,
+)
+
+TaricConditionEvidenceInput = Mapping[str, bool] | Sequence[TaricConditionEvidence]
 from customs_assistant.core.taric_risk_matrix import (
     ADD_CVD_MEASURE_TYPES,
     QUOTA_MEASURE_TYPES,
@@ -285,6 +291,7 @@ class TaricDutyMeasureEvaluation:
     conditional_measures: tuple[TaricDutyMeasure, ...] = ()
     excluded_measures: tuple[TaricDutyMeasure, ...] = ()
     trade_remedy_measures: tuple[TaricDutyMeasure, ...] = ()
+    condition_evidence: tuple[TaricConditionEvidence, ...] = ()
     reviewer_questions: tuple[str, ...] = ()
     is_final: bool = False
     lookup_outcome: TaricDutyLookupOutcome = TaricDutyLookupOutcome.NO_MEASURE
@@ -349,7 +356,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         reference_date: date | str | None = None,
-        condition_evidence: Mapping[str, bool] | None = None,
+        condition_evidence: TaricConditionEvidenceInput | None = None,
     ) -> float | None:
         """
         Fetch the applicable duty rate for a TARIC code and origin country.
@@ -378,7 +385,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         reference_date: date | str | None = None,
-        condition_evidence: Mapping[str, bool] | None = None,
+        condition_evidence: TaricConditionEvidenceInput | None = None,
     ) -> TaricDutyMeasure | None:
         """Fetch and select the applicable official TARIC duty measure.
 
@@ -405,7 +412,7 @@ class TaricDutyService:
         taric_code: str,
         origin_country: str,
         reference_date: date | str | None = None,
-        condition_evidence: Mapping[str, bool] | None = None,
+        condition_evidence: TaricConditionEvidenceInput | None = None,
     ) -> TaricDutyMeasureEvaluation | None:
         """Fetch and evaluate the complete official TARIC duty measure set.
 
@@ -526,7 +533,7 @@ class TaricDutyService:
         origin_country: str,
         language: str | None = None,
         reference_date: date | str | None = None,
-        condition_evidence: Mapping[str, bool] | None = None,
+        condition_evidence: TaricConditionEvidenceInput | None = None,
     ) -> DutyResult:
         """
         Fetch the applicable duty rate, duty expression, and regulatory warnings.
@@ -1625,7 +1632,7 @@ class TaricDutyService:
         *,
         origin_country: str | None = None,
         reference_date: date | str | None = None,
-        condition_evidence: Mapping[str, bool] | None = None,
+        condition_evidence: TaricConditionEvidenceInput | None = None,
     ) -> TaricDutyMeasureEvaluation:
         """Evaluate all duty measures without relying on provider ordering.
 
@@ -1640,7 +1647,9 @@ class TaricDutyService:
         """
 
         lookup_date = _coerce_reference_date(reference_date)
-        evidence = dict(condition_evidence or {})
+        typed_condition_evidence, evidence = _normalize_taric_condition_evidence(
+            condition_evidence
+        )
         ordered = tuple(sorted(measures, key=_duty_measure_sort_key))
         in_scope: list[TaricDutyMeasure] = []
         excluded: list[TaricDutyMeasure] = []
@@ -1741,6 +1750,7 @@ class TaricDutyService:
             trade_remedy_measures=tuple(
                 sorted(trade_remedies, key=_duty_measure_sort_key)
             ),
+            condition_evidence=typed_condition_evidence,
             reviewer_questions=tuple(dict.fromkeys(reviewer_questions)),
             is_final=is_final,
             lookup_outcome=lookup_outcome,
@@ -2023,6 +2033,35 @@ def _required_measure_conditions(measure: TaricDutyMeasure) -> tuple[str, ...]:
     if measure.kind is TaricDutyMeasureKind.SUSPENSION:
         return ("suspension_eligibility",)
     return ()
+
+
+def _normalize_taric_condition_evidence(
+    condition_evidence: TaricConditionEvidenceInput | None,
+) -> tuple[tuple[TaricConditionEvidence, ...], dict[str, bool]]:
+    """Normalize legacy booleans and typed review evidence for evaluation."""
+
+    if condition_evidence is None:
+        return (), {}
+    if isinstance(condition_evidence, Mapping):
+        typed = tuple(
+            TaricConditionEvidence(
+                condition_key=condition,
+                status="satisfied" if satisfied else "not_satisfied",
+                reason="Explicit legacy condition determination.",
+                determination_source="reviewer",
+                reviewer_confirmed=True,
+            )
+            for condition, satisfied in sorted(condition_evidence.items())
+        )
+    else:
+        typed = tuple(condition_evidence)
+    resolved: dict[str, bool] = {}
+    for item in typed:
+        if item.status == "satisfied":
+            resolved[item.condition_key] = True
+        elif item.status == "not_satisfied":
+            resolved[item.condition_key] = False
+    return typed, resolved
 
 
 def _condition_reviewer_question(measure: TaricDutyMeasure, condition: str) -> str:

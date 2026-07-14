@@ -37,6 +37,7 @@ from customs_assistant.batch.declaration_line_grouping import (
     DeclarationLineReviewGroup,
     group_declaration_lines_for_classification,
     group_declaration_lines_for_review,
+    validate_classification_line_propagation,
 )
 from customs_assistant.batch.declaration_lines import (
     NormalizedDeclarationLine,
@@ -378,7 +379,7 @@ class BatchDecisionPipeline:
                 classifier=effective_classifier,
                 document_code_expansion_provider=document_code_expansion_provider,
                 regulatory_context=TaricRegulatoryContext(
-                    effective_date=job.invoice_date,
+                    effective_date=job.regulatory_effective_date,
                     destination_country=_taric_destination_country(job, document_bundle),
                     customs_procedure=job.customs_procedure,
                     preference=job.preference_claim or job.trade_agreement,
@@ -580,6 +581,7 @@ class BatchDecisionPipeline:
             duty_treatment_country=_duty_treatment_country_from_bundle(bundle),
             method_a_evidence=method_a_evidence,
             declaration_currency=declaration_currency,
+            customs_date=job.regulatory_effective_date,
         )
 
     async def _enrich_taric_lines(
@@ -597,7 +599,7 @@ class BatchDecisionPipeline:
             lines,
             workbenches,
             duty_service=provider,
-            reference_date=job.invoice_date,
+            reference_date=job.regulatory_effective_date,
             destination_country=_taric_destination_country(job, bundle),
             customs_procedure=job.customs_procedure,
             preference=job.preference_claim or job.trade_agreement,
@@ -623,6 +625,11 @@ class BatchDecisionPipeline:
                 reason for action in enrichment.review_actions for reason in (action.label, action.reason) if reason
             ]
             item.regulatory_warnings = _dedupe_strings([*item.regulatory_warnings, *action_reasons])
+            if enrichment.applicability_status != "resolved":
+                item.duty_rate = None
+                item.duty_amount = None
+                _append_missing(item, "taric_applicability")
+                continue
             if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
                 _apply_mfn_fallback_to_duty_treatment(item, enrichment)
                 continue
@@ -826,7 +833,7 @@ def _apply_duty_treatment_resolution(
         DutyTreatmentResolverInput(
             line_id=item.line_id or str(item.line_number),
             taric_code=item.taric_code or "",
-            declaration_date=job.invoice_date,
+            declaration_date=job.regulatory_effective_date,
             import_member_state=job.target_market or "EU",
             dispatch_country=_dispatch_country_from_bundle(bundle),
             non_preferential_origin=item.origin_country,
@@ -975,9 +982,18 @@ def _proof_types_from_bundle_for_duty_treatment(bundle: DocumentBundle) -> list[
             values.append(evidence.notes)
         if evidence.document_reference:
             values.append(evidence.document_reference)
-    proof_fact = bundle.origin_evidence.proof_type
-    if proof_fact is not None and proof_fact.value:
-        values.append(str(proof_fact.value))
+    if bundle.origin_evidence.proofs:
+        values.extend(
+            proof.value
+            for proof in bundle.origin_evidence.proofs
+            if proof.status == "present"
+            and _is_preferential_origin_proof(proof)
+            and proof.value
+        )
+    else:
+        proof_fact = bundle.origin_evidence.proof_type
+        if proof_fact is not None and proof_fact.value:
+            values.append(str(proof_fact.value))
     return _dedupe_strings(values)
 
 
@@ -1126,6 +1142,7 @@ def _lines_with_selected_classification(
                 deep=True,
             )
         )
+    validate_classification_line_propagation(lines, updated_lines)
     return updated_lines
 
 
@@ -1191,7 +1208,10 @@ def _origin_context_from_line(
         direct_transport = True
     proof_evidence = _origin_proof_evidence_from_bundle(bundle)
     movement_evidence = _origin_movement_evidence_from_bundle(bundle)
-    first_proof = proof_evidence[0] if proof_evidence else None
+    first_proof = next(
+        (proof for proof in proof_evidence if _is_preferential_origin_proof(proof)),
+        None,
+    )
     return DeclarationOriginLineContext(
         line_id=line.line_id,
         taric_code=_digits(line.hs_code or ""),
@@ -1204,7 +1224,11 @@ def _origin_context_from_line(
         total_weight_kg=_decimal_from_text(line.net_mass),
         direct_transport=direct_transport,
         direct_transport_evidence=direct_transport_evidence,
-        proof_available=True if first_proof is not None else None,
+        proof_available=(
+            True
+            if first_proof is not None and first_proof.status == "present"
+            else None
+        ),
         proof_type=first_proof.value if first_proof is not None else None,
         proof_citation=first_proof.document_reference if first_proof is not None else None,
         proof_evidence=proof_evidence,
@@ -1225,6 +1249,24 @@ def _taric_destination_country(job: BatchJob, bundle: DocumentBundle) -> str | N
 
 def _origin_proof_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvidence]:
     """Return product-origin proof evidence from a document bundle."""
+
+    if bundle.origin_evidence.proofs:
+        return [
+            proof.model_copy(deep=True)
+            for proof in bundle.origin_evidence.proofs
+            if proof.evidence_type
+            in {
+                "eur1",
+                "eur_med",
+                "form_a",
+                "statement_on_origin",
+                "origin_declaration",
+                "statement_on_invoice",
+                "importer_knowledge",
+                "rex",
+                "exporter_authorization",
+            }
+        ]
 
     proofs: list[OriginEvidence] = []
     proof_fact = bundle.origin_evidence.proof_type
@@ -1264,6 +1306,20 @@ def _origin_proof_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvi
             )
         )
     return proofs
+
+
+def _is_preferential_origin_proof(evidence: OriginEvidence) -> bool:
+    """Return whether evidence is proof wording rather than authorization alone."""
+
+    return evidence.evidence_type in {
+        "eur1",
+        "eur_med",
+        "form_a",
+        "statement_on_origin",
+        "origin_declaration",
+        "statement_on_invoice",
+        "importer_knowledge",
+    }
 
 
 def _origin_movement_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvidence]:

@@ -602,11 +602,11 @@ class ReconcilerMergingMixin:
         self,
         candidates: list[GoodsLineCandidate],
     ) -> list[GoodsLineCandidate]:
-        """Deduplicate goods candidates, preferring commercial invoice evidence."""
+        """Deduplicate only exact representations of the same physical source row."""
 
-        merged: dict[str, GoodsLineCandidate] = {}
-        for candidate in candidates:
-            key = candidate.description.casefold()
+        merged: dict[tuple[object, ...], GoodsLineCandidate] = {}
+        for index, candidate in enumerate(candidates):
+            key = self._goods_candidate_representation_key(candidate, fallback_index=index)
             existing = merged.get(key)
             if existing is None:
                 merged[key] = candidate.model_copy(deep=True)
@@ -624,6 +624,73 @@ class ReconcilerMergingMixin:
                         merged[key].missing_information.append(missing)
                         missing_seen.add(missing)
         return list(merged.values())
+
+    @staticmethod
+    def _goods_candidate_representation_key(
+        candidate: GoodsLineCandidate,
+        *,
+        fallback_index: int,
+    ) -> tuple[object, ...]:
+        """Return a lossless commercial-row and representation identity."""
+
+        source_rows = tuple(
+            sorted(
+                (
+                    provenance.source_document,
+                    provenance.source_segment_id,
+                    provenance.table_id or "",
+                    provenance.row_number or 0,
+                    provenance.line_number or 0,
+                )
+                for provenance in candidate.provenance
+            )
+        )
+        representation_ids = tuple(
+            sorted(
+                {
+                    *candidate.observation_ids,
+                    *(
+                        observation_id
+                        for provenance in candidate.provenance
+                        for observation_id in provenance.observation_ids
+                    ),
+                }
+            )
+        )
+        # Without a physical row or immutable observation identity, preserving
+        # both candidates is safer than silently merging two invoice rows.
+        fallback_identity = (
+            fallback_index
+            if not source_rows and not representation_ids
+            else None
+        )
+        return (
+            " ".join(candidate.description.casefold().split()),
+            ReconcilerMergingMixin._candidate_exact_number(
+                candidate.exact_quantity,
+                candidate.quantity,
+            ),
+            (candidate.unit or "").strip().upper(),
+            ReconcilerMergingMixin._candidate_exact_number(
+                candidate.exact_value,
+                candidate.value,
+            ),
+            candidate.currency.strip().upper(),
+            source_rows,
+            representation_ids,
+            fallback_identity,
+        )
+
+    @staticmethod
+    def _candidate_exact_number(exact: object, legacy: object) -> Decimal | None:
+        """Return the candidate number without binary-float comparison drift."""
+
+        exact_value = getattr(exact, "value", None)
+        if isinstance(exact_value, Decimal):
+            return exact_value
+        if legacy is None:
+            return None
+        return Decimal(str(legacy))
 
     @staticmethod
     def _goods_candidate_has_authoritative_source(
@@ -773,8 +840,32 @@ class ReconcilerMergingMixin:
             record.filename: record.document_type for bundle in bundles for record in bundle.documents
         }
         source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
+        proof_keys: set[tuple[str, str, str]] = set()
         for bundle in bundles:
             origin = bundle.origin_evidence
+            for proof in origin.proofs:
+                source_document = self._origin_proof_source_document(proof.document_reference)
+                source_document_type = source_types_by_document.get(
+                    source_document,
+                    DocumentType.UNKNOWN,
+                )
+                uses = document_field_evidence_uses(
+                    source_document_type,
+                    "origin.proof_type",
+                    value=proof.value,
+                    role=source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+                )
+                if DocumentEvidenceUse.ORIGIN not in uses:
+                    continue
+                key = (
+                    proof.evidence_type,
+                    (proof.value or "").casefold(),
+                    proof.document_reference or "",
+                )
+                if key in proof_keys:
+                    continue
+                evidence.proofs.append(proof.model_copy(deep=True))
+                proof_keys.add(key)
             if (
                 evidence.claimed_origin is None
                 and origin.claimed_origin
@@ -827,6 +918,14 @@ class ReconcilerMergingMixin:
                     evidence.missing_fields.append(missing)
                     missing_seen.add(missing)
         return evidence
+
+    @staticmethod
+    def _origin_proof_source_document(document_reference: str | None) -> str:
+        """Return the source filename from a compact origin proof reference."""
+
+        if not document_reference:
+            return ""
+        return document_reference.split(" field=", 1)[0].split("#pages=", 1)[0].strip()
 
     def _merge_transport_evidence(
         self,
@@ -1648,6 +1747,11 @@ class ReconcilerMergingMixin:
         return field_key.casefold() in {
             "valuation.service_charge",
             "valuation.service_amount",
+            "valuation.service_net_amount",
+            "valuation.service_tax_amount",
+            "valuation.service_gross_amount",
+            "valuation.service_scope",
+            "valuation.route_leg",
             "currency.service_currency",
         }
 

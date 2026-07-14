@@ -21,6 +21,7 @@ from customs_assistant.core.models import (
     EvidenceConflict,
     EvidenceFact,
     EvidenceProvenance,
+    OriginEvidence,
     ReviewSeverity,
     ShipmentRouteLeg,
 )
@@ -401,6 +402,7 @@ class ExtractionProfile(StrEnum):
     ORIGIN = "origin"
     BOM = "bom"
     TECHNICAL = "technical"
+    VALUATION = "valuation"
     GENERIC = "generic"
     IGNORE = "ignore"
 
@@ -600,6 +602,26 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
             "valuation.service_amount": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "valuation.service_net_amount": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "valuation.service_tax_amount": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "valuation.service_gross_amount": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "valuation.service_scope": (
+                DocumentEvidenceUse.VALUATION,
+                DocumentEvidenceUse.REVIEW_ONLY,
+            ),
+            "valuation.route_leg": (
                 DocumentEvidenceUse.VALUATION,
                 DocumentEvidenceUse.REVIEW_ONLY,
             ),
@@ -941,6 +963,11 @@ _AUTHORITATIVE_SUPPORT_FIELDS: dict[DocumentType, tuple[str, ...]] = {
     DocumentType.SERVICE_INVOICE: (
         "valuation.service_charge",
         "valuation.service_amount",
+        "valuation.service_net_amount",
+        "valuation.service_tax_amount",
+        "valuation.service_gross_amount",
+        "valuation.service_scope",
+        "valuation.route_leg",
         "currency.service_currency",
     ),
     DocumentType.INSURANCE_CERTIFICATE: (
@@ -2855,6 +2882,7 @@ class ValuationEvidence(BaseModel):
 class DocumentOriginEvidence(BaseModel):
     """Origin-related facts extracted from shipment documents."""
 
+    proofs: list[OriginEvidence] = Field(default_factory=list)
     claimed_origin: EvidenceFact | None = None
     dispatch_country: EvidenceFact | None = None
     proof_type: EvidenceFact | None = None

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from customs_assistant.batch.document_intelligence.models import (
         DeclarationGoodsLine,
         DocumentBundle,
+        GoodsLineCandidate,
     )
     from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow
     from customs_assistant.batch.models import ProcessedLineItem
@@ -265,6 +266,52 @@ def line_set_snapshot_from_goods_lines(
     )
 
 
+def line_set_snapshot_from_goods_candidates(
+    candidates: Sequence[GoodsLineCandidate],
+    *,
+    declaration_lines: Sequence[DeclarationGoodsLine] = (),
+    stage: LineSetStage = LineSetStage.EXTRACTION,
+) -> LineSetSnapshot:
+    """Build an extraction snapshot before declaration-fact filtering.
+
+    Candidate rows are matched back to generated declaration-line identities
+    when possible. An unmatched candidate receives a stable extraction-only
+    identity so its disappearance remains visible to the cross-stage gate.
+    """
+
+    unmatched_line_indexes = set(range(len(declaration_lines)))
+    entries: list[LineSetEntry] = []
+    for sequence, candidate in enumerate(candidates, start=1):
+        candidate_signature = _candidate_measure_signature(candidate)
+        matched_index = next(
+            (
+                index
+                for index in sorted(unmatched_line_indexes)
+                if _goods_line_measure_signature(declaration_lines[index]) == candidate_signature
+            ),
+            None,
+        )
+        if matched_index is not None:
+            unmatched_line_indexes.remove(matched_index)
+            source_line_id = declaration_lines[matched_index].line_id
+        else:
+            source_line_id = _extraction_candidate_id(candidate, sequence=sequence)
+        currency = normalize_monetary_currency(candidate.currency) or ""
+        entries.append(
+            LineSetEntry(
+                sequence=sequence,
+                source_line_id=source_line_id,
+                line_id=source_line_id,
+                quantity=_exact_decimal(candidate.exact_quantity)
+                or _decimal_value(candidate.quantity),
+                quantity_unit=(candidate.unit or ""),
+                amount=_exact_decimal(candidate.exact_value) or _decimal_value(candidate.value),
+                currency=currency,
+            )
+        )
+    return LineSetSnapshot.build(stage=stage, entries=tuple(entries))
+
+
 def line_set_snapshot_from_reviewed_rows(
     rows: Sequence[ReviewedGoodsRow],
     *,
@@ -367,6 +414,21 @@ def build_line_set_integrity_report(
         )
 
     issues: list[LineSetIntegrityIssue] = []
+    for event in events:
+        if event.change_type is LineSetChangeType.MERGE:
+            issues.append(
+                _issue(
+                    code="declaration_line_merge_not_permitted",
+                    from_stage=event.from_stage,
+                    to_stage=event.to_stage,
+                    affected=event.source_line_ids,
+                    reason=(
+                        "Commercial invoice rows must remain separate; product grouping may only "
+                        "share a classification decision."
+                    ),
+                    action="Restore every source invoice row and remove the merge event.",
+                )
+            )
     for snapshot in ordered:
         duplicates = _duplicates(entry.source_line_id for entry in snapshot.entries)
         if duplicates:
@@ -588,8 +650,16 @@ def pipeline_line_set_integrity_report(
 ) -> LineSetIntegrityReport:
     """Build the canonical extraction/review/normalization/final pipeline audit."""
 
+    extraction_candidates = _authoritative_extraction_candidates(bundle)
     extraction_lines = _authoritative_extraction_lines(bundle, normalization)
-    extraction = line_set_snapshot_from_goods_lines(extraction_lines)
+    extraction = (
+        line_set_snapshot_from_goods_candidates(
+            extraction_candidates,
+            declaration_lines=extraction_lines,
+        )
+        if extraction_candidates
+        else line_set_snapshot_from_goods_lines(extraction_lines)
+    )
     if reviewed_rows:
         review = line_set_snapshot_from_reviewed_rows(reviewed_rows)
     else:
@@ -605,12 +675,13 @@ def pipeline_line_set_integrity_report(
     if processed_items is not None:
         snapshots.append(line_set_snapshot_from_processed_items(processed_items))
     invoice_total, invoice_currency = _invoice_total(bundle)
-    return build_line_set_integrity_report(
+    report = build_line_set_integrity_report(
         snapshots,
         change_events=change_events,
         invoice_total=invoice_total,
         invoice_currency=invoice_currency,
     )
+    return _apply_extraction_state_gate(report, bundle)
 
 
 def _invoice_total(bundle: DocumentBundle) -> tuple[Decimal | None, str]:
@@ -650,6 +721,70 @@ def _authoritative_extraction_lines(
             )[1]
         )
     return tuple(selected)
+
+
+def _authoritative_extraction_candidates(
+    bundle: DocumentBundle,
+) -> tuple[GoodsLineCandidate, ...]:
+    """Return primary-invoice candidates before downstream fact filtering."""
+
+    candidates = tuple(bundle.invoice_line_extraction.candidates)
+    if not candidates:
+        return ()
+    scope_documents = set(bundle.primary_invoice_scope_documents(include_adjustments=False))
+    if not scope_documents:
+        return candidates
+    scoped = tuple(
+        candidate
+        for candidate in candidates
+        if any(
+            provenance.source_document in scope_documents
+            for provenance in candidate.provenance
+        )
+    )
+    if scoped:
+        return scoped
+    if not any(candidate.provenance for candidate in candidates):
+        return candidates
+    return ()
+
+
+def _apply_extraction_state_gate(
+    report: LineSetIntegrityReport,
+    bundle: DocumentBundle,
+) -> LineSetIntegrityReport:
+    """Block incomplete or unscoped invoice extraction before decisions."""
+
+    extraction = bundle.invoice_line_extraction
+    if not extraction.candidates:
+        return report
+    problems: list[str] = []
+    if extraction.state.value != "complete":
+        problems.append(f"state={extraction.state.value}")
+    if not extraction.coverage_invariants_passed:
+        problems.append("coverage invariants did not pass")
+    if not _authoritative_extraction_candidates(bundle):
+        problems.append("no extracted row belongs to the reviewed primary-invoice scope")
+    if not problems:
+        return report
+    issue = LineSetIntegrityIssue(
+        issue_id="line_set.extraction.extraction.invoice_line_extraction_incomplete",
+        code="invoice_line_extraction_incomplete",
+        severity="blocking",
+        from_stage=LineSetStage.EXTRACTION,
+        to_stage=LineSetStage.EXTRACTION,
+        reason="Primary-invoice extraction is incomplete: " + "; ".join(problems) + ".",
+        reviewer_action=(
+            "Recover and review every primary-invoice row before classification, TARIC, or valuation."
+        ),
+    )
+    return report.model_copy(
+        update={
+            "status": LineSetIntegrityStatus.BLOCKED,
+            "issues": tuple(sorted((*report.issues, issue), key=lambda item: item.issue_id)),
+        },
+        deep=True,
+    )
 
 
 def _reviewed_row_score(
@@ -698,6 +833,58 @@ def _goods_line_score(
 
 def _normalized_text(value: object | None) -> str:
     return " ".join(str(value or "").casefold().split())
+
+
+def _candidate_measure_signature(candidate: GoodsLineCandidate) -> tuple[object, ...]:
+    """Return the exact commercial-row fields used to match generated facts."""
+
+    return (
+        _normalized_text(candidate.description),
+        _exact_decimal(candidate.exact_quantity) or _decimal_value(candidate.quantity),
+        (candidate.unit or "").strip().upper(),
+        _exact_decimal(candidate.exact_value) or _decimal_value(candidate.value),
+        normalize_monetary_currency(candidate.currency) or "",
+    )
+
+
+def _goods_line_measure_signature(line: DeclarationGoodsLine) -> tuple[object, ...]:
+    """Return the generated fact-row fields corresponding to a candidate row."""
+
+    return (
+        _normalized_text(_fact_text(line.description)),
+        _fact_decimal(line.quantity),
+        _fact_text(line.unit).upper(),
+        _fact_money(line.value, currency=_fact_text(line.currency)),
+        _fact_currency(line.currency, line.value),
+    )
+
+
+def _extraction_candidate_id(candidate: GoodsLineCandidate, *, sequence: int) -> str:
+    """Return a stable row/representation-aware identity for an unmatched row."""
+
+    provenance_payload = [
+        {
+            "document": provenance.source_document,
+            "segment": provenance.source_segment_id,
+            "table": provenance.table_id,
+            "row": provenance.row_number,
+            "line": provenance.line_number,
+            "field": provenance.field_path,
+            "observations": sorted(provenance.observation_ids),
+        }
+        for provenance in candidate.provenance
+    ]
+    payload = {
+        "sequence": sequence,
+        "signature": [str(value) for value in _candidate_measure_signature(candidate)],
+        "strategy": candidate.strategy_name,
+        "observations": sorted(candidate.observation_ids),
+        "provenance": provenance_payload,
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:12]
+    return f"extracted-invoice-row-{digest}"
 
 
 def _measure_drift_issues(

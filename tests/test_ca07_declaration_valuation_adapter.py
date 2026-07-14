@@ -115,12 +115,16 @@ async def test_unsplit_freight_assumption_reaches_line_valuation_input() -> None
         ),
         fallback_shipment_id="ca07-unsplit-review",
         orchestrator=_FixedValuationProvider(),
+        customs_date=date(2020, 10, 2),
     )
 
     valuation_input = worksheet.lines[0].valuation_input
     assert valuation_input.freight_to_eu_border == Decimal("280.00")
     assert UNSPLIT_FREIGHT_ASSUMPTION_CODE in valuation_input.review_required_assumptions
     assert valuation_input.requires_human_review is True
+    assert worksheet.shipment.invoice_date != date(2020, 10, 2)
+    assert worksheet.shipment.customs_date == date(2020, 10, 2)
+    assert valuation_input.invoice_date == date(2020, 10, 2)
 
 
 def test_cif_eu_port_does_not_add_freight_or_insured_amount() -> None:

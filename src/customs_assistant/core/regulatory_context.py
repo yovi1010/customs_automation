@@ -16,6 +16,15 @@ TaricRegulatoryInput = Literal[
     "customs_procedure",
     "preference",
 ]
+TaricDiscoveryInput = Literal[
+    "effective_date",
+    "origin_country",
+    "destination_country",
+]
+TaricApplicabilityInput = Literal[
+    "customs_procedure",
+    "preference",
+]
 
 
 class TaricRegulatoryContext(BaseModel):
@@ -53,14 +62,40 @@ class TaricRegulatoryContext(BaseModel):
     def missing_required_inputs(self) -> list[TaricRegulatoryInput]:
         """Return missing inputs in stable reviewer order."""
 
-        values: dict[TaricRegulatoryInput, object | None] = {
+        return [*self.missing_discovery_inputs(), *self.missing_applicability_inputs()]
+
+    def missing_discovery_inputs(self) -> list[TaricDiscoveryInput]:
+        """Return inputs required to retrieve the dated measure set."""
+
+        values: dict[TaricDiscoveryInput, object | None] = {
             "effective_date": self.effective_date,
             "origin_country": self.origin_country,
             "destination_country": self.destination_country,
+        }
+        return [key for key, value in values.items() if value is None]
+
+    def missing_applicability_inputs(self) -> list[TaricApplicabilityInput]:
+        """Return declaration inputs required to select an applicable measure."""
+
+        values: dict[TaricApplicabilityInput, object | None] = {
             "customs_procedure": self.customs_procedure,
             "preference": self.preference,
         }
         return [key for key, value in values.items() if value is None]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def discovery_is_complete(self) -> bool:
+        """Return whether dated TARIC measure discovery may run."""
+
+        return not self.missing_discovery_inputs()
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def applicability_is_complete(self) -> bool:
+        """Return whether measure applicability may be finalized."""
+
+        return not self.missing_applicability_inputs()
 
     @computed_field  # type: ignore[prop-decorator]
     @property

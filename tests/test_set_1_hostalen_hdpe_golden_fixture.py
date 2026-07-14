@@ -238,7 +238,7 @@ def test_set_1_fixture_documents_preserve_roles_and_atr_semantics() -> None:
         "A_TR_DE.pdf": (DocumentType.ATR_MOVEMENT_CERTIFICATE, DocumentRole.SUPPORTING_ORIGIN),
         "certificat_origin.pdf": (DocumentType.CERTIFICATE_OF_ORIGIN, DocumentRole.SUPPORTING_ORIGIN),
         "certificat_origin__2.pdf": (DocumentType.CERTIFICATE_OF_ORIGIN, DocumentRole.SUPPORTING_ORIGIN),
-        "custom_import_inv.pdf": (DocumentType.SERVICE_INVOICE, DocumentRole.IGNORE),
+        "custom_import_inv.pdf": (DocumentType.SERVICE_INVOICE, DocumentRole.SUPPORTING_VALUATION),
         "declaration_temp_storage.pdf": (DocumentType.TEMPORARY_STORAGE_DECLARATION, DocumentRole.IGNORE),
         "some_helper_custom_doc.pdf": (DocumentType.TRANSIT_DECLARATION, DocumentRole.SUPPORTING_TRANSPORT),
     }

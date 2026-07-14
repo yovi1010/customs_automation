@@ -793,6 +793,41 @@ class LicenceOrRestrictionRequirement(BaseModel):
     citation: Citation | None = None
 
 
+class TaricConditionEvidence(BaseModel):
+    """Reviewable evidence mapped to one TARIC measure condition.
+
+    A condition may be finalized as satisfied only by an explicit reviewer
+    determination. Deterministic document matching and LLM suggestions remain
+    review evidence and cannot independently select a reduced duty measure.
+    """
+
+    condition_key: str = Field(min_length=1)
+    status: Literal["satisfied", "not_satisfied", "needs_review"] = "needs_review"
+    reason: str = ""
+    determination_source: Literal[
+        "deterministic_document",
+        "reviewer",
+        "llm_suggestion",
+    ] = "deterministic_document"
+    reviewer_confirmed: bool = False
+    matched_attributes: list[
+        Literal["product_identity", "cas_number", "concentration", "form", "use"]
+    ] = Field(default_factory=list)
+    source_references: list[EvidenceProvenance] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_reviewer_for_satisfied(self) -> Self:
+        """Prevent automated evidence from independently satisfying legal conditions."""
+
+        if self.status == "satisfied" and (
+            self.determination_source != "reviewer" or not self.reviewer_confirmed
+        ):
+            raise ValueError(
+                "satisfied TARIC conditions require explicit reviewer confirmation"
+            )
+        return self
+
+
 class TaricMeasureRisk(BaseModel):
     """Declaration-facing risk derived from one or more TARIC measures.
 

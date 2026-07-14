@@ -123,6 +123,20 @@ Test result: K value 67, moisture 0.1 percent
 """
 
 
+ADVERSARIAL_CERTIFICATE_OF_ANALYSIS_TEXT = """
+CERTIFICATE OF ANALYSIS
+Commercial invoice reference: CI-SET7-2023
+Product: Expandable polystyrene grade BF395M
+Batch No: MX-BF395M-0423
+Description Quantity Unit Price Total Price
+Sample tested 1 lot 0.00 USD 0.00 USD
+TEST PARAMETER SPECIFICATION RESULT
+Residual monomer max 0.10 percent 0.04 percent
+Moisture max 0.20 percent 0.08 percent
+Total value: 0.00 USD
+"""
+
+
 RULES_OF_ORIGIN_GUIDANCE_TEXT = """
 Rules of Origin Guidance
 Instructions for completion of origin forms
@@ -299,6 +313,45 @@ async def test_ca02_certificate_of_analysis_with_origin_words_stays_quality_docu
     assert decision.document_type != DocumentType.COMMERCIAL_INVOICE
     assert decision.document_type != DocumentType.PROOF_OF_ORIGIN
     assert DocumentEvidenceUse.ORIGIN not in decision.usable_for
+
+
+@pytest.mark.asyncio
+async def test_coa_authority_survives_llm_invoice_disagreement() -> None:
+    """Strong COA title and test structure cannot become a primary goods invoice."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "commercial_invoice",
+                "role": "primary_goods_invoice",
+                "confidence": 0.999,
+                "evidence_snippets": ["Description Quantity Unit Price Total Price"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "invoice",
+                "needs_human_review": False,
+                "rationale": "The generic table resembles an invoice.",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(
+        provider=provider,
+        confidence_threshold=0.9999,
+    )
+
+    decision = await classifier.classify_document(
+        ADVERSARIAL_CERTIFICATE_OF_ANALYSIS_TEXT,
+        filename="set7_grade_bf395m_coa.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.CERTIFICATE_OF_ANALYSIS
+    assert decision.role == DocumentRole.SUPPORTING_GOODS_DETAIL
+    assert decision.recommended_extraction_profile == ExtractionProfile.TECHNICAL
+    assert decision.needs_human_review is True
+    assert "family" in decision.triage_disagreement_scope
+    assert decision.triage_audit is not None
+    assert decision.triage_audit.final.document_type == DocumentType.CERTIFICATE_OF_ANALYSIS
 
 
 @pytest.mark.asyncio

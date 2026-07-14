@@ -559,7 +559,7 @@ async def test_batch_processing_with_confirmed_primary_commercial_invoice_can_pr
     assert job.declaration_classification_workbenches
     assert len(job.declaration_taric_enrichments) == 1
     assert job.declaration_taric_enrichments[0].status == "not_checked"
-    assert "customs procedure" in job.declaration_taric_enrichments[0].failure_reason
+    assert "effective date" in job.declaration_taric_enrichments[0].failure_reason
     assert job.declaration_valuation_worksheet is not None
     assert job.decision_synthesis is not None
     assert job.decision_synthesis.line_summaries[0].selected_taric_code == "3901209000"

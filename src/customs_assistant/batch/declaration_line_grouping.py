@@ -93,6 +93,10 @@ class DeclarationClassificationCandidateGroup(BaseModel):
     review_reasons: list[str] = Field(default_factory=list)
 
 
+class DeclarationLineGroupingIntegrityError(RuntimeError):
+    """Raised when classification grouping mutates or loses declaration rows."""
+
+
 class _GroupingKey(NamedTuple):
     code_source: DeclarationLineGroupingCodeSource
     code: str | None
@@ -257,8 +261,71 @@ def group_declaration_lines_for_classification(
                 state.review_reasons.append(split_reason)
         states.extend(bucket_states)
 
-    groups = [_classification_candidate_group(state) for state in states]
-    return sorted(groups, key=_classification_group_sort_key)
+    groups = sorted(
+        (_classification_candidate_group(state) for state in states),
+        key=_classification_group_sort_key,
+    )
+    validate_non_destructive_classification_groups(lines, groups)
+    return groups
+
+
+def validate_non_destructive_classification_groups(
+    lines: Sequence[NormalizedDeclarationLine],
+    groups: Sequence[DeclarationClassificationCandidateGroup],
+) -> None:
+    """Require groups to be an exact, non-mutating partition of source lines."""
+
+    source_by_id = {line.line_id: line for line in lines}
+    if len(source_by_id) != len(lines):
+        raise DeclarationLineGroupingIntegrityError("Declaration line IDs must be unique before grouping.")
+    grouped_ids: list[str] = []
+    for group in groups:
+        member_ids = [line.line_id for line in group.lines]
+        if member_ids != group.line_ids:
+            raise DeclarationLineGroupingIntegrityError(
+                f"Classification group {group.group_id} member identities are inconsistent."
+            )
+        for grouped_line in group.lines:
+            source_line = source_by_id.get(grouped_line.line_id)
+            if source_line is None:
+                raise DeclarationLineGroupingIntegrityError(
+                    f"Classification group {group.group_id} introduced line {grouped_line.line_id}."
+                )
+            if grouped_line.model_dump(mode="python") != source_line.model_dump(mode="python"):
+                raise DeclarationLineGroupingIntegrityError(
+                    f"Classification grouping mutated line {grouped_line.line_id}."
+                )
+        grouped_ids.extend(member_ids)
+    if len(grouped_ids) != len(set(grouped_ids)):
+        raise DeclarationLineGroupingIntegrityError(
+            "A declaration line belongs to more than one classification group."
+        )
+    if set(grouped_ids) != set(source_by_id):
+        missing = sorted(set(source_by_id) - set(grouped_ids))
+        raise DeclarationLineGroupingIntegrityError(
+            f"Classification grouping lost declaration lines: {', '.join(missing)}."
+        )
+
+
+def validate_classification_line_propagation(
+    source_lines: Sequence[NormalizedDeclarationLine],
+    classified_lines: Sequence[NormalizedDeclarationLine],
+) -> None:
+    """Allow classification propagation to change only the selected HS/TARIC code."""
+
+    source_ids = [line.line_id for line in source_lines]
+    classified_ids = [line.line_id for line in classified_lines]
+    if classified_ids != source_ids:
+        raise DeclarationLineGroupingIntegrityError(
+            "Classification propagation changed declaration line identity or ordering."
+        )
+    for source, classified in zip(source_lines, classified_lines, strict=True):
+        source_payload = source.model_dump(mode="python", exclude={"hs_code"})
+        classified_payload = classified.model_dump(mode="python", exclude={"hs_code"})
+        if classified_payload != source_payload:
+            raise DeclarationLineGroupingIntegrityError(
+                f"Classification propagation changed non-classification fields on {source.line_id}."
+            )
 
 
 def _classification_identity_key(line: NormalizedDeclarationLine) -> _ClassificationIdentityKey:

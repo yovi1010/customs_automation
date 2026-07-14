@@ -46,6 +46,7 @@ def declaration_valuation_shipment_input_from_bundle(
     *,
     fallback_shipment_id: str,
     declaration_currency: str | None = None,
+    customs_date: date | None = None,
 ) -> DeclarationValuationShipmentInput:
     """Build shipment-level valuation input from declaration document facts.
 
@@ -53,6 +54,7 @@ def declaration_valuation_shipment_input_from_bundle(
         bundle: Validated document bundle with declaration facts.
         fallback_shipment_id: Shipment identifier to use when the bundle has no ID.
         declaration_currency: Optional target declaration currency, e.g. BGN.
+        customs_date: Explicit legal date for historical customs exchange rates.
 
     Returns:
         Shipment-level valuation input for declaration worksheet building.
@@ -104,6 +106,7 @@ def declaration_valuation_shipment_input_from_bundle(
     return DeclarationValuationShipmentInput(
         shipment_id=bundle.bundle_id or fallback_shipment_id,
         invoice_date=invoice_date,
+        customs_date=customs_date,
         currency=currency,
         incoterm=incoterm,
         incoterm_named_place=incoterm_named_place,
@@ -162,6 +165,7 @@ def declaration_valuation_input_from_bundle(
     duty_treatment_country: str | None = None,
     declaration_currency: str | None = None,
     method_a_evidence: DeclarationMethodAEvidenceProfile | None = None,
+    customs_date: date | None = None,
 ) -> DeclarationValuationWorksheetInput:
     """Build valuation worksheet input from normalized lines and bundle evidence.
 
@@ -173,6 +177,7 @@ def declaration_valuation_input_from_bundle(
         duty_treatment_country: Optional duty-treatment country/area.
         declaration_currency: Optional target declaration currency, e.g. BGN.
         method_a_evidence: Optional document-alignment evidence for Method A.
+        customs_date: Explicit legal date for historical customs exchange rates.
 
     Returns:
         Declaration valuation worksheet input with bundle-level freight,
@@ -183,6 +188,7 @@ def declaration_valuation_input_from_bundle(
         bundle,
         fallback_shipment_id=fallback_shipment_id,
         declaration_currency=declaration_currency,
+        customs_date=customs_date,
     )
     if method_a_evidence is not None:
         shipment = shipment.model_copy(
@@ -246,6 +252,7 @@ async def value_declaration_lines_from_bundle(
     duty_treatment_country: str | None = None,
     declaration_currency: str | None = None,
     method_a_evidence: DeclarationMethodAEvidenceProfile | None = None,
+    customs_date: date | None = None,
 ) -> DeclarationValuationWorksheet:
     """Value declaration lines using bundle-level valuation evidence.
 
@@ -259,6 +266,7 @@ async def value_declaration_lines_from_bundle(
         duty_treatment_country: Optional duty-treatment country/area.
         declaration_currency: Optional target declaration currency, e.g. BGN.
         method_a_evidence: Optional document-alignment evidence for Method A.
+        customs_date: Explicit legal date for historical customs exchange rates.
 
     Returns:
         Shipment valuation worksheet with bundle evidence applied.
@@ -272,6 +280,7 @@ async def value_declaration_lines_from_bundle(
         duty_treatment_country=duty_treatment_country,
         declaration_currency=declaration_currency,
         method_a_evidence=method_a_evidence,
+        customs_date=customs_date,
     )
     return await build_declaration_valuation_worksheet(
         worksheet_input,
@@ -702,7 +711,36 @@ def _valuation_charge_decisions_from_bundle(
 
     supporting_items = bundle.supporting_evidence_store.all_items()
     supporting_currencies = _supporting_source_currencies(supporting_items)
+    service_items_by_source: dict[str, list[SupportingDocumentEvidenceItem]] = {}
+    for index, item in enumerate(supporting_items):
+        if item.source_document_type != DocumentType.SERVICE_INVOICE:
+            continue
+        source_key = item.source_document or f"unlinked-service-{index}"
+        service_items_by_source.setdefault(source_key, []).append(item)
+    for source_key, source_items in service_items_by_source.items():
+        source_currency = supporting_currencies.get(source_key) or currency
+        if _has_structured_service_ledger_fields(source_items):
+            decision = _supporting_service_charge_decision(
+                source_items,
+                fallback_currency=source_currency,
+                transaction_currency=currency,
+                route_legs=route_legs,
+            )
+            if decision is not None:
+                decisions.append(decision)
+            continue
+        for item in source_items:
+            decision = _supporting_charge_decision(
+                item,
+                fallback_currency=source_currency,
+                transaction_currency=currency,
+                route_legs=route_legs,
+            )
+            if decision is not None:
+                decisions.append(decision)
     for item in supporting_items:
+        if item.source_document_type == DocumentType.SERVICE_INVOICE:
+            continue
         decision = _supporting_charge_decision(
             item,
             fallback_currency=(supporting_currencies.get(item.source_document) or currency),
@@ -712,6 +750,184 @@ def _valuation_charge_decisions_from_bundle(
         if decision is not None:
             decisions.append(decision)
     return decisions
+
+
+def _has_structured_service_ledger_fields(
+    items: list[SupportingDocumentEvidenceItem],
+) -> bool:
+    """Return whether service facts describe one net/tax/gross invoice ledger."""
+
+    structured_tokens = (
+        "service_net",
+        "service_tax",
+        "service_gross",
+        "service_scope",
+        "route_leg",
+        "service_currency",
+    )
+    return any(
+        any(token in item.field_key.casefold() for token in structured_tokens)
+        for item in items
+    )
+
+
+def _supporting_service_charge_decision(
+    items: list[SupportingDocumentEvidenceItem],
+    *,
+    fallback_currency: str,
+    transaction_currency: str,
+    route_legs: list[ShipmentRouteLeg],
+) -> DeclarationValuationChargeDecision | None:
+    """Collapse one service invoice's fields into one provenance-bearing charge."""
+
+    facts = [item for item in items if item.kind == "declaration_fact"]
+    if not facts:
+        return None
+    net = _supporting_service_money(facts, "net", fallback_currency=fallback_currency)
+    gross = _supporting_service_money(facts, "gross", fallback_currency=fallback_currency)
+    tax = _supporting_service_money(facts, "tax", fallback_currency=fallback_currency)
+    primary = next(
+        (
+            item
+            for token in (
+                "net",
+                "service_amount",
+                "service_charge",
+                "charge",
+                "amount",
+                "handling",
+                "service",
+                "gross",
+                "total",
+            )
+            for item in facts
+            if token in item.field_key.casefold()
+            and "tax" not in item.field_key.casefold()
+            and "currency" not in item.field_key.casefold()
+        ),
+        None,
+    )
+    if primary is None:
+        return None
+
+    ordered = sorted(facts, key=_service_fact_order)
+    combined_text = "; ".join(
+        f"{item.field_key.replace('.', ' ').replace('_', ' ')}: {item.value}"
+        for item in ordered
+        if item.value is not None and str(item.value) != ""
+    )
+    provenance = [record for item in ordered for record in item.provenance]
+    synthetic = primary.model_copy(
+        update={
+            "value": combined_text,
+            "excerpt": combined_text,
+            "provenance": _dedupe_provenance(provenance),
+            "requires_review": any(item.requires_review for item in facts),
+        },
+        deep=True,
+    )
+    decision = _supporting_charge_decision(
+        synthetic,
+        fallback_currency=fallback_currency,
+        transaction_currency=transaction_currency,
+        route_legs=route_legs,
+    )
+    if decision is None:
+        return None
+    scope = "; ".join(
+        str(item.value)
+        for item in ordered
+        if item.value is not None
+        and str(item.value) != ""
+        and any(token in item.field_key.casefold() for token in ("scope", "route_leg"))
+    )
+    net_amount = net.amount if net is not None else decision.amount
+    gross_amount = gross.amount if gross is not None else None
+    tax_amount = tax.amount if tax is not None else decision.tax_amount
+    tax_currency = (
+        tax.currency
+        if tax is not None
+        else decision.tax_currency
+    )
+    return decision.model_copy(
+        update={
+            "amount": net_amount,
+            "currency": (
+                net.currency
+                if net is not None and net.currency
+                else decision.currency
+            ),
+            "net_amount": net_amount,
+            "gross_amount": gross_amount,
+            "service_scope": scope,
+            "tax_amount": tax_amount,
+            "tax_currency": tax_currency,
+            "evidence_refs": _dedupe_provenance(provenance),
+        },
+        deep=True,
+    )
+
+
+def _supporting_service_money(
+    items: list[SupportingDocumentEvidenceItem],
+    token: str,
+    *,
+    fallback_currency: str,
+) -> _MoneyCandidate | None:
+    """Return one explicitly labelled service-invoice monetary field."""
+
+    item = next(
+        (
+            candidate
+            for candidate in items
+            if token in candidate.field_key.casefold()
+            and "currency" not in candidate.field_key.casefold()
+        ),
+        None,
+    )
+    if item is None:
+        return None
+    return _money_candidate_from_supporting_text(
+        str(item.value or ""),
+        fallback_currency=fallback_currency,
+    )
+
+
+def _service_fact_order(item: SupportingDocumentEvidenceItem) -> tuple[int, str]:
+    """Return deterministic field order for one service-invoice ledger record."""
+
+    field = item.field_key.casefold()
+    order = (
+        0 if "net" in field else
+        1 if "tax" in field else
+        2 if "gross" in field or "total" in field else
+        3 if "currency" in field else
+        4 if "scope" in field else
+        5 if "route_leg" in field else
+        6
+    )
+    return order, field
+
+
+def _dedupe_provenance(records: list[EvidenceProvenance]) -> list[EvidenceProvenance]:
+    """Return source provenance in stable order without duplicate anchors."""
+
+    seen: set[tuple[str, str, str, str, int | None, int | None]] = set()
+    result: list[EvidenceProvenance] = []
+    for record in records:
+        key = (
+            record.source_document,
+            record.source_type,
+            record.field_path,
+            record.excerpt,
+            record.page_number,
+            record.row_number,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(record)
+    return result
 
 
 def _charge_evidence_reason(reason: str, candidate: _MoneyCandidate) -> str:
@@ -1061,6 +1277,10 @@ def _supporting_charge_decision(
 
     if item.kind != "declaration_fact":
         return None
+    if item.source_document_type == DocumentType.PAYMENT_ORDER:
+        # Payment evidence may corroborate an invoice link, but it cannot create
+        # an independent customs-value/import-VAT charge.
+        return None
     semantic_text = " ".join(
         part
         for part in (
@@ -1122,7 +1342,16 @@ def _supporting_charge_decision(
         import_vat_reason = "Confirm the route segment and first destination before deciding import-VAT inclusion."
         customs_value_review_required = True
         import_vat_review_required = True
-    elif any(token in normalized for token in ("vat_only", "vat-only", "vat base")):
+    elif any(
+        token in normalized
+        for token in (
+            "vat_only",
+            "vat-only",
+            "vat base",
+            "first_destination",
+            "first destination",
+        )
+    ):
         section_key = "vat_only_charges"
         label = "VAT-base supporting charge"
         legal_category = "Import VAT base support (not Article 70 goods price)"
@@ -1132,7 +1361,11 @@ def _supporting_charge_decision(
         review_required = item.requires_review
         charge_decision = "exclude"
         service_type = "vat_only_service"
-        route_segment = "unknown"
+        route_segment = (
+            "first_destination"
+            if "first_destination" in normalized or "first destination" in normalized
+            else "unknown"
+        )
         included_in_invoice = "not_included"
         customs_value_decision = "exclude"
         import_vat_decision = "review_required" if item.requires_review else "include"

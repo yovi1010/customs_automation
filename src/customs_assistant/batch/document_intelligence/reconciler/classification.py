@@ -264,7 +264,7 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
     ),
     (
         DocumentType.SERVICE_INVOICE,
-        DocumentRole.IGNORE,
+        DocumentRole.SUPPORTING_VALUATION,
         "Service invoice",
         (
             "customs representation",

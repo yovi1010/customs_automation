@@ -57,10 +57,12 @@ from customs_assistant.batch.trade_dates import (
 from customs_assistant.core.config import get_config
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
+    Citation,
     ConfirmationRequest,
     EvidenceConflict,
     EvidenceFact,
     EvidenceProvenance,
+    OriginEvidence,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,6 +87,20 @@ class OriginExtractorMixin:
         "e u",
         "european union",
     }
+    _STATEMENT_ON_ORIGIN_RE = re.compile(r"\bstatement\s+on\s+origin\b", re.IGNORECASE)
+    _ORIGIN_DECLARATION_RE = re.compile(r"\borigin\s+declaration\b", re.IGNORECASE)
+    _STATEMENT_ON_INVOICE_RE = re.compile(
+        r"\bexporter\s+of\s+the\s+products\s+covered\s+by\s+this\s+document\b.*\bdeclares\b",
+        re.IGNORECASE,
+    )
+    _REX_IDENTIFIER_RE = re.compile(
+        r"\b(?:REX(?:\s*(?:No|Number))?\s*[:#-]?\s*[A-Z0-9-]{5,}|registered\s+exporter)\b",
+        re.IGNORECASE,
+    )
+    _APPROVED_EXPORTER_RE = re.compile(
+        r"\bapproved\s+exporter(?:\s+(?:authori[sz]ation|number|no))?\s*[:#-]?\s*[A-Z0-9/-]*",
+        re.IGNORECASE,
+    )
 
     _COUNTRY_VALUE_LABELS: tuple[str, ...] = (
         "country of origin",
@@ -152,6 +168,13 @@ class OriginExtractorMixin:
             stripped = line.strip()
             if not stripped:
                 continue
+            self._append_typed_origin_proofs(
+                evidence,
+                stripped,
+                filename=filename,
+                source_type=source_type,
+                line_number=line_number,
+            )
             if evidence.proof_type is None:
                 origin_match = match_any_signal(
                     stripped,
@@ -297,11 +320,121 @@ class OriginExtractorMixin:
                         )
                     )
 
+        if document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
+            self._append_origin_proof(
+                evidence,
+                evidence_type="other",
+                value="certificate_of_origin",
+                filename=filename,
+                source_type=source_type,
+                line="Certificate of origin document",
+                line_number=1,
+                title="Generic certificate of origin",
+                notes=(
+                    "Generic certificate confirms a country claim only; it is not by itself "
+                    "preferential-origin proof."
+                ),
+            )
         self._sanitize_origin_evidence_for_document_type(
             evidence,
             document_type=document_type,
         )
         return evidence
+
+    def _append_typed_origin_proofs(
+        self,
+        evidence: DocumentOriginEvidence,
+        line: str,
+        *,
+        filename: str,
+        source_type: str,
+        line_number: int,
+    ) -> None:
+        """Extract proof wording and exporter authorization as separate candidates."""
+
+        matches: list[tuple[str, str, str]] = []
+        if self._STATEMENT_ON_ORIGIN_RE.search(line):
+            matches.append(("statement_on_origin", "Statement on origin", "Statement on origin wording"))
+        if self._ORIGIN_DECLARATION_RE.search(line):
+            matches.append(("origin_declaration", "Origin declaration", "Origin declaration wording"))
+        if self._STATEMENT_ON_INVOICE_RE.search(line):
+            matches.append(("statement_on_origin", "Statement on origin", "Origin statement on invoice"))
+        rex_match = self._REX_IDENTIFIER_RE.search(line)
+        if rex_match is not None:
+            matches.append(("rex", rex_match.group(0), "REX exporter identifier"))
+        authorization_match = self._APPROVED_EXPORTER_RE.search(line)
+        if authorization_match is not None:
+            matches.append(
+                ("exporter_authorization", authorization_match.group(0), "Approved-exporter authorization")
+            )
+        if re.search(r"\bEUR(?:\.|-)\s*1\b", line, re.IGNORECASE):
+            matches.append(("eur1", "EUR.1", "EUR.1 movement certificate"))
+        if re.search(r"\bEUR[-\s]?MED\b", line, re.IGNORECASE):
+            matches.append(("eur_med", "EUR-MED", "EUR-MED movement certificate"))
+        if re.search(r"\bForm\s+A\b", line, re.IGNORECASE):
+            matches.append(("form_a", "Form A", "Form A proof"))
+        for evidence_type, value, title in matches:
+            notes = "Extracted origin proof candidate requires reviewer validation."
+            if evidence_type in {"rex", "exporter_authorization"}:
+                notes = (
+                    "Exporter authorization or identifier only; valid declaration wording is also required."
+                )
+            self._append_origin_proof(
+                evidence,
+                evidence_type=evidence_type,
+                value=value,
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                title=title,
+                notes=notes,
+            )
+
+    @staticmethod
+    def _append_origin_proof(
+        evidence: DocumentOriginEvidence,
+        *,
+        evidence_type: str,
+        value: str,
+        filename: str,
+        source_type: str,
+        line: str,
+        line_number: int,
+        title: str,
+        notes: str,
+    ) -> None:
+        """Append one de-duplicated, provenance-bearing proof candidate."""
+
+        reference = f"{filename} field=origin.proofs line={line_number}"
+        key = (evidence_type, value.casefold(), filename)
+        if any(
+            (
+                proof.evidence_type,
+                (proof.value or "").casefold(),
+                (proof.document_reference or "").split(" field=", 1)[0],
+            )
+            == key
+            for proof in evidence.proofs
+        ):
+            return
+        evidence.proofs.append(
+            OriginEvidence(
+                evidence_type=evidence_type,
+                status="needs_review",
+                value=value,
+                document_reference=reference,
+                citation=Citation(
+                    source_type="origin_document_evidence",
+                    title=title,
+                    citation=reference,
+                    excerpt=line[:240],
+                    confidence=reconciler_confidence("origin_proof_type"),
+                    legal_weight="document_evidence",
+                ),
+                notes=notes,
+            )
+        )
 
     def _sanitize_origin_evidence_for_document_type(
         self,

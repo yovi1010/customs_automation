@@ -30,11 +30,142 @@ from customs_assistant.batch.document_intelligence import (
 )
 from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink, LinkDecision
 from customs_assistant.batch.document_intelligence.models import (
+    GoodsLineCandidate,
     SupportingFactReliability,
     supporting_evidence_bucket_for_field,
 )
 from customs_assistant.batch.origin import build_ocr_fields_from_context
 from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
+
+
+def test_goods_candidate_merge_preserves_same_description_distinct_invoice_rows() -> None:
+    """Shipment candidate de-duplication cannot merge commercial invoice rows."""
+
+    reconciler = DocumentReconciler()
+    first = GoodsLineCandidate(
+        description="Phosphoric acid 85.19%",
+        quantity=13.3,
+        unit="MT",
+        value=10773,
+        currency="USD",
+        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+        provenance=[
+            EvidenceProvenance(
+                source_document="commercial_invoice.pdf",
+                source_type="table",
+                table_id="invoice-lines",
+                row_number=1,
+            )
+        ],
+    )
+    second = first.model_copy(
+        update={
+            "quantity": 39.6,
+            "value": 31086,
+            "provenance": [
+                EvidenceProvenance(
+                    source_document="commercial_invoice.pdf",
+                    source_type="table",
+                    table_id="invoice-lines",
+                    row_number=2,
+                )
+            ],
+        },
+        deep=True,
+    )
+
+    merged = reconciler._merge_goods_candidates([first, second])
+
+    assert len(merged) == 2
+    assert [(item.quantity, item.value) for item in merged] == [
+        (13.3, 10773),
+        (39.6, 31086),
+    ]
+
+
+def test_goods_candidate_merge_only_deduplicates_same_source_row_representation() -> None:
+    """An exact duplicate representation is merged without erasing physical rows."""
+
+    reconciler = DocumentReconciler()
+    candidate = GoodsLineCandidate(
+        description="Phosphoric acid 85.19%",
+        quantity=13.3,
+        unit="MT",
+        value=10773,
+        currency="USD",
+        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+        observation_ids=["obs-invoice-row-1"],
+        provenance=[
+            EvidenceProvenance(
+                source_document="commercial_invoice.pdf",
+                source_type="table",
+                table_id="invoice-lines",
+                row_number=1,
+                observation_ids=["obs-invoice-row-1"],
+            )
+        ],
+    )
+    duplicate = candidate.model_copy(deep=True)
+    other_row = candidate.model_copy(deep=True)
+    other_row.provenance[0].row_number = 2
+    other_row.observation_ids = ["obs-invoice-row-2"]
+    other_row.provenance[0].observation_ids = ["obs-invoice-row-2"]
+
+    merged = reconciler._merge_goods_candidates([candidate, duplicate, other_row])
+
+    assert len(merged) == 2
+    assert [item.provenance[0].row_number for item in merged] == [1, 2]
+
+
+def test_set7_style_coas_create_no_commercial_goods_rows() -> None:
+    """Five technical certificates cannot add rows to a five-grade invoice."""
+
+    invoice_rows = "\n".join(
+        f"| {index} | Expandable polystyrene {grade} | 20000 | KGM | 25000.00 | USD |"
+        for index, grade in enumerate(("BF395M", "BF295", "BF215", "BF105", "BF85"), start=1)
+    )
+    documents = [
+        DocumentInput(
+            filename="commercial_invoice.pdf",
+            file_id=1,
+            is_primary=True,
+            text=(
+                "COMMERCIAL INVOICE\n"
+                "Invoice No: SET7-SYNTHETIC\n"
+                "| Line | Description | Quantity | Unit | Amount | Currency |\n"
+                "| --- | --- | ---: | --- | ---: | --- |\n"
+                f"{invoice_rows}\n"
+                "Invoice Total USD 125000.00"
+            ),
+        )
+    ]
+    documents.extend(
+        DocumentInput(
+            filename=f"coa_{grade}.pdf",
+            file_id=index + 1,
+            text=(
+                "CERTIFICATE OF ANALYSIS\n"
+                f"Product: Expandable polystyrene {grade}\n"
+                f"Batch No: MX-{grade}-0423\n"
+                "TEST PARAMETER | SPECIFICATION | RESULT\n"
+                "Residual monomer | max 0.10% | 0.04%\n"
+                "Moisture | max 0.20% | 0.08%"
+            ),
+        )
+        for index, grade in enumerate(("BF395M", "BF295", "BF215", "BF105", "BF85"), start=1)
+    )
+
+    bundle = DocumentReconciler().reconcile_documents(documents)
+
+    assert len(bundle.declaration_facts.goods.lines) == 5
+    assert len(bundle.primary_extraction_candidates()) == 5
+    coa_documents = [
+        document
+        for document in bundle.documents
+        if document.document_type == DocumentType.CERTIFICATE_OF_ANALYSIS
+    ]
+    assert len(coa_documents) == 5
+    assert all(document.role == DocumentRole.SUPPORTING_GOODS_DETAIL for document in coa_documents)
 
 FREIGHT_INVOICE_TEXT = """
 GARTNER

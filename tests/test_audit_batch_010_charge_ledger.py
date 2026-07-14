@@ -14,6 +14,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationSourceAnchor,
     DocumentBundle,
     DocumentEvidenceUse,
+    DocumentLinkApplicability,
     DocumentRole,
     DocumentType,
     SupportingDocumentEvidenceItem,
@@ -156,6 +157,120 @@ def test_terminal_invoices_remain_separate_with_tax_and_dual_base_decisions() ->
     assert all(charge.import_vat_decision == "review_required" for charge in terminal)
     assert {charge.evidence_refs[0].page_number for charge in terminal} == {1, 2}
     assert all(charge.customs_value_reason and charge.import_vat_reason for charge in terminal)
+
+
+def test_set8_destination_services_are_ledgered_once_and_payment_is_not_a_charge() -> None:
+    """Service invoice fields form one charge; payment evidence cannot create one."""
+
+    bundle = _bundle(incoterm="CIF", named_place="Varna")
+    store = SupportingDocumentEvidenceStore()
+    _add_service_invoice_facts(
+        store,
+        source_document="first_destination_service.pdf",
+        amount="803.06 BGN",
+        scope="Service up to first destination Varna",
+        page_number=1,
+    )
+    _add_service_invoice_facts(
+        store,
+        source_document="unconfirmed_service.pdf",
+        amount="664.98 BGN",
+        scope="Shipment and destination scope not stated",
+        page_number=2,
+    )
+    store.add_item(
+        SupportingDocumentEvidenceItem(
+            bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+            kind="declaration_fact",
+            field_key="valuation.payment_amount",
+            source_document="payment_order.pdf",
+            source_document_type=DocumentType.PAYMENT_ORDER,
+            source_role=DocumentRole.IGNORE,
+            legal_function="payment_audit",
+            value="803.06 BGN",
+            excerpt="Payment order 803.06 BGN",
+            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            reliability=SupportingFactReliability.REVIEW_ONLY,
+            link_applicability=DocumentLinkApplicability.UNLINKED,
+        )
+    )
+    bundle.supporting_evidence_store = store
+
+    shipment = declaration_valuation_shipment_input_from_bundle(
+        bundle,
+        fallback_shipment_id="set8-destination-ledger",
+    )
+    services = [
+        charge
+        for charge in shipment.charge_decisions
+        if charge.source_document.endswith("service.pdf")
+    ]
+
+    assert len(services) == 2
+    assert not any(charge.source_document == "payment_order.pdf" for charge in shipment.charge_decisions)
+    first_destination = next(
+        charge for charge in services if charge.source_document == "first_destination_service.pdf"
+    )
+    unconfirmed = next(
+        charge for charge in services if charge.source_document == "unconfirmed_service.pdf"
+    )
+    assert first_destination.amount == Decimal("803.06")
+    assert first_destination.net_amount == Decimal("803.06")
+    assert first_destination.gross_amount == Decimal("803.06")
+    assert first_destination.currency == "BGN"
+    assert first_destination.first_destination_scope == "to_first_destination"
+    assert first_destination.customs_value_decision == "exclude"
+    assert first_destination.import_vat_decision == "review_required"
+    assert first_destination.review_required is True
+    assert unconfirmed.amount == Decimal("664.98")
+    assert unconfirmed.first_destination_scope == "unknown"
+    assert unconfirmed.customs_value_decision == "exclude"
+    assert unconfirmed.import_vat_decision == "review_required"
+    assert unconfirmed.review_required is True
+
+
+def _add_service_invoice_facts(
+    store: SupportingDocumentEvidenceStore,
+    *,
+    source_document: str,
+    amount: str,
+    scope: str,
+    page_number: int,
+) -> None:
+    for field_key, value in (
+        ("valuation.service_net_amount", amount),
+        ("valuation.service_tax_amount", "0.00 BGN"),
+        ("valuation.service_gross_amount", amount),
+        ("currency.service_currency", "BGN"),
+        ("valuation.service_scope", scope),
+    ):
+        store.add_item(
+            SupportingDocumentEvidenceItem(
+                bucket=SupportingEvidenceBucket.SERVICE_CHARGES,
+                kind="declaration_fact",
+                field_key=field_key,
+                source_document=source_document,
+                source_document_type=DocumentType.SERVICE_INVOICE,
+                source_role=DocumentRole.SUPPORTING_VALUATION,
+                legal_function="service_charge",
+                value=value,
+                excerpt=f"{field_key}: {value}",
+                provenance=[
+                    EvidenceProvenance(
+                        source_document=source_document,
+                        source_type="table",
+                        field_path=field_key,
+                        excerpt=f"{field_key}: {value}",
+                        page_number=page_number,
+                        row_number=1,
+                    )
+                ],
+                usable_for=[DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY],
+                reliability=SupportingFactReliability.REVIEW_ONLY,
+                requires_review=True,
+                link_applicability=DocumentLinkApplicability.LINKED,
+            )
+        )
 
 
 def _bundle(*, incoterm: str, named_place: str) -> DocumentBundle:

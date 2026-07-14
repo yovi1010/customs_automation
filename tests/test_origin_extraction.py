@@ -293,26 +293,20 @@ def test_certificate_origin_outranks_invoice_route_country() -> None:
     assert _normalized_line(bundle).origin_country == "DE"
 
 
-def test_certificate_document_populates_declaration_origin_proof_context() -> None:
-    """Certificate documents propagate product-origin proof into line context."""
+def test_certificate_document_populates_country_but_not_preferential_proof_context() -> None:
+    """Generic certificate documents do not satisfy preferential proof context."""
 
     bundle = _bundle_with_supporting_origin("Certificate of Origin\nCountry of Origin: Germany")
 
     context = _origin_context(bundle)
     proof_failure, proof_missing = _proof_evidence_state(context, ["certificate_of_origin"])
 
-    assert context.proof_available is True
-    assert context.proof_type == "certificate_of_origin"
-    assert context.proof_citation is not None
-    assert "certificat_origin.pdf#pages=1" in context.proof_citation
-    assert "origin.proof_type" in context.proof_citation
-    assert context.proof_evidence
-    assert context.proof_evidence[0].status == "needs_review"
-    assert context.proof_evidence[0].value == "certificate_of_origin"
-    assert context.proof_evidence[0].citation is not None
-    assert context.proof_evidence[0].citation.confidence > 0
+    assert context.proof_available is None
+    assert context.proof_type is None
+    assert context.proof_citation is None
+    assert context.proof_evidence == []
     assert proof_failure is None
-    assert "proof_or_licence_present" not in proof_missing
+    assert proof_missing == ["proof_or_licence_present"]
 
 
 def test_atr_only_populates_movement_evidence_not_product_origin_proof() -> None:
@@ -370,20 +364,17 @@ def test_certificate_and_atr_keep_distinct_context_evidence_labels() -> None:
 
     context = _origin_context(bundle)
 
-    assert context.proof_available is True
-    assert context.proof_type == "certificate_of_origin"
-    assert context.proof_evidence
+    assert context.proof_available is None
+    assert context.proof_type is None
+    assert context.proof_evidence == []
     assert context.movement_evidence
-    assert context.proof_evidence[0].value == "certificate_of_origin"
     assert context.movement_evidence[0].value == "A.TR"
-    assert context.proof_evidence[0].citation is not None
     assert context.movement_evidence[0].citation is not None
-    assert context.proof_evidence[0].citation.title == "Proof of origin"
     assert context.movement_evidence[0].citation.title == "A.TR movement certificate"
 
 
-def test_certificate_present_with_unreadable_country_keeps_proof_but_requires_origin_review() -> None:
-    """Unreadable certificate country still supplies proof presence for review."""
+def test_certificate_present_with_unreadable_country_keeps_only_review_evidence() -> None:
+    """Unreadable generic certificate country cannot satisfy preferential proof."""
 
     bundle = _bundle_with_supporting_origin("Certificate of Origin\nCountry of Origin: XX")
 
@@ -393,9 +384,62 @@ def test_certificate_present_with_unreadable_country_keeps_proof_but_requires_or
     assert bundle.origin_evidence.claimed_origin is None
     assert [fact.value for fact in bundle.origin_evidence.invalid_country_codes] == ["XX"]
     assert context.source_country is None
-    assert context.proof_available is True
-    assert context.proof_type == "certificate_of_origin"
-    assert context.proof_evidence
-    assert context.proof_evidence[0].status == "needs_review"
+    assert context.proof_available is None
+    assert context.proof_type is None
+    assert context.proof_evidence == []
     assert proof_failure is None
-    assert "proof_or_licence_present" not in proof_missing
+    assert proof_missing == ["proof_or_licence_present"]
+
+
+def test_invoice_statement_and_rex_are_separate_typed_origin_evidence() -> None:
+    """Invoice declaration wording remains the proof candidate; REX is authorization only."""
+
+    bundle = DocumentReconciler(parallel_enabled=False).reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=(
+                    PRIMARY_INVOICE
+                    + "Country of Origin: Bangladesh\n"
+                    + "The exporter of the products covered by this document declares that, "
+                    + "except where otherwise clearly indicated, these products are of "
+                    + "Bangladesh preferential origin. REX No BDREX12345.\n"
+                    + "Statement on origin.\n"
+                ),
+                is_primary=True,
+                confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+                confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                page_range=[1],
+            )
+        ]
+    )
+
+    assert bundle.documents[0].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert {proof.evidence_type for proof in bundle.origin_evidence.proofs} == {
+        "statement_on_origin",
+        "rex",
+    }
+    context = _origin_context(bundle)
+    assert context.proof_type == "Statement on origin"
+    assert context.proof_available is None
+    assert [proof.evidence_type for proof in context.proof_evidence] == [
+        "statement_on_origin",
+        "rex",
+    ]
+
+
+def test_generic_certificate_confirms_country_but_not_preferential_proof() -> None:
+    """A generic certificate of origin is non-preferential country evidence only."""
+
+    bundle = _bundle_with_supporting_origin(
+        "Certificate of Origin\nCountry of Origin: Germany"
+    )
+
+    assert _normalized_line(bundle).origin_country == "DE"
+    assert len(bundle.origin_evidence.proofs) == 1
+    assert bundle.origin_evidence.proofs[0].value == "certificate_of_origin"
+    assert bundle.origin_evidence.proofs[0].evidence_type == "other"
+    context = _origin_context(bundle)
+    assert context.proof_available is None
+    assert context.proof_type is None
+    assert context.proof_evidence == []

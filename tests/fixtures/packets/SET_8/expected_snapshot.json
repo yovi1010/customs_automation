@@ -6,13 +6,57 @@
         "missing_information": [
           "package.package_count",
           "reviewer_decision_required",
-          "agreement_selection",
-          "decl-line-001:cascade_blocker:1"
+          "agreement_selection"
+        ],
+        "status": "requires_input"
+      },
+      {
+        "line_id": "decl-line-002",
+        "missing_information": [
+          "package.package_count",
+          "reviewer_decision_required",
+          "agreement_selection"
         ],
         "status": "requires_input"
       }
     ],
     "validation": []
+  },
+  "canonical_readiness": {
+    "dimensions": {
+      "bg415a_mapping": "not_checked",
+      "classification": "needs_review",
+      "declaration_lines": "blocked",
+      "duty": "ready",
+      "external_business_rules": "not_checked",
+      "extraction": "ready",
+      "origin": "needs_review",
+      "packet_completeness": "ready",
+      "review": "ready",
+      "taric_ntm": "needs_review",
+      "triage_segmentation": "ready",
+      "valuation": "needs_review",
+      "xsd": "not_checked"
+    },
+    "issue_ids": [
+      "filing.classification.decl-line-001.0",
+      "filing.classification.decl-line-002.0",
+      "completeness.decl-line-001.classification.approval",
+      "completeness.decl-line-001.origin.action.origin:agreement_selection",
+      "completeness.decl-line-001.origin.evidence",
+      "completeness.decl-line-002.classification.approval",
+      "completeness.decl-line-002.origin.action.origin:agreement_selection",
+      "completeness.decl-line-002.origin.evidence",
+      "filing.origin.decl-line-001.0",
+      "filing.origin.decl-line-002.0",
+      "filing.taric_ntm.decl-line-001.0",
+      "filing.taric_ntm.decl-line-002.0",
+      "taric_enrichment:provisional_not_approved:decl-line-001",
+      "taric_enrichment:provisional_not_approved:decl-line-002",
+      "filing.valuation.decl-line-001.0",
+      "filing.valuation.decl-line-002.0"
+    ],
+    "status": "blocked"
   },
   "classification_workbench_candidates": [
     {
@@ -21,22 +65,37 @@
         {
           "description": "Phosphoric acid and polyphosphoric acids",
           "rank": 1,
-          "reasoning": "Rejected by TARIC child evidence gate: 8-digit/CN heading padded with 00 is incomplete because sibling 10-digit TARIC splits are available.",
-          "selected": false,
-          "source": "model_primary",
-          "taric_code": "2809200000"
-        },
-        {
-          "description": "Phosphoric acid and polyphosphoric acids",
-          "rank": 2,
-          "reasoning": "Added by TARIC child evidence gate from phosphoric acid concentration/CAS evidence. Selected by TARIC child evidence gate: phosphoric acid concentration/CAS evidence supports specific child 2809200010.",
+          "reasoning": "Selected by TARIC child evidence gate: phosphoric acid concentration/CAS evidence supports specific child 2809200010.",
           "selected": true,
-          "source": "deterministic_rule",
+          "source": "model_primary",
           "taric_code": "2809200010"
         }
       ],
       "decision_status": "pending",
       "line_id": "decl-line-001",
+      "review_actions": [
+        {
+          "action_id": "reviewer_decision_required",
+          "blocking": true,
+          "field_path": null
+        }
+      ],
+      "selected_candidate": "2809200010"
+    },
+    {
+      "can_advance_to_taric_enrichment": false,
+      "candidates": [
+        {
+          "description": "Phosphoric acid and polyphosphoric acids",
+          "rank": 1,
+          "reasoning": "Selected by TARIC child evidence gate: phosphoric acid concentration/CAS evidence supports specific child 2809200010.",
+          "selected": true,
+          "source": "model_primary",
+          "taric_code": "2809200010"
+        }
+      ],
+      "decision_status": "pending",
+      "line_id": "decl-line-002",
       "review_actions": [
         {
           "action_id": "reviewer_decision_required",
@@ -67,13 +126,34 @@
   ],
   "duty_treatment": [
     {
-      "duty_amount": 2302.25,
-      "duty_due_final": "2302.25",
+      "duty_amount": 506.77,
+      "duty_due_final": "506.77",
       "duty_due_provisional": null,
       "duty_rate": 5.5,
       "duty_rate_mfn": "5.5",
       "duty_rate_preferential": null,
       "line_id": "decl-line-001",
+      "movement_free_circulation_document": "A.TR",
+      "non_preferential_origin_country": "CN",
+      "preference_available": false,
+      "preference_claimed": false,
+      "preference_needs_review": false,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "review_required": false,
+      "route": "ordinary_duty",
+      "status": "selected",
+      "treatment_basis": "MFN_DUTY",
+      "why_not_preferential": null
+    },
+    {
+      "duty_amount": 1462.3,
+      "duty_due_final": "1462.30",
+      "duty_due_provisional": null,
+      "duty_rate": 5.5,
+      "duty_rate_mfn": "5.5",
+      "duty_rate_preferential": null,
+      "line_id": "decl-line-002",
       "movement_free_circulation_document": "A.TR",
       "non_preferential_origin_country": "CN",
       "preference_available": false,
@@ -93,12 +173,12 @@
     "dispatch_country": "China",
     "freight_amounts": [],
     "freight_currency": null,
-    "goods_value": "41,859.00 USD",
+    "goods_value": null,
     "incoterm": "CIF",
     "incoterm_named_place": "Varna",
     "invoice_date": {
-      "parsed_date": "2026-03-12",
-      "raw_date": "2026-03-12",
+      "parsed_date": "2020-10-02",
+      "raw_date": "2020-10-02",
       "requires_confirmation": false,
       "status": "parsed"
     },
@@ -115,10 +195,21 @@
       "hs_code": null,
       "line_id": "goods-001",
       "origin_country": null,
-      "quantity": "54000",
+      "quantity": "13.3",
       "source_document_type": "commercial_invoice",
-      "unit": "KG",
-      "value": "41859.0 USD"
+      "unit": "MT",
+      "value": "10773.0 USD"
+    },
+    {
+      "currency": "USD",
+      "description": "phosphoric acid 85%",
+      "hs_code": null,
+      "line_id": "goods-002",
+      "origin_country": null,
+      "quantity": "39.6",
+      "source_document_type": "commercial_invoice",
+      "unit": "MT",
+      "value": "31086.0 USD"
     }
   ],
   "job_status": "complete",
@@ -130,10 +221,22 @@
       "hs_code": "2809200010",
       "line_id": "decl-line-001",
       "origin_country": "CN",
-      "quantity": 54000.0,
+      "quantity": 13.3,
       "source_line_id": "goods-001",
-      "unit": "KG",
-      "value": "41859.0 USD"
+      "unit": "MT",
+      "value": "10773.0 USD"
+    },
+    {
+      "confidence": 0.704,
+      "currency": "USD",
+      "description": "phosphoric acid 85%",
+      "hs_code": "2809200010",
+      "line_id": "decl-line-002",
+      "origin_country": "CN",
+      "quantity": 39.6,
+      "source_line_id": "goods-002",
+      "unit": "MT",
+      "value": "31086.0 USD"
     }
   ],
   "origin_result": [
@@ -149,6 +252,34 @@
       "duty_treatment_status": "not_selected",
       "finality": "requires_input",
       "line_id": "decl-line-001",
+      "movement_free_circulation_document": null,
+      "non_preferential_origin_country": "CN",
+      "preference_available": false,
+      "preference_claimed": false,
+      "preference_eligible": null,
+      "preference_needs_review": false,
+      "preferential_origin_country": null,
+      "preferential_origin_statement": null,
+      "proof_type": null,
+      "required_evidence": [
+        "agreement_selection"
+      ],
+      "source_country": "CN",
+      "status": "missing_evidence",
+      "taric_code": "2809200010"
+    },
+    {
+      "agreement_slug": null,
+      "blocking_reasons": [
+        "Select a preferential agreement, choose A.TR customs-union treatment, or mark no preferential claim. A generic certificate of origin supports country origin only; it does not prove preferential origin by itself.",
+        "Missing origin evidence: agreement_selection"
+      ],
+      "country_of_origin_status": "present",
+      "destination_market": "BG",
+      "duty_treatment_route": "ordinary_duty",
+      "duty_treatment_status": "not_selected",
+      "finality": "requires_input",
+      "line_id": "decl-line-002",
       "movement_free_circulation_document": null,
       "non_preferential_origin_country": "CN",
       "preference_available": false,
@@ -190,23 +321,45 @@
       "description": "phosphoric acid 85%",
       "line_id": "decl-line-001",
       "taric_code": "2809200010"
+    },
+    {
+      "description": "phosphoric acid 85%",
+      "line_id": "decl-line-002",
+      "taric_code": "2809200010"
     }
   ],
   "taric_enrichment_state": [
     {
-      "alternative_candidate_codes": [
-        "2809200000"
-      ],
+      "alternative_candidate_codes": [],
+      "applicability_status": "resolved",
+      "base_duty_rate": null,
       "blocking_action_count": 0,
+      "candidate_duty_rate": null,
+      "discovery_status": "checked",
+      "effective_duty_rate": null,
       "failure_reason": "",
       "line_id": "decl-line-001",
+      "mfn_duty_rate": 5.5,
+      "status": "provisional_not_approved",
+      "taric_code": "2809200010"
+    },
+    {
+      "alternative_candidate_codes": [],
+      "applicability_status": "resolved",
+      "base_duty_rate": null,
+      "blocking_action_count": 0,
+      "candidate_duty_rate": null,
+      "discovery_status": "checked",
+      "effective_duty_rate": null,
+      "failure_reason": "",
+      "line_id": "decl-line-002",
       "mfn_duty_rate": 5.5,
       "status": "provisional_not_approved",
       "taric_code": "2809200010"
     }
   ],
   "valuation_worksheet": {
-    "can_approve": false,
+    "can_approve": true,
     "currency": "USD",
     "declaration_currency": "BGN",
     "declaration_exchange_rate": "1.95583",
@@ -214,69 +367,101 @@
     "incoterm": "CIF",
     "lines": [
       {
-        "currency": "USD",
-        "customs_value": "41859.00",
+        "currency": "EUR",
+        "customs_value": "9213.973949678653052668176682",
         "declaration_currency_output": {
           "currency": "BGN",
-          "customs_value": "81869.09",
-          "duty_amount": "4502.81",
+          "customs_value": "18020.97",
+          "duty_amount": "991.16",
           "exchange_rate": "1.95583",
           "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
           "notes": [
             "exchange_basis=EUR_to_BGN_1.95583"
           ],
           "review_required": false,
-          "total_landed_cost": "86371.90"
+          "total_landed_cost": "19012.11"
         },
         "description": "phosphoric acid 85%",
-        "duty_amount": "2302.25",
+        "duty_amount": "506.77",
         "duty_rate": "5.5",
         "duty_status": "calculated",
-        "exchange_rate_used": null,
+        "exchange_rate_used": "0.85528394594622231993578173972175495825301790032876",
         "finality": "final",
         "line_id": "decl-line-001",
         "notes": [
           "packaging_note_not_classified_as_goods_line",
+          "approved_customs_quote=1.67279 BGN/USD",
           "exchange_basis=EUR_to_BGN_1.95583"
         ],
         "review_actions": [
-          {
-            "action_id": "decl-line-001:cascade_blocker:1",
-            "blocking": true,
-            "field_path": null
-          },
           {
             "action_id": "decl-line-001:cascade_review_required",
             "blocking": false,
             "field_path": null
           }
         ],
-        "transaction_value": "41859.00"
+        "transaction_value": "9213.973949678653052668176682"
+      },
+      {
+        "currency": "EUR",
+        "customs_value": "26587.35674368426703752371116",
+        "declaration_currency_output": {
+          "currency": "BGN",
+          "customs_value": "52000.35",
+          "duty_amount": "2860.01",
+          "exchange_rate": "1.95583",
+          "exchange_rate_source": "Bulgarian National Bank fixed EUR/BGN rate",
+          "notes": [
+            "exchange_basis=EUR_to_BGN_1.95583"
+          ],
+          "review_required": false,
+          "total_landed_cost": "54860.37"
+        },
+        "description": "phosphoric acid 85%",
+        "duty_amount": "1462.30",
+        "duty_rate": "5.5",
+        "duty_status": "calculated",
+        "exchange_rate_used": "0.85528394594622231993578173972175495825301790032876",
+        "finality": "final",
+        "line_id": "decl-line-002",
+        "notes": [
+          "packaging_note_not_classified_as_goods_line",
+          "approved_customs_quote=1.67279 BGN/USD",
+          "exchange_basis=EUR_to_BGN_1.95583"
+        ],
+        "review_actions": [
+          {
+            "action_id": "decl-line-002:cascade_review_required",
+            "blocking": false,
+            "field_path": null
+          }
+        ],
+        "transaction_value": "26587.35674368426703752371116"
       }
     ],
     "review_actions": [
       {
         "action_id": "docbundle-80ac9019246b:charge:invoice-value",
         "blocking": false,
-        "field_path": "invoice.goods_value"
-      },
-      {
-        "action_id": "decl-line-001:cascade_blocker:1",
-        "blocking": true,
-        "field_path": null
+        "field_path": "invoice.total_amount"
       },
       {
         "action_id": "decl-line-001:cascade_review_required",
         "blocking": false,
         "field_path": null
+      },
+      {
+        "action_id": "decl-line-002:cascade_review_required",
+        "blocking": false,
+        "field_path": null
       }
     ],
     "shipment_id": "docbundle-80ac9019246b",
-    "total_customs_value_declaration_currency": "81869.09",
-    "total_customs_value_eur": "41859.00",
-    "total_duty_amount_declaration_currency": "4502.81",
-    "total_duty_amount_eur": "2302.25",
-    "total_landed_cost_declaration_currency": "86371.90",
-    "total_landed_cost_eur": "44161.25"
+    "total_customs_value_declaration_currency": "70021.32",
+    "total_customs_value_eur": "35801.33",
+    "total_duty_amount_declaration_currency": "3851.17",
+    "total_duty_amount_eur": "1969.07",
+    "total_landed_cost_declaration_currency": "73872.48",
+    "total_landed_cost_eur": "37770.40"
   }
 }

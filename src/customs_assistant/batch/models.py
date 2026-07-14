@@ -987,6 +987,7 @@ class BatchJob(BaseModel):
 
     # Invoice metadata (extracted from document)
     invoice_date: date | None = None  # Extracted invoice date for FX rate lookup
+    regulatory_effective_date: date | None = None  # Explicit legal date for TARIC/customs rules
 
     # Structured context from supporting documents (extracted once by LLM)
     supporting_context: SupportingDocContext | None = None

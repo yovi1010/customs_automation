@@ -271,12 +271,12 @@
     {
       "filename": "custom_import_inv.pdf",
       "expected_document_type": "service_invoice",
-      "expected_role": "ignore",
+      "expected_role": "supporting_valuation",
       "expected_segments": [
         {
           "page_range": [1],
           "document_type": "service_invoice",
-          "role": "ignore"
+          "role": "supporting_valuation"
         }
       ],
       "pages": [

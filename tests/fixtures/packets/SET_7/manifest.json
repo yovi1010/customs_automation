@@ -34,6 +34,96 @@
         "field_segment_1_role": "primary_goods_invoice",
         "field_segment_1_primary": "true"
       }
+    },
+    {
+      "file_id": 2,
+      "filename": "SET_7_grade_A_COA.pdf",
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "CERTIFICATE OF ANALYSIS\nProduct: EPS grade A\nBatch No: A-001\nDescription Quantity Unit Price Total\nTest result: Pentane 5.8 %\nTest method: laboratory GC\nSpecification: 5.0 - 7.0 %"
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "certificate_of_analysis",
+          "role": "supporting_goods_detail",
+          "page_range": [1],
+          "evidence_snippets": ["CERTIFICATE OF ANALYSIS Batch No A-001 Test result"]
+        }
+      ]
+    },
+    {
+      "file_id": 3,
+      "filename": "SET_7_grade_B_COA.pdf",
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "CERTIFICATE OF ANALYSIS\nProduct: EPS grade B\nBatch No: B-001\nDescription Quantity Unit Price Total\nTest result: Pentane 5.9 %\nTest method: laboratory GC\nSpecification: 5.0 - 7.0 %"
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "certificate_of_analysis",
+          "role": "supporting_goods_detail",
+          "page_range": [1],
+          "evidence_snippets": ["CERTIFICATE OF ANALYSIS Batch No B-001 Test result"]
+        }
+      ]
+    },
+    {
+      "file_id": 4,
+      "filename": "SET_7_grade_C_COA.pdf",
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "CERTIFICATE OF ANALYSIS\nProduct: EPS grade C\nBatch No: C-001\nDescription Quantity Unit Price Total\nTest result: Pentane 6.0 %\nTest method: laboratory GC\nSpecification: 5.0 - 7.0 %"
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "certificate_of_analysis",
+          "role": "supporting_goods_detail",
+          "page_range": [1],
+          "evidence_snippets": ["CERTIFICATE OF ANALYSIS Batch No C-001 Test result"]
+        }
+      ]
+    },
+    {
+      "file_id": 5,
+      "filename": "SET_7_grade_D_COA.pdf",
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "CERTIFICATE OF ANALYSIS\nProduct: EPS grade D\nBatch No: D-001\nDescription Quantity Unit Price Total\nTest result: Pentane 6.1 %\nTest method: laboratory GC\nSpecification: 5.0 - 7.0 %"
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "certificate_of_analysis",
+          "role": "supporting_goods_detail",
+          "page_range": [1],
+          "evidence_snippets": ["CERTIFICATE OF ANALYSIS Batch No D-001 Test result"]
+        }
+      ]
+    },
+    {
+      "file_id": 6,
+      "filename": "SET_7_grade_E_COA.pdf",
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "CERTIFICATE OF ANALYSIS\nProduct: EPS grade E\nBatch No: E-001\nDescription Quantity Unit Price Total\nTest result: Pentane 6.2 %\nTest method: laboratory GC\nSpecification: 5.0 - 7.0 %"
+        }
+      ],
+      "triage_groups": [
+        {
+          "document_type": "certificate_of_analysis",
+          "role": "supporting_goods_detail",
+          "page_range": [1],
+          "evidence_snippets": ["CERTIFICATE OF ANALYSIS Batch No E-001 Test result"]
+        }
+      ]
     }
   ],
   "classifications": [

@@ -17,7 +17,10 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationFactCategory,
     DeclarationGoodsLine,
     DocumentBundle,
+    GoodsLineCandidate,
     InvoiceDeclarationFacts,
+    InvoiceLineExtractionResult,
+    InvoiceLineExtractionState,
 )
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.review_state import initialize_packet_review_state
@@ -31,7 +34,9 @@ from customs_assistant.batch.line_set_integrity import (
     line_set_snapshot_from_normalized_lines,
     line_set_snapshot_from_processed_items,
     line_set_snapshot_from_reviewed_rows,
+    pipeline_line_set_integrity_report,
 )
+from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 
 from .batch_set1_helpers import FakeClassifier, hostalen_classification_result
@@ -137,6 +142,90 @@ def test_unmatched_source_and_unexplained_final_rows_are_blocking() -> None:
     assert "unexplained_result_rows" in issue_codes
 
 
+def test_primary_invoice_candidate_lost_before_normalization_is_blocking() -> None:
+    """The extraction ledger detects a SET_8-style row lost from declaration facts."""
+
+    bundle = DocumentBundle(
+        bundle_id="audit-batch-020-set8-row-loss",
+        primary_goods_document="commercial_invoice.pdf",
+        invoice_line_extraction=InvoiceLineExtractionResult(
+            candidates=[
+                _candidate(
+                    description="Phosphoric acid 85.19%",
+                    quantity=Decimal("13.3"),
+                    value=Decimal("10773"),
+                    row_number=1,
+                ),
+                _candidate(
+                    description="Phosphoric acid 85.19%",
+                    quantity=Decimal("39.6"),
+                    value=Decimal("31086"),
+                    row_number=2,
+                ),
+            ],
+            state=InvoiceLineExtractionState.COMPLETE,
+            coverage_invariants_passed=True,
+        ),
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                goods_value=_fact("invoice.goods_value", "41859 USD"),
+                total_amount=_fact("invoice.total_amount", "41859 USD"),
+            ),
+            goods={
+                "lines": [
+                    DeclarationGoodsLine(
+                        line_id="goods-001",
+                        description=_fact("goods.goods-001.description", "Phosphoric acid 85.19%"),
+                        quantity=_fact("goods.goods-001.quantity", "13.3"),
+                        unit=_fact("goods.goods-001.unit", "MT"),
+                        value=_fact("goods.goods-001.value", "10773"),
+                        currency=_fact("goods.goods-001.currency", "USD"),
+                    )
+                ]
+            },
+        ),
+    )
+    normalization = normalize_declaration_lines(bundle.declaration_facts)
+
+    report = pipeline_line_set_integrity_report(
+        bundle=bundle,
+        normalization=normalization,
+    )
+
+    assert report.status == "blocked"
+    assert report.snapshots[0].line_count == 2
+    assert report.snapshots[0].total_quantity == Decimal("52.9")
+    assert report.snapshots[0].total_amount == Decimal("41859")
+    assert "unmatched_source_rows" in {issue.code for issue in report.issues}
+
+
+def test_incomplete_invoice_line_extraction_blocks_even_when_rows_reconcile() -> None:
+    """A partial extraction state cannot be relabelled ready by equal row totals."""
+
+    bundle = _set7_bundle()
+    bundle.primary_goods_document = "commercial_invoice.pdf"
+    bundle.invoice_line_extraction = InvoiceLineExtractionResult(
+        candidates=[
+            _candidate(
+                description=f"Expandable polystyrene grade {grade}",
+                quantity=Decimal("20000"),
+                value=Decimal("25000"),
+                row_number=index,
+            )
+            for index, grade in enumerate(("BF395M", "BF295", "BF215", "BF105", "BF85"), start=1)
+        ],
+        state=InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+        coverage_invariants_passed=False,
+        unresolved_gaps=["invoice_total_unreconciled"],
+    )
+    normalization = normalize_declaration_lines(bundle.declaration_facts)
+
+    report = pipeline_line_set_integrity_report(bundle=bundle, normalization=normalization)
+
+    assert report.status == "blocked"
+    assert "invoice_line_extraction_incomplete" in {issue.code for issue in report.issues}
+
+
 def test_split_requires_attributable_event_and_then_reconciles() -> None:
     """A source identity change passes only with split actor, reason and mapping."""
 
@@ -197,6 +286,58 @@ def test_split_requires_attributable_event_and_then_reconciles() -> None:
     )
     ready = build_line_set_integrity_report([extraction, review], change_events=[event])
     assert ready.status == "ready"
+
+
+def test_merge_event_is_blocked_even_when_mapping_is_attributable() -> None:
+    """Classification grouping cannot authorize a destructive declaration-row merge."""
+
+    extraction = line_set_snapshot_from_processed_items(
+        [
+            ProcessedLineItem(
+                line_number=index,
+                line_id=f"source-{index}",
+                source_line_id=f"source-{index}",
+                description="Same product",
+                quantity=quantity,
+                unit="MT",
+                invoice_value=value,
+                currency="USD",
+            )
+            for index, (quantity, value) in enumerate(((13.3, 10773), (39.6, 31086)), start=1)
+        ],
+        stage=LineSetStage.EXTRACTION,
+    )
+    grouped = line_set_snapshot_from_processed_items(
+        [
+            ProcessedLineItem(
+                line_number=1,
+                line_id="merged-source",
+                source_line_id="merged-source",
+                description="Same product",
+                quantity=52.9,
+                unit="MT",
+                invoice_value=41859,
+                currency="USD",
+            )
+        ],
+        stage=LineSetStage.NORMALIZATION,
+    )
+    event = LineSetChangeEvent(
+        event_id="forbidden-merge",
+        change_type=LineSetChangeType.MERGE,
+        from_stage=LineSetStage.EXTRACTION,
+        to_stage=LineSetStage.NORMALIZATION,
+        source_line_ids=("source-1", "source-2"),
+        result_line_ids=("merged-source",),
+        actor_id="grouping-engine",
+        reason="Same product classification group.",
+        occurred_at=datetime(2026, 7, 14, tzinfo=UTC),
+    )
+
+    report = build_line_set_integrity_report([extraction, grouped], change_events=[event])
+
+    assert report.status == "blocked"
+    assert "declaration_line_merge_not_permitted" in {issue.code for issue in report.issues}
 
 
 @pytest.mark.asyncio
@@ -343,4 +484,30 @@ def _fact(key: str, value: str) -> DeclarationFact:
         ),
         value=value,
         confidence=0.98,
+    )
+
+
+def _candidate(
+    *,
+    description: str,
+    quantity: Decimal,
+    value: Decimal,
+    row_number: int,
+) -> GoodsLineCandidate:
+    return GoodsLineCandidate(
+        description=description,
+        quantity=float(quantity),
+        value=float(value),
+        unit="MT",
+        currency="USD",
+        source_document_type="commercial_invoice",
+        provenance=[
+            EvidenceProvenance(
+                source_document="commercial_invoice.pdf",
+                source_type="table",
+                field_path=f"invoice.lines[{row_number}]",
+                table_id="invoice-lines",
+                row_number=row_number,
+            )
+        ],
     )

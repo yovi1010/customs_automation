@@ -26,6 +26,7 @@ from customs_assistant.batch.declaration_line_grouping import (
     group_declaration_lines_for_review,
 )
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine, normalize_declaration_lines
+from customs_assistant.batch.document_intelligence.models import TechnicalAnalysisRow
 from customs_assistant.batch.models import BatchJob
 from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricEnrichment,
@@ -35,12 +36,14 @@ from customs_assistant.batch.taric_enrichment import (
 )
 from customs_assistant.core.duty_service import (
     DutyResult,
+    TaricDutyMeasure,
     TaricDutyLookupOutcome,
     TaricDutyService,
 )
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
+    EvidenceProvenance,
     TaricMeasureRisk,
     ValuationResult,
 )
@@ -148,6 +151,59 @@ class FakeTaricRiskProvider:
         self.calls.append((taric_code, origin_country))
         self.reference_dates.append(reference_date)
         return DutyResult(rate=6.5, measure_risks=list(self.measure_risks))
+
+
+class Set8ConditionalTaricProvider:
+    """Synthetic SET_8 measure set with base duty and conditional suspension."""
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        *,
+        reference_date: date | str | None = None,
+    ) -> DutyResult:
+        assert (taric_code, origin_country, reference_date) == (
+            "2809200010",
+            "CN",
+            date(2020, 10, 2),
+        )
+        base = TaricDutyMeasure(
+            measure_type_id=103,
+            description="Third country duty",
+            duty_rate=5.5,
+            valid_from="2020-01-01",
+        )
+        suspension = TaricDutyMeasure(
+            measure_type_id=112,
+            description="Autonomous tariff suspension for phosphoric acid",
+            duty_rate=0.0,
+            valid_from="2020-01-01",
+            footnotes=("Phosphoric acid containing not less than 85% by weight",),
+            conditions=("product_scope_confirmed",),
+        )
+        evaluation = TaricDutyService().evaluate_duty_measures(
+            [base, suspension],
+            origin_country=origin_country,
+            reference_date=reference_date,
+        )
+        return DutyResult(
+            rate=None,
+            base_rate=evaluation.base_rate,
+            effective_rate=None,
+            measure_evaluation=evaluation,
+            reviewer_questions=list(evaluation.reviewer_questions),
+            lookup_outcome=evaluation.lookup_outcome,
+            measure_risks=[
+                TaricMeasureRisk(
+                    code=taric_code,
+                    measure_type_id=112,
+                    label="Autonomous tariff suspension",
+                    risk_category="suspension",
+                    severity="review_required",
+                )
+            ],
+        )
 
 
 class FailingTaricRiskProvider:
@@ -299,8 +355,8 @@ async def test_taric_enrichment_forwards_effective_date_to_provider() -> None:
 
 
 @pytest.mark.asyncio
-async def test_taric_enrichment_blocks_incomplete_regulatory_context_without_call() -> None:
-    """Missing mandatory legal context must be reviewable and skip the provider."""
+async def test_taric_discovery_runs_before_applicability_is_complete() -> None:
+    """Missing procedure blocks the rate, not dated measure discovery."""
 
     provider = DateRequiredTaricRiskProvider()
     enrichment = await enrich_declaration_taric_line(
@@ -315,10 +371,104 @@ async def test_taric_enrichment_blocks_incomplete_regulatory_context_without_cal
         duty_service=provider,
     )
 
-    assert provider.calls == []
+    assert provider.calls == [("2809200010", "CN", date(2020, 10, 2))]
+    assert enrichment.discovery_status == "checked"
+    assert enrichment.applicability_status == "needs_review"
     assert enrichment.status == "not_checked"
+    assert enrichment.mfn_duty_rate is None
     assert enrichment.blocking_action_count == 1
     assert "customs procedure" in enrichment.failure_reason
+
+
+@pytest.mark.asyncio
+async def test_grouped_lines_cache_historical_measure_discovery_once() -> None:
+    """Identical grouped rows reuse one code/date/origin/destination discovery call."""
+
+    line, approved = await _approved_line_and_workbench()
+    second_line = line.model_copy(
+        update={
+            "line_id": "decl-line-second",
+            "source_line_id": "goods-second",
+            "quantity": 2,
+            "value": "200.00",
+        },
+        deep=True,
+    )
+    second_workbench = approved.model_copy(
+        update={
+            "line_id": second_line.line_id,
+            "source_line_id": second_line.source_line_id,
+        },
+        deep=True,
+    )
+    provider = FakeTaricRiskProvider()
+
+    enrichments = await enrich_approved_declaration_taric_lines(
+        [line, second_line],
+        [approved, second_workbench],
+        duty_service=provider,
+        reference_date=date(2020, 10, 2),
+        destination_country="BG",
+        customs_procedure="4000",
+        preference="none",
+    )
+
+    assert provider.calls == [("3901209000", "DE")]
+    assert len(enrichments) == 2
+    assert all(enrichment.discovery_status == "checked" for enrichment in enrichments)
+    assert all(enrichment.applicability_status == "resolved" for enrichment in enrichments)
+
+
+@pytest.mark.asyncio
+async def test_set8_coa_supports_suspension_threshold_but_requires_reviewer() -> None:
+    """85.19% COA evidence exposes the 0% candidate without finalizing it."""
+
+    enrichment = await enrich_declaration_taric_line(
+        DeclarationTaricLineContext(
+            line_id="set8-phosphoric-row-1",
+            taric_code="2809200010",
+            origin_country="CN",
+            reference_date=date(2020, 10, 2),
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+            description="Phosphoric acid 85% technical grade",
+            technical_analysis_rows=[
+                TechnicalAnalysisRow(
+                    product_description="Phosphoric acid 85% technical grade",
+                    analyte="Acid content",
+                    result="85.19",
+                    unit="%",
+                    lot_batch_number="PA-2020-10-02",
+                    source_provenance=[
+                        EvidenceProvenance(
+                            source_document="certificate_of_analysis.pdf",
+                            source_type="certificate_of_analysis",
+                            field_path="technical.analysis_rows[1]",
+                            page_number=1,
+                            table_id="coa-results",
+                            row_number=1,
+                        )
+                    ],
+                )
+            ],
+        ),
+        duty_service=Set8ConditionalTaricProvider(),
+    )
+
+    assert enrichment.discovery_status == "checked"
+    assert enrichment.applicability_status == "needs_review"
+    assert enrichment.status == "not_checked"
+    assert enrichment.base_duty_rate == 5.5
+    assert enrichment.conditional_duty_rates == [0.0]
+    assert enrichment.effective_duty_rate is None
+    assert enrichment.mfn_duty_rate is None
+    assert len(enrichment.condition_evidence) == 1
+    evidence = enrichment.condition_evidence[0]
+    assert evidence.status == "needs_review"
+    assert evidence.matched_attributes == ["product_identity", "concentration"]
+    assert evidence.source_references[0].source_document == "certificate_of_analysis.pdf"
+    assert "reviewer must confirm" in evidence.reason
 
 
 def test_legacy_checked_enrichment_without_context_is_downgraded() -> None:
@@ -673,6 +823,7 @@ async def test_pipeline_flows_enrichments_into_group_taric_status(
     job = BatchJob(
         job_id="taric-enrichment-pipeline",
         document_bundle=bundle,
+        regulatory_effective_date=date(2024, 2, 9),
         customs_procedure="4000",
         preference_claim="none",
     )
@@ -725,9 +876,10 @@ async def test_pipeline_backfills_item_duty_rate_from_taric_enrichment(
 
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
         job=BatchJob(
-            job_id="taric-duty-backfill",
-            document_bundle=bundle,
-            customs_procedure="4000",
+                job_id="taric-duty-backfill",
+                document_bundle=bundle,
+                regulatory_effective_date=date(2024, 2, 9),
+                customs_procedure="4000",
             preference_claim="none",
         ),
         document_bundle=bundle,
@@ -775,9 +927,10 @@ async def test_pipeline_provider_failure_keeps_taric_completeness_not_checked(
 
     result = await BatchDecisionPipeline(default_taric_risk_provider=provider).run(
         job=BatchJob(
-            job_id="taric-failure-pipeline",
-            document_bundle=bundle,
-            customs_procedure="4000",
+                job_id="taric-failure-pipeline",
+                document_bundle=bundle,
+                regulatory_effective_date=date(2024, 2, 9),
+                customs_procedure="4000",
             preference_claim="none",
         ),
         document_bundle=bundle,

@@ -15,6 +15,7 @@ from app.main import (
 from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel
 from customs_assistant.batch.document_intelligence import (
     DocumentInput,
+    ExtractionProfile,
     DocumentReconciler,
     DocumentRole,
     DocumentTriageClassifier,
@@ -476,6 +477,8 @@ async def test_service_invoice_cannot_become_primary_for_single_bundled_pdf() ->
         pages,
         filename="service_bundle.pdf",
     )
+    assert triage.groups[0].role is DocumentRole.SUPPORTING_VALUATION
+    assert triage.groups[0].recommended_extraction_profile is ExtractionProfile.VALUATION
     files = [{"id": 88, "filename": "service_bundle.pdf", "is_primary": True}]
     form = {
         "document_file_id": "88",

@@ -3,13 +3,15 @@ import datetime
 import logging
 import sqlite3
 import threading
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
 
 import defusedxml.ElementTree as ET
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.core.config import ECBConfig, get_ecb_config
+from customs_assistant.core.money import MoneyAmount
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,65 @@ class ExchangeRate(BaseModel):
     rate: Decimal
     reference_date: datetime.date
     fetched_at: datetime.datetime = Field(default_factory=datetime.datetime.now)
+
+
+class CustomsExchangeRateQuote(BaseModel):
+    """Auditable declaration-grade currency quote.
+
+    The rate is expressed as declaration-currency units per one transaction-
+    currency unit. Conversion retains full ``Decimal`` precision; rounding is
+    applied only when a declaration amount is requested.
+    """
+
+    transaction_currency: str
+    declaration_currency: str
+    requested_customs_date: datetime.date
+    customs_reference_date: datetime.date
+    observed_source_date: datetime.date | None = None
+    rate: Decimal | None = Field(default=None, gt=0)
+    source: str = ""
+    status: Literal["available", "needs_review", "not_available"]
+    reason: str = ""
+
+    @model_validator(mode="after")
+    def validate_availability(self) -> "CustomsExchangeRateQuote":
+        """Require a rate and observed date only for an available quote."""
+
+        self.transaction_currency = self.transaction_currency.strip().upper()
+        self.declaration_currency = self.declaration_currency.strip().upper()
+        if self.status == "available" and (
+            self.rate is None or self.observed_source_date is None
+        ):
+            raise ValueError("an available customs exchange-rate quote requires rate and source date")
+        if self.status == "not_available" and self.rate is not None:
+            raise ValueError("an unavailable customs exchange-rate quote cannot carry an applicable rate")
+        return self
+
+    def convert(self, amount: MoneyAmount) -> MoneyAmount:
+        """Convert a currency-labelled amount without intermediate rounding."""
+
+        source_currency = (amount.currency or "").strip().upper()
+        if not source_currency:
+            raise ValueError("source money amount requires an explicit currency")
+        if source_currency != self.transaction_currency:
+            raise ValueError(
+                "money currency does not match the customs exchange-rate quote"
+            )
+        if self.status != "available" or self.rate is None:
+            raise ValueError("customs exchange-rate quote is not available for conversion")
+        return MoneyAmount(
+            amount=amount.amount * self.rate,
+            currency=self.declaration_currency,
+            original_text=amount.original_text,
+        )
+
+    def declaration_amount(self, amount: MoneyAmount) -> Decimal:
+        """Return a two-decimal declaration output using ``ROUND_HALF_UP``."""
+
+        currency = (amount.currency or "").strip().upper()
+        if currency != self.declaration_currency:
+            raise ValueError("money currency does not match the declaration currency")
+        return amount.amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class UnsupportedCurrencyError(Exception):
@@ -44,10 +105,17 @@ class CurrencyService:
                     currency TEXT,
                     rate TEXT,
                     reference_date DATE,
+                    source_date DATE,
                     fetched_at TIMESTAMP,
                     PRIMARY KEY (currency, reference_date)
                 )
             """)
+            columns = {
+                row[1]
+                for row in self._conn.execute("PRAGMA table_info(rates)").fetchall()
+            }
+            if "source_date" not in columns:
+                self._conn.execute("ALTER TABLE rates ADD COLUMN source_date DATE")
             self._conn.commit()
 
     def close(self):
@@ -118,7 +186,7 @@ class CurrencyService:
                     f"Using fallback rate from {fetched_date} (Standard Customs Rule)."
                 )
 
-            self._cache_rate(currency, rate, ref_date)
+            self._cache_rate(currency, rate, ref_date, source_date=fetched_date)
             return rate
         except Exception as e:
             logger.error(f"Failed to fetch rate for {currency} on {ref_date}: {e}")
@@ -161,17 +229,162 @@ class CurrencyService:
             return Decimal(row[0]), datetime.date.fromisoformat(row[1])
         return None
 
-    def _cache_rate(self, currency: str, rate: Decimal, date: datetime.date):
+    def _get_cached_observation(
+        self,
+        currency: str,
+        date: datetime.date,
+    ) -> tuple[Decimal, datetime.date] | None:
+        """Return an exact-reference cached rate with its observed source date."""
+
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT rate, source_date FROM rates WHERE currency = ? AND reference_date = ?",
+                (currency, date.isoformat()),
+            )
+            row = cursor.fetchone()
+        if not row:
+            return None
+        source_date = datetime.date.fromisoformat(row[1]) if row[1] else date
+        return Decimal(row[0]), source_date
+
+    def _cache_rate(
+        self,
+        currency: str,
+        rate: Decimal,
+        date: datetime.date,
+        *,
+        source_date: datetime.date | None = None,
+    ):
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO rates "
+                "(currency, rate, reference_date, source_date, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?)",
                 (
                     currency,
                     str(rate),
                     date.isoformat(),
+                    (source_date or date).isoformat(),
                     datetime.datetime.now().isoformat(),
                 ),
             )
+
+    async def get_customs_exchange_rate_quote(
+        self,
+        transaction_currency: str,
+        customs_date: datetime.date,
+        *,
+        declaration_currency: str = "EUR",
+    ) -> CustomsExchangeRateQuote:
+        """Return a strict historical quote without arbitrary stale fallback.
+
+        Only EUR and BGN declaration outputs are supported by this customs
+        boundary. Provider failure becomes an explicit unavailable quote.
+        """
+
+        source_currency = transaction_currency.strip().upper()
+        target_currency = declaration_currency.strip().upper()
+        reference_date = self._get_penultimate_wednesday(customs_date)
+        if not source_currency:
+            return CustomsExchangeRateQuote(
+                transaction_currency="UNKNOWN",
+                declaration_currency=target_currency or "EUR",
+                requested_customs_date=customs_date,
+                customs_reference_date=reference_date,
+                status="not_available",
+                reason="Transaction currency is missing.",
+            )
+        if target_currency not in {"EUR", "BGN"}:
+            return CustomsExchangeRateQuote(
+                transaction_currency=source_currency,
+                declaration_currency=target_currency,
+                requested_customs_date=customs_date,
+                customs_reference_date=reference_date,
+                status="not_available",
+                reason="Declaration currency is not supported by the strict customs quote.",
+            )
+        if source_currency == target_currency:
+            return CustomsExchangeRateQuote(
+                transaction_currency=source_currency,
+                declaration_currency=target_currency,
+                requested_customs_date=customs_date,
+                customs_reference_date=reference_date,
+                observed_source_date=reference_date,
+                rate=Decimal("1"),
+                source="Currency identity",
+                status="available",
+            )
+
+        source_per_eur: Decimal
+        observed_date = reference_date
+        source_label = ""
+        if source_currency == "EUR":
+            source_per_eur = Decimal("1")
+            source_label = "EUR base currency"
+        elif source_currency == "BGN":
+            source_per_eur = Decimal("1.95583")
+            source_label = "Bulgarian National Bank fixed EUR/BGN rate"
+        else:
+            observation = self._get_cached_observation(source_currency, reference_date)
+            if observation is None:
+                try:
+                    observation = await self._fetch_from_ecb(source_currency, reference_date)
+                except Exception as exc:
+                    logger.warning(
+                        "Strict customs exchange rate unavailable for %s on %s: %s",
+                        source_currency,
+                        reference_date,
+                        type(exc).__name__,
+                    )
+                    return CustomsExchangeRateQuote(
+                        transaction_currency=source_currency,
+                        declaration_currency=target_currency,
+                        requested_customs_date=customs_date,
+                        customs_reference_date=reference_date,
+                        status="not_available",
+                        reason="Exact-reference customs exchange-rate retrieval failed; stale cache was not used.",
+                    )
+                self._cache_rate(
+                    source_currency,
+                    observation[0],
+                    reference_date,
+                    source_date=observation[1],
+                )
+            source_per_eur, observed_date = observation
+            if observed_date > reference_date or (reference_date - observed_date).days > 7:
+                candidate_target_per_eur = (
+                    Decimal("1") if target_currency == "EUR" else Decimal("1.95583")
+                )
+                return CustomsExchangeRateQuote(
+                    transaction_currency=source_currency,
+                    declaration_currency=target_currency,
+                    requested_customs_date=customs_date,
+                    customs_reference_date=reference_date,
+                    observed_source_date=observed_date,
+                    rate=(candidate_target_per_eur / source_per_eur),
+                    source="ECB SDMX historical observation",
+                    status="needs_review",
+                    reason="Observed ECB date is outside the accepted reference-date window.",
+                )
+            source_label = "ECB SDMX historical observation"
+
+        target_per_eur = Decimal("1") if target_currency == "EUR" else Decimal("1.95583")
+        direct_rate = target_per_eur / source_per_eur
+        target_label = (
+            ""
+            if target_currency == "EUR"
+            else "; Bulgarian National Bank fixed EUR/BGN conversion"
+        )
+        return CustomsExchangeRateQuote(
+            transaction_currency=source_currency,
+            declaration_currency=target_currency,
+            requested_customs_date=customs_date,
+            customs_reference_date=reference_date,
+            observed_source_date=observed_date,
+            rate=direct_rate,
+            source=f"{source_label}{target_label}",
+            status="available",
+        )
 
     async def _fetch_from_ecb(
         self, currency: str, date: datetime.date

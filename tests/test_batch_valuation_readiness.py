@@ -33,6 +33,7 @@ from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineIt
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.duty_service import DutyResult
 from customs_assistant.valuation.calculator import ValuationCalculator
+from customs_assistant.valuation.currency_service import CustomsExchangeRateQuote
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 
 
@@ -50,6 +51,27 @@ class FixedCurrencyService:
 
         rate = await self.get_rate(currency, invoice_date)
         return amount / rate
+
+    async def get_customs_exchange_rate_quote(
+        self,
+        currency: str,
+        customs_date: date,
+        *,
+        declaration_currency: str = "EUR",
+    ) -> CustomsExchangeRateQuote:
+        """Return a deterministic declaration-grade quote."""
+
+        source_rate = await self.get_rate(currency, customs_date)
+        return CustomsExchangeRateQuote(
+            transaction_currency=currency,
+            declaration_currency=declaration_currency,
+            requested_customs_date=customs_date,
+            customs_reference_date=customs_date,
+            observed_source_date=customs_date,
+            rate=Decimal("1") / source_rate,
+            source="fixed test quote",
+            status="available",
+        )
 
 
 class EmptyHistoricalRepository:

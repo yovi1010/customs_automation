@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from customs_assistant.valuation.currency_service import CurrencyService
+from customs_assistant.core.money import MoneyAmount
+from customs_assistant.valuation.currency_service import (
+    CurrencyService,
+    CustomsExchangeRateQuote,
+)
 
 
 @pytest.fixture
@@ -111,3 +115,50 @@ async def test_cache_logic(service):
         # Sept 20 is penultimate wed of Sept 2023. So invoice date is Oct 2023.
         rate = await service.get_rate("USD", datetime.date(2023, 10, 15))
         assert rate == Decimal("1.0713")
+
+
+@pytest.mark.asyncio
+async def test_declaration_quote_does_not_use_arbitrary_stale_cache(service):
+    service._cache_rate(
+        "USD",
+        Decimal("1.10"),
+        datetime.date(2023, 8, 23),
+        source_date=datetime.date(2023, 8, 23),
+    )
+
+    with patch.object(
+        service,
+        "_fetch_from_ecb",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("provider unavailable"),
+    ):
+        quote = await service.get_customs_exchange_rate_quote(
+            "USD",
+            datetime.date(2023, 10, 15),
+            declaration_currency="BGN",
+        )
+
+    assert quote.status == "not_available"
+    assert quote.rate is None
+    assert quote.requested_customs_date == datetime.date(2023, 10, 15)
+    assert quote.customs_reference_date == datetime.date(2023, 9, 20)
+    assert quote.observed_source_date is None
+
+
+def test_set8_approved_quote_preserves_currency_and_rounds_only_at_output():
+    quote = CustomsExchangeRateQuote(
+        transaction_currency="USD",
+        declaration_currency="BGN",
+        requested_customs_date=datetime.date(2020, 10, 2),
+        customs_reference_date=datetime.date(2020, 9, 23),
+        observed_source_date=datetime.date(2020, 9, 23),
+        rate=Decimal("1.67279"),
+        source="Approved Bulgarian customs monthly rate",
+        status="available",
+    )
+
+    converted = quote.convert(MoneyAmount(amount=Decimal("41859"), currency="USD"))
+
+    assert converted.currency == "BGN"
+    assert converted.amount == Decimal("70021.31661")
+    assert quote.declaration_amount(converted) == Decimal("70021.32")

@@ -5,7 +5,8 @@
         "line_id": "decl-line-001",
         "missing_information": [
           "package.package_count",
-          "reviewer_decision_required"
+          "reviewer_decision_required",
+          "taric_applicability"
         ],
         "status": "requires_input"
       }
@@ -18,6 +19,37 @@
         "severity": "review_required"
       }
     ]
+  },
+  "canonical_readiness": {
+    "dimensions": {
+      "bg415a_mapping": "not_checked",
+      "classification": "needs_review",
+      "declaration_lines": "blocked",
+      "duty": "ready",
+      "external_business_rules": "not_checked",
+      "extraction": "ready",
+      "origin": "needs_review",
+      "packet_completeness": "needs_review",
+      "review": "needs_review",
+      "taric_ntm": "needs_review",
+      "triage_segmentation": "ready",
+      "valuation": "needs_review",
+      "xsd": "not_checked"
+    },
+    "issue_ids": [
+      "filing.classification.decl-line-001.0",
+      "completeness.decl-line-001.classification.approval",
+      "completeness.decl-line-001.origin.action.origin:agreement_selection",
+      "completeness.decl-line-001.origin.evidence",
+      "completeness.shipment.shipment.valuation",
+      "filing.origin.decl-line-001.0",
+      "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
+      "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
+      "filing.taric_ntm.decl-line-001.0",
+      "taric_enrichment:missing:effective_date:decl-line-001",
+      "filing.valuation.decl-line-001.0"
+    ],
+    "status": "blocked"
   },
   "classification_workbench_candidates": [
     {
@@ -105,11 +137,11 @@
   ],
   "duty_treatment": [
     {
-      "duty_amount": 0.0,
+      "duty_amount": null,
       "duty_due_final": "0.00",
-      "duty_due_provisional": "0.00",
-      "duty_rate": 0.0,
-      "duty_rate_mfn": "0.0",
+      "duty_due_provisional": null,
+      "duty_rate": null,
+      "duty_rate_mfn": "0",
       "duty_rate_preferential": "0",
       "line_id": "decl-line-001",
       "movement_free_circulation_document": "A.TR",
@@ -237,11 +269,16 @@
       "alternative_candidate_codes": [
         "6806200000"
       ],
+      "applicability_status": "not_checked",
+      "base_duty_rate": null,
       "blocking_action_count": 0,
-      "failure_reason": "",
+      "candidate_duty_rate": null,
+      "discovery_status": "not_checked",
+      "effective_duty_rate": null,
+      "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
       "line_id": "decl-line-001",
-      "mfn_duty_rate": 0.0,
-      "status": "provisional_not_approved",
+      "mfn_duty_rate": null,
+      "status": "not_checked",
       "taric_code": "6806209000"
     }
   ],

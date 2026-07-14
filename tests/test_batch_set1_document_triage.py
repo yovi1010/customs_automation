@@ -53,15 +53,19 @@ def test_set1_atr_is_movement_evidence_not_product_origin_proof() -> None:
 def test_set1_review_only_documents_do_not_contaminate_goods_value_or_classification() -> None:
     """Service and customs helper documents are retained for review only."""
 
-    review_only_documents = [
-        "custom_import_inv.pdf",
-        "declaration_temp_storage.pdf",
-    ]
-    for filename in review_only_documents:
-        segment = segment_for(filename)
-        assert segment.role == DocumentRole.IGNORE
-        assert segment.evidence_uses == [DocumentEvidenceUse.REVIEW_ONLY]
-        assert segment.extracted_facts == []
+    service = segment_for("custom_import_inv.pdf")
+    assert service.role == DocumentRole.SUPPORTING_VALUATION
+    assert service.evidence_uses == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert {fact.field for fact in service.extracted_facts} == {
+        "valuation.service_net_amount",
+        "currency.service_currency",
+        "valuation.service_scope",
+    }
+
+    temporary_storage = segment_for("declaration_temp_storage.pdf")
+    assert temporary_storage.role == DocumentRole.IGNORE
+    assert temporary_storage.evidence_uses == [DocumentEvidenceUse.REVIEW_ONLY]
+    assert temporary_storage.extracted_facts == []
 
     helper_segments = load_documents().documents[-1].expected_segments
     assert helper_segments[0].document_type == DocumentType.TRANSIT_DECLARATION

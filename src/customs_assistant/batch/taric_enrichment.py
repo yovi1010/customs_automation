@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Sequence  # noqa: TC003
 from datetime import date  # noqa: TC003
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -18,13 +20,16 @@ from customs_assistant.batch.declaration_classification import (
 from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
 from customs_assistant.core.duty_service import (
     DutyResult,
+    TaricDutyMeasure,
     TaricDutyLookupOutcome,
     TaricDutyService,
 )
+from customs_assistant.batch.document_intelligence.models import TechnicalAnalysisRow
 from customs_assistant.core.models import (
     EvidenceProvenance,
     ReviewFieldKey,
     TaricAdditionalCode,
+    TaricConditionEvidence,
     TaricMeasureRisk,
 )
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
@@ -82,6 +87,12 @@ class DeclarationTaricLineContext(BaseModel):
     classification_approved: bool = True
     alternative_candidate_codes: list[str] = Field(default_factory=list)
     source_references: list[EvidenceProvenance] = Field(default_factory=list)
+    description: str = ""
+    composition: str | None = None
+    physical_form: str | None = None
+    intended_uses: list[str] = Field(default_factory=list)
+    technical_analysis_rows: list[TechnicalAnalysisRow] = Field(default_factory=list)
+    condition_evidence: list[TaricConditionEvidence] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def build_regulatory_context(self) -> DeclarationTaricLineContext:
@@ -171,17 +182,49 @@ class DeclarationTaricEnrichment(BaseModel):
     origin_country: str | None = None
     regulatory_context: TaricRegulatoryContext = Field(default_factory=TaricRegulatoryContext)
     mfn_duty_rate: float | None = None
+    base_duty_rate: float | None = None
+    candidate_duty_rate: float | None = None
+    effective_duty_rate: float | None = None
+    conditional_duty_rates: list[float] = Field(default_factory=list)
     duty_expression: DutyExpression | None = None
     measure_risks: list[TaricMeasureRisk] = Field(default_factory=list)
     additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     preferential_opportunities: list[PreferentialOpportunity] = Field(default_factory=list)
+    condition_evidence: list[TaricConditionEvidence] = Field(default_factory=list)
     review_actions: list[DeclarationTaricReviewAction] = Field(default_factory=list)
     blocking_action_count: int = 0
     regulatory_summary: str = ""
+    discovery_status: Literal["checked", "not_checked", "lookup_failed"] = "not_checked"
+    applicability_status: Literal["resolved", "needs_review", "not_checked"] = "not_checked"
     status: Literal["checked", "provisional_not_approved", "not_checked", "lookup_failed"] = "checked"
     failure_reason: str = ""
     alternative_candidate_codes: list[str] = Field(default_factory=list)
     lookup_outcome: TaricDutyLookupOutcome = TaricDutyLookupOutcome.NO_MEASURE
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_combined_status(cls, value: object) -> object:
+        """Backfill staged statuses when reopening legacy combined records."""
+
+        if not isinstance(value, dict):
+            return value
+        migrated = dict(value)
+        combined = migrated.get("status", "checked")
+        if "discovery_status" not in migrated:
+            migrated["discovery_status"] = (
+                "lookup_failed"
+                if combined == "lookup_failed"
+                else "checked"
+                if combined in {"checked", "provisional_not_approved"}
+                else "not_checked"
+            )
+        if "applicability_status" not in migrated:
+            migrated["applicability_status"] = (
+                "resolved"
+                if combined in {"checked", "provisional_not_approved"}
+                else "not_checked"
+            )
+        return migrated
 
     @model_validator(mode="after")
     def reject_success_without_regulatory_context(self) -> DeclarationTaricEnrichment:
@@ -192,6 +235,8 @@ class DeclarationTaricEnrichment(BaseModel):
         missing_inputs = self.regulatory_context.missing_required_inputs()
         if not missing_inputs:
             if self.mfn_duty_rate is not None and self.mfn_duty_rate >= 0:
+                self.discovery_status = "checked"
+                self.applicability_status = "resolved"
                 self.lookup_outcome = TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
                 return self
             reason = (
@@ -199,6 +244,8 @@ class DeclarationTaricEnrichment(BaseModel):
                 "does not contain a final duty rate."
             )
             self.status = "not_checked"
+            self.discovery_status = "checked"
+            self.applicability_status = "needs_review"
             self.lookup_outcome = TaricDutyLookupOutcome.NO_MEASURE
             self.failure_reason = self.failure_reason or reason
             self.regulatory_summary = self.regulatory_summary or reason
@@ -223,6 +270,12 @@ class DeclarationTaricEnrichment(BaseModel):
             f"is missing mandatory regulatory context: {missing_labels}."
         )
         self.status = "not_checked"
+        missing_discovery = self.regulatory_context.missing_discovery_inputs()
+        self.discovery_status = "not_checked" if missing_discovery else "checked"
+        self.applicability_status = (
+            "not_checked" if missing_discovery else "needs_review"
+        )
+        self.mfn_duty_rate = None
         self.lookup_outcome = TaricDutyLookupOutcome.PRECONDITION_FAILURE
         self.failure_reason = self.failure_reason or reason
         self.regulatory_summary = self.regulatory_summary or reason
@@ -246,6 +299,8 @@ class DeclarationTaricEnrichment(BaseModel):
         return {
             "taric_lookup_outcome": self.lookup_outcome.value,
             "taric_enrichment_status": self.status,
+            "taric_discovery_status": self.discovery_status,
+            "taric_applicability_status": self.applicability_status,
             "rate_available": self.mfn_duty_rate is not None and self.mfn_duty_rate >= 0,
             "blocking_action_count": self.blocking_action_count,
         }
@@ -271,6 +326,47 @@ class DeclarationTaricRiskProvider(Protocol):
         Returns:
             Duty result with structured measure risks.
         """
+
+
+class _DiscoveryCachingRiskProvider:
+    """Reuse one dated measure-discovery request across grouped lines."""
+
+    def __init__(
+        self,
+        provider: DeclarationTaricRiskProvider,
+        *,
+        destination_country: str | None,
+    ) -> None:
+        self.provider = provider
+        self.destination_country = destination_country or ""
+        self._tasks: dict[tuple[str, str, str, str], asyncio.Task[DutyResult]] = {}
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+        *,
+        reference_date: date | str | None = None,
+    ) -> DutyResult:
+        """Return the shared discovery result for one legal lookup key."""
+
+        key = (
+            taric_code,
+            str(reference_date or ""),
+            origin_country,
+            self.destination_country,
+        )
+        task = self._tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(
+                self.provider.get_duty_rate_with_warnings(
+                    taric_code,
+                    origin_country,
+                    reference_date=reference_date,
+                )
+            )
+            self._tasks[key] = task
+        return await task
 
 
 async def enrich_approved_declaration_taric_lines(
@@ -317,12 +413,16 @@ async def enrich_approved_declaration_taric_lines(
     )
     if not contexts:
         return []
+    cached_provider = _DiscoveryCachingRiskProvider(
+        duty_service or TaricDutyService(),
+        destination_country=destination_country,
+    )
     return list(
         await asyncio.gather(
             *(
                 _enrich_taric_context_with_failure_state(
                     context,
-                    duty_service=duty_service,
+                    duty_service=cached_provider,
                 )
                 for context in contexts
             )
@@ -346,17 +446,39 @@ async def enrich_declaration_taric_line(
     """
 
     regulatory_context = context.regulatory_context or TaricRegulatoryContext()
-    missing_inputs = _missing_taric_preconditions(context, regulatory_context)
-    if missing_inputs:
+    missing_discovery_inputs = _missing_taric_discovery_preconditions(
+        context,
+        regulatory_context,
+    )
+    if missing_discovery_inputs:
         return _emit_taric_enrichment_telemetry(
-            _regulatory_context_not_checked(context, missing_inputs)
+            _regulatory_context_not_checked(context, missing_discovery_inputs)
         )
+    missing_applicability_inputs = _missing_taric_applicability_preconditions(
+        regulatory_context
+    )
     service = duty_service or TaricDutyService()
     result = await service.get_duty_rate_with_warnings(
         context.taric_code,
         context.origin_country or "",
         reference_date=regulatory_context.effective_date,
     )
+    condition_evidence = _condition_evidence_for_result(context, result)
+    if result.measure_evaluation is not None and condition_evidence:
+        reevaluated = TaricDutyService().evaluate_duty_measures(
+            list(result.measure_evaluation.measures),
+            origin_country=context.origin_country,
+            reference_date=regulatory_context.effective_date,
+            condition_evidence=condition_evidence,
+        )
+        result.measure_evaluation = reevaluated
+        result.base_rate = reevaluated.base_rate
+        result.effective_rate = reevaluated.effective_rate
+        result.rate = reevaluated.effective_rate
+        result.selected_measure = reevaluated.effective_measure
+        result.rate_is_final = reevaluated.is_final
+        result.lookup_outcome = reevaluated.lookup_outcome
+        result.reviewer_questions = list(reevaluated.reviewer_questions)
     risks = list(result.measure_risks)
     additional_codes = _additional_codes_from_context_and_risks(context, risks)
     opportunities = _preferential_opportunities(context, risks)
@@ -373,6 +495,21 @@ async def enrich_declaration_taric_line(
                 reason=failure_reason,
             )
         )
+    if missing_applicability_inputs and lookup_outcome is not TaricDutyLookupOutcome.UPSTREAM_FAILURE:
+        missing_labels = ", ".join(
+            item.value.replace("_", " ") for item in missing_applicability_inputs
+        )
+        failure_reason = (
+            "Historical TARIC measure discovery completed, but the effective duty remains "
+            f"unresolved until applicability context is confirmed: {missing_labels}."
+        )
+        review_actions.extend(
+            _precondition_review_actions(
+                context,
+                missing_applicability_inputs,
+                blocking=context.classification_approved,
+            )
+        )
     status: Literal["checked", "provisional_not_approved"] = (
         "checked" if context.classification_approved else "provisional_not_approved"
     )
@@ -380,6 +517,8 @@ async def enrich_declaration_taric_line(
         resolved_status: Literal[
             "checked", "provisional_not_approved", "not_checked", "lookup_failed"
         ] = "lookup_failed"
+    elif missing_applicability_inputs:
+        resolved_status = "not_checked"
     elif lookup_outcome is not TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION:
         resolved_status = "not_checked"
     else:
@@ -394,11 +533,40 @@ async def enrich_declaration_taric_line(
         taric_code=context.taric_code,
         origin_country=context.origin_country,
         regulatory_context=regulatory_context,
-        mfn_duty_rate=result.rate if result.rate is not None and result.rate >= 0 else None,
+        mfn_duty_rate=(
+            result.rate
+            if not missing_applicability_inputs
+            and lookup_outcome
+            in {
+                TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION,
+                TaricDutyLookupOutcome.UPSTREAM_FAILURE,
+            }
+            and result.rate is not None
+            and result.rate >= 0
+            else None
+        ),
+        base_duty_rate=result.base_rate,
+        candidate_duty_rate=(
+            result.measure_evaluation.candidate_measure.duty_rate
+            if result.measure_evaluation is not None
+            and result.measure_evaluation.candidate_measure is not None
+            else None
+        ),
+        effective_duty_rate=result.effective_rate,
+        conditional_duty_rates=(
+            [
+                measure.duty_rate
+                for measure in result.measure_evaluation.conditional_measures
+                if measure.duty_rate is not None
+            ]
+            if result.measure_evaluation is not None
+            else []
+        ),
         duty_expression=result.duty_expression,
         measure_risks=risks,
         additional_codes=additional_codes,
         preferential_opportunities=opportunities,
+        condition_evidence=condition_evidence,
         review_actions=review_actions,
         blocking_action_count=sum(1 for action in review_actions if action.blocking),
         regulatory_summary=(
@@ -411,10 +579,26 @@ async def enrich_declaration_taric_line(
                 provisional=not context.classification_approved,
             )
         ),
+        discovery_status=(
+            "lookup_failed"
+            if lookup_outcome is TaricDutyLookupOutcome.UPSTREAM_FAILURE
+            else "checked"
+        ),
+        applicability_status=(
+            "resolved"
+            if not missing_applicability_inputs
+            and lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+            else "needs_review"
+        ),
         status=resolved_status,
         failure_reason=failure_reason,
         alternative_candidate_codes=list(context.alternative_candidate_codes),
-        lookup_outcome=lookup_outcome,
+        lookup_outcome=(
+            TaricDutyLookupOutcome.CONDITIONAL_MEASURE
+            if missing_applicability_inputs
+            and lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+            else lookup_outcome
+        ),
     )
     return _emit_taric_enrichment_telemetry(enrichment)
 
@@ -462,6 +646,31 @@ def _taric_line_contexts(
                 source_references=[
                     reference.to_provenance() for reference in line.document_references
                 ],
+                description=line.description,
+                composition=(
+                    line.classification_evidence.composition
+                    if line.classification_evidence is not None
+                    else None
+                ),
+                physical_form=(
+                    line.classification_evidence.physical_form
+                    if line.classification_evidence is not None
+                    else None
+                ),
+                intended_uses=(
+                    [
+                        indicator.value
+                        for indicator in line.classification_evidence.intended_use_indicators
+                        if indicator.value
+                    ]
+                    if line.classification_evidence is not None
+                    else []
+                ),
+                technical_analysis_rows=(
+                    list(line.classification_evidence.technical_analysis_rows)
+                    if line.classification_evidence is not None
+                    else []
+                ),
             )
         )
     return contexts
@@ -484,20 +693,278 @@ async def _enrich_taric_context_with_failure_state(
         return _emit_taric_enrichment_telemetry(_failed_taric_enrichment(context))
 
 
-def _missing_taric_preconditions(
+def _missing_taric_discovery_preconditions(
     context: DeclarationTaricLineContext,
     regulatory_context: TaricRegulatoryContext,
 ) -> list[TaricPrecondition]:
-    """Return missing provider prerequisites in stable reviewer order."""
+    """Return missing prerequisites for dated measure discovery."""
 
     missing: list[TaricPrecondition] = []
     if len(context.taric_code) != 10 or not context.taric_code.isdigit():
         missing.append(TaricPrecondition.TARIC_CODE)
     missing.extend(
         TaricPrecondition(input_name)
-        for input_name in regulatory_context.missing_required_inputs()
+        for input_name in regulatory_context.missing_discovery_inputs()
     )
     return missing
+
+
+def _missing_taric_applicability_preconditions(
+    regulatory_context: TaricRegulatoryContext,
+) -> list[TaricPrecondition]:
+    """Return missing inputs that prevent final measure applicability."""
+
+    return [
+        TaricPrecondition(input_name)
+        for input_name in regulatory_context.missing_applicability_inputs()
+    ]
+
+
+def _condition_evidence_for_result(
+    context: DeclarationTaricLineContext,
+    result: DutyResult,
+) -> list[TaricConditionEvidence]:
+    """Map product/COA facts to discovered measure conditions conservatively."""
+
+    evaluation = result.measure_evaluation
+    if evaluation is None:
+        return list(context.condition_evidence)
+    explicit_by_key = {
+        evidence.condition_key: evidence for evidence in context.condition_evidence
+    }
+    derived: list[TaricConditionEvidence] = []
+    seen: set[str] = set()
+    for measure in evaluation.measures:
+        conditions = measure.conditions
+        if not conditions and measure.kind.value == "suspension":
+            conditions = ("suspension_eligibility",)
+        for condition in conditions:
+            if condition in seen:
+                continue
+            seen.add(condition)
+            if condition in explicit_by_key:
+                derived.append(explicit_by_key[condition].model_copy(deep=True))
+                continue
+            derived.append(
+                _match_taric_condition_to_documents(
+                    context,
+                    measure=measure,
+                    condition=condition,
+                )
+            )
+    derived.extend(
+        evidence.model_copy(deep=True)
+        for condition, evidence in explicit_by_key.items()
+        if condition not in seen
+    )
+    return derived
+
+
+def _match_taric_condition_to_documents(
+    context: DeclarationTaricLineContext,
+    *,
+    measure: TaricDutyMeasure,
+    condition: str,
+) -> TaricConditionEvidence:
+    """Return deterministic support/mismatch evidence without legal finalization."""
+
+    legal_text = " ".join(
+        value
+        for value in (
+            condition,
+            measure.description or "",
+            *measure.footnotes,
+        )
+        if value
+    )
+    normalized_legal = _normalized_condition_text(legal_text)
+    product_text = _normalized_condition_text(
+        " ".join(
+            value
+            for value in (
+                context.description,
+                context.composition or "",
+                *(row.product_description for row in context.technical_analysis_rows),
+            )
+            if value
+        )
+    )
+    matched_attributes: list[str] = []
+    missing_attributes: list[str] = []
+    source_references = list(context.source_references)
+
+    legal_product_tokens = {
+        token
+        for token in normalized_legal.split()
+        if len(token) >= 4
+        and token
+        not in {
+            "condition",
+            "confirmed",
+            "qualifying",
+            "autonomous",
+            "tariff",
+            "suspension",
+            "products",
+            "containing",
+            "weight",
+            "minimum",
+        }
+    }
+    product_overlap = legal_product_tokens & set(product_text.split())
+    if len(product_overlap) >= 2 or (
+        "phosphoric" in product_overlap and "acid" in product_text.split()
+    ):
+        matched_attributes.append("product_identity")
+    elif legal_product_tokens:
+        missing_attributes.append("product identity")
+
+    legal_cas = set(re.findall(r"\b\d{2,7}-\d{2}-\d\b", legal_text))
+    if legal_cas:
+        product_cas = set(re.findall(r"\b\d{2,7}-\d{2}-\d\b", product_text))
+        if legal_cas & product_cas:
+            matched_attributes.append("cas_number")
+        else:
+            missing_attributes.append("CAS number")
+
+    threshold = _minimum_concentration_threshold(legal_text)
+    concentration = _document_concentration(context)
+    if threshold is not None:
+        if concentration is None:
+            missing_attributes.append(f"concentration >= {threshold}%")
+        elif concentration < threshold:
+            return TaricConditionEvidence(
+                condition_key=condition,
+                status="not_satisfied",
+                reason=(
+                    f"Documented concentration {concentration}% is below the legal threshold "
+                    f"of {threshold}%."
+                ),
+                matched_attributes=[*matched_attributes, "concentration"],
+                source_references=_condition_source_references(context),
+            )
+        else:
+            matched_attributes.append("concentration")
+            source_references = _condition_source_references(context)
+
+    if re.search(r"\b(form|granules?|powder|liquid|solid|flakes?)\b", normalized_legal):
+        physical_form = _normalized_condition_text(context.physical_form or "")
+        if physical_form and any(token in normalized_legal for token in physical_form.split()):
+            matched_attributes.append("form")
+        else:
+            missing_attributes.append("physical form")
+
+    if re.search(r"\b(for use|intended use|manufacture of|used in)\b", normalized_legal):
+        uses = _normalized_condition_text(" ".join(context.intended_uses))
+        if uses and any(token in normalized_legal for token in uses.split() if len(token) >= 4):
+            matched_attributes.append("use")
+        else:
+            missing_attributes.append("intended use")
+
+    if missing_attributes:
+        reason = "Condition evidence is incomplete: " + ", ".join(missing_attributes) + "."
+    elif matched_attributes:
+        reason = (
+            "Deterministic document evidence supports the condition ("
+            + ", ".join(matched_attributes)
+            + "), but a reviewer must confirm legal applicability."
+        )
+    else:
+        reason = "No deterministic document evidence was sufficient to resolve this condition."
+    return TaricConditionEvidence(
+        condition_key=condition,
+        status="needs_review",
+        reason=reason,
+        matched_attributes=matched_attributes,
+        source_references=source_references,
+    )
+
+
+def _minimum_concentration_threshold(text: str) -> Decimal | None:
+    """Return an explicit minimum percentage from legal condition text."""
+
+    patterns = (
+        r"(?:not\s+less\s+than|at\s+least|minimum|min\.?|>=|≥)\s*(\d+(?:[.,]\d+)?)\s*%",
+        r"(\d+(?:[.,]\d+)?)\s*%\s*(?:or\s+more|and\s+above)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match is not None:
+            try:
+                return Decimal(match.group(1).replace(",", "."))
+            except InvalidOperation:
+                return None
+    return None
+
+
+def _document_concentration(context: DeclarationTaricLineContext) -> Decimal | None:
+    """Return a product-linked assay/purity percentage from technical evidence."""
+
+    preferred_rows = [
+        row
+        for row in context.technical_analysis_rows
+        if re.search(
+            r"\b(acid\s+content|purity|assay|concentration|phosphoric)\b",
+            row.analyte,
+            re.IGNORECASE,
+        )
+    ]
+    for row in [*preferred_rows, *context.technical_analysis_rows]:
+        if "%" not in (row.unit or "") and "%" not in row.result:
+            continue
+        match = re.search(r"[-+]?\d+(?:[.,]\d+)?", row.result)
+        if match is None:
+            continue
+        try:
+            return Decimal(match.group(0).replace(",", "."))
+        except InvalidOperation:
+            continue
+    composition_match = re.search(
+        r"(\d+(?:[.,]\d+)?)\s*%",
+        context.composition or context.description,
+    )
+    if composition_match is None:
+        return None
+    try:
+        return Decimal(composition_match.group(1).replace(",", "."))
+    except InvalidOperation:
+        return None
+
+
+def _condition_source_references(
+    context: DeclarationTaricLineContext,
+) -> list[EvidenceProvenance]:
+    """Return de-duplicated line and COA anchors supporting condition review."""
+
+    references = [
+        *context.source_references,
+        *(
+            reference
+            for row in context.technical_analysis_rows
+            for reference in row.source_provenance
+        ),
+    ]
+    seen: set[tuple[object, ...]] = set()
+    unique: list[EvidenceProvenance] = []
+    for reference in references:
+        key = (
+            reference.source_document,
+            reference.page_number,
+            reference.table_id,
+            reference.row_number,
+            reference.field_path,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(reference.model_copy(deep=True))
+    return unique
+
+
+def _normalized_condition_text(value: str) -> str:
+    """Return lower-case alphanumeric text for deterministic matching."""
+
+    return " ".join(re.findall(r"[a-z0-9.-]+", value.casefold()))
 
 
 def _duty_result_lookup_outcome(result: DutyResult) -> TaricDutyLookupOutcome:
@@ -648,6 +1115,8 @@ def _failed_taric_enrichment(
         ],
         blocking_action_count=1 if blocking else 0,
         regulatory_summary=reason,
+        discovery_status="lookup_failed",
+        applicability_status="not_checked",
         status="lookup_failed",
         failure_reason=reason,
         alternative_candidate_codes=list(context.alternative_candidate_codes),
@@ -680,6 +1149,8 @@ def _regulatory_context_not_checked(
         ),
         blocking_action_count=len(missing_inputs) if blocking else 0,
         regulatory_summary=reason,
+        discovery_status="not_checked",
+        applicability_status="not_checked",
         status="not_checked",
         failure_reason=reason,
         alternative_candidate_codes=list(context.alternative_candidate_codes),
@@ -721,8 +1192,18 @@ def _precondition_review_actions(
             field_key=field_keys[input_name],
             blocking=blocking,
             reason=(
-                f"Complete {input_name.value.replace('_', ' ')} before the official "
-                "TARIC lookup can run."
+                f"Complete {input_name.value.replace('_', ' ')} before "
+                + (
+                    "the official TARIC measure lookup can run."
+                    if input_name
+                    in {
+                        TaricPrecondition.TARIC_CODE,
+                        TaricPrecondition.EFFECTIVE_DATE,
+                        TaricPrecondition.ORIGIN_COUNTRY,
+                        TaricPrecondition.DESTINATION_COUNTRY,
+                    }
+                    else "an effective duty measure can be finalized."
+                )
             ),
             source_references=list(context.source_references),
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -139,33 +140,25 @@ async def test_set6_acceptance_guardrails_are_explicit() -> None:
     assert len(lines) == 1
     assert lines[0]["description"] == "Soap Noodles 80/20"
     assert lines[0]["currency"] == "USD"
-    assert lines[0]["hs_code"] == "3401201000"
+    assert lines[0]["hs_code"] is None
 
     workbenches = snapshot["classification_workbench_candidates"]
-    assert len(workbenches) == 1
-    assert workbenches[0]["selected_candidate"] == "3401201000"
-    assert workbenches[0]["decision_status"] == "pending"
-    assert workbenches[0]["can_advance_to_taric_enrichment"] is False
-    assert workbenches[0]["review_actions"] == [
-        {
-            "action_id": "reviewer_decision_required",
-            "blocking": True,
-            "field_path": None,
-        }
-    ]
+    assert workbenches == []
 
     taric_state = snapshot["taric_enrichment_state"]
     assert taric_state == [
         {
-            "alternative_candidate_codes": [],
-            "blocking_action_count": 0,
-            "failure_reason": "",
             "line_id": "decl-line-001",
-            "mfn_duty_rate": 0.0,
-            "status": "provisional_not_approved",
-            "taric_code": "3401201000",
+            "reason": "classification_review_pending",
+            "status": "not_checked",
+            "taric_code": "",
         }
     ]
+    assert snapshot["canonical_readiness"]["status"] == "blocked"
+    assert (
+        "line_set.extraction.extraction.invoice_line_extraction_incomplete"
+        in snapshot["canonical_readiness"]["issue_ids"]
+    )
 
 
 @pytest.mark.packet_regression
@@ -178,10 +171,64 @@ async def test_set7_eps_expected_outcome() -> None:
 
 @pytest.mark.packet_regression
 @pytest.mark.asyncio
+async def test_set7_adversarial_coas_stay_technical_and_create_no_goods() -> None:
+    """Five invoice grades remain rows while five COAs remain technical evidence."""
+
+    snapshot = (await run_packet_regression(PACKET_FIXTURE_ROOT / "SET_7")).snapshot
+    documents = snapshot["document_types_roles"]
+    coa_documents = [
+        document
+        for document in documents
+        if document["document_type"] == "certificate_of_analysis"
+    ]
+
+    assert len(coa_documents) == 5
+    assert all(document["role"] == "supporting_goods_detail" for document in coa_documents)
+    assert len(snapshot["goods_line_candidates"]) == 5
+    assert all(
+        candidate["source_document_type"] == "commercial_invoice"
+        for candidate in snapshot["goods_line_candidates"]
+    )
+
+
+@pytest.mark.packet_regression
+@pytest.mark.asyncio
 async def test_set8_phosphoric_acid_expected_outcome() -> None:
     """SET_8 phosphoric acid packet should match the golden declaration snapshot."""
 
     await _assert_packet_expected("SET_8")
+
+
+@pytest.mark.packet_regression
+@pytest.mark.asyncio
+async def test_set8_two_row_money_and_fail_closed_readiness_guardrails() -> None:
+    """SET_8 preserves both source rows and cannot report canonical ready."""
+
+    snapshot = (await run_packet_regression(PACKET_FIXTURE_ROOT / "SET_8")).snapshot
+    candidates = snapshot["goods_line_candidates"]
+    lines = snapshot["normalized_declaration_lines"]
+
+    assert len(candidates) == len(lines) == 2
+    assert [(row["quantity"], row["unit"], row["value"]) for row in candidates] == [
+        ("13.3", "MT", "10773.0 USD"),
+        ("39.6", "MT", "31086.0 USD"),
+    ]
+    assert sum(Decimal(str(row["quantity"])) for row in candidates) == Decimal("52.9")
+    assert sum(Decimal(str(row["value"]).split()[0]) for row in candidates) == Decimal("41859")
+    assert {line["hs_code"] for line in lines} == {"2809200010"}
+    worksheet = snapshot["valuation_worksheet"]
+    assert worksheet["total_customs_value_eur"] == "35801.33"
+    assert worksheet["total_customs_value_declaration_currency"] == "70021.32"
+    assert {
+        line["exchange_rate_used"]
+        for line in worksheet["lines"]
+    } == {"0.85528394594622231993578173972175495825301790032876"}
+    assert snapshot["canonical_readiness"]["status"] != "ready"
+    assert all(
+        item["status"] != "checked"
+        or item["effective_duty_rate"] is not None
+        for item in snapshot["taric_enrichment_state"]
+    )
 
 
 @pytest.mark.packet_regression

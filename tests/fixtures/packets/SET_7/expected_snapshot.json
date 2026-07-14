@@ -7,7 +7,8 @@
           "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
-          "decl-line-001:cascade_blocker:1"
+          "decl-line-001:cascade_blocker:1",
+          "taric_applicability"
         ],
         "status": "requires_input"
       },
@@ -17,7 +18,8 @@
           "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
-          "decl-line-002:cascade_blocker:1"
+          "decl-line-002:cascade_blocker:1",
+          "taric_applicability"
         ],
         "status": "requires_input"
       },
@@ -27,7 +29,8 @@
           "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
-          "decl-line-003:cascade_blocker:1"
+          "decl-line-003:cascade_blocker:1",
+          "taric_applicability"
         ],
         "status": "requires_input"
       },
@@ -37,7 +40,8 @@
           "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
-          "decl-line-004:cascade_blocker:1"
+          "decl-line-004:cascade_blocker:1",
+          "taric_applicability"
         ],
         "status": "requires_input"
       },
@@ -47,12 +51,95 @@
           "package.package_count",
           "reviewer_decision_required",
           "product_specific_rule",
-          "decl-line-005:cascade_blocker:1"
+          "decl-line-005:cascade_blocker:1",
+          "taric_applicability"
         ],
         "status": "requires_input"
       }
     ],
     "validation": []
+  },
+  "canonical_readiness": {
+    "dimensions": {
+      "bg415a_mapping": "not_checked",
+      "classification": "needs_review",
+      "declaration_lines": "blocked",
+      "duty": "ready",
+      "external_business_rules": "not_checked",
+      "extraction": "ready",
+      "origin": "needs_review",
+      "packet_completeness": "ready",
+      "review": "needs_review",
+      "taric_ntm": "needs_review",
+      "triage_segmentation": "ready",
+      "valuation": "needs_review",
+      "xsd": "not_checked"
+    },
+    "issue_ids": [
+      "filing.classification.decl-line-001.0",
+      "filing.classification.decl-line-002.0",
+      "filing.classification.decl-line-003.0",
+      "filing.classification.decl-line-004.0",
+      "filing.classification.decl-line-005.0",
+      "completeness.decl-line-001.classification.approval",
+      "completeness.decl-line-001.line.control.duplicate_review",
+      "completeness.decl-line-001.origin.action.origin:product_specific_rule",
+      "completeness.decl-line-001.origin.evidence",
+      "completeness.decl-line-001.valuation.action.decl-line-001:cascade_blocker:1",
+      "completeness.decl-line-001.valuation.approval",
+      "completeness.decl-line-002.classification.approval",
+      "completeness.decl-line-002.line.control.duplicate_review",
+      "completeness.decl-line-002.origin.action.origin:product_specific_rule",
+      "completeness.decl-line-002.origin.evidence",
+      "completeness.decl-line-002.valuation.action.decl-line-002:cascade_blocker:1",
+      "completeness.decl-line-002.valuation.approval",
+      "completeness.decl-line-003.classification.approval",
+      "completeness.decl-line-003.line.control.duplicate_review",
+      "completeness.decl-line-003.origin.action.origin:product_specific_rule",
+      "completeness.decl-line-003.origin.evidence",
+      "completeness.decl-line-003.valuation.action.decl-line-003:cascade_blocker:1",
+      "completeness.decl-line-003.valuation.approval",
+      "completeness.decl-line-004.classification.approval",
+      "completeness.decl-line-004.line.control.duplicate_review",
+      "completeness.decl-line-004.origin.action.origin:product_specific_rule",
+      "completeness.decl-line-004.origin.evidence",
+      "completeness.decl-line-004.valuation.action.decl-line-004:cascade_blocker:1",
+      "completeness.decl-line-004.valuation.approval",
+      "completeness.decl-line-005.classification.approval",
+      "completeness.decl-line-005.line.control.duplicate_review",
+      "completeness.decl-line-005.origin.action.origin:product_specific_rule",
+      "completeness.decl-line-005.origin.evidence",
+      "completeness.decl-line-005.valuation.action.decl-line-005:cascade_blocker:1",
+      "completeness.decl-line-005.valuation.approval",
+      "completeness.shipment.shipment.valuation",
+      "filing.origin.decl-line-001.0",
+      "filing.origin.decl-line-002.0",
+      "filing.origin.decl-line-003.0",
+      "filing.origin.decl-line-004.0",
+      "filing.origin.decl-line-005.0",
+      "document_checklist_ambiguous:technical_sheet",
+      "filing.taric_ntm.decl-line-001.0",
+      "filing.taric_ntm.decl-line-002.0",
+      "filing.taric_ntm.decl-line-003.0",
+      "filing.taric_ntm.decl-line-004.0",
+      "filing.taric_ntm.decl-line-005.0",
+      "taric_enrichment:missing:effective_date:decl-line-001",
+      "taric_enrichment:missing:effective_date:decl-line-002",
+      "taric_enrichment:missing:effective_date:decl-line-003",
+      "taric_enrichment:missing:effective_date:decl-line-004",
+      "taric_enrichment:missing:effective_date:decl-line-005",
+      "filing.valuation.decl-line-001.0",
+      "filing.valuation.decl-line-001.1",
+      "filing.valuation.decl-line-002.0",
+      "filing.valuation.decl-line-002.1",
+      "filing.valuation.decl-line-003.0",
+      "filing.valuation.decl-line-003.1",
+      "filing.valuation.decl-line-004.0",
+      "filing.valuation.decl-line-004.1",
+      "filing.valuation.decl-line-005.0",
+      "filing.valuation.decl-line-005.1"
+    ],
+    "status": "blocked"
   },
   "classification_workbench_candidates": [
     {
@@ -182,15 +269,100 @@
         "invoice"
       ],
       "triage_final_reason": ""
+    },
+    {
+      "document_type": "certificate_of_analysis",
+      "filename": "SET_7_grade_A_COA.pdf#pages=1",
+      "is_primary": false,
+      "page_range": [
+        1
+      ],
+      "role": "supporting_goods_detail",
+      "triage_confidence": 0.84,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "certificate",
+        "of",
+        "analysis"
+      ],
+      "triage_final_reason": ""
+    },
+    {
+      "document_type": "certificate_of_analysis",
+      "filename": "SET_7_grade_B_COA.pdf#pages=1",
+      "is_primary": false,
+      "page_range": [
+        1
+      ],
+      "role": "supporting_goods_detail",
+      "triage_confidence": 0.84,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "certificate",
+        "of",
+        "analysis"
+      ],
+      "triage_final_reason": ""
+    },
+    {
+      "document_type": "certificate_of_analysis",
+      "filename": "SET_7_grade_C_COA.pdf#pages=1",
+      "is_primary": false,
+      "page_range": [
+        1
+      ],
+      "role": "supporting_goods_detail",
+      "triage_confidence": 0.84,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "certificate",
+        "of",
+        "analysis"
+      ],
+      "triage_final_reason": ""
+    },
+    {
+      "document_type": "certificate_of_analysis",
+      "filename": "SET_7_grade_D_COA.pdf#pages=1",
+      "is_primary": false,
+      "page_range": [
+        1
+      ],
+      "role": "supporting_goods_detail",
+      "triage_confidence": 0.84,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "certificate",
+        "of",
+        "analysis"
+      ],
+      "triage_final_reason": ""
+    },
+    {
+      "document_type": "certificate_of_analysis",
+      "filename": "SET_7_grade_E_COA.pdf#pages=1",
+      "is_primary": false,
+      "page_range": [
+        1
+      ],
+      "role": "supporting_goods_detail",
+      "triage_confidence": 0.84,
+      "triage_disagreement_scope": [],
+      "triage_evidence_tokens": [
+        "certificate",
+        "of",
+        "analysis"
+      ],
+      "triage_final_reason": ""
     }
   ],
   "duty_treatment": [
     {
-      "duty_amount": 0.0,
+      "duty_amount": null,
       "duty_due_final": "0.00",
       "duty_due_provisional": null,
-      "duty_rate": 0.0,
-      "duty_rate_mfn": "0.0",
+      "duty_rate": null,
+      "duty_rate_mfn": "0",
       "duty_rate_preferential": null,
       "line_id": "decl-line-001",
       "movement_free_circulation_document": null,
@@ -207,11 +379,11 @@
       "why_not_preferential": null
     },
     {
-      "duty_amount": 0.0,
+      "duty_amount": null,
       "duty_due_final": "0.00",
       "duty_due_provisional": null,
-      "duty_rate": 0.0,
-      "duty_rate_mfn": "0.0",
+      "duty_rate": null,
+      "duty_rate_mfn": "0",
       "duty_rate_preferential": null,
       "line_id": "decl-line-002",
       "movement_free_circulation_document": null,
@@ -228,11 +400,11 @@
       "why_not_preferential": null
     },
     {
-      "duty_amount": 0.0,
+      "duty_amount": null,
       "duty_due_final": "0.00",
       "duty_due_provisional": null,
-      "duty_rate": 0.0,
-      "duty_rate_mfn": "0.0",
+      "duty_rate": null,
+      "duty_rate_mfn": "0",
       "duty_rate_preferential": null,
       "line_id": "decl-line-003",
       "movement_free_circulation_document": null,
@@ -249,11 +421,11 @@
       "why_not_preferential": null
     },
     {
-      "duty_amount": 0.0,
+      "duty_amount": null,
       "duty_due_final": "0.00",
       "duty_due_provisional": null,
-      "duty_rate": 0.0,
-      "duty_rate_mfn": "0.0",
+      "duty_rate": null,
+      "duty_rate_mfn": "0",
       "duty_rate_preferential": null,
       "line_id": "decl-line-004",
       "movement_free_circulation_document": null,
@@ -270,11 +442,11 @@
       "why_not_preferential": null
     },
     {
-      "duty_amount": 0.0,
+      "duty_amount": null,
       "duty_due_final": "0.00",
       "duty_due_provisional": null,
-      "duty_rate": 0.0,
-      "duty_rate_mfn": "0.0",
+      "duty_rate": null,
+      "duty_rate_mfn": "0",
       "duty_rate_preferential": null,
       "line_id": "decl-line-005",
       "movement_free_circulation_document": null,
@@ -622,47 +794,72 @@
   "taric_enrichment_state": [
     {
       "alternative_candidate_codes": [],
+      "applicability_status": "not_checked",
+      "base_duty_rate": null,
       "blocking_action_count": 0,
-      "failure_reason": "",
+      "candidate_duty_rate": null,
+      "discovery_status": "not_checked",
+      "effective_duty_rate": null,
+      "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
       "line_id": "decl-line-001",
-      "mfn_duty_rate": 0.0,
-      "status": "provisional_not_approved",
+      "mfn_duty_rate": null,
+      "status": "not_checked",
       "taric_code": "3903110000"
     },
     {
       "alternative_candidate_codes": [],
+      "applicability_status": "not_checked",
+      "base_duty_rate": null,
       "blocking_action_count": 0,
-      "failure_reason": "",
+      "candidate_duty_rate": null,
+      "discovery_status": "not_checked",
+      "effective_duty_rate": null,
+      "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
       "line_id": "decl-line-002",
-      "mfn_duty_rate": 0.0,
-      "status": "provisional_not_approved",
+      "mfn_duty_rate": null,
+      "status": "not_checked",
       "taric_code": "3903110000"
     },
     {
       "alternative_candidate_codes": [],
+      "applicability_status": "not_checked",
+      "base_duty_rate": null,
       "blocking_action_count": 0,
-      "failure_reason": "",
+      "candidate_duty_rate": null,
+      "discovery_status": "not_checked",
+      "effective_duty_rate": null,
+      "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
       "line_id": "decl-line-003",
-      "mfn_duty_rate": 0.0,
-      "status": "provisional_not_approved",
+      "mfn_duty_rate": null,
+      "status": "not_checked",
       "taric_code": "3903110000"
     },
     {
       "alternative_candidate_codes": [],
+      "applicability_status": "not_checked",
+      "base_duty_rate": null,
       "blocking_action_count": 0,
-      "failure_reason": "",
+      "candidate_duty_rate": null,
+      "discovery_status": "not_checked",
+      "effective_duty_rate": null,
+      "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
       "line_id": "decl-line-004",
-      "mfn_duty_rate": 0.0,
-      "status": "provisional_not_approved",
+      "mfn_duty_rate": null,
+      "status": "not_checked",
       "taric_code": "3903110000"
     },
     {
       "alternative_candidate_codes": [],
+      "applicability_status": "not_checked",
+      "base_duty_rate": null,
       "blocking_action_count": 0,
-      "failure_reason": "",
+      "candidate_duty_rate": null,
+      "discovery_status": "not_checked",
+      "effective_duty_rate": null,
+      "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
       "line_id": "decl-line-005",
-      "mfn_duty_rate": 0.0,
-      "status": "provisional_not_approved",
+      "mfn_duty_rate": null,
+      "status": "not_checked",
       "taric_code": "3903110000"
     }
   ],
@@ -882,7 +1079,7 @@
     ],
     "review_actions": [
       {
-        "action_id": "docbundle-194177913ba7:charge:invoice-value",
+        "action_id": "docbundle-85dc9aca9271:charge:invoice-value",
         "blocking": false,
         "field_path": "invoice.total_amount"
       },
@@ -937,7 +1134,7 @@
         "field_path": null
       }
     ],
-    "shipment_id": "docbundle-194177913ba7",
+    "shipment_id": "docbundle-85dc9aca9271",
     "total_customs_value_declaration_currency": "98260.90",
     "total_customs_value_eur": "50240.00",
     "total_duty_amount_declaration_currency": "0.00",

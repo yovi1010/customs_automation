@@ -240,7 +240,7 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.COMMERCIAL_INVOICE: ExtractionProfile.INVOICE,
     DocumentType.CREDIT_NOTE: ExtractionProfile.INVOICE,
     DocumentType.FREIGHT_INVOICE: ExtractionProfile.TRANSPORT,
-    DocumentType.SERVICE_INVOICE: ExtractionProfile.IGNORE,
+    DocumentType.SERVICE_INVOICE: ExtractionProfile.VALUATION,
     DocumentType.TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
     DocumentType.BILL_OF_LADING: ExtractionProfile.TRANSPORT,
     DocumentType.CMR: ExtractionProfile.TRANSPORT,
@@ -273,7 +273,7 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.COMMERCIAL_INVOICE: DocumentRole.PRIMARY_GOODS_INVOICE,
     DocumentType.CREDIT_NOTE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.FREIGHT_INVOICE: DocumentRole.SUPPORTING_TRANSPORT,
-    DocumentType.SERVICE_INVOICE: DocumentRole.IGNORE,
+    DocumentType.SERVICE_INVOICE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.BILL_OF_LADING: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.CMR: DocumentRole.SUPPORTING_TRANSPORT,
@@ -420,6 +420,16 @@ _ANALYSIS_CERTIFICATE_STRUCTURE_RE = re.compile(
     r"test\s+result"
     r")\b",
     re.IGNORECASE,
+)
+_ANALYSIS_CERTIFICATE_HEADING_RE = re.compile(
+    r"\b(certificate\s+of\s+analysis|analysis\s+certificate|laboratory\s+analysis|test\s+certificate)\b",
+    re.IGNORECASE,
+)
+_ANALYSIS_CERTIFICATE_DETAIL_PATTERNS = (
+    re.compile(r"\b(batch|lot)\s*(?:no|number|id|code)?\b", re.IGNORECASE),
+    re.compile(r"\b(test\s+parameter|parameter|analyte|test\s+result|result)\b", re.IGNORECASE),
+    re.compile(r"\b(specification|test\s+method|method|assay|moisture|purity|concentration)\b", re.IGNORECASE),
+    re.compile(r"\b(product|grade|cas\s*(?:no|number)?)\b", re.IGNORECASE),
 )
 _QUALITY_CERTIFICATE_STRUCTURE_RE = re.compile(
     r"\b("
@@ -876,6 +886,22 @@ class DocumentTriageClassifier:
                 disagreement_scope=scope,
                 legal_function="movement_free_circulation",
             )
+        if (
+            deterministic.document_type == DocumentType.CERTIFICATE_OF_ANALYSIS
+            and self._has_strong_analysis_certificate_authority(text)
+            and llm_decision.document_type
+            in {
+                DocumentType.COMMERCIAL_INVOICE,
+                DocumentType.FREIGHT_INVOICE,
+                DocumentType.SERVICE_INVOICE,
+            }
+        ):
+            return self._material_review_decision(
+                deterministic,
+                deterministic=deterministic,
+                llm_decision=llm_decision,
+                disagreement_scope=scope,
+            )
 
         same_family = deterministic.document_type == llm_decision.document_type and deterministic.document_type not in {
             DocumentType.UNKNOWN,
@@ -1265,6 +1291,21 @@ class DocumentTriageClassifier:
         """Return whether OCR text has certificate-of-analysis structure."""
 
         return _ANALYSIS_CERTIFICATE_STRUCTURE_RE.search(text) is not None
+
+    @staticmethod
+    def _has_strong_analysis_certificate_authority(text: str) -> bool:
+        """Require a COA heading plus independent batch/test-result structure."""
+
+        heading = "\n".join(
+            line for line in text.splitlines() if line.strip()
+        ).splitlines()[:8]
+        if _ANALYSIS_CERTIFICATE_HEADING_RE.search("\n".join(heading)) is None:
+            return False
+        detail_families = sum(
+            pattern.search(text) is not None
+            for pattern in _ANALYSIS_CERTIFICATE_DETAIL_PATTERNS
+        )
+        return detail_families >= 2
 
     def _has_quality_certificate_structure(self, text: str) -> bool:
         """Return whether OCR text has certificate-of-quality structure."""

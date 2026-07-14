@@ -283,6 +283,19 @@ async def test_pipeline_classifies_identical_product_rows_once_per_group(
     assert {"24000 KGM", "25000 KGM"} <= dossier_fact_values
     assert len(result.line_groups) == 1
     assert result.line_groups[0].line_ids == ["decl-phosphoric-001", "decl-phosphoric-002"]
+    assert [line.source_line_id for line in result.normalized_lines] == [
+        "invoice-row-001",
+        "invoice-row-002",
+    ]
+    assert [line.quantity for line in result.normalized_lines] == [24_000, 25_000]
+    assert [line.value for line in result.normalized_lines] == ["16800.00", "18000.00"]
+    assert [line.currency for line in result.normalized_lines] == ["USD", "USD"]
+    assert [item.source_line_id for item in result.processed_items] == [
+        "invoice-row-001",
+        "invoice-row-002",
+    ]
+    assert [item.quantity for item in result.processed_items] == [24_000, 25_000]
+    assert [item.invoice_value for item in result.processed_items] == [16800.0, 18000.0]
 
 
 @pytest.mark.parametrize("conflict_field", ["sku", "manufacturer", "composition"])

@@ -909,34 +909,28 @@ async def test_live_run_20260618_snippets_reconcile_to_hardened_set1_result() ->
     )
 
     assert len(job.items) == 1
-    assert {identity.stage for identity in job.provider_report} == {
-        "ocr",
-        "extraction",
-        "classification",
-        "valuation",
-        "origin",
-        "taric",
+    assert job.status is JobStatus.BLOCKED_BEFORE_DECISION
+    assert job.processed_items == 0
+    assert job.provider_report == []
+    assert job.line_set_integrity is not None
+    assert job.line_set_integrity.status.value == "blocked"
+    assert {issue.code for issue in job.line_set_integrity.issues} == {
+        "unexplained_result_rows",
+        "unmatched_source_rows",
     }
     item = job.items[0]
     assert item.description == "PE - HDPE PIPE - HOSTALEN CRP100 BLACK"
-    assert item.taric_code == "3901200000"
-    assert item.status is ItemStatus.REQUIRES_INPUT
+    assert item.taric_code is None
+    assert item.status is ItemStatus.PENDING
     assert item.origin_country == "DE"
     assert item.origin_country != "Pays d"
     assert item.invoice_value == 25712.5
     assert item.currency == "EUR"
-    candidates = {
-        candidate.taric_code: candidate
-        for candidate in job.classification_workbenches[0].candidates
-    }
-    assert "3901209000" not in candidates
-    assert candidates["3901200000"].selected is True
-
-    row = review_grid_row_payload(0, item)
-    assert row["taric_code"] == "3901.20.00"
-    assert row["taric_code_raw"] == "3901200000"
-    assert row["approval_blocked"] is True
-    assert row["workflow_key"] == "blocked"
+    assert job.classification_workbenches == []
+    assert job.declaration_classification_workbenches == []
+    assert job.declaration_taric_enrichments == []
+    assert job.declaration_valuation_worksheet is None
+    assert processor.declaration_classifier.items == []
 
 
 @pytest.mark.asyncio
