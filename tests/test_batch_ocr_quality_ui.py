@@ -10,6 +10,7 @@ from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel, DocumentEvidencePanel
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
+    DocumentReconciler,
     DocumentRecord,
     DocumentRole,
     DocumentTriageGroup,
@@ -19,6 +20,10 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
+)
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
+    document_inputs_from_page_segments,
 )
 from customs_assistant.batch.ocr_quality import (
     OcrPageImageMetadata,
@@ -291,11 +296,23 @@ def test_document_evidence_panel_renders_segment_scoped_detail_panels() -> None:
         ),
     ]
 
+    segments = build_document_page_segments(
+        file_id=42,
+        filename="bundle.pdf",
+        full_text="\f".join(page.text for page in page_results),
+        page_texts=[page.text for page in page_results],
+        page_results=page_results,
+        triage_result=triage,
+    )
+    authoritative_bundle = DocumentReconciler().reconcile_documents(
+        document_inputs_from_page_segments(segments)
+    )
     html = to_xml(
         DocumentEvidencePanel(
             "\f".join(page.text for page in page_results),
             filename="bundle.pdf",
             file_id=42,
+            evidence_bundle=authoritative_bundle,
             triage_result=triage,
             page_results=page_results,
         )

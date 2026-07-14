@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from collections.abc import Sequence
@@ -7,6 +8,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from fasthtml.common import *
+from pydantic import BaseModel
 
 from app.i18n import get_lang, t
 from app.pages.shared.citations import (
@@ -21,6 +23,7 @@ from app.pages.shared.design_system import (
 )
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
+    DeclarationSourceAnchor,
     DocumentBundle,
     DocumentPageSegment,
     DocumentReconciler,
@@ -33,6 +36,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationReport,
     DocumentValidationSeverity,
     DocumentValidationStatus,
+    FieldVerificationResult,
+    FieldVerificationVerdict,
     GoodsLineCandidate,
     PacketReviewIssueCard,
     PacketReviewIssueSection,
@@ -71,6 +76,7 @@ from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.display import format_taric_display, normalize_taric_digits
 from customs_assistant.core.models import (
     ConfirmationRequest,
+    EvidenceFact,
     EvidenceProvenance,
     TaricAdditionalCode,
     TaricMeasureRisk,
@@ -8058,10 +8064,6 @@ def OcrTextPanel(
         return panel.querySelector('[data-segment-detail-panel].active:not([hidden])') || panel;
     }}
 
-    function isHiddenSegmentDetailField(input) {{
-        return !!(input && input.closest('[data-segment-detail-panel][hidden]'));
-    }}
-
     function findReviewField(panel, name) {{
         if (!panel || !name) return null;
         var scope = activeSegmentDetailRoot(panel) || panel;
@@ -8319,8 +8321,19 @@ def OcrTextPanel(
         var fields = {{}};
         panel.querySelectorAll('[name^="field_"]').forEach(function(input) {{
             if (!input.name || input.name === 'field_review_state_json') return;
-            if (isHiddenSegmentDetailField(input)) return;
+            if (input.closest('[data-segment-detail-panel]')) return;
             fields[input.name] = input.value || '';
+        }});
+        Array.prototype.slice.call(panel.querySelectorAll('[data-segment-detail-panel]')).forEach(function(detail) {{
+            var segmentId = detail.getAttribute('data-segment-id') || '';
+            if (!segmentId) return;
+            detail.querySelectorAll('[name^="field_"]').forEach(function(input) {{
+                if (!input.name) return;
+                fields['segment_review::' + segmentId + '::' + input.name] = input.value || '';
+                if (!detail.hidden && detail.classList.contains('active')) {{
+                    fields[input.name] = input.value || '';
+                }}
+            }});
         }});
         if (
             existing.field_document_review_confirmed === 'true' ||
@@ -8330,6 +8343,37 @@ def OcrTextPanel(
         }}
         window.__batchReviewFieldCache[fileId] = fields;
         window.flushBatchReviewState();
+    }};
+
+    window.batchOcrActiveReviewHasBlockers = function() {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return false;
+        var unresolved = Array.prototype.slice.call(
+            panel.querySelectorAll('[data-verification-blocking="true"]')
+        ).filter(function(row) {{
+            var scope = row.closest('[data-segment-detail-panel]') || panel;
+            var controlName = row.getAttribute('data-verification-state-control-name') || '';
+            var control = controlName ? scope.querySelector('[name="' + controlName + '"]') : null;
+            var needsReview = !control || !String(control.value || '').trim();
+            row.classList.toggle('review-required', needsReview);
+            if (control) control.setAttribute('aria-invalid', needsReview ? 'true' : 'false');
+            return needsReview;
+        }});
+        if (!unresolved.length) return false;
+        var firstScope = unresolved[0].closest('[data-segment-detail-panel]') || panel;
+        var firstControlName = unresolved[0].getAttribute('data-verification-state-control-name') || '';
+        var firstControl = firstControlName ? firstScope.querySelector('[name="' + firstControlName + '"]') : null;
+        var pageRange = firstScope.getAttribute && firstScope.getAttribute('data-page-range');
+        var page = segmentPageNumbers(pageRange || '')[0];
+        var fileId = currentFileId();
+        var viewer = window.__pdfViewers && window.__pdfViewers[fileId];
+        if (page && viewer && viewer.jumpToPage) viewer.jumpToPage(page);
+        else if (page) window.syncBatchDetectedSegmentForPage(fileId, page);
+        setTimeout(function() {{
+            unresolved[0].scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+            if (firstControl) firstControl.focus();
+        }}, 0);
+        return true;
     }};
 
     function segmentPageNumbers(value) {{
@@ -8757,6 +8801,7 @@ def OcrTextPanel(
             }}
         }});
         Object.keys(fields).forEach(function(name) {{
+            if (name.indexOf('segment_review::') === 0) return;
             var input = findReviewField(panel, name);
             if (input) {{
                 var value = fields[name] || '';
@@ -8765,6 +8810,24 @@ def OcrTextPanel(
                 }}
                 input.value = value;
             }}
+        }});
+        Object.keys(fields).forEach(function(cacheKey) {{
+            var match = cacheKey.match(/^segment_review::(.+?)::(field_.+)$/);
+            if (!match) return;
+            var segmentId = match[1];
+            var inputName = match[2];
+            var detail = Array.prototype.slice.call(
+                panel.querySelectorAll('[data-segment-detail-panel]')
+            ).find(function(candidate) {{
+                return candidate.getAttribute('data-segment-id') === segmentId;
+            }});
+            var input = detail && detail.querySelector('[name="' + inputName + '"]');
+            if (!input) return;
+            var value = fields[cacheKey] || '';
+            if (input.hasAttribute('data-goods-candidate-input')) {{
+                value = sanitizeDenseLineValue(value);
+            }}
+            input.value = value;
         }});
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
         window.applyBatchSegmentIgnoreStates && window.applyBatchSegmentIgnoreStates(panel);
@@ -11252,39 +11315,237 @@ def _document_detail_sections(
     ]
 
 
-def _segment_bundle(segment: DocumentPageSegment) -> DocumentBundle:
-    """Return a reconciled bundle scoped to one detected page segment."""
+def _source_reference_matches_segment(
+    source_document: str,
+    page_numbers: Sequence[int],
+    segment: DocumentPageSegment,
+) -> bool:
+    """Return whether one source reference belongs to the segment."""
 
-    bundle = DocumentReconciler().reconcile_text(
-        segment.text,
-        filename=segment.filename,
-        source_type="ocr_segment",
-        document_type_override=segment.document_type,
+    source = str(source_document or "").strip().casefold()
+    segment_name = segment.filename.strip().casefold()
+    parent_name = segment.parent_filename.strip().casefold()
+    pages = {int(page) for page in page_numbers if int(page) > 0}
+    segment_pages = set(segment.page_range)
+    if source == segment_name:
+        return not pages or not segment_pages or bool(pages & segment_pages)
+    if source == parent_name:
+        return not segment_pages or bool(pages & segment_pages)
+    if "#pages=" in source:
+        source_parent, _, page_label = source.partition("#pages=")
+        source_pages: set[int] = set()
+        for part in page_label.split(","):
+            tokens = [int(token) for token in re.findall(r"\d+", part)]
+            if len(tokens) >= 2 and "-" in part:
+                source_pages.update(range(min(tokens[:2]), max(tokens[:2]) + 1))
+            elif tokens:
+                source_pages.add(tokens[0])
+        return (
+            source_parent == parent_name
+            and (not segment_pages or bool(source_pages & segment_pages))
+        )
+    return False
+
+
+def _provenance_matches_segment(
+    provenance: Sequence[EvidenceProvenance | DeclarationSourceAnchor],
+    segment: DocumentPageSegment,
+) -> bool:
+    """Return whether structured provenance points at the segment."""
+
+    return any(
+        _source_reference_matches_segment(
+            anchor.source_document,
+            [anchor.page_number] if anchor.page_number is not None else [],
+            segment,
+        )
+        for anchor in provenance
     )
-    if not bundle.documents:
-        bundle.documents.append(
-            DocumentRecord(
-                filename=segment.filename,
-                document_type=segment.document_type,
-                role=segment.role,
-                confidence=segment.confidence,
+
+
+def _project_source_value(value: object, segment: DocumentPageSegment) -> object | None:
+    """Project one typed evidence value onto a segment without re-extraction."""
+
+    if isinstance(value, DeclarationFact):
+        return value.model_copy(deep=True) if _provenance_matches_segment(value.anchors, segment) else None
+    if isinstance(value, EvidenceFact):
+        return value.model_copy(deep=True) if _provenance_matches_segment(value.provenance, segment) else None
+    if isinstance(value, GoodsLineCandidate):
+        return value.model_copy(deep=True) if _provenance_matches_segment(value.provenance, segment) else None
+    if isinstance(value, list):
+        projected_items = []
+        for item in value:
+            projected = _project_source_value(item, segment)
+            if projected is not None:
+                projected_items.append(projected)
+        return projected_items
+    if isinstance(value, dict):
+        return {
+            key: projected
+            for key, item in value.items()
+            if (projected := _project_source_value(item, segment)) is not None
+        }
+    if not isinstance(value, BaseModel):
+        return value
+
+    direct_provenance = getattr(value, "source_provenance", None)
+    if not direct_provenance:
+        direct_provenance = getattr(value, "provenance", None)
+    if direct_provenance and not _provenance_matches_segment(direct_provenance, segment):
+        return None
+
+    updates: dict[str, object | None] = {}
+    for field_name, field_info in type(value).model_fields.items():
+        field_value = getattr(value, field_name)
+        projected = _project_source_value(field_value, segment)
+        if projected is None and field_value is not None and field_info.is_required():
+            return None
+        updates[field_name] = projected
+    return value.model_copy(deep=True, update=updates)
+
+
+def _document_matches_segment(
+    document: DocumentRecord,
+    segment: DocumentPageSegment,
+) -> bool:
+    """Return whether an authoritative document record represents the segment."""
+
+    if document.segment_id and document.segment_id == segment.segment_id:
+        return True
+    if document.filename.strip().casefold() == segment.filename.strip().casefold():
+        return True
+    return (
+        document.source_file_id == segment.source_file_id
+        and bool(set(document.page_range) & set(segment.page_range))
+    )
+
+
+def _segment_document(
+    bundle: DocumentBundle,
+    segment: DocumentPageSegment,
+) -> DocumentRecord:
+    """Return the authoritative document record or a metadata-only fallback."""
+
+    document = next(
+        (item for item in bundle.documents if _document_matches_segment(item, segment)),
+        None,
+    )
+    if document is not None:
+        return document.model_copy(deep=True)
+    return DocumentRecord(
+        filename=segment.filename,
+        document_type=segment.document_type,
+        role=segment.role,
+        confidence=segment.confidence,
+        source_file_id=segment.source_file_id,
+        parent_filename=segment.parent_filename,
+        segment_id=segment.segment_id,
+        page_range=list(segment.page_range),
+        page_source_summary=segment.page_source_summary,
+        quality_warnings=list(segment.quality_warnings),
+        quality_score=segment.quality_score,
+    )
+
+
+def _verification_result_matches_segment(
+    result: FieldVerificationResult,
+    segment: DocumentPageSegment,
+) -> bool:
+    """Return whether a verifier result belongs to the segment."""
+
+    if result.source_provenance:
+        return _provenance_matches_segment(result.source_provenance, segment)
+    return _source_reference_matches_segment(
+        result.source_document,
+        result.page_range,
+        segment,
+    )
+
+
+def _project_authoritative_segment_bundle(
+    bundle: DocumentBundle,
+    segment: DocumentPageSegment,
+) -> DocumentBundle:
+    """Return a read-only segment projection of the enriched verified bundle."""
+
+    document = _segment_document(bundle, segment)
+    projected = bundle.model_copy(
+        deep=True,
+        update={"documents": [document], "document_links": []},
+    )
+    projected.primary_goods_document = (
+        segment.filename
+        if segment.is_primary
+        or bundle.primary_goods_document == segment.filename
+        else None
+    )
+    projected.primary_goods_document_id = (
+        document.document_id if projected.primary_goods_document else None
+    )
+
+    for field_name in (
+        "goods_candidates",
+        "merged_goods_candidates",
+        "valuation_evidence",
+        "origin_evidence",
+        "transport_evidence",
+        "supporting_evidence_store",
+        "prior_customs_outputs",
+        "declaration_facts",
+    ):
+        source_value = getattr(bundle, field_name)
+        projected_value = _project_source_value(source_value, segment)
+        if projected_value is not None:
+            setattr(projected, field_name, projected_value)
+
+    projected.conflicts = [
+        conflict.model_copy(deep=True)
+        for conflict in bundle.conflicts
+        if not conflict.provenance
+        or _provenance_matches_segment(conflict.provenance, segment)
+    ]
+    projected.confirmation_requests = []
+    for confirmation in bundle.confirmation_requests:
+        projected_evidence = _project_source_value(confirmation.evidence, segment)
+        if confirmation.evidence and not projected_evidence:
+            continue
+        projected.confirmation_requests.append(
+            confirmation.model_copy(
+                deep=True,
+                update={"evidence": projected_evidence or []},
             )
         )
-    document = bundle.documents[0]
-    document.filename = segment.filename
-    document.document_type = segment.document_type
-    document.role = segment.role
-    document.confidence = segment.confidence
-    document.source_file_id = segment.source_file_id
-    document.parent_filename = segment.parent_filename
-    document.segment_id = segment.segment_id
-    document.page_range = list(segment.page_range)
-    document.page_source_summary = segment.page_source_summary
-    document.quality_warnings = list(segment.quality_warnings)
-    document.quality_score = segment.quality_score
-    if segment.is_primary:
-        bundle.primary_goods_document = segment.filename
-    return bundle
+
+    projected.field_verifications = []
+    for batch in bundle.field_verifications:
+        batch_matches = (
+            bool(batch.document_id and batch.document_id == document.document_id)
+            or _source_reference_matches_segment(batch.filename, [], segment)
+        )
+        results = [
+            result.model_copy(deep=True)
+            for result in batch.results
+            if _verification_result_matches_segment(result, segment)
+            or (
+                batch_matches
+                and not result.source_document
+                and not result.page_range
+                and not result.source_provenance
+            )
+        ]
+        if not results and not batch_matches:
+            continue
+        projected.field_verifications.append(
+            batch.model_copy(deep=True, update={"results": results})
+        )
+    return projected
+
+
+def _authoritative_bundle_hash(bundle: DocumentBundle) -> str:
+    """Return a content fingerprint for the one bundle rendered by the UI."""
+
+    payload = bundle.model_dump_json(exclude_none=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _origin_context_for_review_document(
@@ -11307,6 +11568,9 @@ def _document_review_issue_rows(
     """Return issue rows relevant to the active OCR review document."""
 
     rows: list[object] = []
+    for batch in bundle.field_verifications:
+        for result in batch.results:
+            rows.append(_field_verification_review_row(result))
     for missing in bundle.missing_information:
         if not _document_missing_information_relevant(missing, document, schema):
             continue
@@ -11337,6 +11601,107 @@ def _document_review_issue_rows(
                 )
             )
     return rows
+
+
+def _field_verification_status_label(result: FieldVerificationResult) -> str:
+    """Return localized status copy for one verifier result."""
+
+    labels = {
+        FieldVerificationVerdict.CONFIRMED: "batch.verification_confirmed",
+        FieldVerificationVerdict.DISPUTED: "batch.verification_disputed",
+        FieldVerificationVerdict.MISSING: "batch.verification_missing",
+        FieldVerificationVerdict.AMBIGUOUS: "batch.verification_ambiguous",
+        FieldVerificationVerdict.NOT_CHECKED: "batch.verification_not_checked",
+    }
+    return t(labels[result.verdict])
+
+
+def _field_verification_field_label(field_key: str) -> str:
+    """Return compact reviewer-facing copy for a material field key."""
+
+    labels = {
+        "party.buyer": t("batch.buyer"),
+        "party.seller": t("batch.seller"),
+        "invoice.goods_value": t("batch.goods_value"),
+        "invoice.total_amount": t("batch.invoice_total"),
+        "goods.line_value": t("batch.goods_value"),
+        "goods.quantity": t("batch.quantity"),
+        "country.origin_country": t("batch.origin_country_label"),
+    }
+    return labels.get(field_key, field_key.replace(".", " / ").replace("_", " ").title())
+
+
+def _field_verification_review_row(result: FieldVerificationResult) -> object:
+    """Render one source-grounded material-field verification result."""
+
+    blocking = result.verdict is not FieldVerificationVerdict.CONFIRMED
+    source = result.source_provenance[0] if result.source_provenance else None
+    source_excerpt = result.evidence_excerpt or (source.excerpt if source is not None else "")
+    page_number = (
+        source.page_number
+        if source is not None
+        else (result.page_range[0] if result.page_range else None)
+    )
+    safe_key = _material_field_key(result.field_key)
+    state_control_name = f"field_verification_{safe_key}_state"
+    proposed_value = str(result.verifier_value or "").strip()
+    return Div(
+        Div(
+            Strong(_field_verification_field_label(result.field_key)),
+            Span(
+                _field_verification_status_label(result),
+                cls=(
+                    "vibe-material-field-chip success"
+                    if not blocking
+                    else "vibe-material-field-chip warning"
+                ),
+            ),
+            cls="d-flex align-items-center justify-content-between gap-2",
+        ),
+        Div(result.reason, cls="vibe-doc-evidence-excerpt") if result.reason else None,
+        Div(
+            t("batch.verification_proposed_value").format(value=proposed_value),
+            cls="vibe-doc-evidence-main",
+        )
+        if proposed_value
+        else None,
+        Details(
+            Summary(
+                I(cls="bi bi-info-circle me-1", aria_hidden="true"),
+                t("batch.source_details"),
+            ),
+            Div(_evidence_excerpt(source_excerpt), cls="vibe-material-field-source"),
+            cls="vibe-material-field-source-detail",
+            data_source_page="" if page_number is None else str(page_number),
+        )
+        if source_excerpt
+        else None,
+        Div(
+            Select(
+                Option(t("batch.field_state_review"), value="", selected=blocking),
+                Option(t("batch.field_state_verified"), value="verified", selected=not blocking),
+                Option(t("batch.field_state_corrected"), value="corrected"),
+                Option(t("batch.field_state_unusable"), value="unusable"),
+                name=state_control_name,
+                cls="form-select vibe-doc-summary-select vibe-verification-state",
+                data_verification_state_control="true",
+                aria_label=t("batch.field_state_aria").format(field=result.field_key),
+            ),
+            Div(t("batch.verification_review_action"), cls="vibe-doc-evidence-excerpt")
+            if blocking
+            else None,
+            cls="vibe-material-field-state-wrap",
+        ),
+        cls=(
+            "vibe-doc-evidence-issue vibe-field-verification"
+            f" {'blocking' if blocking else 'confirmed'}"
+        ),
+        data_field_verification="true",
+        data_verification_blocking=str(blocking).lower(),
+        data_verification_field_key=result.field_key,
+        data_verification_state_control_name=state_control_name,
+        data_verification_verdict=result.verdict.value,
+    )
 
 
 def _document_missing_information_relevant(
@@ -11435,10 +11800,11 @@ def SegmentDetailPanels(
     ocr_text: str,
     filename: str,
     file_id: int | None,
+    evidence_bundle: DocumentBundle,
     triage_result: DocumentTriageResult | None,
     page_results: list[OcrPageResult] | None = None,
 ) -> object | None:
-    """Render per-segment extracted fields switched by the active segment."""
+    """Render authoritative per-segment fields switched by the active segment."""
 
     segments = _detected_document_segments(
         ocr_text=ocr_text,
@@ -11456,7 +11822,10 @@ def SegmentDetailPanels(
         segments[0].segment_id,
     )
     for segment in segments:
-        segment_bundle = _segment_bundle(segment)
+        segment_bundle = _project_authoritative_segment_bundle(
+            evidence_bundle,
+            segment,
+        )
         document = segment_bundle.documents[0] if segment_bundle.documents else None
         schema = get_review_schema(segment.document_type)
         active_default = segment.segment_id == active_segment_id
@@ -11729,6 +12098,12 @@ def _evidence_review_status(bundle: DocumentBundle) -> tuple[str, str, str]:
 
     if bundle.conflicts:
         return t("batch.evidence_status_conflicts"), "danger", "bi-exclamation-octagon-fill"
+    if any(
+        result.verdict is not FieldVerificationVerdict.CONFIRMED
+        for batch in bundle.field_verifications
+        for result in batch.results
+    ):
+        return t("batch.evidence_status_review_required"), "warning", "bi-exclamation-triangle-fill"
     if bundle.confirmation_requests or bundle.missing_information:
         return t("batch.evidence_status_review_required"), "warning", "bi-exclamation-triangle-fill"
     if bundle.goods_candidates:
@@ -13530,6 +13905,7 @@ def DocumentEvidencePanel(
         ocr_text=ocr_text,
         filename=filename,
         file_id=file_id,
+        evidence_bundle=bundle,
         triage_result=triage_result,
         page_results=page_results,
     )
@@ -13594,6 +13970,9 @@ def DocumentEvidencePanel(
         ),
         cls="vibe-doc-evidence-panel",
         id="document-evidence-panel",
+        data_authoritative_bundle_id=bundle.bundle_id or "unversioned",
+        data_authoritative_bundle_hash=_authoritative_bundle_hash(bundle),
+        data_authoritative_bundle_version="document-bundle-v1",
     )
 
 

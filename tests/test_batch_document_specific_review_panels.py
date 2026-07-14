@@ -18,6 +18,7 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationSourceAnchor,
     DocumentBundle,
     DocumentPageSegment,
+    DocumentReconciler,
     DocumentRecord,
     DocumentRole,
     DocumentTriageGroup,
@@ -1034,16 +1035,17 @@ def test_segment_invoice_panel_extracts_split_form_line_goods_row() -> None:
     )
 
     set_lang("bg")
+    authoritative_bundle = DocumentReconciler().reconcile_text(
+        ocr_text,
+        filename="commercial_invoice.pdf#pages=1",
+        source_type="ocr_segment",
+    )
     html = to_xml(
         DocumentEvidencePanel(
             ocr_text,
             filename="commercial_invoice.pdf",
             file_id=222,
-            evidence_bundle=_document_bundle(
-                DocumentType.COMMERCIAL_INVOICE,
-                DocumentRole.PRIMARY_GOODS_INVOICE,
-                "commercial_invoice.pdf",
-            ),
+            evidence_bundle=authoritative_bundle,
             triage_result=triage_result,
         )
     )

@@ -14,6 +14,12 @@ os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 from app.i18n import set_lang
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+)
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueue,
     build_review_queue,
@@ -391,6 +397,18 @@ def test_review_queue_action_route_edit_updates_status_and_event(
 
     client, batch_processor = packet_review_action_client
     job = _action_job("queue-edit")
+    job.document_bundle = DocumentBundle(
+        bundle_id="queue-edit-bundle",
+        documents=[
+            DocumentRecord(
+                filename="synthetic_invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            )
+        ],
+        primary_goods_document="synthetic_invoice.pdf",
+        missing_information=["invoice.invoice_number"],
+    )
     _store_job(client, batch_processor, job)
 
     response = client.post(
@@ -399,6 +417,8 @@ def test_review_queue_action_route_edit_updates_status_and_event(
             "issue_id": "missing_fact:invoice.invoice_number",
             "action": "edit",
             "corrected_value": "INV-106",
+            "field_key": "invoice.invoice_number",
+            "source_label": "synthetic_invoice.pdf",
         },
     )
 
@@ -411,6 +431,15 @@ def test_review_queue_action_route_edit_updates_status_and_event(
     assert event.correction_type == "edit"
     assert event.new_value == "INV-106"
     assert event.field_key == "invoice.invoice_number"
+    assert job.document_bundle is not None
+    invoice_number = job.document_bundle.declaration_facts.invoice.invoice_number
+    assert invoice_number is not None
+    assert invoice_number.value == "INV-106"
+    assert job.document_validation_report is not None
+    assert all(
+        issue.field_key != "invoice.invoice_number"
+        for issue in job.document_validation_report.issues
+    )
     assert 'id="packet-review-queue"' in response.text
     assert 'data-packet-queue-status="corrected"' not in response.text
     assert "Synthetic source evidence." not in response.text

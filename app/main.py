@@ -1399,6 +1399,10 @@ window.handleBatchOcrReviewSubmit = function(event) {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         return false;
     }
+    if (window.batchOcrActiveReviewHasBlockers && window.batchOcrActiveReviewHasBlockers()) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        return false;
+    }
     if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
     window.markBatchOcrDocumentConfirmed(batchOcrActiveFileId());
     var nextOption = window.findNextUnconfirmedBatchOcrDocument();
