@@ -212,9 +212,7 @@ def _current_source_customs_values(
     source_codes = [
         str(line.hs_code.value)
         for line in bundle.declaration_facts.goods.lines
-        if line.hs_code is not None
-        and line.hs_code.value is not None
-        and str(line.hs_code.value).strip()
+        if line.hs_code is not None and line.hs_code.value is not None and str(line.hs_code.value).strip()
     ]
     if source_codes:
         values[PriorCustomsOutputField.COMMODITY_CODE] = ", ".join(dict.fromkeys(source_codes))
@@ -247,9 +245,7 @@ def _current_system_customs_values(
             else worksheet.total_customs_value_eur
         )
         currency = (
-            worksheet.declaration_currency
-            if worksheet.total_customs_value_declaration_currency is not None
-            else "EUR"
+            worksheet.declaration_currency if worksheet.total_customs_value_declaration_currency is not None else "EUR"
         )
         values[PriorCustomsOutputField.TAX_BASE] = f"{customs_value} {currency}"
     return values
@@ -411,8 +407,7 @@ def append_packet_review_command(
     job.derived_snapshot_artifacts = [*invalidation.stale_artifacts, *invalidation.reusable_artifacts]
     derivation_event = _line_set_derivation_event(command, previous)
     if derivation_event is not None and all(
-        existing.event_id != derivation_event.event_id
-        for existing in job.line_set_change_events
+        existing.event_id != derivation_event.event_id for existing in job.line_set_change_events
     ):
         job.line_set_change_events.append(derivation_event)
     _refresh_readiness_after_review_commands(job)
