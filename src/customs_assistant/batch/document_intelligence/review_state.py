@@ -77,6 +77,7 @@ def initialize_packet_review_state(
             "entity_graph": bundle.entity_graph.schema_version,
             "review_command": "packet_review_command.v1",
             "line_set_snapshot": "line_set_snapshot.v1",
+            "extraction_run_trace": "extraction_run_trace.v1",
         },
         actor_id=actor_id,
         created_at=timestamp,
@@ -94,7 +95,11 @@ def _base_artifact_hashes(bundle: DocumentBundle) -> dict[str, str]:
     }
     if hashes:
         return dict(sorted(hashes.items()))
-    digest = hashlib.sha256(bundle.model_dump_json(exclude={"document_links"}).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(
+        bundle.model_dump_json(
+            exclude={"document_links", "extraction_run_traces"}
+        ).encode("utf-8")
+    ).hexdigest()
     return {"reconciled_bundle": digest}
 
 

@@ -6,6 +6,13 @@ from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    DocumentRole,
+    DocumentType,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
+)
 from customs_assistant.batch.models import BatchJob, UploadedInvoice
 from customs_assistant.batch.orchestration import BatchJobRepository
 from customs_assistant.batch.processor import BatchProcessor
@@ -32,6 +39,33 @@ def test_empty_injected_repository_is_authoritative_on_first_submission(tmp_path
             UploadedInvoice(filename="x.pdf", file_type="pdf", raw_content=b"x")
         )
     assert repo[job_id].job_id == job_id
+
+
+def test_extraction_run_trace_survives_job_repository_round_trip(tmp_path):
+    """The technical trace ID and versions persist with the authoritative job."""
+
+    trace = ExtractionRunTrace(
+        run_id="run-persisted",
+        document_id="doc-persisted",
+        schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+        schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        prompt_version="prompt-v1",
+        extractor_version="extractor-v1",
+        input_character_count=50,
+        input_page_count=1,
+        terminal_status=ExtractionRunStatus.COMPLETE,
+    )
+    repo = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repo.save(
+        BatchJob(
+            job_id="trace-job",
+            document_bundle=DocumentBundle(extraction_run_traces=[trace]),
+        )
+    )
+
+    restored = BatchJobRepository(tmp_path / "jobs.sqlite")["trace-job"]
+    assert restored.document_bundle is not None
+    assert restored.document_bundle.extraction_run_traces == [trace]
 
 
 def test_processor_restart_automatically_relaunches_persisted_input(tmp_path):

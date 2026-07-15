@@ -19,7 +19,10 @@ from customs_assistant.observability.models import (
 from customs_assistant.observability.redaction import REDACTED, redact_text
 
 if TYPE_CHECKING:
-    from customs_assistant.batch.document_intelligence.models import FieldVerificationBatch
+    from customs_assistant.batch.document_intelligence.models import (
+        ExtractionRunTrace,
+        FieldVerificationBatch,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,7 @@ PACKET_CONSISTENCY_REVIEW_COMPLETED = (
 )
 PACKET_REVIEW_QUEUE_BUILT = "document_ai.packet_review_queue_built"
 PACKET_READINESS_RESOLVED = "document_ai.packet_readiness_resolved"
+EXTRACTION_RUN_COMPLETED = "document_ai.extraction_run_completed"
 
 _SAFE_LABEL_PATTERN = re.compile(r"[^a-z0-9_.-]+")
 _VERDICT_KEYS = ("confirmed", "disputed", "ambiguous", "missing", "not_checked")
@@ -68,6 +72,78 @@ def emit_document_ai_event(
     except Exception as exc:  # pragma: no cover - defensive observability boundary
         logger.debug("document_ai.observability_event_failed: %s", exc)
         return None
+
+
+def emit_extraction_run_completed(
+    trace: ExtractionRunTrace | object,
+    *,
+    context: TelemetryContext | None = None,
+) -> TelemetryEvent | None:
+    """Emit one count-only terminal extraction event.
+
+    The persisted run/document IDs are already opaque technical identifiers.
+    OCR text, filenames, values, evidence, prompts, responses, reason strings,
+    and exception messages are deliberately excluded.
+    """
+
+    terminal_status = safe_label(
+        _mapping_or_attr(trace, "terminal_status", "not_checked")
+    ) or "not_checked"
+    first_failing_stage = safe_label(
+        _mapping_or_attr(trace, "first_failing_stage", "not_checked")
+    ) or "not_checked"
+    status = (
+        TelemetryStatus.FAILURE
+        if terminal_status == "failed"
+        else TelemetryStatus.BLOCKED
+        if terminal_status == "blocked"
+        else TelemetryStatus.HUMAN_REVIEW
+        if terminal_status == "needs_review"
+        else TelemetryStatus.FALLBACK
+        if terminal_status == "not_checked"
+        else TelemetryStatus.SUCCESS
+    )
+    run_id = safe_label(_mapping_or_attr(trace, "run_id", ""))
+    document_id = safe_label(_mapping_or_attr(trace, "document_id", ""))
+    effective_context = context or TelemetryContext(
+        trace_id=run_id or "trace_not_checked",
+        document_id=document_id or None,
+    )
+    return emit_document_ai_event(
+        EXTRACTION_RUN_COMPLETED,
+        context=effective_context,
+        status=status,
+        metadata={
+            "run_id": run_id,
+            "document_id": document_id,
+            "document_type": safe_label(
+                _mapping_or_attr(trace, "schema_document_type", "unknown")
+            )
+            or "unknown",
+            "terminal_status": terminal_status,
+            "first_failing_stage": first_failing_stage,
+            "event_count": len(_sequence(_mapping_or_attr(trace, "events", []))),
+            "issue_count": len(
+                _sequence(_mapping_or_attr(trace, "issue_codes", []))
+            ),
+            "repair_attempt_count": max(
+                _int_value(
+                    _mapping_or_attr(trace, "repair_attempt_count", 0)
+                )
+                or 0,
+                0,
+            ),
+            "truncated": bool(_mapping_or_attr(trace, "truncated", False)),
+            "prompt_version": safe_label(
+                _mapping_or_attr(trace, "prompt_version", "not_checked")
+            )
+            or "not_checked",
+            "extractor_version": safe_label(
+                _mapping_or_attr(trace, "extractor_version", "not_checked")
+            )
+            or "not_checked",
+        },
+    )
 
 
 def emit_material_field_verification_started(

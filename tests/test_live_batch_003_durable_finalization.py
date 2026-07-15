@@ -11,6 +11,17 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from app.i18n import set_lang
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentObjectExtractionAgent,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+    ExtractionRunStatus,
+)
+from customs_assistant.batch.document_intelligence.validation import (
+    DocumentValidationReport,
+)
 from customs_assistant.batch.models import (
     JobStatus,
     PacketFinalizationStage,
@@ -83,6 +94,177 @@ def test_finalization_timeout_becomes_reviewable_blocker() -> None:
     issue = job.document_validation_report.issues[0]
     assert issue.issue_id == "packet-finalization-timeout-triage"
     assert issue.field_key == "packet.finalization.triage"
+
+
+def test_authoritative_finalization_trace_reaches_persisted_batch_job(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """The final reviewed packet—not only preview cache—persists the run trace."""
+
+    import app.main as app_main
+
+    ocr_text = (
+        "Commercial invoice INV-SAFE-1\n"
+        "Seller Synthetic Seller\nBuyer Synthetic Buyer\nCurrency EUR\n"
+        "Goods value 20.00 EUR\nInvoice total 20.00 EUR\n"
+        "Synthetic goods | 2 EA | 10.00 EUR | 20.00 EUR"
+    )
+
+    class FinalizationProvider:
+        model = "finalization-fake-model"
+
+        async def generate(self, **_kwargs: object) -> str:
+            return json.dumps(
+                {
+                    "document_type": "commercial_invoice",
+                    "role": "primary_goods_invoice",
+                    "fields": [
+                        {
+                            "key": "invoice.invoice_number",
+                            "value": "INV-SAFE-1",
+                            "source_excerpt": "Commercial invoice INV-SAFE-1",
+                            "confidence": 0.9,
+                        },
+                        {
+                            "key": "party.seller",
+                            "value": "Synthetic Seller",
+                            "source_excerpt": "Seller Synthetic Seller",
+                            "confidence": 0.9,
+                        },
+                        {
+                            "key": "party.buyer",
+                            "value": "Synthetic Buyer",
+                            "source_excerpt": "Buyer Synthetic Buyer",
+                            "confidence": 0.9,
+                        },
+                        {
+                            "key": "currency.transaction_currency",
+                            "value": "EUR",
+                            "source_excerpt": "Currency EUR",
+                            "confidence": 0.9,
+                        },
+                    ],
+                    "totals": [
+                        {
+                            "key": "invoice.goods_value",
+                            "value": "20.00 EUR",
+                            "source_excerpt": "Goods value 20.00 EUR",
+                            "confidence": 0.9,
+                        },
+                        {
+                            "key": "invoice.total_amount",
+                            "value": "20.00 EUR",
+                            "source_excerpt": "Invoice total 20.00 EUR",
+                            "confidence": 0.9,
+                        },
+                    ],
+                    "line_items": [
+                        {
+                            "description": "Synthetic goods",
+                            "quantity": "2",
+                            "unit": "EA",
+                            "unit_price": "10.00",
+                            "line_value": "20.00",
+                            "currency": "EUR",
+                            "source_excerpt": (
+                                "Synthetic goods | 2 EA | 10.00 EUR | 20.00 EUR"
+                            ),
+                            "confidence": 0.9,
+                        }
+                    ],
+                    "confidence": 0.9,
+                }
+            )
+
+        async def generate_with_image(self, **_kwargs: object) -> str:
+            raise AssertionError("unexpected image call")
+
+    file_id = 99101
+    file_row = {
+        "id": file_id,
+        "filename": "synthetic.pdf",
+        "is_primary": True,
+        "content": b"%PDF-1.4 synthetic",
+        "mime_type": "application/pdf",
+    }
+    request = app_main._ConfirmedBatchFinalizationRequest(
+        job_id="reserved-trace-job",
+        session_id="owner-trace",
+        files=(file_row,),
+        form={
+            "document_file_id": str(file_id),
+            "document_filename": "synthetic.pdf",
+        },
+        ocr_text=ocr_text,
+        origin_config={},
+        regulatory_context=app_main.TaricRegulatoryContext(),
+        language="en",
+        packet_input_hash="trace-packet",
+    )
+    base_bundle = DocumentBundle(
+        bundle_id="packet-trace",
+        documents=[
+            DocumentRecord(
+                document_id="doc-trace",
+                source_file_id=file_id,
+                filename="synthetic.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            )
+        ],
+        primary_goods_document="synthetic.pdf",
+        primary_goods_document_id="doc-trace",
+    )
+    agent = DocumentObjectExtractionAgent(
+        llm_provider=FinalizationProvider(),
+        enabled=True,
+        repair_enabled=False,
+        verify_material_fields=False,
+    )
+    monkeypatch.setattr(app_main, "DocumentObjectExtractionAgent", lambda: agent)
+    monkeypatch.setattr(
+        app_main,
+        "_primary_verified_invoice_text",
+        lambda *_args, **_kwargs: ocr_text,
+    )
+    monkeypatch.setattr(
+        app_main,
+        "_linked_supporting_verified_text",
+        lambda *_args, **_kwargs: "",
+    )
+
+    enriched = asyncio.run(
+        app_main._enrich_finalized_shipment_bundle(
+            request,
+            active_file_id=file_id,
+            shipment_bundle=base_bundle,
+        )
+    )
+    invoice = app_main._build_finalized_uploaded_invoice(
+        request,
+        active_file_id=file_id,
+        shipment_bundle=enriched,
+        validation_report=DocumentValidationReport(),
+    )
+    repository = BatchJobRepository(tmp_path / "jobs.sqlite")
+    processor = BatchProcessor(job_repository=repository)
+    reservation = processor.reserve_job(
+        owner_id="owner-trace",
+        intake_idempotency_key="trace-key",
+        packet_input_hash="trace-packet",
+    )
+    with patch("customs_assistant.batch.processor.threading.Thread.start"):
+        assert processor.start_reserved_job(reservation.job_id, invoice) is True
+
+    restored = BatchJobRepository(tmp_path / "jobs.sqlite")[reservation.job_id]
+    assert restored.document_bundle is not None
+    traces = restored.document_bundle.extraction_run_traces
+    assert len(traces) == 1
+    assert traces[0].terminal_status == ExtractionRunStatus.COMPLETE
+    assert traces[0].provider == "FinalizationProvider"
+    assert traces[0].prompt_version
+    assert traces[0].extractor_version
 
 
 def test_reserved_job_starts_existing_packet_pipeline_once() -> None:

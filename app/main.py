@@ -190,6 +190,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentValidationEngine,
     DocumentValidationReport,
     DocumentType,
+    ExtractionRunStatus,
     FieldVerificationVerdict,
 )
 from customs_assistant.batch.document_intelligence.review_corrections import (
@@ -5405,6 +5406,52 @@ async def _start_finalized_packet_pipeline(
     return batch_processor.start_reserved_job(job_id, invoice)
 
 
+async def _enrich_finalized_shipment_bundle(
+    request: _ConfirmedBatchFinalizationRequest,
+    *,
+    active_file_id: int | None,
+    shipment_bundle: DocumentBundle,
+) -> DocumentBundle:
+    """Run schema extraction against the authoritative reviewed packet state."""
+
+    files = list(request.files)
+    resolved_primary_file = _resolved_primary_batch_file(files, shipment_bundle)
+    agent = DocumentObjectExtractionAgent()
+    if resolved_primary_file is None:
+        return agent.record_unchecked_documents(shipment_bundle)
+    review_state = _review_state_from_form(request.form, files)
+    primary_extraction_text = _primary_verified_invoice_text(
+        files,
+        active_file_id=active_file_id,
+        active_ocr_text=request.ocr_text,
+        ocr_cache=_ocr_cache,
+        shipment_bundle=shipment_bundle,
+        review_state=review_state,
+        submitted_summary=_form_summary_lines(request.form),
+        ocr_page_text_cache=_ocr_page_text_cache,
+        ocr_page_result_cache=_ocr_page_result_cache,
+        triage_cache=_triage_cache,
+        form=request.form,
+    )
+    source_filename = str(
+        _batch_row_value(resolved_primary_file, "filename", "")
+    )
+    resolved_filename = str(
+        shipment_bundle.primary_goods_document
+        or source_filename
+        or "uploaded_invoice"
+    )
+    enriched = await agent.enrich_bundle(
+        ocr_text=primary_extraction_text,
+        base_bundle=shipment_bundle,
+        filename=resolved_filename,
+        source_type="authoritative_llm_schema_extraction",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+        language=get_lang(),
+    )
+    return agent.record_unchecked_documents(enriched)
+
+
 def _build_finalized_uploaded_invoice(
     request: _ConfirmedBatchFinalizationRequest,
     *,
@@ -5527,6 +5574,17 @@ async def _finalize_confirmed_batch_job(
                 )
             ),
             request.session_id,
+        ),
+    )
+    shipment_bundle = await _run_packet_finalization_stage(
+        request,
+        stage=PacketFinalizationStage.RECONCILIATION,
+        percent=62,
+        safe_message="Extracting structured facts from the reviewed packet.",
+        operation=lambda: _enrich_finalized_shipment_bundle(
+            request,
+            active_file_id=active_file_id,
+            shipment_bundle=shipment_bundle,
         ),
     )
     validation_report = await _run_packet_finalization_stage(
@@ -5689,8 +5747,15 @@ async def _build_review_document_bundle(
         )
         _document_enrichment_complete_ids.discard(file_id)
     else:
-        if cache:
+        latest_trace = (
+            bundle.extraction_run_traces[-1]
+            if bundle.extraction_run_traces
+            else None
+        )
+        if cache and latest_trace is not None and latest_trace.terminal_status == ExtractionRunStatus.COMPLETE:
             _document_enrichment_complete_ids.add(file_id)
+        elif cache:
+            _document_enrichment_complete_ids.discard(file_id)
     if cache:
         _document_bundle_cache[file_id] = bundle
     return bundle

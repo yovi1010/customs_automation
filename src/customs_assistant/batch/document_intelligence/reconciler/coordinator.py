@@ -1539,6 +1539,11 @@ class DocumentReconciler(
             confirmation_requests=[
                 confirmation for bundle in child_bundles for confirmation in bundle.confirmation_requests
             ],
+            extraction_run_traces=[
+                trace
+                for child_bundle in child_bundles
+                for trace in child_bundle.extraction_run_traces
+            ],
         )
 
     @staticmethod

@@ -13724,6 +13724,85 @@ def PacketReviewQueuePanel(
     )
 
 
+def _safe_extraction_trace_token(value: object) -> str:
+    """Return a bounded technical token suitable for reviewer display."""
+
+    text = str(value or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:+/-]{0,95}", text):
+        return text
+    if not text:
+        return "not_checked"
+    return "trace-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def _packet_extraction_trace_panel(job: BatchJob) -> object | None:
+    """Render the latest primary extraction status without document content."""
+
+    bundle = job.document_bundle
+    if bundle is None or not bundle.extraction_run_traces:
+        return None
+    primary_traces = [
+        trace
+        for trace in bundle.extraction_run_traces
+        if trace.schema_role == DocumentRole.PRIMARY_GOODS_INVOICE
+    ]
+    trace = (primary_traces or bundle.extraction_run_traces)[-1]
+    status_token = _status_token(trace.terminal_status)
+    status_key = {
+        "complete": "batch.extraction_trace_status_complete",
+        "needs_review": "batch.extraction_trace_status_needs_review",
+        "blocked": "batch.extraction_trace_status_blocked",
+        "failed": "batch.extraction_trace_status_failed",
+        "not_checked": "batch.extraction_trace_status_not_checked",
+    }.get(status_token, "batch.extraction_trace_status_not_checked")
+    badge_class = (
+        "success"
+        if status_token == "complete"
+        else "danger"
+        if status_token in {"blocked", "failed"}
+        else "review"
+    )
+    first_failing_stage = (
+        _safe_extraction_trace_token(trace.first_failing_stage.value)
+        if trace.first_failing_stage is not None
+        else ""
+    )
+    return Div(
+        Div(
+            Span(t("batch.extraction_trace_title"), cls="fw-semibold"),
+            Span(
+                t(status_key),
+                cls=f"vibe-validation-badge {badge_class}",
+            ),
+            cls="d-flex align-items-center justify-content-between gap-2",
+        ),
+        Div(
+            Span(t("batch.extraction_trace_id"), cls="text-muted"),
+            Code(_safe_extraction_trace_token(trace.run_id)),
+            cls="d-flex flex-wrap gap-2 small",
+        ),
+        Div(
+            Span(t("batch.extraction_trace_versions"), cls="text-muted"),
+            Code(
+                _safe_extraction_trace_token(trace.prompt_version)
+                + " / "
+                + _safe_extraction_trace_token(trace.extractor_version)
+            ),
+            cls="d-flex flex-wrap gap-2 small",
+        ),
+        Div(
+            Span(t("batch.extraction_trace_first_failure"), cls="text-muted"),
+            Code(first_failing_stage),
+            cls="d-flex flex-wrap gap-2 small",
+        )
+        if first_failing_stage
+        else None,
+        cls="vibe-packet-extraction-trace my-3 p-3 border rounded",
+        data_extraction_run_id=_safe_extraction_trace_token(trace.run_id),
+        data_extraction_status=status_token,
+    )
+
+
 def PacketReviewSummaryPanel(
     job: BatchJob, *, show_source_surface: bool = True
 ) -> object:
@@ -13752,6 +13831,7 @@ def PacketReviewSummaryPanel(
                 t("batch.packet_review_not_checked_copy"),
                 cls="vibe-packet-review-lead",
             ),
+            _packet_extraction_trace_panel(job),
             A(
                 "Open source-grounded work surface",
                 href=f"/batch/packet-review/{job.job_id}/surface",
@@ -13812,6 +13892,7 @@ def PacketReviewSummaryPanel(
             cls="vibe-validation-header vibe-packet-review-header",
         ),
         Div(_packet_review_summary_copy(status_token), cls="vibe-packet-review-lead"),
+        _packet_extraction_trace_panel(job),
         A(
             "Open source-grounded work surface",
             href=f"/batch/packet-review/{job.job_id}/surface",

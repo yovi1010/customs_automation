@@ -15,8 +15,15 @@ os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 from app.i18n import set_lang
 from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
     DocumentValidationSeverity,
     DocumentValidationStatus,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
+    ExtractionStage,
     PacketReviewIssueCard,
     PacketReviewIssueSection,
     PacketReviewIssueSectionSummary,
@@ -161,6 +168,68 @@ def test_packet_review_partial_handles_summary_absent(
     assert "Не е проверено" in response.text
     assert "още не е стартиран" in response.text
     assert 'data-packet-status="not_checked"' in response.text
+
+
+def test_packet_review_partial_surfaces_safe_extraction_trace_reference(
+    packet_review_client: tuple[TestClient, object],
+) -> None:
+    """Reviewers see status and technical ID, never document content."""
+
+    client, batch_processor = packet_review_client
+    sensitive_filename = "SECRET-SUPPLIER-INV-998877-50000-EUR.pdf"
+    trace = ExtractionRunTrace(
+        run_id="run-ui-safe-123",
+        document_id="doc-ui-safe-123",
+        schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+        schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        prompt_version="prompt-v1",
+        extractor_version="extractor-v1",
+        input_character_count=100,
+        input_page_count=1,
+        terminal_status=ExtractionRunStatus.NEEDS_REVIEW,
+        first_failing_stage=ExtractionStage.VALIDATION,
+    )
+    supporting_trace = ExtractionRunTrace(
+        run_id="run-supporting-not-checked",
+        document_id="doc-supporting-safe",
+        schema_document_type=DocumentType.PACKING_LIST,
+        schema_role=DocumentRole.SUPPORTING_PACKING,
+        prompt_version="prompt-v1",
+        extractor_version="extractor-v1",
+        terminal_status=ExtractionRunStatus.NOT_CHECKED,
+        first_failing_stage=ExtractionStage.ELIGIBILITY,
+    )
+    job = BatchJob(
+        job_id="packet-trace-summary",
+        status=JobStatus.COMPLETE,
+        document_bundle=DocumentBundle(
+            documents=[
+                DocumentRecord(
+                    document_id="doc-ui-safe-123",
+                    filename=sensitive_filename,
+                    document_type=DocumentType.COMMERCIAL_INVOICE,
+                    role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                )
+            ],
+            primary_goods_document=sensitive_filename,
+            primary_goods_document_id="doc-ui-safe-123",
+            extraction_run_traces=[trace, supporting_trace],
+            missing_information=["999 Confidential Avenue"],
+        ),
+        packet_review_summary=_summary(PacketReviewStatus.NEEDS_REVIEW, []),
+    )
+    _store_job(client, batch_processor, job)
+
+    response = client.get("/batch/packet-review/packet-trace-summary")
+
+    assert response.status_code == 200
+    assert f'data-extraction-run-id="{trace.run_id}"' in response.text
+    assert 'data-extraction-status="needs_review"' in response.text
+    assert trace.run_id in response.text
+    assert "prompt-v1 / extractor-v1" in response.text
+    assert ">validation<" in response.text
+    assert sensitive_filename not in response.text
+    assert "999 Confidential Avenue" not in response.text
 
 
 def test_packet_review_partial_renders_blocked_packet_issues(

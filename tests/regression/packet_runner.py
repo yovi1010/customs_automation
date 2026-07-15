@@ -40,6 +40,9 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageGroup,
     DocumentTriageResult,
+    DocumentType,
+    ExtractionRunStatus,
+    ExtractionStage,
 )
 from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
 from customs_assistant.batch.models import BatchJob, JobStatus, SupportingDocContext, UploadedInvoice
@@ -185,6 +188,18 @@ class LiveStageTelemetry(_StrictModel):
     ] = "not_available"
 
 
+class ExtractionRunReference(_StrictModel):
+    """PII-safe identity and outcome for one persisted extraction attempt."""
+
+    run_id: str = Field(min_length=1)
+    document_id: str = Field(min_length=1)
+    schema_document_type: DocumentType
+    terminal_status: ExtractionRunStatus
+    first_failing_stage: ExtractionStage | None = None
+    prompt_version: str = Field(min_length=1)
+    extractor_version: str = Field(min_length=1)
+
+
 class PacketLiveEvaluationReport(_StrictModel):
     """Content-free shadow/protected report suitable for local retention."""
 
@@ -195,6 +210,7 @@ class PacketLiveEvaluationReport(_StrictModel):
     mode: Literal["shadow-live", "protected-live"]
     population: LivePopulation
     stages: list[LiveStageTelemetry]
+    extraction_run_refs: list[ExtractionRunReference] = Field(default_factory=list)
     metrics: dict[str, MetricResult]
     critical_silent_error_count: int = Field(ge=0)
     can_promote: bool = False
@@ -2149,6 +2165,7 @@ def _build_live_evaluation_report(
         mode=mode.value,
         population=raw_map.population,
         stages=list(stage_telemetry),
+        extraction_run_refs=_extraction_run_references(job),
         metrics=metrics,
         critical_silent_error_count=critical_silent_error_count,
         can_promote=(
@@ -2157,6 +2174,25 @@ def _build_live_evaluation_report(
             and all_checked_and_exact
         ),
     )
+
+
+def _extraction_run_references(job: BatchJob) -> list[ExtractionRunReference]:
+    """Return content-free references to persisted extraction traces in order."""
+
+    if job.document_bundle is None:
+        return []
+    return [
+        ExtractionRunReference(
+            run_id=trace.run_id,
+            document_id=trace.document_id,
+            schema_document_type=trace.schema_document_type,
+            terminal_status=trace.terminal_status,
+            first_failing_stage=trace.first_failing_stage,
+            prompt_version=trace.prompt_version,
+            extractor_version=trace.extractor_version,
+        )
+        for trace in job.document_bundle.extraction_run_traces
+    ]
 
 
 def _protected_metrics(

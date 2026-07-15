@@ -17,7 +17,10 @@ from customs_assistant.batch.declaration_group_classification import Declaration
 from customs_assistant.batch.declaration_line_grouping import DeclarationLineReviewGroup
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
 from customs_assistant.batch.declaration_origin import DeclarationOriginPreferenceResult
-from customs_assistant.batch.document_intelligence.models import DocumentBundle
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    ExtractionRunStatus,
+)
 from customs_assistant.batch.document_intelligence.packet_readiness import (
     PacketReadinessState,
 )
@@ -70,6 +73,10 @@ class ProviderStageIdentity(BaseModel):
     stage: str
     provider: str
     model: str
+    extraction_run_ids: list[str] = Field(default_factory=list)
+    prompt_versions: list[str] = Field(default_factory=list)
+    extractor_versions: list[str] = Field(default_factory=list)
+    terminal_status: ExtractionRunStatus | None = None
 
 
 class JobStatus(StrEnum):

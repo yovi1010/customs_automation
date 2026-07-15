@@ -43,7 +43,12 @@ from customs_assistant.batch.declaration_lines import (
 )
 from customs_assistant.batch.declaration_valuation import declaration_valuation_input_from_lines
 from customs_assistant.batch.document_intelligence import DocumentBundle
-from customs_assistant.batch.document_intelligence.models import DocumentType
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentRole,
+    DocumentType,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
@@ -120,6 +125,79 @@ def test_provider_report_marks_each_skipped_decision_stage_independently() -> No
     for stage in ("valuation", "origin", "taric"):
         assert report[stage].provider == "not_checked"
         assert report[stage].model == "not_checked"
+
+
+def test_provider_report_references_persisted_extraction_runs_and_versions() -> None:
+    """The extraction report row points to the same durable trace contracts."""
+
+    traces = [
+        ExtractionRunTrace(
+            run_id="run-complete",
+            document_id="doc-1",
+            schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+            schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            provider="FakeProvider",
+            model_id="fake-model",
+            prompt_version="prompt-v1",
+            extractor_version="extractor-v1",
+            input_character_count=10,
+            input_page_count=1,
+            terminal_status=ExtractionRunStatus.COMPLETE,
+        ),
+        ExtractionRunTrace(
+            run_id="run-review",
+            prior_run_id="run-complete",
+            document_id="doc-1",
+            schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+            schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            provider="FakeProvider",
+            model_id="fake-model",
+            prompt_version="prompt-v2",
+            extractor_version="extractor-v1",
+            input_character_count=10,
+            input_page_count=1,
+            terminal_status=ExtractionRunStatus.NEEDS_REVIEW,
+        ),
+        ExtractionRunTrace(
+            run_id="run-recovered",
+            prior_run_id="run-review",
+            document_id="doc-1",
+            schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+            schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+            provider="RecoveredProvider",
+            model_id="recovered-model",
+            prompt_version="prompt-v2",
+            extractor_version="extractor-v1",
+            input_character_count=10,
+            input_page_count=1,
+            terminal_status=ExtractionRunStatus.COMPLETE,
+        ),
+    ]
+    report = {
+        identity.stage: identity
+        for identity in _provider_report(
+            DocumentBundle(
+                bundle_id="trace-provider-report",
+                extraction_run_traces=traces,
+            ),
+            classifier=None,
+            valuation_provider=None,
+            origin_provider=None,
+            taric_provider=None,
+            classification_checked=False,
+            valuation_checked=False,
+            origin_checked=False,
+            taric_checked=False,
+        )
+    }
+
+    extraction = report["extraction"]
+    assert extraction.extraction_run_ids == [trace.run_id for trace in traces]
+    assert extraction.prompt_versions == ["prompt-v1", "prompt-v2"]
+    assert extraction.extractor_versions == ["extractor-v1"]
+    assert extraction.provider == "RecoveredProvider"
+    assert extraction.model == "recovered-model"
+    assert extraction.terminal_status == ExtractionRunStatus.COMPLETE
 
 
 class RecordingExpansionProvider:

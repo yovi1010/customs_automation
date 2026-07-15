@@ -12,6 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentRole,
+    DocumentType,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
+    ExtractionStage,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     JobStatus,
@@ -518,6 +526,71 @@ def test_live_report_is_content_free_and_shadow_is_never_promotable() -> None:
     assert "SECRET-COMPANY" not in payload
     assert "SECRET-COMPANY-CORPUS" not in payload
     assert "C:/private" not in payload
+
+
+def test_live_report_references_persisted_extraction_runs_without_content() -> None:
+    manifest = _manifest(packet_id="PRIVATE-PACKET-NAME")
+    raw_map = PacketLiveRawMap(
+        packet_id=manifest.packet_id,
+        corpus_version="PRIVATE-CORPUS-NAME",
+        population=LivePopulation.AUTHORIZED_PRIVATE_PILOT,
+        documents=[
+            {
+                "file_id": 1,
+                "path": "C:/private/customer-invoice.pdf",
+                "sha256": "3" * 64,
+            }
+        ],
+    )
+    trace = ExtractionRunTrace(
+        run_id="extract-opaque-001",
+        document_id="doc-opaque-001",
+        schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+        schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        prompt_version="document-object-extraction.v1",
+        extractor_version="document-object-agent.v1",
+        terminal_status=ExtractionRunStatus.NEEDS_REVIEW,
+        first_failing_stage=ExtractionStage.VALIDATION,
+    )
+    job = BatchJob(
+        job_id="protected-report",
+        status=JobStatus.BLOCKED_BEFORE_DECISION,
+        document_bundle=DocumentBundle(
+            bundle_id="bundle-opaque-001",
+            extraction_run_traces=[trace],
+        ),
+    )
+
+    report = _build_live_evaluation_report(
+        manifest,
+        mode=PacketRunMode.SHADOW_LIVE,
+        raw_map=raw_map,
+        stage_telemetry=tuple(
+            _runtime_stage(stage) for stage in packet_runner.REQUIRED_LIVE_STAGES
+        ),
+        actual={
+            "normalized_declaration_lines": [],
+            "canonical_readiness": {"status": "blocked"},
+        },
+        expected={"normalized_declaration_lines": []},
+        job=job,
+    )
+
+    assert [reference.model_dump() for reference in report.extraction_run_refs] == [
+        {
+            "run_id": trace.run_id,
+            "document_id": trace.document_id,
+            "schema_document_type": DocumentType.COMMERCIAL_INVOICE,
+            "terminal_status": ExtractionRunStatus.NEEDS_REVIEW,
+            "first_failing_stage": ExtractionStage.VALIDATION,
+            "prompt_version": "document-object-extraction.v1",
+            "extractor_version": "document-object-agent.v1",
+        }
+    ]
+    payload = report.model_dump_json()
+    assert "PRIVATE-PACKET-NAME" not in payload
+    assert "PRIVATE-CORPUS-NAME" not in payload
+    assert "customer-invoice.pdf" not in payload
 
 
 def test_protected_report_promotes_only_when_every_metric_is_exact() -> None:

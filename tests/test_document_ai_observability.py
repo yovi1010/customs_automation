@@ -9,6 +9,9 @@ import pytest
 
 from customs_assistant.batch.document_intelligence import (
     DocumentType,
+    DocumentRole,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
     FieldVerificationVerdict,
     MaterialFieldVerifier,
 )
@@ -42,6 +45,7 @@ from customs_assistant.observability.broker_workflow import (
     emit_broker_workflow_event,
 )
 from customs_assistant.observability.document_ai import (
+    EXTRACTION_RUN_COMPLETED,
     MATERIAL_FIELD_VERIFICATION_COMPLETED,
     MATERIAL_FIELD_VERIFICATION_REVIEW_REQUIRED,
     MATERIAL_FIELD_VERIFICATION_STARTED,
@@ -49,9 +53,11 @@ from customs_assistant.observability.document_ai import (
     PACKET_READINESS_RESOLVED,
     PACKET_REVIEW_QUEUE_BUILT,
     emit_packet_consistency_review_completed,
+    emit_extraction_run_completed,
     emit_packet_readiness_resolved,
     emit_packet_review_queue_built,
 )
+from customs_assistant.observability.models import TelemetryStatus
 from customs_assistant.observability.redaction import REDACTED, redact_mapping
 
 if TYPE_CHECKING:
@@ -243,6 +249,46 @@ def test_packet_consistency_event_emits_type_counts(
         "info_issue_count": 0,
         "issue_type_counts": "origin_mismatch=1,party_mismatch=2,value_mismatch=1",
     }
+
+
+@pytest.mark.parametrize(
+    ("terminal_status", "telemetry_status"),
+    [
+        (ExtractionRunStatus.COMPLETE, TelemetryStatus.SUCCESS),
+        (ExtractionRunStatus.NEEDS_REVIEW, TelemetryStatus.HUMAN_REVIEW),
+        (ExtractionRunStatus.BLOCKED, TelemetryStatus.BLOCKED),
+        (ExtractionRunStatus.FAILED, TelemetryStatus.FAILURE),
+        (ExtractionRunStatus.NOT_CHECKED, TelemetryStatus.FALLBACK),
+    ],
+)
+def test_extraction_trace_event_uses_same_safe_run_context_and_status(
+    captured_document_ai_events: list[dict[str, object]],
+    terminal_status: ExtractionRunStatus,
+    telemetry_status: TelemetryStatus,
+) -> None:
+    """Extraction telemetry correlates to the persisted run without content."""
+
+    trace = ExtractionRunTrace(
+        run_id="run-observable",
+        document_id="doc-observable",
+        schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+        schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        prompt_version="prompt-v1",
+        extractor_version="extractor-v1",
+        input_character_count=1,
+        input_page_count=1,
+        terminal_status=terminal_status,
+    )
+
+    emit_extraction_run_completed(trace)
+
+    event = captured_document_ai_events[0]
+    assert event["event_name"] == EXTRACTION_RUN_COMPLETED
+    assert event["status"] == telemetry_status
+    assert event["context"].trace_id == trace.run_id
+    assert event["context"].document_id == trace.document_id
+    assert event["metadata"]["run_id"] == trace.run_id
+    assert event["metadata"]["terminal_status"] == terminal_status.value
 
 
 def test_review_queue_and_readiness_events_emit_severity_counts(

@@ -61,6 +61,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
     DocumentRecord,
     DocumentType,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
 )
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.domain_dossiers import (
@@ -208,16 +210,62 @@ def _provider_report(
             provider="document_bundle",
             model=" | ".join(ocr_sources) or "not_recorded",
         ),
-        ProviderStageIdentity(
-            stage="extraction",
-            provider="deterministic_document_intelligence",
-            model="declaration_fact_bundle",
-        ),
+        _extraction_stage_identity(bundle),
         _stage_identity("classification", classifier, "TARICClassifier", checked=classification_checked),
         _stage_identity("valuation", valuation_provider, "DeclarationValuationService", checked=valuation_checked),
         _stage_identity("origin", origin_provider, "DeterministicOriginRuleProvider", checked=origin_checked),
         _stage_identity("taric", taric_provider, "TaricDutyService", checked=taric_checked),
     ]
+
+
+def _extraction_stage_identity(bundle: DocumentBundle) -> ProviderStageIdentity:
+    """Return extraction identity linked to the persisted safe run traces."""
+
+    traces = bundle.extraction_run_traces
+    if not traces:
+        return ProviderStageIdentity(
+            stage="extraction",
+            provider="deterministic_document_intelligence",
+            model="declaration_fact_bundle",
+        )
+    latest_by_input: dict[
+        tuple[str, str | None, str, str], ExtractionRunTrace
+    ] = {}
+    for trace in traces:
+        key = (
+            trace.document_id,
+            trace.segment_id,
+            trace.schema_document_type.value,
+            trace.extractor_version,
+        )
+        latest_by_input[key] = trace
+    current_traces = list(latest_by_input.values())
+    providers = sorted(
+        {trace.provider for trace in current_traces if trace.provider}
+    )
+    models = sorted({trace.model_id for trace in current_traces if trace.model_id})
+    prompt_versions = sorted({trace.prompt_version for trace in traces})
+    extractor_versions = sorted({trace.extractor_version for trace in traces})
+    status_precedence = {
+        ExtractionRunStatus.COMPLETE: 0,
+        ExtractionRunStatus.NOT_CHECKED: 1,
+        ExtractionRunStatus.NEEDS_REVIEW: 2,
+        ExtractionRunStatus.BLOCKED: 3,
+        ExtractionRunStatus.FAILED: 4,
+    }
+    terminal_status = max(
+        (trace.terminal_status for trace in current_traces),
+        key=status_precedence.__getitem__,
+    )
+    return ProviderStageIdentity(
+        stage="extraction",
+        provider=" | ".join(providers) or "deterministic_document_intelligence",
+        model=" | ".join(models) or "declaration_fact_bundle",
+        extraction_run_ids=[trace.run_id for trace in traces],
+        prompt_versions=prompt_versions,
+        extractor_versions=extractor_versions,
+        terminal_status=terminal_status,
+    )
 
 
 def _stage_identity(

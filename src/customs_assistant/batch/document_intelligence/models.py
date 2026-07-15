@@ -1,11 +1,13 @@
 """Typed document-reconciliation models for batch ingestion."""
 
+import hashlib
+import re
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from customs_assistant.batch.document_intelligence.entity_graph import (
     ChargeAllocationResult,
@@ -2184,6 +2186,286 @@ class FieldVerificationBatch(BaseModel):
     review_issues: list[SchemaValidationIssue] = Field(default_factory=list)
 
 
+class ExtractionRunStatus(StrEnum):
+    """Terminal and per-stage statuses for one extraction attempt."""
+
+    NOT_CHECKED = "not_checked"
+    COMPLETE = "complete"
+    NEEDS_REVIEW = "needs_review"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+
+
+class ExtractionStage(StrEnum):
+    """Ordered stages entered by schema-aware document extraction."""
+
+    ELIGIBILITY = "eligibility"
+    EVIDENCE_PACK = "evidence_pack"
+    GENERATION = "generation"
+    PARSE = "parse"
+    VALIDATION = "validation"
+    FUSION = "fusion"
+    REPAIR = "repair"
+    PROMOTION = "promotion"
+
+
+_EXTRACTION_CANDIDATE_COUNT_KEYS = frozenset(
+    {
+        "accepted_fields",
+        "accepted_rows",
+        "deterministic_fields",
+        "deterministic_rows",
+        "generated_fields",
+        "generated_rows",
+        "grid_table_rows",
+        "html_ocr_table",
+        "label_value_split_form",
+        "layout_schema_line_items",
+        "parsed_fields",
+        "parsed_rows",
+        "plain_row",
+        "rejected_fields",
+        "rejected_rows",
+        "reviewer_rescue_candidates",
+        "repair_attempts",
+        "schema_line_item",
+        "validation_issues",
+        "fallback_single_line_invoice",
+    }
+)
+_EXTRACTION_TRACE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,95}$")
+_EXTRACTION_ERROR_CLASS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.]{0,127}$")
+_EXTRACTION_TECH_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}$")
+_EXTRACTION_TRACE_CODES = frozenset(
+    {
+        "agent_not_invoked_authoritative_path",
+        "all_candidates_rejected",
+        "candidate_fusion_completed",
+        "candidate_fusion_failed",
+        "coverage_failed",
+        "eligible_sparse_deterministic",
+        "evidence_pack_built",
+        "evidence_pack_failed",
+        "extraction_disabled",
+        "input_empty",
+        "input_truncated",
+        "no_candidates_promoted",
+        "not_eligible_complete_deterministic",
+        "parse_completed",
+        "parse_failed",
+        "partial_candidate_promotion",
+        "promoted",
+        "provider_completed",
+        "provider_failed",
+        "repair_exhausted",
+        "repair_parse_failed",
+        "repair_provider_failed",
+        "repair_repeated_failure",
+        "repair_succeeded",
+        "repair_unresolved",
+        "schema_has_no_line_columns",
+        "validated",
+        "validation_failed",
+    }
+)
+
+
+class ExtractionStageEvent(BaseModel):
+    """PII-safe outcome for one entered extraction stage.
+
+    The contract intentionally permits only controlled labels, counts, timing,
+    and an exception class. It has no field capable of storing OCR, prompt,
+    response, filename, value, or evidence text.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    sequence: int = Field(ge=1)
+    stage: ExtractionStage
+    status: ExtractionRunStatus
+    reason_codes: list[str] = Field(default_factory=list)
+    started_at: datetime
+    completed_at: datetime
+    duration_ms: int = Field(ge=0)
+    candidate_counts: dict[str, int] = Field(default_factory=dict)
+    error_class: str | None = None
+
+    @field_validator("reason_codes")
+    @classmethod
+    def _validate_reason_codes(cls, value: list[str]) -> list[str]:
+        if any(
+            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
+            or code not in _EXTRACTION_TRACE_CODES
+            for code in value
+        ):
+            raise ValueError("reason_codes must contain stable machine codes")
+        if len(value) != len(set(value)):
+            raise ValueError("reason_codes must not contain duplicates")
+        return value
+
+    @field_validator("error_class")
+    @classmethod
+    def _validate_error_class(cls, value: str | None) -> str | None:
+        if value is not None and not _EXTRACTION_ERROR_CLASS_RE.fullmatch(value):
+            raise ValueError("error_class must be a controlled class label")
+        return value
+
+    @field_validator("candidate_counts")
+    @classmethod
+    def _validate_candidate_counts(cls, value: dict[str, int]) -> dict[str, int]:
+        unknown = set(value) - _EXTRACTION_CANDIDATE_COUNT_KEYS
+        if unknown:
+            raise ValueError(
+                "candidate_counts contains unsupported keys: "
+                + ", ".join(sorted(unknown))
+            )
+        if any(isinstance(count, bool) or count < 0 for count in value.values()):
+            raise ValueError("candidate_counts values must be non-negative integers")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_timing(self) -> "ExtractionStageEvent":
+        if self.completed_at < self.started_at:
+            raise ValueError("completed_at must not precede started_at")
+        return self
+
+
+class ExtractionRunTrace(BaseModel):
+    """Persisted PII-safe audit trace for one document extraction attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run_id: str
+    prior_run_id: str | None = None
+    packet_snapshot_id: str | None = None
+    document_id: str
+    segment_id: str | None = None
+    schema_document_type: DocumentType
+    schema_role: DocumentRole
+    provider: str | None = None
+    model_id: str | None = None
+    prompt_version: str
+    extractor_version: str
+    input_artifact_ids: list[str] = Field(default_factory=list)
+    input_character_count: int = Field(default=0, ge=0)
+    input_page_count: int = Field(default=0, ge=0)
+    truncated: bool = False
+    terminal_status: ExtractionRunStatus
+    first_failing_stage: ExtractionStage | None = None
+    events: list[ExtractionStageEvent] = Field(default_factory=list)
+    issue_codes: list[str] = Field(default_factory=list)
+    total_latency_ms: int | None = Field(default=None, ge=0)
+    repair_attempt_count: int = Field(default=0, ge=0, le=3)
+    failure_error_class: str | None = None
+
+    @field_validator("run_id", "prior_run_id", mode="before")
+    @classmethod
+    def _normalize_run_ids(cls, value: object) -> object:
+        return _opaque_extraction_id(value, namespace="extract", digest_length=32)
+
+    @field_validator("packet_snapshot_id", mode="before")
+    @classmethod
+    def _normalize_snapshot_id(cls, value: object) -> object:
+        return _opaque_extraction_id(value, namespace="snapshot", digest_length=24)
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _normalize_document_id(cls, value: object) -> object:
+        return _opaque_extraction_id(value, namespace="doc", digest_length=24)
+
+    @field_validator("segment_id", mode="before")
+    @classmethod
+    def _normalize_segment_id(cls, value: object) -> object:
+        return _opaque_extraction_id(value, namespace="segment", digest_length=24)
+
+    @field_validator("input_artifact_ids", mode="before")
+    @classmethod
+    def _normalize_artifact_ids(cls, value: object) -> object:
+        if not isinstance(value, list | tuple | set | frozenset):
+            return value
+        items = sorted(value, key=str) if isinstance(value, set | frozenset) else value
+        return [
+            _opaque_extraction_id(
+                item,
+                namespace="artifact",
+                digest_length=24,
+            )
+            for item in items
+        ]
+
+    @field_validator(
+        "provider",
+        "model_id",
+        "prompt_version",
+        "extractor_version",
+    )
+    @classmethod
+    def _validate_technical_labels(cls, value: str | None) -> str | None:
+        if value is not None and not _EXTRACTION_TECH_LABEL_RE.fullmatch(value):
+            raise ValueError("trace identity labels must be controlled technical tokens")
+        return value
+
+    @field_validator("issue_codes")
+    @classmethod
+    def _validate_issue_codes(cls, value: list[str]) -> list[str]:
+        if any(
+            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
+            or code not in _EXTRACTION_TRACE_CODES
+            for code in value
+        ):
+            raise ValueError("issue_codes must contain stable machine codes")
+        if len(value) != len(set(value)):
+            raise ValueError("issue_codes must not contain duplicates")
+        return value
+
+    @field_validator("failure_error_class")
+    @classmethod
+    def _validate_failure_error_class(cls, value: str | None) -> str | None:
+        if value is not None and not _EXTRACTION_ERROR_CLASS_RE.fullmatch(value):
+            raise ValueError("failure_error_class must be a controlled class label")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_event_order(self) -> "ExtractionRunTrace":
+        sequences = [event.sequence for event in self.events]
+        if sequences != list(range(1, len(sequences) + 1)):
+            raise ValueError("events must have consecutive sequence numbers starting at one")
+        expected_first_failure = next(
+            (
+                event.stage
+                for event in self.events
+                if event.status != ExtractionRunStatus.COMPLETE
+            ),
+            None,
+        )
+        if self.events and self.first_failing_stage != expected_first_failure:
+            raise ValueError("first_failing_stage must match the first non-complete event")
+        return self
+
+
+def _opaque_extraction_id(
+    value: object,
+    *,
+    namespace: str,
+    digest_length: int,
+) -> object:
+    """Normalize caller-supplied trace identity into an opaque stable token."""
+
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    expected = re.fullmatch(
+        rf"{re.escape(namespace)}-[0-9a-f]{{{digest_length}}}",
+        text,
+    )
+    if expected is not None:
+        return text
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:digest_length]
+    return f"{namespace}-{digest}"
+
+
 class SchemaExtractionResult(BaseModel):
     """Schema-aware JSON payload returned by the constrained OCR agent.
 
@@ -3094,6 +3376,7 @@ class DocumentBundle(BaseModel):
         conflicts: Contradictory evidence requiring review.
         confirmation_requests: Material facts requiring user confirmation.
         field_verifications: Material field verifier batches retained for audit.
+        extraction_run_traces: Append-only PII-safe schema extraction attempts.
     """
 
     bundle_id: str = ""
@@ -3117,6 +3400,14 @@ class DocumentBundle(BaseModel):
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     confirmation_requests: list[ConfirmationRequest] = Field(default_factory=list)
     field_verifications: list[FieldVerificationBatch] = Field(default_factory=list)
+    extraction_run_traces: list[ExtractionRunTrace] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_unique_extraction_run_ids(self) -> "DocumentBundle":
+        run_ids = [trace.run_id for trace in self.extraction_run_traces]
+        if len(run_ids) != len(set(run_ids)):
+            raise ValueError("extraction_run_traces must have unique run_id values")
+        return self
 
     def approved_entity_links(self) -> list[EntityGraphLink]:
         """Return only evidence/reviewer-approved entity links for adapters."""

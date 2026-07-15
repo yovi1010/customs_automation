@@ -11,7 +11,9 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from time import perf_counter
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
     MaterialFieldVerifier,
@@ -27,6 +29,10 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentReviewSchema,
     DocumentRole,
     DocumentType,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
+    ExtractionStage,
+    ExtractionStageEvent,
     FieldValueOrigin,
     FieldVerificationBatch,
     FieldVerificationResult,
@@ -69,6 +75,7 @@ from customs_assistant.core.money import (
     reconcile_money_equations,
 )
 from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.observability.document_ai import emit_extraction_run_completed
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -90,6 +97,8 @@ Every selected material field and line item must include a short source_excerpt 
 from the OCR. Prefer net goods/transaction values when both tax-exclusive and
 tax-inclusive amounts are present.
 """
+DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION = "document-object-extraction.v1"
+DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION = "document-object-agent.v1"
 
 _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _RAW_TABLE_MARKUP_RE = re.compile(
@@ -435,6 +444,134 @@ class MaterialVerificationCandidate:
     low_confidence: bool
     needs_review: bool
     line_index: int | None = None
+
+
+class _ExtractionTraceBuilder:
+    """Mutable internal builder that emits one immutable safe run trace."""
+
+    def __init__(
+        self,
+        *,
+        prior_run_id: str | None,
+        document_id: str,
+        segment_id: str | None,
+        schema_document_type: DocumentType,
+        schema_role: DocumentRole,
+        input_artifact_ids: list[str],
+        input_character_count: int,
+        input_page_count: int,
+        truncated: bool,
+    ) -> None:
+        self.run_id = f"extract-{uuid4().hex}"
+        self.prior_run_id = prior_run_id
+        self.document_id = document_id
+        self.segment_id = segment_id
+        self.schema_document_type = schema_document_type
+        self.schema_role = schema_role
+        self.input_artifact_ids = input_artifact_ids
+        self.input_character_count = input_character_count
+        self.input_page_count = input_page_count
+        self.truncated = truncated
+        self.provider: str | None = None
+        self.model_id: str | None = None
+        self.events: list[ExtractionStageEvent] = []
+        self.issue_codes: list[str] = []
+        self.first_failing_stage: ExtractionStage | None = None
+        self.failure_error_class: str | None = None
+        self.repair_attempt_count = 0
+        self._started_at = datetime.now(UTC)
+        self._started_clock = perf_counter()
+
+    @staticmethod
+    def start_event() -> tuple[datetime, float]:
+        """Return wall-clock and monotonic start values for one stage."""
+
+        return datetime.now(UTC), perf_counter()
+
+    def set_provider(self, provider: object) -> None:
+        """Record controlled provider/model identity without provider payloads."""
+
+        self.provider = self._safe_label(provider.__class__.__name__)
+        raw_model = getattr(provider, "model", None) or getattr(
+            provider,
+            "model_name",
+            None,
+        )
+        self.model_id = self._safe_label(raw_model) if raw_model else None
+
+    @staticmethod
+    def _safe_label(value: object) -> str:
+        """Return a bounded developer-controlled identity label."""
+
+        text = str(value or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}", text):
+            return text
+        return "redacted"
+
+    def add_event(
+        self,
+        *,
+        stage: ExtractionStage,
+        status: ExtractionRunStatus,
+        reason_codes: list[str],
+        started: tuple[datetime, float],
+        candidate_counts: dict[str, int] | None = None,
+        error_class: str | None = None,
+        issue_codes: list[str] | None = None,
+    ) -> None:
+        """Append one ordered stage event and preserve the first failure."""
+
+        completed_at = datetime.now(UTC)
+        duration_ms = max(0, int((perf_counter() - started[1]) * 1000))
+        controlled_error_class = (
+            self._safe_label(error_class) if error_class else None
+        )
+        event = ExtractionStageEvent(
+            sequence=len(self.events) + 1,
+            stage=stage,
+            status=status,
+            reason_codes=list(dict.fromkeys(reason_codes)),
+            started_at=started[0],
+            completed_at=completed_at,
+            duration_ms=duration_ms,
+            candidate_counts=candidate_counts or {},
+            error_class=controlled_error_class,
+        )
+        self.events.append(event)
+        if status != ExtractionRunStatus.COMPLETE and self.first_failing_stage is None:
+            self.first_failing_stage = stage
+        for code in issue_codes or []:
+            if code not in self.issue_codes:
+                self.issue_codes.append(code)
+        if controlled_error_class and self.failure_error_class is None:
+            self.failure_error_class = controlled_error_class
+
+    def build(self, terminal_status: ExtractionRunStatus) -> ExtractionRunTrace:
+        """Build the immutable persisted trace for this attempt."""
+
+        return ExtractionRunTrace(
+            run_id=self.run_id,
+            prior_run_id=self.prior_run_id,
+            document_id=self.document_id,
+            segment_id=self.segment_id,
+            schema_document_type=self.schema_document_type,
+            schema_role=self.schema_role,
+            provider=self.provider,
+            model_id=self.model_id,
+            prompt_version=DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION,
+            extractor_version=DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION,
+            input_artifact_ids=self.input_artifact_ids,
+            input_character_count=self.input_character_count,
+            input_page_count=self.input_page_count,
+            truncated=self.truncated,
+            terminal_status=terminal_status,
+            first_failing_stage=self.first_failing_stage,
+            events=self.events,
+            issue_codes=self.issue_codes,
+            total_latency_ms=max(0, int((perf_counter() - self._started_clock) * 1000)),
+            repair_attempt_count=self.repair_attempt_count,
+            failure_error_class=self.failure_error_class,
+        )
 
 
 def _currency_source_text(text: str) -> str:
@@ -1751,18 +1888,13 @@ class DocumentObjectExtractionAgent:
             language: Preferred language for user-facing notes and rationale.
 
         Returns:
-            Original or enriched document bundle.
+            Original or enriched document bundle with one persisted terminal
+            extraction trace for this attempt.
 
         Raises:
-            None. Provider failures are expected to be handled by callers.
+            None. Provider and parsing failures become review-required output
+            with a content-free failure trace.
         """
-
-        if not self.enabled or not ocr_text.strip():
-            return self._apply_schema_record(
-                base_bundle,
-                get_review_schema(document_type_override or self._bundle_document_type(base_bundle)),
-                document_type_override=document_type_override,
-            )
 
         document_type = document_type_override or self._bundle_document_type(base_bundle)
         schema = get_review_schema(document_type)
@@ -1771,24 +1903,206 @@ class DocumentObjectExtractionAgent:
             schema,
             document_type_override=document_type_override,
         )
+        trace_builder = self._new_trace_builder(
+            bundle=schema_base,
+            filename=filename,
+            ocr_text=ocr_text,
+            schema=schema,
+        )
+        eligibility_started = trace_builder.start_event()
+        if not self.enabled:
+            trace_builder.add_event(
+                stage=ExtractionStage.ELIGIBILITY,
+                status=ExtractionRunStatus.NOT_CHECKED,
+                reason_codes=["extraction_disabled"],
+                started=eligibility_started,
+                issue_codes=["extraction_disabled"],
+            )
+            return self._finalize_trace_bundle(
+                schema_base,
+                trace_builder,
+                ExtractionRunStatus.NOT_CHECKED,
+            )
+        if not ocr_text.strip():
+            trace_builder.add_event(
+                stage=ExtractionStage.ELIGIBILITY,
+                status=ExtractionRunStatus.BLOCKED,
+                reason_codes=["input_empty"],
+                started=eligibility_started,
+                issue_codes=["input_empty"],
+            )
+            blocked_bundle = self._with_extraction_review_message(schema_base)
+            return self._finalize_trace_bundle(
+                blocked_bundle,
+                trace_builder,
+                ExtractionRunStatus.BLOCKED,
+            )
+
         enriched_bundle = schema_base
         if self._bundle_needs_agent(schema_base, schema):
-            extraction = await self.extract(
-                ocr_text=ocr_text,
-                filename=filename,
-                schema=schema,
-                base_bundle=schema_base,
-                language=language,
+            trace_builder.add_event(
+                stage=ExtractionStage.ELIGIBILITY,
+                status=ExtractionRunStatus.COMPLETE,
+                reason_codes=["eligible_sparse_deterministic"],
+                started=eligibility_started,
+                candidate_counts={
+                    "deterministic_rows": len(schema_base.goods_candidates),
+                },
             )
-            if extraction is not None:
-                enriched_bundle = self.apply_extraction(
-                    base_bundle=schema_base,
-                    extraction=extraction,
-                    filename=filename,
-                    source_type=source_type,
-                    schema=schema,
+            try:
+                extraction = await self.extract(
                     ocr_text=ocr_text,
+                    filename=filename,
+                    schema=schema,
+                    base_bundle=schema_base,
+                    language=language,
+                    _trace_builder=trace_builder,
                 )
+            except Exception as exc:
+                if not any(
+                    event.status == ExtractionRunStatus.FAILED
+                    for event in trace_builder.events
+                ):
+                    failure_started = trace_builder.start_event()
+                    trace_builder.add_event(
+                        stage=ExtractionStage.VALIDATION,
+                        status=ExtractionRunStatus.FAILED,
+                        reason_codes=["validation_failed"],
+                        started=failure_started,
+                        error_class=type(exc).__name__,
+                        issue_codes=["validation_failed"],
+                    )
+                logger.warning(
+                    "document_object_agent.provider_failed",
+                    extra={
+                        "event": "document_object_agent.provider_failed",
+                        "trace_id": trace_builder.run_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                failed_bundle = self._with_extraction_review_message(schema_base)
+                return self._finalize_trace_bundle(
+                    failed_bundle,
+                    trace_builder,
+                    ExtractionRunStatus.FAILED,
+                )
+            if extraction is None:
+                failed_bundle = self._with_extraction_review_message(schema_base)
+                return self._finalize_trace_bundle(
+                    failed_bundle,
+                    trace_builder,
+                    ExtractionRunStatus.FAILED,
+                )
+
+            generated_rows = len(extraction.line_items)
+            generated_fields = len(extraction.fields) + len(extraction.totals)
+            before_rows = len(schema_base.goods_candidates)
+            fusion_started = trace_builder.start_event()
+            try:
+                enriched_bundle, accepted_rows = (
+                    self._apply_extraction_with_metrics(
+                        base_bundle=schema_base,
+                        extraction=extraction,
+                        filename=filename,
+                        source_type=source_type,
+                        schema=schema,
+                        ocr_text=ocr_text,
+                    )
+                )
+            except Exception as exc:
+                trace_builder.add_event(
+                    stage=ExtractionStage.FUSION,
+                    status=ExtractionRunStatus.FAILED,
+                    reason_codes=["candidate_fusion_failed"],
+                    started=fusion_started,
+                    error_class=type(exc).__name__,
+                    issue_codes=["candidate_fusion_failed"],
+                )
+                logger.warning(
+                    "document_object_agent.fusion_failed",
+                    extra={
+                        "event": "document_object_agent.fusion_failed",
+                        "trace_id": trace_builder.run_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                failed_bundle = self._with_extraction_review_message(
+                    schema_base
+                )
+                return self._finalize_trace_bundle(
+                    failed_bundle,
+                    trace_builder,
+                    ExtractionRunStatus.FAILED,
+                )
+            trace_builder.add_event(
+                stage=ExtractionStage.FUSION,
+                status=ExtractionRunStatus.COMPLETE,
+                reason_codes=["candidate_fusion_completed"],
+                started=fusion_started,
+                candidate_counts={
+                    "deterministic_rows": before_rows,
+                    "generated_fields": generated_fields,
+                    "generated_rows": generated_rows,
+                    "accepted_rows": accepted_rows,
+                },
+            )
+
+            promotion_started = trace_builder.start_event()
+            promotion_status = ExtractionRunStatus.COMPLETE
+            promotion_reasons = ["promoted"]
+            promotion_issues: list[str] = []
+            if schema.line_item_columns and generated_rows == 0:
+                promotion_status = ExtractionRunStatus.NEEDS_REVIEW
+                promotion_reasons = ["all_candidates_rejected"]
+                promotion_issues = ["all_candidates_rejected"]
+            elif schema.line_item_columns and accepted_rows < generated_rows:
+                promotion_status = ExtractionRunStatus.NEEDS_REVIEW
+                promotion_reasons = [
+                    "no_candidates_promoted"
+                    if accepted_rows == 0
+                    else "partial_candidate_promotion"
+                ]
+                promotion_issues = list(promotion_reasons)
+            elif extraction.validation_issues:
+                promotion_status = ExtractionRunStatus.NEEDS_REVIEW
+                promotion_reasons = ["coverage_failed"]
+                promotion_issues = ["coverage_failed"]
+            trace_builder.add_event(
+                stage=ExtractionStage.PROMOTION,
+                status=promotion_status,
+                reason_codes=promotion_reasons,
+                started=promotion_started,
+                candidate_counts={
+                    "generated_fields": generated_fields,
+                    "generated_rows": generated_rows,
+                    "accepted_rows": accepted_rows,
+                    "validation_issues": len(extraction.validation_issues),
+                },
+                issue_codes=promotion_issues,
+            )
+            terminal_status = promotion_status
+            if trace_builder.truncated and terminal_status == ExtractionRunStatus.COMPLETE:
+                terminal_status = ExtractionRunStatus.NEEDS_REVIEW
+            enriched_bundle = self._finalize_trace_bundle(
+                enriched_bundle,
+                trace_builder,
+                terminal_status,
+            )
+        else:
+            trace_builder.add_event(
+                stage=ExtractionStage.ELIGIBILITY,
+                status=ExtractionRunStatus.COMPLETE,
+                reason_codes=["not_eligible_complete_deterministic"],
+                started=eligibility_started,
+                candidate_counts={
+                    "deterministic_rows": len(schema_base.goods_candidates),
+                },
+            )
+            enriched_bundle = self._finalize_trace_bundle(
+                schema_base,
+                trace_builder,
+                ExtractionRunStatus.COMPLETE,
+            )
 
         return await self._verify_material_fields_if_needed(
             ocr_text=ocr_text,
@@ -1798,6 +2112,159 @@ class DocumentObjectExtractionAgent:
             schema=schema,
             language=language,
         )
+
+    def _new_trace_builder(
+        self,
+        *,
+        bundle: DocumentBundle,
+        filename: str,
+        ocr_text: str,
+        schema: DocumentReviewSchema,
+    ) -> _ExtractionTraceBuilder:
+        """Return a trace builder bound to opaque document and artifact IDs."""
+
+        record = next(
+            (
+                item
+                for item in bundle.documents
+                if item.filename == filename or item.parent_filename == filename
+            ),
+            bundle.documents[0] if bundle.documents else None,
+        )
+        document_identity = filename
+        segment_id: str | None = None
+        artifact_ids: list[str] = []
+        page_range: list[int] = []
+        if record is not None:
+            document_identity = (
+                record.document_id
+                or record.segment_id
+                or record.filename
+                or filename
+            )
+            if record.segment_id:
+                segment_id = self._opaque_trace_id(
+                    "segment",
+                    bundle.bundle_id,
+                    record.segment_id,
+                )
+            artifact_ids = [
+                self._opaque_trace_id(
+                    "artifact",
+                    bundle.bundle_id,
+                    artifact_id,
+                )
+                for artifact_id in dict.fromkeys(record.source_artifact_ids)
+            ]
+            page_range = list(dict.fromkeys(record.page_range))
+        document_id = self._opaque_trace_id(
+            "doc",
+            bundle.bundle_id,
+            document_identity,
+        )
+        prior_run_id = next(
+            (
+                trace.run_id
+                for trace in reversed(bundle.extraction_run_traces)
+                if trace.document_id == document_id
+                and trace.segment_id == segment_id
+                and trace.schema_document_type == schema.document_type
+                and trace.extractor_version
+                == DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION
+            ),
+            None,
+        )
+        input_page_count = (
+            len(page_range)
+            if page_range
+            else (ocr_text.count("\f") + 1 if ocr_text else 0)
+        )
+        return _ExtractionTraceBuilder(
+            prior_run_id=prior_run_id,
+            document_id=document_id,
+            segment_id=segment_id,
+            schema_document_type=schema.document_type,
+            schema_role=schema.role,
+            input_artifact_ids=artifact_ids,
+            input_character_count=len(ocr_text),
+            input_page_count=input_page_count,
+            truncated=len(ocr_text) > self.max_chars,
+        )
+
+    @staticmethod
+    def _opaque_trace_id(namespace: str, *identity_parts: str) -> str:
+        """Return a deterministic content-free identifier for trace linking."""
+
+        identity = "\x1f".join(identity_parts)
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+        return f"{namespace}-{digest}"
+
+    def record_unchecked_documents(
+        self,
+        bundle: DocumentBundle,
+        *,
+        reason_code: str = "agent_not_invoked_authoritative_path",
+    ) -> DocumentBundle:
+        """Add truthful not-checked traces for documents with no run record.
+
+        This is used only at an authoritative packet boundary. It never claims
+        that extraction ran and never replaces or duplicates an existing run.
+        """
+
+        output = bundle.model_copy(deep=True)
+        covered = {
+            (trace.document_id, trace.segment_id)
+            for trace in output.extraction_run_traces
+        }
+        for document in output.documents:
+            schema = get_review_schema(document.document_type)
+            builder = self._new_trace_builder(
+                bundle=output,
+                filename=document.filename,
+                ocr_text="",
+                schema=schema,
+            )
+            if (builder.document_id, builder.segment_id) in covered:
+                continue
+            started = builder.start_event()
+            builder.add_event(
+                stage=ExtractionStage.ELIGIBILITY,
+                status=ExtractionRunStatus.NOT_CHECKED,
+                reason_codes=[reason_code],
+                started=started,
+                issue_codes=[reason_code],
+            )
+            output = self._finalize_trace_bundle(
+                output,
+                builder,
+                ExtractionRunStatus.NOT_CHECKED,
+            )
+            covered.add((builder.document_id, builder.segment_id))
+        return output
+
+    @staticmethod
+    def _with_extraction_review_message(bundle: DocumentBundle) -> DocumentBundle:
+        """Return a copy carrying a stable review-required extraction message."""
+
+        output = bundle.model_copy(deep=True)
+        message = "Document object enrichment was not checked; manual review is required."
+        if message not in output.missing_information:
+            output.missing_information.append(message)
+        return output
+
+    @staticmethod
+    def _finalize_trace_bundle(
+        bundle: DocumentBundle,
+        builder: _ExtractionTraceBuilder,
+        terminal_status: ExtractionRunStatus,
+    ) -> DocumentBundle:
+        """Append exactly one terminal trace and emit its count-only event."""
+
+        output = bundle.model_copy(deep=True)
+        trace = builder.build(terminal_status)
+        output.extraction_run_traces.append(trace)
+        emit_extraction_run_completed(trace)
+        return output
 
     async def _verify_material_fields_if_needed(
         self,
@@ -2426,6 +2893,7 @@ class DocumentObjectExtractionAgent:
         schema: DocumentReviewSchema | None = None,
         base_bundle: DocumentBundle | None = None,
         language: str | None = None,
+        _trace_builder: _ExtractionTraceBuilder | None = None,
     ) -> SchemaExtractionResult | None:
         """Extract schema fields from OCR text.
 
@@ -2435,6 +2903,7 @@ class DocumentObjectExtractionAgent:
             schema: Review schema to extract against.
             base_bundle: Deterministic bundle used for prompt context.
             language: Preferred language for user-facing notes and rationale.
+            _trace_builder: Internal stage trace owned by ``enrich_bundle``.
 
         Returns:
             Schema extraction, or None when parsing fails.
@@ -2446,25 +2915,119 @@ class DocumentObjectExtractionAgent:
 
         review_schema = schema or get_review_schema(None)
         provider = self._llm_provider or get_llm_provider()
-        prompt = self._prompt(
-            filename=filename,
-            ocr_text=ocr_text[: self.max_chars],
-            schema=review_schema,
-            base_bundle=base_bundle,
-            language=language,
+        if _trace_builder is not None:
+            _trace_builder.set_provider(provider)
+        evidence_started = (
+            _trace_builder.start_event() if _trace_builder is not None else None
         )
+        try:
+            prompt = self._prompt(
+                filename=filename,
+                ocr_text=ocr_text[: self.max_chars],
+                schema=review_schema,
+                base_bundle=base_bundle,
+                language=language,
+            )
+        except Exception as exc:
+            if _trace_builder is not None and evidence_started is not None:
+                _trace_builder.add_event(
+                    stage=ExtractionStage.EVIDENCE_PACK,
+                    status=ExtractionRunStatus.FAILED,
+                    reason_codes=["evidence_pack_failed"],
+                    started=evidence_started,
+                    error_class=type(exc).__name__,
+                    issue_codes=["evidence_pack_failed"],
+                )
+            raise
+        if _trace_builder is not None and evidence_started is not None:
+            evidence_status = (
+                ExtractionRunStatus.NEEDS_REVIEW
+                if _trace_builder.truncated
+                else ExtractionRunStatus.COMPLETE
+            )
+            evidence_reason = (
+                "input_truncated"
+                if _trace_builder.truncated
+                else "evidence_pack_built"
+            )
+            _trace_builder.add_event(
+                stage=ExtractionStage.EVIDENCE_PACK,
+                status=evidence_status,
+                reason_codes=[evidence_reason],
+                started=evidence_started,
+                candidate_counts={
+                    "deterministic_fields": len(
+                        self._existing_fact_context(base_bundle)
+                        if base_bundle is not None
+                        else []
+                    ),
+                    "deterministic_rows": len(base_bundle.goods_candidates)
+                    if base_bundle is not None
+                    else 0,
+                },
+                issue_codes=["input_truncated"] if _trace_builder.truncated else [],
+            )
         language_instruction = prompt_response_instruction(language)
-        raw = await provider.generate(
-            prompt=prompt,
-            system=f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n{language_instruction}",
-            temperature=0.0,
-            max_tokens=3000,
-            json_mode=True,
+        generation_started = (
+            _trace_builder.start_event() if _trace_builder is not None else None
+        )
+        try:
+            raw = await provider.generate(
+                prompt=prompt,
+                system=f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n{language_instruction}",
+                temperature=0.0,
+                max_tokens=3000,
+                json_mode=True,
+            )
+        except Exception as exc:
+            if _trace_builder is not None and generation_started is not None:
+                _trace_builder.add_event(
+                    stage=ExtractionStage.GENERATION,
+                    status=ExtractionRunStatus.FAILED,
+                    reason_codes=["provider_failed"],
+                    started=generation_started,
+                    error_class=type(exc).__name__,
+                    issue_codes=["provider_failed"],
+                )
+            raise
+        if _trace_builder is not None and generation_started is not None:
+            _trace_builder.add_event(
+                stage=ExtractionStage.GENERATION,
+                status=ExtractionRunStatus.COMPLETE,
+                reason_codes=["provider_completed"],
+                started=generation_started,
+            )
+        parse_started = (
+            _trace_builder.start_event() if _trace_builder is not None else None
         )
         extraction = self._parse_response(raw, schema=review_schema)
         if extraction is None:
+            if _trace_builder is not None and parse_started is not None:
+                _trace_builder.add_event(
+                    stage=ExtractionStage.PARSE,
+                    status=ExtractionRunStatus.FAILED,
+                    reason_codes=["parse_failed"],
+                    started=parse_started,
+                    issue_codes=["parse_failed"],
+                )
             return None
+        parsed_fields = len(extraction.fields) + len(extraction.totals)
+        parsed_rows = len(extraction.line_items)
+        if _trace_builder is not None and parse_started is not None:
+            _trace_builder.add_event(
+                stage=ExtractionStage.PARSE,
+                status=ExtractionRunStatus.COMPLETE,
+                reason_codes=["parse_completed"],
+                started=parse_started,
+                candidate_counts={
+                    "parsed_fields": parsed_fields,
+                    "parsed_rows": parsed_rows,
+                },
+            )
 
+        validation_started = (
+            _trace_builder.start_event() if _trace_builder is not None else None
+        )
         extraction, issues = self._validated_extraction(
             extraction,
             schema=review_schema,
@@ -2472,6 +3035,36 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             schema_document_type=review_schema.document_type.value,
         )
+        accepted_fields = len(extraction.fields) + len(extraction.totals)
+        accepted_rows = len(extraction.line_items)
+        validation_reasons = ["validated"]
+        validation_status = ExtractionRunStatus.COMPLETE
+        validation_issue_codes: list[str] = []
+        if review_schema.line_item_columns and accepted_rows == 0:
+            validation_status = ExtractionRunStatus.NEEDS_REVIEW
+            validation_reasons = ["all_candidates_rejected"]
+            validation_issue_codes = ["all_candidates_rejected"]
+        elif issues:
+            validation_status = ExtractionRunStatus.NEEDS_REVIEW
+            validation_reasons = ["validation_failed"]
+            validation_issue_codes = ["validation_failed"]
+        if _trace_builder is not None and validation_started is not None:
+            _trace_builder.add_event(
+                stage=ExtractionStage.VALIDATION,
+                status=validation_status,
+                reason_codes=validation_reasons,
+                started=validation_started,
+                candidate_counts={
+                    "parsed_fields": parsed_fields,
+                    "parsed_rows": parsed_rows,
+                    "accepted_fields": accepted_fields,
+                    "accepted_rows": accepted_rows,
+                    "rejected_fields": max(parsed_fields - accepted_fields, 0),
+                    "rejected_rows": max(parsed_rows - accepted_rows, 0),
+                    "validation_issues": len(issues),
+                },
+                issue_codes=validation_issue_codes,
+            )
         source_anchor_repair_signature = self._source_anchor_repair_signature(
             extraction,
             issues,
@@ -2480,6 +3073,11 @@ class DocumentObjectExtractionAgent:
         for attempt in range(1, self.repair_max_attempts + 1):
             if not issues:
                 break
+            repair_started = (
+                _trace_builder.start_event() if _trace_builder is not None else None
+            )
+            if _trace_builder is not None:
+                _trace_builder.repair_attempt_count = attempt
             try:
                 repaired = await self._repair_extraction(
                     provider=provider,
@@ -2491,6 +3089,16 @@ class DocumentObjectExtractionAgent:
                     language=language,
                 )
             except Exception as exc:
+                if _trace_builder is not None and repair_started is not None:
+                    _trace_builder.add_event(
+                        stage=ExtractionStage.REPAIR,
+                        status=ExtractionRunStatus.FAILED,
+                        reason_codes=["repair_provider_failed"],
+                        started=repair_started,
+                        candidate_counts={"repair_attempts": attempt},
+                        error_class=type(exc).__name__,
+                        issue_codes=["repair_provider_failed", "repair_exhausted"],
+                    )
                 logger.warning(
                     "document_object_agent.schema_repair_failed",
                     extra={
@@ -2501,6 +3109,15 @@ class DocumentObjectExtractionAgent:
                 )
                 break
             if repaired is None:
+                if _trace_builder is not None and repair_started is not None:
+                    _trace_builder.add_event(
+                        stage=ExtractionStage.REPAIR,
+                        status=ExtractionRunStatus.NEEDS_REVIEW,
+                        reason_codes=["repair_parse_failed"],
+                        started=repair_started,
+                        candidate_counts={"repair_attempts": attempt},
+                        issue_codes=["repair_parse_failed", "repair_exhausted"],
+                    )
                 break
             extraction, issues = self._validated_extraction(
                 repaired,
@@ -2518,7 +3135,41 @@ class DocumentObjectExtractionAgent:
                 source_anchor_repair_signature
                 and source_anchor_repair_signature == next_source_anchor_signature
             ):
+                if _trace_builder is not None and repair_started is not None:
+                    _trace_builder.add_event(
+                        stage=ExtractionStage.REPAIR,
+                        status=ExtractionRunStatus.NEEDS_REVIEW,
+                        reason_codes=["repair_repeated_failure"],
+                        started=repair_started,
+                        candidate_counts={
+                            "repair_attempts": attempt,
+                            "validation_issues": len(issues),
+                        },
+                        issue_codes=["repair_repeated_failure", "repair_exhausted"],
+                    )
                 break
+            if _trace_builder is not None and repair_started is not None:
+                repair_status = (
+                    ExtractionRunStatus.COMPLETE
+                    if not issues
+                    else ExtractionRunStatus.NEEDS_REVIEW
+                )
+                repair_reason = "repair_succeeded" if not issues else "repair_unresolved"
+                _trace_builder.add_event(
+                    stage=ExtractionStage.REPAIR,
+                    status=repair_status,
+                    reason_codes=[repair_reason],
+                    started=repair_started,
+                    candidate_counts={
+                        "repair_attempts": attempt,
+                        "accepted_fields": len(extraction.fields) + len(extraction.totals),
+                        "accepted_rows": len(extraction.line_items),
+                        "validation_issues": len(issues),
+                    },
+                    issue_codes=["repair_exhausted"]
+                    if issues and attempt == self.repair_max_attempts
+                    else [],
+                )
             source_anchor_repair_signature = next_source_anchor_signature
         extraction.validation_issues = issues
         self._attach_extraction_provenance(
@@ -2531,6 +3182,7 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             ocr_text=ocr_text[: self.max_chars],
             schema=review_schema,
+            provider=provider,
         )
         return extraction
 
@@ -2561,7 +3213,31 @@ class DocumentObjectExtractionAgent:
             None.
         """
 
-        review_schema = schema or get_review_schema(self._bundle_document_type(base_bundle))
+        bundle, _accepted_rows = self._apply_extraction_with_metrics(
+            base_bundle=base_bundle,
+            extraction=extraction,
+            filename=filename,
+            source_type=source_type,
+            schema=schema,
+            ocr_text=ocr_text,
+        )
+        return bundle
+
+    def _apply_extraction_with_metrics(
+        self,
+        *,
+        base_bundle: DocumentBundle,
+        extraction: SchemaExtractionResult | StructuredDocumentExtraction,
+        filename: str,
+        source_type: str,
+        schema: DocumentReviewSchema | None = None,
+        ocr_text: str = "",
+    ) -> tuple[DocumentBundle, int]:
+        """Merge extraction and return the number of rows fused or promoted."""
+
+        review_schema = schema or get_review_schema(
+            self._bundle_document_type(base_bundle)
+        )
         schema_extraction = (
             self._legacy_to_schema_extraction(extraction, review_schema)
             if isinstance(extraction, StructuredDocumentExtraction)
@@ -2580,9 +3256,15 @@ class DocumentObjectExtractionAgent:
         bundle = base_bundle.model_copy(deep=True)
         self._apply_document_record(bundle, schema_extraction, review_schema)
         self._apply_field_values(bundle, schema_extraction, review_schema, filename, source_type)
-        self._apply_line_items(bundle, schema_extraction, review_schema, filename, source_type)
+        accepted_rows = self._apply_line_items(
+            bundle,
+            schema_extraction,
+            review_schema,
+            filename,
+            source_type,
+        )
         self._apply_validation_issues(bundle, schema_extraction)
-        return bundle
+        return bundle, accepted_rows
 
     def _prompt(
         self,
@@ -2740,6 +3422,7 @@ OCR text:
         filename: str,
         ocr_text: str,
         schema: DocumentReviewSchema,
+        provider: BaseLLMProvider,
     ) -> None:
         """Attach model lineage to an accepted schema extraction.
 
@@ -2748,6 +3431,7 @@ OCR text:
             filename: Source document filename.
             ocr_text: OCR text sent to the LLM.
             schema: Review schema used for extraction.
+            provider: Provider instance that performed generation.
 
         Returns:
             None.
@@ -2758,8 +3442,12 @@ OCR text:
 
         model_config = get_valuation_config()
         app_config = get_config()
-        extraction.model_provider = model_config.provider.value
-        extraction.model_id = model_config.model
+        extraction.model_provider = provider.__class__.__name__
+        extraction.model_id = str(
+            getattr(provider, "model", "")
+            or getattr(provider, "model_name", "")
+            or model_config.model
+        )
         extraction.prompt_sha = hashlib.sha256(DOCUMENT_OBJECT_EXTRACTION_SYSTEM.encode("utf-8")).hexdigest()[:12]
         extraction.taric_version = app_config.taric_version
         extraction.decided_at = datetime.now(UTC)
@@ -4903,11 +5591,12 @@ OCR text:
         schema: DocumentReviewSchema,
         filename: str,
         source_type: str,
-    ) -> None:
-        """Persist schema line-item facts without duplicating declaration rows."""
+    ) -> int:
+        """Persist line-item facts and return rows fused or promoted."""
 
         if not schema.line_item_columns:
-            return
+            return 0
+        accepted_rows = 0
         currency = self._schema_currency(extraction, bundle)
         for index, item in enumerate(extraction.line_items, start=1):
             if schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES:
@@ -4918,6 +5607,10 @@ OCR text:
                     source_type=source_type,
                     line_index=index,
                 )
+                if str(item.analyte or "").strip() and str(
+                    item.analysis_result or ""
+                ).strip():
+                    accepted_rows += 1
                 continue
             if schema.document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
                 self._append_certificate_goods_row(
@@ -4928,6 +5621,7 @@ OCR text:
                     source_type=source_type,
                     line_index=index,
                 )
+                accepted_rows += 1
                 continue
             candidate = self._candidate_from_item(
                 item,
@@ -4948,13 +5642,16 @@ OCR text:
             matched_line = self._matching_goods_line(bundle.declaration_facts.goods.lines, item)
             if matched_line is not None:
                 self._merge_supporting_facts(matched_line, supporting_facts)
+                accepted_rows += 1
                 continue
+            promoted_candidate = False
             if candidate is not None and not bundle.goods_candidates:
                 bundle.goods_candidates.append(candidate)
                 bundle.merged_goods_candidates.append(candidate)
                 bundle.invoice_line_extraction.candidates.append(
                     candidate.model_copy(deep=True)
                 )
+                promoted_candidate = True
             supporting_line = self._supporting_goods_line_from_item(
                 item,
                 line_index=index,
@@ -4966,6 +5663,10 @@ OCR text:
             )
             if supporting_line is not None:
                 bundle.declaration_facts.goods.lines.append(supporting_line)
+                accepted_rows += 1
+            elif promoted_candidate:
+                accepted_rows += 1
+        return accepted_rows
 
     def _append_certificate_goods_row(
         self,
