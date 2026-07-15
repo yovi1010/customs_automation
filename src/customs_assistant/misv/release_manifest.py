@@ -7,7 +7,7 @@ import json
 import sqlite3
 from datetime import date, datetime  # noqa: TC003 - Pydantic resolves at runtime
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal, Self
 from uuid import uuid4
 
@@ -31,6 +31,21 @@ REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES = {
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+def _is_normalized_archive_relative_path(value: str) -> bool:
+    """Return whether a member path is portable, normalized, and archive-relative."""
+
+    posix_path = PurePosixPath(value)
+    windows_path = PureWindowsPath(value)
+    return (
+        value not in {"", "."}
+        and "\\" not in value
+        and not posix_path.is_absolute()
+        and not windows_path.drive
+        and ".." not in posix_path.parts
+        and value == posix_path.as_posix()
+    )
 
 
 class ArtifactAvailability(StrEnum):
@@ -57,15 +72,10 @@ class MisvArtifactRecord(_Model):
 
     @model_validator(mode="after")
     def validate_availability(self) -> Self:
-        if self.source_inventory_member_path is not None:
-            source_path = Path(self.source_inventory_member_path)
-            if (
-                not self.source_inventory_member_path
-                or source_path.is_absolute()
-                or ".." in source_path.parts
-                or "\\" in self.source_inventory_member_path
-            ):
-                raise ValueError("source inventory member paths must be normalized archive-relative paths")
+        if self.source_inventory_member_path is not None and not _is_normalized_archive_relative_path(
+            self.source_inventory_member_path
+        ):
+            raise ValueError("source inventory member paths must be normalized archive-relative paths")
         if self.availability is ArtifactAvailability.AVAILABLE:
             if not self.relative_path or not self.sha256 or self.source_status != "inspected":
                 raise ValueError("available artifact requires an inspected path and checksum")
@@ -121,8 +131,7 @@ class MisvSourceInventoryMember(_Model):
 
     @model_validator(mode="after")
     def validate_path(self) -> Self:
-        path = Path(self.path)
-        if not self.path or path.is_absolute() or ".." in path.parts or "\\" in self.path:
+        if not _is_normalized_archive_relative_path(self.path):
             raise ValueError("source inventory paths must be normalized archive-relative paths")
         return self
 

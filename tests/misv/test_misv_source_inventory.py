@@ -10,6 +10,7 @@ import pytest
 from customs_assistant.misv.release_manifest import (
     ArtifactAvailability,
     MisvArtifactRecord,
+    MisvSourceInventoryMember,
     evaluate_release_promotion,
     load_misv_release_manifest,
     load_misv_source_inventory,
@@ -28,7 +29,17 @@ RELEASE_ROOT = (
 )
 
 
-@pytest.mark.parametrize("member_path", ["../BG415A.xsd", "C:/BG415A.xsd", "dir\\BG415A.xsd"])
+@pytest.mark.parametrize(
+    "member_path",
+    [
+        "../BG415A.xsd",
+        "C:/BG415A.xsd",
+        "C:BG415A.xsd",
+        "//server/share/BG415A.xsd",
+        "dir\\BG415A.xsd",
+        "dir//BG415A.xsd",
+    ],
+)
 def test_artifact_source_inventory_paths_must_be_normalized(member_path: str) -> None:
     with pytest.raises(ValueError, match="normalized archive-relative"):
         MisvArtifactRecord(
@@ -38,6 +49,26 @@ def test_artifact_source_inventory_paths_must_be_normalized(member_path: str) ->
             sha256="0" * 64,
             source_status="inspected",
             source_inventory_member_path=member_path,
+        )
+
+
+@pytest.mark.parametrize(
+    "member_path",
+    [
+        "../BG415A.xsd",
+        "C:/BG415A.xsd",
+        "C:BG415A.xsd",
+        "//server/share/BG415A.xsd",
+        "dir\\BG415A.xsd",
+        "dir//BG415A.xsd",
+    ],
+)
+def test_source_inventory_member_paths_must_be_normalized(member_path: str) -> None:
+    with pytest.raises(ValueError, match="normalized archive-relative"):
+        MisvSourceInventoryMember(
+            path=member_path,
+            sha256="0" * 64,
+            size_bytes=1,
         )
 
 
