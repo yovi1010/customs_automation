@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime  # noqa: TC003 - Pydantic resolves at runtime
 from pathlib import Path
 from typing import Literal
 
@@ -109,8 +109,8 @@ class Bg415AProcedureTemplate(Bg415AExportStateBaseModel):
 
     template_id: str = BG415A_STANDARD_IMPORT_TEMPLATE_ID
     label: str = "Standard import H1 draft"
-    declaration_code: str = "IM"
-    declaration_type: str = "H1"
+    declaration_code: str = "H1"
+    declaration_type: str = "IM"
     additional_declaration_type: str = "A"
     requested_procedure: str = "40"
     previous_procedure: str = "00"
@@ -204,6 +204,7 @@ class Bg415AExportJobState(Bg415AExportStateBaseModel):
     line_procedure_overrides: dict[str, Bg415AProcedureTemplate] = Field(default_factory=dict)
     generated_lrn: str | None = None
     lrn: str | None = None
+    message_id: str | None = None
     invoice_currency: str | None = None
     lodging_office_code: str | None = None
     lodging_office_country: str | None = None
@@ -222,6 +223,7 @@ class Bg415AExportJobState(Bg415AExportStateBaseModel):
         "selected_procedure_template_id",
         "generated_lrn",
         "lrn",
+        "message_id",
         "invoice_currency",
         "lodging_office_code",
         "lodging_office_country",
@@ -305,13 +307,21 @@ def default_bg415a_profile_store_path() -> Path:
     return Path.home() / ".customs_assistant" / "bg415a_profiles.json"
 
 
-def generate_bg415a_lrn(job_id: str, generated_at: datetime | None = None) -> str:
-    """Generate an editable LRN token from job/date data."""
+def generate_bg415a_lrn(
+    job_id: str,
+    generated_at: datetime | None = None,
+    *,
+    operator_identifier: str | None = None,
+    b2b: bool = True,
+) -> str | None:
+    """Return no LRN until a durable operator/year sequence allocator exists.
 
-    now = generated_at or datetime.now(UTC)
-    token = _LRN_TOKEN_RE.sub("", job_id).upper()[:8] or "JOB"
-    lrn = f"BG{now:%y%m%d}-{token}"
-    return lrn[:22]
+    RBG007 requires the five-digit suffix to be unique for the operator and
+    calendar year. A hash-derived suffix cannot prove that invariant, so the
+    review workflow requires an explicitly reviewed LRN for now.
+    """
+
+    return None
 
 
 def default_bg415a_export_job_state(
@@ -362,8 +372,8 @@ def merge_bg415a_state_values(
     template = Bg415AProcedureTemplate(
         template_id=state.procedure_template.template_id,
         label=state.procedure_template.label,
-        declaration_code=_clean_optional_string(values.get("declaration_code")) or "IM",
-        declaration_type=_clean_optional_string(values.get("declaration_type")) or "H1",
+        declaration_code=_clean_optional_string(values.get("declaration_code")) or "H1",
+        declaration_type=_clean_optional_string(values.get("declaration_type")) or "IM",
         additional_declaration_type=(_clean_optional_string(values.get("additional_declaration_type")) or "A"),
         requested_procedure=_clean_optional_string(values.get("requested_procedure")) or "40",
         previous_procedure=_clean_optional_string(values.get("previous_procedure")) or "00",
@@ -375,7 +385,8 @@ def merge_bg415a_state_values(
             "reviewer_profile": profile,
             "procedure_template": template,
             "selected_procedure_template_id": template.template_id,
-            "lrn": _clean_optional_string(values.get("lrn")) or state.generated_lrn,
+            "lrn": _clean_optional_string(values.get("lrn")),
+            "message_id": _clean_optional_string(values.get("message_id")),
             "invoice_currency": _clean_optional_string(values.get("invoice_currency")),
             "lodging_office_code": _clean_optional_string(values.get("lodging_office_code")),
             "lodging_office_country": _clean_optional_string(values.get("lodging_office_country")),

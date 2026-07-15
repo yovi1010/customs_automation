@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
+from zoneinfo import ZoneInfo
 
 from lxml import etree
 
@@ -22,7 +23,10 @@ if TYPE_CHECKING:
     )
 
 _XML_ENCODING: Final = "UTF-8"
-_DRAFT_COMMENT: Final = "BG415A local draft only; unsigned; not for submission."
+_DRAFT_COMMENT: Final = (
+    "BG415A unsigned local review draft; not submitted to MISV; "
+    "not accepted by Bulgarian Customs; not for submission."
+)
 
 
 def write_bg415a_draft_xml(declaration: Bg415ADraftDeclaration) -> bytes:
@@ -285,7 +289,15 @@ def _format_decimal(value: Decimal) -> str:
 
 
 def _format_datetime(value: datetime) -> str:
-    return value.replace(tzinfo=None).isoformat(timespec="seconds")
+    """Format the MISV local wall time without silently relabelling UTC.
+
+    A timezone-aware value is converted to Europe/Sofia. A naive value is
+    treated as an already reviewed Bulgarian local wall time for backward
+    compatibility with retained draft fixtures.
+    """
+
+    local_value = value.astimezone(ZoneInfo("Europe/Sofia")) if value.tzinfo else value
+    return local_value.replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 def _required_party_identifier(party: Bg415AParty, tag: str) -> str:

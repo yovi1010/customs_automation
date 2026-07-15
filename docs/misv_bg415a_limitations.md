@@ -49,19 +49,36 @@ These gaps should surface as `needs_review` or `not_checked` guardrails, not as 
 
 ## Versioned Conformance Evidence
 
-`schemas/misv_5_07/release_manifest.json` pins every retained XSD byte and records the
-missing workbook, WSDL, and release notes explicitly. Runtime manifest verification
-detects missing or altered files. The archive was owner-supplied, but its publisher
-channel and the release effective date have not been independently verified; the
-manifest therefore remains `local_unverified` and cannot be promoted as an active
-business-rule release.
+`schemas/misv_5_07/release_manifest.json` pins every retained XSD byte. The owner
+has attested that the inspected archive is the official Bulgarian Customs MISV
+5.07 package, and `source_inventory.json` records exact fingerprints for all 49
+members without committing the raw workbook, DOCX, WSDL, notes, or archive. This
+is recorded as `owner_attested_official`, not `authoritative_verified`: the
+release notes establish a release date of 29 May 2026, but not an independently
+verified effective/activation date.
 
 The deterministic conformance report uses stable rule IDs and exact Decimal checks
 for item counts, invoice totals, gross/net mass, and injected offline currency-list
-evidence. Rules requiring the missing workbook or current TARIC/NTM data remain
+evidence. Generated `workbook_catalog.json` inventories all 358 BG415A entries and
+150 referenced rule IDs. The implemented writer catalogue covers only 63 entries
+and 61 workbook rows. All official rule coverage therefore remains blocking
+`not_checked`; RBG010 is separately `source_missing` because row 267 references it
+without a definition. Current TARIC/NTM and nomenclature membership also remain
 blocking `not_checked`. A reviewer acknowledgement cannot turn those results into
 business-rule readiness. Promotion additionally requires a passing fixture/corpus
 gate, an evidence-pack digest, and Bulgarian customs-domain specialist approval.
+
+The manifest verifier binds that evidence to a locally retained coverage catalog:
+its file checksum, canonical coverage digest, and embedded MISV release ID must
+all match the selected release. Conformance reports use the selected release's
+verified digest rather than an implicit bundled default.
+
+LRNs and sender-assigned message IDs remain reviewer inputs. Automatic LRN
+generation is disabled until an atomic, durable operator/year sequence allocator
+can enforce RBG007 uniqueness; `MessageId` is not inferred by truncating an LRN.
+Timezone-aware preparation timestamps are converted to Europe/Sofia local wall
+time before serialization. Retained naive timestamps are treated as already
+reviewed Bulgarian local wall time for backward compatibility.
 
 The checks presently implemented are local consistency policy, not claims about
 unavailable MISV workbook semantics:
@@ -72,6 +89,15 @@ unavailable MISV workbook semantics:
 - `LC-NET-GROSS-001`: each item net mass is less than or equal to its gross mass.
 - `BG415A.BR.CURRENCY.001`: all currencies occur in an exact, content-addressed,
   current offline code-list snapshot; otherwise the result is `not_checked`.
+
+The workbook's CL sheet contains examples, not a current authoritative code-list
+snapshot. It must not be used to claim current customs offices, document codes,
+procedures, supplementary units, guarantees, authorizations, TARIC, or NTM.
+
+The retained synthetic conformance corpus contains one local-check accepted case
+and one rejected invoice-total case. “Accepted” in that fixture means only that
+the implemented deterministic checks produced no failure; it is not a Bulgarian
+Customs or MISV acceptance fixture.
 
 Release upgrades are immutable: ingest and checksum a new candidate, compare it to
 the active manifest, migrate synthetic fixtures, run regression/conformance gates,

@@ -26,7 +26,7 @@ def test_bg415a_complete_synthetic_declaration_model_validates() -> None:
     assert declaration.schema_profile.misv_schema_version == MISV_SCHEMA_VERSION
     assert declaration.schema_profile.not_for_submission is True
     assert declaration.message_header.message_type == "BG415A"
-    assert declaration.dechea.lrn == "SYN-BG415A-LRN-001"
+    assert declaration.dechea.lrn == "260000000008312H900001"
     assert declaration.parties.declarant.tin == "BG-TIN-DECL-001"
     assert declaration.customs_offices.lodging_office.code == "BG005800"
     assert len(declaration.goods_shipment.goods_items) == 2

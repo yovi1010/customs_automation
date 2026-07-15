@@ -28,7 +28,7 @@ def test_bg415a_metadata_profile_loads_for_batch() -> None:
     assert result.profile.schema_version == BG415A_METADATA_SCHEMA_VERSION
     assert result.profile.misv_schema_version == MISV_SCHEMA_VERSION
     assert result.profile.profile == BG415A_STANDARD_IMPORT_DRAFT
-    assert result.profile.message_header.sender == "SYN-BG415A-SENDER"
+    assert result.profile.message_header.sender == "TRA.APP"
     assert result.profile.declaration_metadata.lodging_office_code == "BG005800"
     assert result.readiness.status == "needs_review"
     assert result.readiness.draft_xml_generation_status == "ready"

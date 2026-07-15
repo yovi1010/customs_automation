@@ -1,0 +1,28 @@
+{
+  "fixture_id": "bg415a_misv_5_07_local_conformance_corpus_v1",
+  "fixture_kind": "synthetic",
+  "contains_customer_data": false,
+  "not_for_submission": true,
+  "warning": "Synthetic BG415A local conformance fixture only; not for submission and not Bulgarian Customs acceptance evidence.",
+  "scope": "Local deterministic checks only; not Bulgarian Customs acceptance.",
+  "base_fixture": "synthetic_batch.json + synthetic_metadata.json",
+  "cases": [
+    {
+      "case_id": "accepted_by_local_checks",
+      "expected_outcome": "accepted",
+      "mutation": null,
+      "expected_failed_rule_ids": []
+    },
+    {
+      "case_id": "rejected_invoice_total_mismatch",
+      "expected_outcome": "rejected",
+      "mutation": {
+        "field_path": "DECHEA.total_amount_invoiced",
+        "value": "999.00"
+      },
+      "expected_failed_rule_ids": [
+        "BG415A.BR.INVOICE_TOTAL.001"
+      ]
+    }
+  ]
+}

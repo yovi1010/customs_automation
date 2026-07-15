@@ -46,7 +46,7 @@ from customs_assistant.misv.bg415a.xsd_validator import (
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "bg415a"
 BATCH_ID = "syn-bg415a-batch-001"
 SHIPMENT_ID = "syn-bg415a-shipment-001"
-LRN = "SYN-BG415A-LRN-001"
+LRN = "260000000008312H900001"
 GENERATED_AT = datetime(2026, 6, 20, 9, 45, 30, tzinfo=UTC)
 
 
@@ -115,7 +115,7 @@ def test_batch_to_bg415a_draft_xml_end_to_end() -> None:
     assert service_result.content_type == "application/xml"
     assert service_result.filename == (
         "BG415A_DRAFT_syn-bg415a-batch-001_"
-        "SYN-BG415A-LRN-001_NEEDS_REVIEW_20260620094530.xml"
+        "260000000008312H900001_NEEDS_REVIEW_20260620094530.xml"
     )
     assert service_result.xml_bytes is not None
     assert _canonical_xml(service_result.xml_bytes) == canonical_xml

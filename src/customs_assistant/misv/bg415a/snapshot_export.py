@@ -43,8 +43,6 @@ MAPPING_VERSION = "BG415A.approved_snapshot_mapping.v2"
 
 _MAPPER_SYSTEM_PATHS = frozenset(
     {
-        "BG415A/IntConRef",
-        "BG415A/MessageId",
         "BG415A/MessageType",
         "BG415A/preparationDateAndTime",
     }
@@ -54,6 +52,8 @@ _MAPPER_SYSTEM_PATHS = frozenset(
 # surface.  This deliberately uses complete XML paths: suffix/fuzzy matching
 # could attribute one review action to a different declaration leaf.
 BG415A_SETUP_SOURCE_REGISTRY: dict[str, str] = {
+    "BG415A/IntConRef": "message_id",
+    "BG415A/MessageId": "message_id",
     "BG415A/Sender": "sender",
     "BG415A/SenderCode": "sender_code",
     "BG415A/Recipient": "recipient",
@@ -502,6 +502,9 @@ class SnapshotExportStatus(StrEnum):
 
 
 class Bg415AExportAttempt(_Model):
+    schema_version: Literal["BG415A.export_attempt.v1", "BG415A.export_attempt.v2"] = (
+        "BG415A.export_attempt.v1"
+    )
     audit_id: str
     snapshot_id: str
     snapshot_sha256: str
@@ -528,12 +531,21 @@ class Bg415AExportAttempt(_Model):
     conformance_report_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     conformance_report_json: str | None = None
     release_activation_event_id: str | None = None
-    release_mode: Literal["active_verified", "local_unverified_fallback"]
+    release_mode: Literal[
+        "active_verified",
+        "owner_attested_official_draft",
+        "local_unverified_fallback",
+    ]
     can_submit: Literal[False] = False
-    draft_notice: str = "Unsigned local draft; not submitted to MISV or proof of customs acceptance."
+    draft_notice: str = "Unsigned local review draft—not submitted/not accepted."
 
     @model_validator(mode="after")
     def validate_conformance_binding(self) -> Self:
+        if (
+            self.schema_version == "BG415A.export_attempt.v2"
+            and self.release_mode == "local_unverified_fallback"
+        ):
+            raise ValueError("v2 export attempts cannot use the legacy fallback release mode")
         if self.conformance_report_json is None:
             if self.conformance_report_sha256 is not None or self.status is not SnapshotExportStatus.BLOCKED:
                 raise ValueError("only blocked attempts may omit conformance evidence")
@@ -808,7 +820,7 @@ def export_approved_bg415a_snapshot(
     acknowledgement_id: str | None,
     current_ledger: PacketSnapshotLedger,
     release_store: MisvReleaseActivationStore | None = None,
-    allow_local_unverified_fallback: bool = True,
+    allow_owner_attested_official_draft: bool = True,
 ) -> SnapshotExportResult:
     """Export exclusively from a persisted, exactly approved declaration snapshot."""
     snapshot = store.get_snapshot(snapshot_id, owner_id=owner_id, tenant_id=tenant_id)
@@ -831,15 +843,15 @@ def export_approved_bg415a_snapshot(
     if active_release is not None:
         release_root = Path(active_release.artifact_root)
         release_manifest = MisvReleaseManifest.model_validate_json(active_release.manifest_json)
-        release_mode: Literal["active_verified", "local_unverified_fallback"] = "active_verified"
-    elif allow_local_unverified_fallback:
+        release_mode: Literal["active_verified", "owner_attested_official_draft"] = "active_verified"
+    elif allow_owner_attested_official_draft:
         release_root = bundled_bg415a_xsd_dir().parent
         release_manifest = load_misv_release_manifest(release_root / "release_manifest.json")
-        release_mode = "local_unverified_fallback"
+        release_mode = "owner_attested_official_draft"
     else:
         release_root = bundled_bg415a_xsd_dir().parent
         release_manifest = load_misv_release_manifest(release_root / "release_manifest.json")
-        release_mode = "local_unverified_fallback"
+        release_mode = "owner_attested_official_draft"
         errors.append("No approved active MISV release is configured.")
     schema = compile_bg415a_schema(schema_dir=release_root / "xsd")
     release_verification = verify_misv_release_manifest(release_manifest, artifact_root=release_root)
@@ -892,7 +904,8 @@ def export_approved_bg415a_snapshot(
             release_manifest_sha256=misv_release_manifest_sha256(release_manifest),
             declaration_snapshot_sha256=snapshot.content_sha256,
             xml_sha256=xml_hash,  # type: ignore[arg-type]
-            rule_set_version="BG415A.business_rules.v1",
+            rule_set_version="BG415A.business_rules.v2",
+            rule_coverage_sha256_value=release_manifest.workbook_coverage_sha256,  # type: ignore[arg-type]
             enrichment_snapshot_sha256={},
             results=rule_results,
         )
@@ -904,6 +917,7 @@ def export_approved_bg415a_snapshot(
             SnapshotExportStatus.NEEDS_REVIEW if conformance_report.approval_blocked else SnapshotExportStatus.READY
         )
     attempt = Bg415AExportAttempt(
+        schema_version="BG415A.export_attempt.v2",
         audit_id=f"bg415a:{snapshot.snapshot_id}:{time.time_ns()}",
         snapshot_id=snapshot.snapshot_id,
         snapshot_sha256=snapshot.content_sha256,
@@ -954,6 +968,8 @@ def _lineage_errors(entries: tuple[DeclarationFieldLineage, ...], index: Evidenc
             set(item.observation_ids) - set(known.observation_ids)
             or set(item.reviewer_command_ids) - set(known.reviewer_command_ids)
             or set(item.domain_result_ids) - set(known.domain_result_ids)
+            or set(item.system_evidence_ids) - set(known.system_evidence_ids)
+            or set(item.derived_line_evidence_ids) - set(known.derived_line_evidence_ids)
         ):
             errors.append(f"Unknown evidence identity in lineage: {item.xml_path}.")
     return tuple(errors)

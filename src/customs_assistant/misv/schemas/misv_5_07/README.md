@@ -12,10 +12,16 @@ This directory contains the approved BGXML-01 XSD subset needed to compile
 - Extraction date: `2026-07-02`
 - Purpose: local schema compilation and validation of human-reviewed draft XML.
 - Release manifest: `release_manifest.json` (runtime-verifiable retained artifacts,
-  explicit unavailable artifacts, and unverified effective/publisher status).
+  exact fingerprints for unretained official source members, owner attestation,
+  and an explicitly unverified effective date).
+- Source inventory: `source_inventory.json` (49 member paths, sizes, and SHA-256
+  digests; no raw source content).
+- Workbook coverage: `workbook_catalog.json` (358 BG415A entries, 150 referenced
+  rules, partial implemented-catalog counts, and explicit source anomalies).
 
-The bundle intentionally excludes the workbook, DOCX specifications, WSDL,
-release notes, archive, generated XML samples, and customer data. It is not a
+The bundle intentionally excludes the raw workbook, DOCX specifications, WSDL,
+release notes, archive, generated XML samples, and customer data. Generated
+fingerprint and coverage metadata are retained. It is not a
 live MISV filing integration, XML signing implementation, customs acceptance
 workflow, or legal clearance decision.
 

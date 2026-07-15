@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from lxml import etree
@@ -40,7 +41,10 @@ def test_bg415a_writer_generates_xml_bytes() -> None:
 
     assert isinstance(xml_bytes, bytes)
     assert xml_bytes.startswith(b"<?xml version='1.0' encoding='UTF-8'?>")
-    assert b"BG415A local draft only; unsigned; not for submission." in xml_bytes
+    assert (
+        b"BG415A unsigned local review draft; not submitted to MISV; "
+        b"not accepted by Bulgarian Customs; not for submission." in xml_bytes
+    )
     assert b"<BG415A>" in xml_bytes
     assert dump_bg415a_draft_declaration_json(declaration) == before
 
@@ -65,6 +69,32 @@ def test_bg415a_writer_uses_expected_root_and_sequence() -> None:
         "GOODSSHIPMENT",
         "LODGINGOFFICE",
     ]
+
+
+def test_bg415a_writer_converts_aware_timestamps_to_sofia_local_time() -> None:
+    declaration = _declaration()
+
+    summer = declaration.model_copy(
+        update={
+            "message_header": declaration.message_header.model_copy(
+                update={"preparation_date_and_time": datetime(2026, 7, 15, 12, tzinfo=UTC)}
+            )
+        }
+    )
+    winter = declaration.model_copy(
+        update={
+            "message_header": declaration.message_header.model_copy(
+                update={"preparation_date_and_time": datetime(2026, 1, 15, 12, tzinfo=UTC)}
+            )
+        }
+    )
+
+    assert _xml_root(write_bg415a_draft_xml(summer)).findtext("preparationDateAndTime") == (
+        "2026-07-15T15:00:00"
+    )
+    assert _xml_root(write_bg415a_draft_xml(winter)).findtext("preparationDateAndTime") == (
+        "2026-01-15T14:00:00"
+    )
 
 
 def test_bg415a_writer_preserves_goods_item_order() -> None:
@@ -303,13 +333,13 @@ def _require_list(value: object) -> list[object]:
 
 
 EXPECTED_CANONICAL_XML = (
-    "<BG415A><Sender>SYN-BG415A-SENDER</Sender><SenderCode>SYN</SenderCode>"
-    "<Recipient>SYN-BG415A-RECIPIENT</Recipient><RecipientCode>SYN</RecipientCode>"
+    "<BG415A><Sender>TRA.APP</Sender><SenderCode>BG000000008312</SenderCode>"
+    "<Recipient>MISV.BG</Recipient><RecipientCode>BG005800</RecipientCode>"
     "<preparationDateAndTime>2026-06-20T09:30:00</preparationDateAndTime>"
-    "<IntConRef>SYN-ICR-001</IntConRef><TestIndicator>1</TestIndicator>"
-    "<MessageId>SYN-MSG-001</MessageId><MessageType>BG415A</MessageType>"
-    "<DECHEA><DeclarationCode>IM</DeclarationCode><Lrn>SYN-BG415A-LRN-001</Lrn>"
-    "<DeclarationType>H1</DeclarationType><AddDeclarationType>A</AddDeclarationType>"
+    "<IntConRef>26000123456789</IntConRef><TestIndicator>1</TestIndicator>"
+    "<MessageId>26000123456789</MessageId><MessageType>BG415A</MessageType>"
+    "<DECHEA><DeclarationCode>H1</DeclarationCode><Lrn>260000000008312H900001</Lrn>"
+    "<DeclarationType>IM</DeclarationType><AddDeclarationType>A</AddDeclarationType>"
     "<TotalAmountInvoiced>3350</TotalAmountInvoiced><InvoiceCurrency>EUR</InvoiceCurrency>"
     "<TotalGrossMassKg>2250</TotalGrossMassKg><TotalNumberOfItems>2</TotalNumberOfItems>"
     "<TotalPackages>90</TotalPackages></DECHEA><DECLARANT><TIN>BG-TIN-DECL-001</TIN></DECLARANT>"

@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "bg415a"
 BATCH_ID = "syn-bg415a-batch-001"
-LRN = "SYN-BG415A-LRN-001"
+LRN = "260000000008312H900001"
 GENERATED_AT = datetime(2026, 6, 20, 9, 45, 30, tzinfo=UTC)
 
 

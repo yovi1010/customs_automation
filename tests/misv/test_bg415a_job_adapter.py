@@ -36,12 +36,35 @@ def test_bg415a_job_adapter_builds_export_inputs_from_batch_state() -> None:
     context = build_bg415a_mapping_context_for_job(job)
 
     assert metadata is not None
+    assert metadata["message_header"]["message_id"] == "26000000000002"
+    assert metadata["message_header"]["interchange_control_reference"] == "26000000000002"
     assert metadata["declaration_metadata"]["invoice_currency"] == "EUR"
     assert metadata["party_metadata"]["declarant_tin"] == "BGDECLTIN001"
     assert context.default_procedure is not None
     assert context.default_procedure.requested_procedure == "40"
     assert context.parties is not None
     assert context.parties.importer.tin == "BGIMPTIN001"
+
+
+def test_bg415a_job_adapter_requires_a_reviewed_unique_message_id() -> None:
+    first = _complete_job()
+    second = _complete_job()
+    second.job_id = "bg415a-job-002"
+    second.bg415a_export_state = second.bg415a_export_state.model_copy(
+        update={
+            "lrn": "260000000008312H900003",
+            "message_id": "26000000000003",
+        }
+    )
+
+    first_payload = build_bg415a_metadata_profile_payload_for_job(first)
+    second_payload = build_bg415a_metadata_profile_payload_for_job(second)
+
+    assert first_payload is not None and second_payload is not None
+    assert first_payload["message_header"]["message_id"] != second_payload["message_header"]["message_id"]
+    missing_message = first.bg415a_export_state.model_copy(update={"message_id": None})
+    first.bg415a_export_state = missing_message
+    assert build_bg415a_metadata_profile_payload_for_job(first) is None
 
 
 def test_bg415a_job_adapter_enables_acknowledged_xml_export() -> None:
@@ -132,7 +155,11 @@ def test_bg415a_setup_post_persists_attributable_field_audit(
 
     response = client.post(
         f"/batch/export/{job.job_id}/xml/setup",
-        data={"sender": "REVIEWED-SENDER", "lrn": "BG-REVIEWED-LRN"},
+        data={
+            "sender": "REVIEWED-SENDER",
+            "lrn": "260000000008312H900003",
+            "message_id": "26000000000003",
+        },
         follow_redirects=False,
     )
 
@@ -140,7 +167,11 @@ def test_bg415a_setup_post_persists_attributable_field_audit(
     saved = batch_processor.jobs[job.job_id].bg415a_export_state
     assert saved is not None
     assert saved.reviewer_profile.sender == "REVIEWED-SENDER"
-    assert {item.field_key for item in saved.setup_audit_commands} == {"lrn", "sender"}
+    assert {item.field_key for item in saved.setup_audit_commands} == {
+        "lrn",
+        "message_id",
+        "sender",
+    }
     assert all(item.actor_id == job.owner_id for item in saved.setup_audit_commands)
 
 
@@ -174,20 +205,21 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
     setup = client.post(
         f"/batch/export/{job.job_id}/xml/setup",
         data={
-            "sender": "SYN-BG415A-SENDER",
-            "sender_code": "SYN",
-            "recipient": "SYN-BG415A-RECIPIENT",
-            "recipient_code": "SYN",
+            "sender": "TRA.APP",
+            "sender_code": "BG000000008312",
+            "recipient": "MISV.BG",
+            "recipient_code": "BG005800",
             "test_indicator": "1",
-            "lrn": "BG260703-JOB001",
+            "lrn": "260000000008312H900002",
+            "message_id": "26000000000002",
             "invoice_currency": "EUR",
             "lodging_office_code": "BG005800",
             "lodging_office_country": "BG",
             "declarant_tin": "BGDECLTIN001",
             "importer_tin": "BGIMPTIN001",
             "exporter_tin": "TREXPTIN001",
-            "declaration_code": "IM",
-            "declaration_type": "H1",
+            "declaration_code": "H1",
+            "declaration_type": "IM",
             "additional_declaration_type": "A",
             "requested_procedure": "40",
             "previous_procedure": "00",
@@ -416,12 +448,13 @@ def _complete_job() -> BatchJob:
             )
         ],
         bg415a_export_state=Bg415AExportJobState(
-            generated_lrn="BG260703-JOB001",
+            lrn="260000000008312H900002",
+            message_id="26000000000002",
             reviewer_profile=Bg415AWorkspaceProfile(
-                sender="SYN-BG415A-SENDER",
-                sender_code="SYN",
-                recipient="SYN-BG415A-RECIPIENT",
-                recipient_code="SYN",
+                sender="TRA.APP",
+                sender_code="BG000000008312",
+                recipient="MISV.BG",
+                recipient_code="BG005800",
                 lodging_office_code="BG005800",
                 declarant=Bg415AProfileParty(tin="BGDECLTIN001"),
                 importer=Bg415AProfileParty(tin="BGIMPTIN001"),

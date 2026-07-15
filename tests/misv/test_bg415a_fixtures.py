@@ -17,6 +17,7 @@ FIXTURE_FILES = (
     "synthetic_metadata.json",
     "expected_readiness_blocked.json",
     "expected_readiness_ready_or_review.json",
+    "conformance_fixture_corpus.json",
 )
 
 
@@ -34,7 +35,8 @@ def test_bg415a_synthetic_batch_fixture_loads() -> None:
     assert message["schema_version"] == f"MISV {MISV_SCHEMA_VERSION}"
     assert message["profile"] == "BG415A_STANDARD_IMPORT_DRAFT"
     assert message["declaration_profile"] == "standard_import_h1_draft"
-    assert header["declaration_type"] == "H1"
+    assert header["declaration_code"] == "H1"
+    assert header["declaration_type"] == "IM"
     assert header["invoice_currency"] == "EUR"
     assert header["total_number_of_items"] == 2
     assert {
@@ -78,7 +80,8 @@ def test_bg415a_synthetic_metadata_fixture_loads() -> None:
     assert message["schema_version"] == f"MISV {MISV_SCHEMA_VERSION}"
     assert message["profile"] == "BG415A_STANDARD_IMPORT_DRAFT"
     assert catalog["catalog_id"] == BG415A_FIELD_CATALOG_ID
-    assert declaration_metadata["declaration_type"] == "H1"
+    assert declaration_metadata["declaration_code"] == "H1"
+    assert declaration_metadata["declaration_type"] == "IM"
     assert declaration_metadata["invoice_currency"] == "EUR"
     assert declaration_metadata["lodging_office_code"] == "BG005800"
     assert len(str(declaration_metadata["lodging_office_code"])) == 8

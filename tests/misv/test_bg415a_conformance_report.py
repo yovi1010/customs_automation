@@ -29,6 +29,7 @@ def test_report_accounts_for_results_and_blocks_unchecked_policy() -> None:
         declaration_snapshot_sha256="a" * 64,
         xml_sha256="c" * 64,
         rule_set_version="bg415a-rules.v1",
+        rule_coverage_sha256_value="e" * 64,
         enrichment_snapshot_sha256={"currency": "d" * 64},
         results=(
             _result("rule.pass", ConformanceStatus.PASSED, RuleSeverity.BLOCKING),
@@ -40,7 +41,7 @@ def test_report_accounts_for_results_and_blocks_unchecked_policy() -> None:
     assert (report.checked_count, report.passed_count, report.failed_count, report.not_checked_count) == (2, 1, 1, 1)
     assert report.approval_blocked is True
     assert report.can_submit is False
-    assert "unsigned draft" in report.operator_notice.lower()
+    assert report.operator_notice == "Unsigned local review draft—not submitted/not accepted."
     assert "supplier" not in report.model_dump_json().lower()
 
     with pytest.raises(ValueError, match="accounting"):

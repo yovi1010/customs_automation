@@ -63,11 +63,13 @@ def build_bg415a_metadata_profile_payload_for_job(
     state = bg415a_export_state_for_job(job)
     profile = state.reviewer_profile
     generated = generated_at or datetime.now(UTC)
-    lrn = state.lrn or state.generated_lrn or _generated_lrn(job, generated)
-    message_token = lrn[:14]
+    declarant_tin = _party_identifier(profile.declarant, _document_party_fact(job, "declarant"))
+    lrn = state.lrn
+    message_id = state.message_id
+    if not lrn or not message_id:
+        return None
     invoice_currency = _invoice_currency(job, state)
     lodging_office_code = state.lodging_office_code or profile.lodging_office_code
-    declarant_tin = _party_identifier(profile.declarant, _document_party_fact(job, "declarant"))
     importer_tin = _party_identifier(profile.importer, _document_party_fact(job, "importer"))
     exporter_tin = _party_identifier(profile.exporter, _document_party_fact(job, "exporter"))
 
@@ -91,8 +93,8 @@ def build_bg415a_metadata_profile_payload_for_job(
             "recipient": profile.recipient,
             "recipient_code": profile.recipient_code,
             "preparation_date_and_time": generated.isoformat(),
-            "interchange_control_reference": message_token,
-            "message_id": message_token,
+            "interchange_control_reference": message_id,
+            "message_id": message_id,
             "message_type": "BG415A",
             "test_indicator": profile.test_indicator,
             "source_references": [
@@ -191,10 +193,18 @@ def build_bg415a_field_source_records(job: object) -> dict[str, Bg415AFieldSourc
     _add_record(
         records,
         "BG415A/DECHEA/Lrn",
-        "reviewer_input" if state.lrn else "generated",
-        state.lrn or state.generated_lrn,
+        "reviewer_input" if state.lrn else "not_checked",
+        state.lrn,
         ("bg415a_export_state:lrn",),
     )
+    for path in ("BG415A/IntConRef", "BG415A/MessageId"):
+        _add_record(
+            records,
+            path,
+            "reviewer_input" if state.message_id else "not_checked",
+            state.message_id,
+            ("bg415a_export_state:message_id",),
+        )
     _add_record(
         records,
         "BG415A/DECHEA/InvoiceCurrency",
@@ -515,13 +525,6 @@ def _job_lines(job: object) -> list[NormalizedDeclarationLine]:
 def _shipment_id(job: object) -> str:
     bundle_id = getattr(getattr(job, "document_bundle", None), "bundle_id", None)
     return str(bundle_id or getattr(job, "job_id", "job"))
-
-
-def _generated_lrn(job: object, generated_at: datetime) -> str:
-    return default_bg415a_export_job_state(
-        str(getattr(job, "job_id", "job")),
-        generated_at=generated_at,
-    ).generated_lrn or "BG-LRN"
 
 
 def _identifier_from_text(text: str | None) -> str | None:

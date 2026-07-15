@@ -105,12 +105,15 @@ class EnrichmentSnapshotBinding(_Model):
 class Bg415AConformanceReport(_Model):
     """PII-safe accounting of deterministic BG415A business-rule checks."""
 
-    schema_version: str = "BG415A.conformance_report.v1"
+    schema_version: Literal[
+        "BG415A.conformance_report.v1", "BG415A.conformance_report.v2"
+    ] = "BG415A.conformance_report.v2"
     misv_release_id: str
     release_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     declaration_snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     xml_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     rule_set_version: str
+    rule_coverage_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     enrichment_snapshots: tuple[EnrichmentSnapshotBinding, ...] = ()
     results: tuple[BusinessRuleResult, ...]
     checked_count: int
@@ -119,10 +122,15 @@ class Bg415AConformanceReport(_Model):
     not_checked_count: int
     approval_blocked: bool
     can_submit: Literal[False] = False
-    operator_notice: str = "Unsigned draft for human review; not submitted to MISV."
+    operator_notice: str = "Unsigned local review draft—not submitted/not accepted."
 
     @model_validator(mode="after")
     def validate_accounting(self) -> Bg415AConformanceReport:
+        if (
+            self.schema_version == "BG415A.conformance_report.v2"
+            and self.rule_coverage_sha256 is None
+        ):
+            raise ValueError("v2 conformance reports require workbook coverage evidence")
         ids = [result.rule_id for result in self.results]
         if not ids or len(ids) != len(set(ids)) or ids != sorted(ids):
             raise ValueError("conformance results must be non-empty, unique, and sorted")
@@ -231,6 +239,7 @@ def build_bg415a_conformance_report(
     declaration_snapshot_sha256: str,
     xml_sha256: str,
     rule_set_version: str,
+    rule_coverage_sha256_value: str,
     enrichment_snapshot_sha256: dict[str, str] | None = None,
     results: tuple[BusinessRuleResult, ...],
 ) -> Bg415AConformanceReport:
@@ -250,6 +259,7 @@ def build_bg415a_conformance_report(
         declaration_snapshot_sha256=declaration_snapshot_sha256,
         xml_sha256=xml_sha256,
         rule_set_version=rule_set_version,
+        rule_coverage_sha256=rule_coverage_sha256_value,
         enrichment_snapshots=tuple(
             EnrichmentSnapshotBinding(enrichment_id=key, sha256=value)
             for key, value in sorted((enrichment_snapshot_sha256 or {}).items())

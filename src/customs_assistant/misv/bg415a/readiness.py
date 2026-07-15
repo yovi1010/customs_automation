@@ -31,8 +31,9 @@ if TYPE_CHECKING:
         Bg415AMetadataProfileResult,
     )
 
-_LRN_PATTERN: Final = re.compile(r"^[A-Z0-9][A-Z0-9-]{0,21}$")
-_SUPPORTED_DECLARATION_CODES: Final = frozenset({"IM"})
+_LRN_PATTERN: Final = re.compile(r"^\d{15}H[09]\d{5}$")
+_SUPPORTED_DECLARATION_CODES: Final = frozenset({"H1", "H2", "H3", "H4", "H5", "I1"})
+_SUPPORTED_DECLARATION_TYPES: Final = frozenset({"IM", "CO"})
 
 
 class Bg415AReadinessStatus(StrEnum):
@@ -332,6 +333,59 @@ def _message_header_issues(declaration: Bg415ADraftDeclaration) -> list[Bg415ARe
                 source_provenance=provenance,
             )
         )
+    sender = getattr(header, "sender", None) if header is not None else None
+    if _present(sender) and str(sender) != "TRA.APP":
+        issues.append(
+            _blocking_issue(
+                issue_id="bg415a_readiness_invalid_sender",
+                field_path="BG415A/Sender",
+                source_reference=f"workbook:{BG415A_WORKBOOK_SOURCE}:BG415A:row:7",
+                message="BG415A Message sender must be TRA.APP.",
+                suggested_reviewer_action="Set Message sender to TRA.APP.",
+                source_provenance=provenance,
+            )
+        )
+    recipient = getattr(header, "recipient", None) if header is not None else None
+    if _present(recipient) and str(recipient) != "MISV.BG":
+        issues.append(
+            _blocking_issue(
+                issue_id="bg415a_readiness_invalid_recipient",
+                field_path="BG415A/Recipient",
+                source_reference=f"workbook:{BG415A_WORKBOOK_SOURCE}:BG415A:row:9",
+                message="BG415A Message recipient must be MISV.BG.",
+                suggested_reviewer_action="Set Message recipient to MISV.BG.",
+                source_provenance=provenance,
+            )
+        )
+    recipient_code = getattr(header, "recipient_code", None) if header is not None else None
+    lodging_office = getattr(getattr(declaration, "customs_offices", None), "lodging_office", None)
+    lodging_code = getattr(lodging_office, "code", None)
+    if _present(recipient_code) and _present(lodging_code) and str(recipient_code) != str(lodging_code):
+        issues.append(
+            _blocking_issue(
+                issue_id="bg415a_readiness_recipient_code_lodging_office_mismatch_rbg095",
+                field_path="BG415A/RecipientCode",
+                source_reference=f"workbook:{BG415A_WORKBOOK_SOURCE}:BG415A:row:10; rule:RBG095",
+                message="RecipientCode must equal the customs office of lodging code.",
+                suggested_reviewer_action="Use the reviewed lodging-office code as RecipientCode.",
+                source_provenance=provenance,
+            )
+        )
+    interchange_reference = (
+        getattr(header, "interchange_control_reference", None) if header is not None else None
+    )
+    message_id = getattr(header, "message_id", None) if header is not None else None
+    if _present(interchange_reference) and _present(message_id) and interchange_reference != message_id:
+        issues.append(
+            _blocking_issue(
+                issue_id="bg415a_readiness_interchange_reference_message_id_mismatch",
+                field_path="BG415A/IntConRef",
+                source_reference=f"workbook:{BG415A_WORKBOOK_SOURCE}:BG415A:row:12",
+                message="For BG415A, IntConRef must equal the current MessageId.",
+                suggested_reviewer_action="Set IntConRef to the current MessageId.",
+                source_provenance=provenance,
+            )
+        )
     return issues
 
 
@@ -362,10 +416,10 @@ def _dechea_issues(declaration: Bg415ADraftDeclaration) -> list[Bg415AReadinessI
                 field_path="BG415A/DECHEA/Lrn",
                 source_reference="rule:RBG007",
                 message=(
-                    "The LRN does not match the local BG415A standard import draft structure."
+                    "The LRN does not match the 22-character BG415A RBG007 structure."
                 ),
                 suggested_reviewer_action=(
-                    "Provide an uppercase local reference up to 22 characters using letters, digits, or hyphens."
+                    "Provide YY + 13-digit operator identifier + H + channel 0/9 + 5-digit sequence."
                 ),
                 source_provenance=provenance,
             )
@@ -378,10 +432,23 @@ def _dechea_issues(declaration: Bg415ADraftDeclaration) -> list[Bg415AReadinessI
                 issue_id="bg415a_readiness_invalid_declaration_code_rbg031",
                 field_path="BG415A/DECHEA/DeclarationCode",
                 source_reference="rule:RBG031",
-                message="The BG415A standard import draft currently supports declaration code IM.",
+                message="DeclarationCode must be one of H1, H2, H3, H4, H5, or I1.",
                 suggested_reviewer_action=(
                     "Confirm the declaration code is valid for BG415A standard import draft export."
                 ),
+                source_provenance=provenance,
+            )
+        )
+
+    declaration_type = getattr(dechea, "declaration_type", None) if dechea is not None else None
+    if _present(declaration_type) and str(declaration_type).upper() not in _SUPPORTED_DECLARATION_TYPES:
+        issues.append(
+            _blocking_issue(
+                issue_id="bg415a_readiness_invalid_declaration_type_rbg033",
+                field_path="BG415A/DECHEA/DeclarationType",
+                source_reference="rule:RBG033",
+                message="DeclarationType must be IM or CO.",
+                suggested_reviewer_action="Select the reviewed IM or CO declaration type.",
                 source_provenance=provenance,
             )
         )

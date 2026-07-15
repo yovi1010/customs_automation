@@ -114,10 +114,11 @@ the app:
 CUSTOMS_FEATURE_XML_EXPORT=true python app/main.py
 ```
 
-The XML setup surface is available at `/batch/export/<job_id>/xml/setup`.
-Readiness JSON is available at `/batch/export/<job_id>/xml/readiness`, and the
-guarded XML download route is `/batch/export/<job_id>/xml?acknowledge_review=true`
-when readiness allows local draft generation.
+The XML setup surface is available at `/batch/export/<job_id>/xml/setup` and
+readiness JSON at `/batch/export/<job_id>/xml/readiness`. XML download is bound
+to an immutable declaration snapshot: create the snapshot, approve its exact
+hash, record a durable acknowledgement, then call
+`/batch/export/<job_id>/xml?snapshot_id=<id>&acknowledgement_id=<id>`.
 
 This is not live MISV filing. The generated XML is unsigned, not submitted, and
 does not represent customs acceptance, clearance, or legal advice. See

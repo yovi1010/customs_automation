@@ -14,11 +14,16 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from customs_assistant.misv.bg415a.business_rules import REQUIRED_BG415A_RULE_FAMILIES
+from customs_assistant.misv.bg415a.workbook_catalog import (
+    load_bg415a_workbook_catalog,
+    workbook_coverage_sha256,
+)
 
 REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES = {
     "root_xsd": frozenset({"bg415a-xsd", "xsd-bg415a"}),
     "release_archive": frozenset({"release-archive"}),
     "business_rules_workbook": frozenset({"business-rules-workbook"}),
+    "workbook_coverage_catalog": frozenset({"workbook-coverage-catalog"}),
     "wsdl": frozenset({"wsdl"}),
     "release_notes": frozenset({"release-notes"}),
 }
@@ -31,6 +36,7 @@ class _Model(BaseModel):
 class ArtifactAvailability(StrEnum):
     AVAILABLE = "available"
     REFERENCED = "referenced"
+    FINGERPRINTED_UNRETAINED = "fingerprinted_unretained"
     UNAVAILABLE = "unavailable"
     NOT_CHECKED = "not_checked"
 
@@ -45,11 +51,21 @@ class MisvArtifactRecord(_Model):
     source_status: Literal["inspected", "not_checked"]
     reason: str | None = None
     external_reference: str | None = None
+    source_inventory_member_path: str | None = None
     retention_policy_id: str | None = None
     retention_status: Literal["approved", "not_checked"] = "not_checked"
 
     @model_validator(mode="after")
     def validate_availability(self) -> Self:
+        if self.source_inventory_member_path is not None:
+            source_path = Path(self.source_inventory_member_path)
+            if (
+                not self.source_inventory_member_path
+                or source_path.is_absolute()
+                or ".." in source_path.parts
+                or "\\" in self.source_inventory_member_path
+            ):
+                raise ValueError("source inventory member paths must be normalized archive-relative paths")
         if self.availability is ArtifactAvailability.AVAILABLE:
             if not self.relative_path or not self.sha256 or self.source_status != "inspected":
                 raise ValueError("available artifact requires an inspected path and checksum")
@@ -69,16 +85,72 @@ class MisvArtifactRecord(_Model):
                 or self.reason is not None
             ):
                 raise ValueError("referenced artifact requires a checksum and approved retention reference")
+        elif self.availability is ArtifactAvailability.FINGERPRINTED_UNRETAINED:
+            if (
+                self.relative_path is not None
+                or not self.sha256
+                or self.source_status != "inspected"
+                or not self.external_reference
+                or self.retention_policy_id is not None
+                or self.retention_status != "not_checked"
+                or not self.reason
+            ):
+                raise ValueError(
+                    "fingerprinted artifact requires an inspected checksum and explicit unretained source"
+                )
         elif (
             self.relative_path is not None
             or self.sha256 is not None
             or self.external_reference is not None
+            or self.source_inventory_member_path is not None
             or self.retention_policy_id is not None
             or self.retention_status != "not_checked"
         ):
             raise ValueError("unavailable or not-checked artifact cannot claim a stored file")
         elif self.source_status != "not_checked" or not self.reason:
             raise ValueError("unavailable artifact requires an explicit not_checked reason")
+        return self
+
+
+class MisvSourceInventoryMember(_Model):
+    """One exact member of the owner-supplied release archive."""
+
+    path: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size_bytes: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_path(self) -> Self:
+        path = Path(self.path)
+        if not self.path or path.is_absolute() or ".." in path.parts or "\\" in self.path:
+            raise ValueError("source inventory paths must be normalized archive-relative paths")
+        return self
+
+
+class MisvSourceInventory(_Model):
+    """Content-addressed metadata for an inspected, uncommitted MISV archive."""
+
+    schema_version: str = "misv_source_inventory.v1"
+    inventory_id: str
+    release_id: str
+    archive_filename: str
+    archive_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    inspected_at: datetime
+    member_count: int = Field(ge=1)
+    xsd_member_count: int = Field(ge=1)
+    members: tuple[MisvSourceInventoryMember, ...]
+
+    @model_validator(mode="after")
+    def validate_members(self) -> Self:
+        ordered = tuple(sorted(self.members, key=lambda member: member.path.casefold()))
+        paths = [member.path.casefold() for member in ordered]
+        if len(paths) != len(set(paths)):
+            raise ValueError("source inventory member paths must be unique")
+        if self.member_count != len(ordered):
+            raise ValueError("source inventory member count does not match members")
+        if self.xsd_member_count != sum(member.path.casefold().endswith(".xsd") for member in ordered):
+            raise ValueError("source inventory XSD count does not match members")
+        object.__setattr__(self, "members", ordered)
         return self
 
 
@@ -89,15 +161,24 @@ class MisvReleaseManifest(_Model):
     release_id: str
     misv_version: str
     effective_date: date | None = None
+    release_date: date | None = None
+    release_date_source: str | None = None
     inspected_at: datetime
     source_reference: str
     source_channel: str
     archive_filename: str
     archive_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    authority_status: Literal["authoritative_verified", "publisher_claimed", "local_unverified"]
+    authority_status: Literal[
+        "authoritative_verified",
+        "owner_attested_official",
+        "publisher_claimed",
+        "local_unverified",
+    ]
     effective_date_status: Literal["verified", "not_checked"] = "not_checked"
     storage_rights_status: Literal["approved_subset", "not_checked"] = "not_checked"
     specialist_approval_status: Literal["approved", "not_checked"] = "not_checked"
+    source_inventory_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    workbook_coverage_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     artifacts: tuple[MisvArtifactRecord, ...]
     supersedes_release_id: str | None = None
 
@@ -110,13 +191,21 @@ class MisvReleaseManifest(_Model):
             raise ValueError("artifact IDs must be unique")
         if (self.effective_date is None) != (self.effective_date_status == "not_checked"):
             raise ValueError("effective date and its verification status must agree")
+        if (self.release_date is None) != (self.release_date_source is None):
+            raise ValueError("release date requires an exact source reference")
         object.__setattr__(self, "artifacts", tuple(sorted(self.artifacts, key=lambda item: item.artifact_id)))
         return self
 
 
 class ManifestVerificationIssue(_Model):
     artifact_id: str
-    code: Literal["missing_artifact", "checksum_mismatch"]
+    code: Literal[
+        "missing_artifact",
+        "checksum_mismatch",
+        "source_inventory_mismatch",
+        "workbook_coverage_mismatch",
+        "archive_digest_mismatch",
+    ]
     message: str
 
 
@@ -142,6 +231,7 @@ class PromotionGateReport(_Model):
     fixture_corpus_id: str | None = None
     fixture_corpus_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     covered_rule_families: tuple[str, ...] = ()
+    rule_coverage_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     passed: bool
 
     @model_validator(mode="after")
@@ -167,8 +257,8 @@ class PromotionGateReport(_Model):
         if self.gate_id == "conformance":
             conformance_coverage = set(REQUIRED_BG415A_RULE_FAMILIES) <= set(
                 self.covered_rule_families
-            ) and self.checked_count >= len(REQUIRED_BG415A_RULE_FAMILIES)
-        elif self.covered_rule_families:
+            ) and self.checked_count >= len(REQUIRED_BG415A_RULE_FAMILIES) and self.rule_coverage_sha256 is not None
+        elif self.covered_rule_families or self.rule_coverage_sha256 is not None:
             raise ValueError("rule-family coverage is only valid for the conformance gate")
 
         expected = (
@@ -225,6 +315,8 @@ class ReleasePromotionEvidence(_Model):
     specialist_approval_id: str
     specialist_jurisdiction: Literal["BG", "not_checked"] = "not_checked"
     specialist_rule_coverage_status: Literal["approved", "not_checked"] = "not_checked"
+    approved_manifest_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    approved_rule_coverage_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     rollback_release_id: str | None = None
 
     @model_validator(mode="after")
@@ -373,9 +465,20 @@ def evaluate_release_promotion(
         and supplied[gate_id].manifest_sha256 == manifest_digest
         for gate_id in ("schema", "fixtures", "corpus", "conformance")
     }
+    conformance_gate = supplied.get("conformance")
+    approved_coverage = (
+        conformance_gate.report.rule_coverage_sha256 if conformance_gate is not None else None
+    )
+    specialist_bound = (
+        bool(evidence.specialist_approval_id)
+        and evidence.approved_manifest_sha256 == manifest_digest
+        and evidence.approved_rule_coverage_sha256 == approved_coverage
+        and evidence.approved_rule_coverage_sha256 == manifest.workbook_coverage_sha256
+        and approved_coverage is not None
+    )
     gates.update(
         {
-            "specialist": bool(evidence.specialist_approval_id),
+            "specialist": specialist_bound and manifest.specialist_approval_status == "approved",
             "specialist_jurisdiction": evidence.specialist_jurisdiction == "BG",
             "specialist_rule_coverage": evidence.specialist_rule_coverage_status == "approved",
             "manifest_specialist_status": manifest.specialist_approval_status == "approved",
@@ -383,6 +486,10 @@ def evaluate_release_promotion(
             "authority": manifest.authority_status == "authoritative_verified",
             "required_artifacts": _required_release_artifacts_ready(manifest),
             "retention": _required_release_retention_ready(manifest),
+            "workbook_coverage_binding": (
+                manifest.workbook_coverage_sha256 is not None
+                and approved_coverage == manifest.workbook_coverage_sha256
+            ),
         }
     )
     failed = tuple(name for name, passed in gates.items() if not passed)
@@ -466,6 +573,110 @@ def verify_misv_release_manifest(
                     message="Pinned local artifact checksum does not match.",
                 )
             )
+    archive_artifact = next(
+        (artifact for artifact in manifest.artifacts if artifact.artifact_id == "release-archive"),
+        None,
+    )
+    if archive_artifact is not None and archive_artifact.sha256 != manifest.archive_sha256:
+        issues.append(
+            ManifestVerificationIssue(
+                artifact_id="release-archive",
+                code="archive_digest_mismatch",
+                message="Release archive artifact does not match the manifest archive checksum.",
+            )
+        )
+    coverage_artifact = next(
+        (
+            artifact
+            for artifact in manifest.artifacts
+            if artifact.artifact_id == "workbook-coverage-catalog"
+        ),
+        None,
+    )
+    if manifest.workbook_coverage_sha256 is not None:
+        if (
+            coverage_artifact is None
+            or coverage_artifact.availability is not ArtifactAvailability.AVAILABLE
+            or coverage_artifact.relative_path is None
+        ):
+            issues.append(
+                ManifestVerificationIssue(
+                    artifact_id="workbook-coverage-catalog",
+                    code="workbook_coverage_mismatch",
+                    message="Selected release workbook coverage catalog is not locally available.",
+                )
+            )
+        else:
+            coverage_path = (root / coverage_artifact.relative_path).resolve()
+            try:
+                coverage_catalog = load_bg415a_workbook_catalog(coverage_path)
+            except (OSError, ValueError):
+                coverage_catalog = None
+            if (
+                coverage_catalog is None
+                or workbook_coverage_sha256(coverage_catalog)
+                != manifest.workbook_coverage_sha256
+                or coverage_catalog.misv_release_id != manifest.release_id
+            ):
+                issues.append(
+                    ManifestVerificationIssue(
+                        artifact_id="workbook-coverage-catalog",
+                        code="workbook_coverage_mismatch",
+                        message="Workbook coverage is not bound to the selected MISV release.",
+                    )
+                )
+    if manifest.source_inventory_sha256 is not None:
+        inventory_artifact = next(
+            (artifact for artifact in manifest.artifacts if artifact.artifact_id == "source-inventory"),
+            None,
+        )
+        if (
+            inventory_artifact is None
+            or inventory_artifact.availability is not ArtifactAvailability.AVAILABLE
+            or inventory_artifact.relative_path is None
+        ):
+            issues.append(
+                ManifestVerificationIssue(
+                    artifact_id="source-inventory",
+                    code="source_inventory_mismatch",
+                    message="Pinned source inventory is not locally available.",
+                )
+            )
+        else:
+            inventory_path = (root / inventory_artifact.relative_path).resolve()
+            try:
+                inventory = load_misv_source_inventory(inventory_path)
+            except (OSError, ValueError):
+                inventory = None
+            if (
+                inventory is None
+                or misv_source_inventory_sha256(inventory) != manifest.source_inventory_sha256
+                or inventory.release_id != manifest.release_id
+                or inventory.archive_filename != manifest.archive_filename
+                or inventory.archive_sha256 != manifest.archive_sha256
+            ):
+                issues.append(
+                    ManifestVerificationIssue(
+                        artifact_id="source-inventory",
+                        code="source_inventory_mismatch",
+                        message="Source inventory is not bound to the exact release manifest.",
+                    )
+                )
+            else:
+                members = {member.path: member for member in inventory.members}
+                for artifact in manifest.artifacts:
+                    member_path = artifact.source_inventory_member_path
+                    if member_path is None:
+                        continue
+                    member = members.get(member_path)
+                    if member is None or member.sha256 != artifact.sha256:
+                        issues.append(
+                            ManifestVerificationIssue(
+                                artifact_id=artifact.artifact_id,
+                                code="source_inventory_mismatch",
+                                message="Artifact fingerprint does not match the source inventory.",
+                            )
+                        )
     return ManifestVerificationResult(
         release_id=manifest.release_id,
         valid=not issues,
@@ -482,6 +693,24 @@ def misv_release_manifest_sha256(manifest: MisvReleaseManifest) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def load_misv_source_inventory(path: str | Path) -> MisvSourceInventory:
+    """Load exact release-archive member metadata without retaining raw source files."""
+
+    return MisvSourceInventory.model_validate_json(Path(path).read_text(encoding="utf-8"))
+
+
+def misv_source_inventory_sha256(inventory: MisvSourceInventory) -> str:
+    """Return the canonical content address of one source inventory."""
+
+    payload = json.dumps(
+        inventory.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 __all__ = [
     "REQUIRED_MISV_RELEASE_ARTIFACT_FAMILIES",
     "ArtifactAvailability",
@@ -490,6 +719,8 @@ __all__ = [
     "MisvArtifactRecord",
     "MisvReleaseActivationStore",
     "MisvReleaseManifest",
+    "MisvSourceInventory",
+    "MisvSourceInventoryMember",
     "PromotionGateRecord",
     "PromotionGateReport",
     "ReleaseActivationEvent",
@@ -497,6 +728,8 @@ __all__ = [
     "ReleasePromotionEvidence",
     "evaluate_release_promotion",
     "load_misv_release_manifest",
+    "load_misv_source_inventory",
     "misv_release_manifest_sha256",
+    "misv_source_inventory_sha256",
     "verify_misv_release_manifest",
 ]

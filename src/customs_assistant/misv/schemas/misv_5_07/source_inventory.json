@@ -1,0 +1,257 @@
+{
+  "schema_version": "misv_source_inventory.v1",
+  "inventory_id": "misv-5.07-owner-attested-official-archive-a7131230",
+  "release_id": "misv-5.07-bg415a-owner-attested-2026-07-15",
+  "archive_filename": "MISV-TraderSpecification-5.07-Mon Jun 15 17_44_18 EEST 2026 -Wed Jul 01 16_56_33 EEST 2026.7z",
+  "archive_sha256": "a713123055d398c16e5306cfa85e8f2b14ded3871a5ed43ba60ce288388f5e0e",
+  "inspected_at": "2026-07-15T00:00:00+03:00",
+  "member_count": 49,
+  "xsd_member_count": 44,
+  "members": [
+    {
+      "path": "EO_Messages_5.07.xlsx",
+      "sha256": "9787cc9332edc443bd6b390c5433f9c6b8d33dbdc28c08c73af18347a4d9fcf1",
+      "size_bytes": 467066
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/authreq8f.xsd",
+      "sha256": "fa09d93155a60ee0f1195654a1f8e1e8f91c48b9e4abf9d32e5b4a0042e2055f",
+      "size_bytes": 4573
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/auto-elements.xsd",
+      "sha256": "c7e5a0ace51b19078a35d7c8d1766c871d00f3a36d942ca303408aaecbc9abed",
+      "size_bytes": 1529
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG404A.xsd",
+      "sha256": "11bd92688787d811628bb53bba9ac5a7aa986d7950a620aa860e231dba5319a2",
+      "size_bytes": 1357
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG405A.xsd",
+      "sha256": "bcc3e5f6f2effa39ab19e3a1a57314b088a33059d2d9df3e4d1e44bb4aff08c8",
+      "size_bytes": 1668
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG410A.xsd",
+      "sha256": "44fd073e5755aca4566064ff698638d2aa6f73c1dfb6f42182fa41fd3c86d84f",
+      "size_bytes": 3283
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG413A.xsd",
+      "sha256": "20d06cfafcd47ff062ca0547fe038b139712843d556a664b60a55e44e503b1a8",
+      "size_bytes": 6586
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG413R.xsd",
+      "sha256": "08a5eb76ae1b9d210f478fa195e0e9e55ceba7a2879b2b670ab86957bf99dc9c",
+      "size_bytes": 5109
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG413W.xsd",
+      "sha256": "59dfef372ada41584cefae5a4c15b9ddcdfd06455c25771bf0d228c3524bed3c",
+      "size_bytes": 1784
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG414A.xsd",
+      "sha256": "18c7622bd20826de411f119161f87c3f901d54d8fd9a541ff318bcf53e84396c",
+      "size_bytes": 2137
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG415A.xsd",
+      "sha256": "1f06c07baa36b8a5d07b6df92d9cfb0c2ab2f9cace81b43b7303edd3fdb18e44",
+      "size_bytes": 6623
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG415D.xsd",
+      "sha256": "f0b7b9233b080f0702e46fef1152ba5b92556830640f508c1df1d2f531a89f14",
+      "size_bytes": 7481
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG415R.xsd",
+      "sha256": "468776618bd1c69377737b495561e7f2f04b085a4ad1933d5a9e5189f7866c23",
+      "size_bytes": 4952
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG415S.xsd",
+      "sha256": "4c59643bce3fb824c3098e80bba820a26ff39846242f40316281f17054183c65",
+      "size_bytes": 9245
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG415W.xsd",
+      "sha256": "3d51413976e79065e09bb0d1810678b804370c6b65a3a44f7840b4129052911b",
+      "size_bytes": 1831
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG416A.xsd",
+      "sha256": "9fd8c7253cdc45d68de6a7a18c956e581c36049de65022651740dec8c3fb4e87",
+      "size_bytes": 1460
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG426A.xsd",
+      "sha256": "7bebdc8d53706ffd996f3cf2be40040de8e1a6908790ee79e1897d7f3ff3977b",
+      "size_bytes": 1204
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG428A.xsd",
+      "sha256": "fe323e158621bce0c161473878351881c0bad759b6bc420233a3176900039dc9",
+      "size_bytes": 1072
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG428P.xsd",
+      "sha256": "a3b1835c4efff7ee5c33b05d319a6993f85c43ad79eaaa0a70bb1ba91e5f00df",
+      "size_bytes": 1141
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG429A.xsd",
+      "sha256": "6cbfc8de5b4e62b08401e8498f06b273cadc071ed804cc38ed71ac7f65ba1177",
+      "size_bytes": 9053
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG429E.xsd",
+      "sha256": "ce0e1e562cd2ecd63e3ba68e4eef2080f7730c381442b44c9f2078c7ff5201e1",
+      "size_bytes": 5497
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG429S.xsd",
+      "sha256": "41ae31c406ca8b27a30453295f729c906c3b9c0eabc7cb0a2cb514aa597f0608",
+      "size_bytes": 7733
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG429W.xsd",
+      "sha256": "4a6e5b7adfe54e5007a30dd35c42bba3682b7a8e3d982b82d8c195412b3ea463",
+      "size_bytes": 5653
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG430A.xsd",
+      "sha256": "45acf1a70c8b6e535bf6746f6c6dc236cf7691426afbd68f7857bdc5a60dd9e7",
+      "size_bytes": 1820
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG432A.xsd",
+      "sha256": "08ce92731810ae7496fd6885ac51a84cd64b45e5bf6c37e87e62cce483a74b2b",
+      "size_bytes": 1447
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG446A.xsd",
+      "sha256": "7c6257c70535b0b3eb7e4966d26a7c2bdaade3ad40760cbdd29d076a0e457174",
+      "size_bytes": 1584
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG447W.xsd",
+      "sha256": "4b00e72c6aafb869f6a8ee0a2f2734e5e920f1b49622c3f2d966957ce67d24ac",
+      "size_bytes": 1056
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG448A.xsd",
+      "sha256": "f9909de01ca98ca5af108bf834683939baa6603401f90749b179d1979fe6c83d",
+      "size_bytes": 5348
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG451A.xsd",
+      "sha256": "5b060d9b111474d4846f53bd79e0922ac7a93d75c1cd4dcc401c0e13c4aea4e9",
+      "size_bytes": 6830
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG451S.xsd",
+      "sha256": "78dec4e5340669ccd94a3b79b5f35802f9c25d07fff30ef508a0f3e68dd12c9e",
+      "size_bytes": 7733
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG460A.xsd",
+      "sha256": "a9ba8dbcb8256ae9a26961b07189a12ac761725a3f84b7b019046a6b35ce77c3",
+      "size_bytes": 3536
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG491A.xsd",
+      "sha256": "cd30e68e4e803b14384f8969376b682852227e16d54814d8aaed16a40c3b4300",
+      "size_bytes": 4533
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG492A.xsd",
+      "sha256": "9a2bbd3339bc47de738a37a305259a2d019181957711713c50122b9afb57fbd2",
+      "size_bytes": 1053
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG493A.xsd",
+      "sha256": "8c39b622a246e2fb50501118da1a3cb5c98d89284fc3c01d320d5040e1d36b26",
+      "size_bytes": 6687
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG906A.xsd",
+      "sha256": "6e996e4a943005f51a47ebc356151ed683d17c31a5cfb2c3e454752dad5ca588",
+      "size_bytes": 1728
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/BG906M.xsd",
+      "sha256": "2f997907467153b03f24230f0d28cb88a81a77705b9d8da5edac4ff9cccb2833",
+      "size_bytes": 1728
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/common-elements.xsd",
+      "sha256": "a58804f7d9ed7c3b6feddad42edadff2e3a73ba581ea6b217e680858b3cf17ba",
+      "size_bytes": 32222
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/complex_types.xsd",
+      "sha256": "2907dcf6123f8cf6ff9476353c4364243f474f2e15d39f9009e389e143163599",
+      "size_bytes": 26389
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/control-results.xsd",
+      "sha256": "2b037c5a9004535ba37257d501d20a6c8d417986adc6afce5629d13693ff35b9",
+      "size_bytes": 14651
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/cusdec-d.xsd",
+      "sha256": "9ecae74efdfc22707c9c8ec57680f81e2ce2e573ef541d0cbcfdc02f4e126248",
+      "size_bytes": 6659
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/cusdec-r.xsd",
+      "sha256": "3b37bbc55c3634ae3567c1e9b7ae2ba60db116933b352c14f35c84f58f13b84c",
+      "size_bytes": 7923
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/cusdec-w.xsd",
+      "sha256": "e13e5720045146d9da4845feafdedf4f8946fc291f3bd94e6fe2e11f6da7e661",
+      "size_bytes": 7421
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/cusdec.xsd",
+      "sha256": "d2cced2ba1dcff601c94cc990ace8f324d3ca9b84c70c3136299097a3c533a8f",
+      "size_bytes": 6605
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/types.xsd",
+      "sha256": "0f643b01d70ce30ae03d8a964ca3a20b303090bf2ee1d12021ebf6a9364e9371",
+      "size_bytes": 17540
+    },
+    {
+      "path": "MISV_XSDs_v.5.07/xmldsig-core-schema.xsd",
+      "sha256": "89e9556662a4d3bff0ff34acac02bcb2611dbc2ecd2cc3ce9f853883ed06d837",
+      "size_bytes": 9923
+    },
+    {
+      "path": "misv-b2b.wsdl",
+      "sha256": "6aef594c6bf865a74ea2061de503f547ec9af7e4288cf37a799547cf7e146f2a",
+      "size_bytes": 9619
+    },
+    {
+      "path": "MISV-FunctionalSpecification_v.5.07.docx",
+      "sha256": "e8048f3f620b0dbc2b14ed5841ff24dfb4a8e9cff434bcb9d65ca74706c2b0b7",
+      "size_bytes": 1705264
+    },
+    {
+      "path": "MISV-WSspecification_v.5.07.docx",
+      "sha256": "6bf79a5dbab1a0d223cdeb94a5fc530d87e5a5f371fa04c08d192ebc96db8066",
+      "size_bytes": 48067
+    },
+    {
+      "path": "ReleaseNotes_5.07.txt",
+      "sha256": "eb50673ad365fb19f9978812170ccf4d39cc7b03ed9b398585da04fd3eae9e94",
+      "size_bytes": 5754
+    }
+  ]
+}

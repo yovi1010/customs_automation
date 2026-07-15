@@ -21,10 +21,10 @@
     "currency": "EUR"
   },
   "declaration_header": {
-    "declaration_code": "IM",
-    "declaration_type": "H1",
+    "declaration_code": "H1",
+    "declaration_type": "IM",
     "additional_declaration_type": "A",
-    "lrn": "SYN-BG415A-LRN-001",
+    "lrn": "260000000008312H900001",
     "total_amount_invoiced": "3350.00",
     "invoice_currency": "EUR",
     "total_gross_mass_kg": "2250.000",

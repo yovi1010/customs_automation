@@ -22,6 +22,18 @@ def test_unknown_observation_link_blocks_snapshot():
     assert any("Unknown evidence" in error for error in rebuilt.gate_errors())
 
 
+@pytest.mark.parametrize("field_name", ("system_evidence_ids", "derived_line_evidence_ids"))
+def test_unknown_system_or_derived_identity_blocks_snapshot(field_name: str) -> None:
+    draft = _draft()
+    bad = draft.lineage[0].model_copy(update={field_name: ("invented",)})
+    rebuilt = DraftDeclarationSnapshot.build(
+        **draft.model_dump(exclude={"content_sha256", "lineage"}),
+        lineage=(bad, *draft.lineage[1:]),
+    )
+
+    assert any("Unknown evidence" in error for error in rebuilt.gate_errors())
+
+
 def test_every_emitted_leaf_has_indexed_lineage():
     draft = _draft()
     assert len(draft.lineage) > 10

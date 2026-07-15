@@ -10,7 +10,10 @@ repository.
   `MISV-TraderSpecification-5.07-Mon Jun 15 17_44_18 EEST 2026 -Wed Jul 01 16_56_33 EEST 2026.7z`
 - Schema version: `5.07`
 - Root message: `BG415A`
-- Local inspection date: `2026-07-02` (`Europe/Sofia`)
+- Initial XSD inspection date: `2026-07-02` (`Europe/Sofia`)
+- Full archive and workbook inspection date: `2026-07-15` (`Europe/Sofia`)
+- Owner provenance statement: official archive from Bulgarian Customs.
+- Release-note date: `2026-05-29`; this is not treated as a verified effective date.
 - Source date range encoded in archive filename:
   `Mon Jun 15 17:44:18 EEST 2026` through
   `Wed Jul 01 16:56:33 EEST 2026`
@@ -33,14 +36,16 @@ explicitly approve and implement them.
 
 ## Redistribution And Commit Decision
 
-Current decision for BGXML-00: raw MISV XSD, workbook, DOCX, WSDL, and release
-note files from the source archive are not approved for commit yet.
+Current decision: raw workbook, DOCX, WSDL, release-note, and archive bytes are
+not approved for commit. Exact member fingerprints and generated coverage
+metadata are approved for this private repository.
 
 BGXML-01 update: the project owner has approved committing only the BG415A XSD
 dependency subset required to compile `BG415A.xsd` from MISV 5.07 for local
-unsigned draft validation. The workbook, DOCX specifications, WSDL, release
+unsigned draft validation. The raw workbook, DOCX specifications, WSDL, release
 notes, source archive, generated XML samples, and any customer data remain out
-of scope for git.
+of scope for git; `source_inventory.json` and `workbook_catalog.json` contain
+generated fingerprints and coverage metadata only.
 
 Redistribution and private-repository storage rights are treated as uncertain
 until explicitly approved by the project owner or other appropriate reviewer.

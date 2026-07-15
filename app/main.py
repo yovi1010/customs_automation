@@ -7143,7 +7143,7 @@ def get(request, job_id: str, session=None):
             actor_id=_session_id_from_mapping(session), acknowledgement_id=acknowledgement_id,
             current_ledger=job.packet_snapshot_ledger,
             release_store=release_store,
-            allow_local_unverified_fallback=True,
+            allow_owner_attested_official_draft=True,
         )
     except (KeyError, PermissionError):
         return PlainTextResponse("Approved declaration snapshot not found", status_code=404)
@@ -7642,9 +7642,10 @@ def _bg415a_xml_setup_page(job: BatchJob, readiness_check) -> object:
             acknowledged=_bg415a_saved_acknowledgement_for_job(job),
         ).can_download
     )
-    download_href = f"/batch/export/{job.job_id}/xml"
-    if readiness_view.requires_acknowledgement:
-        download_href = f"{download_href}?acknowledge_review=true"
+    # This surface does not yet carry immutable snapshot/approval IDs. Keep the
+    # link unavailable instead of constructing the obsolete mutable-job query.
+    download_href = "#"
+    can_download = False
 
     return Div(
         WorkflowHeader("review"),
@@ -7943,7 +7944,8 @@ def _bg415a_declaration_panel(job: BatchJob, state) -> object:
     return Div(
         H3("Declaration setup", style="font-size:16px; font-weight:700; color:#0F172A;"),
         Div(
-            _bg415a_input("LRN", "lrn", state.lrn or state.generated_lrn),
+            _bg415a_input("LRN (reviewed RBG007 reference)", "lrn", state.lrn),
+            _bg415a_input("Message ID (unique, max 14 characters)", "message_id", state.message_id),
             _bg415a_input("Invoice currency", "invoice_currency", currency),
             _bg415a_input("Lodging office code", "lodging_office_code", state.lodging_office_code or state.reviewer_profile.lodging_office_code),
             _bg415a_input("Lodging office country", "lodging_office_country", state.lodging_office_country or state.reviewer_profile.lodging_office_country),

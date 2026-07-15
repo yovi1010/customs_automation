@@ -26,13 +26,13 @@ Supplemental `Bg415AMappingContext` can provide procedure mappings, document gro
 | `metadata.message_header.recipient` | `BG415A/Recipient` | Required MISV message header metadata. |
 | `metadata.message_header.recipient_code` | `BG415A/RecipientCode` | Required MISV message header metadata. |
 | `metadata.message_header.preparation_date_and_time` | `BG415A/preparationDateAndTime` | Required message timestamp. |
-| `metadata.message_header.interchange_control_reference` | `BG415A/IntConRef` | Required interchange control reference. |
-| `metadata.message_header.message_id` | `BG415A/MessageId` | Required message ID. |
+| Reviewed setup `message_id` | `BG415A/IntConRef` | Required; BG415A uses the same reviewed unique reference as `MessageId`. |
+| Reviewed setup `message_id` | `BG415A/MessageId` | Required sender-assigned unique message reference, maximum 14 characters. The application does not derive it by truncating the LRN. |
 | `metadata.message_header.message_type` | `BG415A/MessageType` | Must be `BG415A`. |
 | `metadata.message_header.test_indicator` | `BG415A/TestIndicator` | Optional local test marker when supplied. |
-| `metadata.declaration_metadata.declaration_code` | `BG415A/DECHEA/DeclarationCode` | Current MVP supports `IM`. |
-| `metadata.declaration_metadata.lrn` | `BG415A/DECHEA/Lrn` | Required local reference number. |
-| `metadata.declaration_metadata.declaration_type` | `BG415A/DECHEA/DeclarationType` | Synthetic fixture uses `H1`. |
+| `metadata.declaration_metadata.declaration_code` | `BG415A/DECHEA/DeclarationCode` | Standard-import fixture uses `H1`; RBG031 permits H1-H5 and I1. |
+| Reviewed setup `lrn` | `BG415A/DECHEA/Lrn` | Required RBG007 local reference number. Automatic allocation is disabled until a durable operator/year sequence allocator exists. |
+| `metadata.declaration_metadata.declaration_type` | `BG415A/DECHEA/DeclarationType` | Synthetic fixture uses `IM`; RBG033 permits IM or CO. |
 | `metadata.declaration_metadata.additional_declaration_type` | `BG415A/DECHEA/AddDeclarationType` | Required declaration metadata. |
 | BATCH line invoice values | `BG415A/DECHEA/TotalAmountInvoiced` | Summed when invoice values are available. |
 | `metadata.declaration_metadata.invoice_currency` | `BG415A/DECHEA/InvoiceCurrency` | Used as default line currency. |

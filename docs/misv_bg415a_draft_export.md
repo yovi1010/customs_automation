@@ -9,10 +9,10 @@ The BG415A draft export turns reviewed BATCH declaration data plus required MISV
 The implementation lives under `customs_assistant.misv.bg415a`:
 
 - `customs_assistant.misv.bg415a.export_service.check_bg415a_draft_export_readiness` checks whether the draft can be generated.
-- `customs_assistant.misv.bg415a.export_service.build_bg415a_draft_export` builds the guarded unsigned XML result when readiness allows it.
+- `customs_assistant.misv.bg415a.snapshot_export.export_approved_bg415a_snapshot` builds XML only from an exact approved immutable snapshot.
 - `customs_assistant.misv.bg415a.xsd_validator` compiles the bundled XSD and validates generated XML against it.
 
-The app route `/batch/export/{job_id}/xml/setup` renders the operator setup and readiness review screen. The route `/batch/export/{job_id}/xml/readiness` returns readiness audit JSON without generating XML bytes. The route `/batch/export/{job_id}/xml?acknowledge_review=true` can return XML only when the service allows local draft download.
+The app route `/batch/export/{job_id}/xml/setup` renders the operator setup and readiness review screen. The route `/batch/export/{job_id}/xml/readiness` returns readiness audit JSON without generating XML bytes. Download requires a created declaration snapshot, approval of its exact hash, and a durable actor-scoped acknowledgement.
 
 ## What It Does
 
@@ -67,10 +67,17 @@ The metadata profile is supplied to `load_bg415a_metadata_profile` through the e
 | Metadata source | Required fields |
 | --- | --- |
 | `message_header` | `sender`, `sender_code`, `recipient`, `recipient_code`, `preparation_date_and_time`, `interchange_control_reference`, `message_id`, `message_type=BG415A`, and optional `test_indicator`. |
-| `declaration_metadata` | `declaration_code=IM`, `lrn`, `declaration_type=H1`, `additional_declaration_type`, `lodging_office_code`, and `invoice_currency`. |
+| `declaration_metadata` | `declaration_code=H1`, RBG007-formatted `lrn`, `declaration_type=IM`, `additional_declaration_type`, `lodging_office_code`, and `invoice_currency`. |
 | `party_metadata` | Declarant, importer, and exporter TIN values unless equivalent parties are supplied through mapper context. |
 | `catalog` and schema fields | `schema_version` or `catalog.schema_profile` for MISV 5.07, `catalog_id=BG415A-MISV-5.07-draft-field-catalog`, and root element `BG415A`. |
 | `draft_scope` | Explicit local-draft markers such as `xml_signature=out_of_scope`, `taric_enrichment=not_checked`, `ntm_enrichment=not_checked`, and `live_submission=not_allowed`. |
+
+The setup workflow requires the reviewer to enter both the RBG007 LRN and a
+sender-assigned unique message ID of at most 14 characters. `IntConRef` is set to
+that same reviewed message ID. The application intentionally does not allocate
+LRN sequence numbers or derive a message ID from a truncated LRN because neither
+operation can prove the official uniqueness requirements without durable
+sender-scoped allocation state.
 
 Do not use real customer names, addresses, invoice values, or raw document text in committed metadata fixtures. Synthetic metadata should set `fixture_kind=synthetic`, `contains_customer_data=false`, and `not_for_submission=true`.
 
@@ -124,16 +131,18 @@ GET /batch/export/<job_id>/xml/readiness
 
 The response is audit JSON. A `409` response means local draft generation is blocked. A `200` response only means local draft generation is possible; it is still unsigned and not submitted.
 
-When readiness permits a local draft and the reviewer acknowledgement has been
-recorded or supplied on the request, download the draft:
+When readiness permits a local draft, use the immutable workflow:
 
 ```text
-GET /batch/export/<job_id>/xml?acknowledge_review=true
+POST /batch/export/<job_id>/xml/snapshots
+POST /batch/export/<job_id>/xml/snapshots/<snapshot_id>/approve
+POST /batch/export/<job_id>/xml/acknowledgements
+GET /batch/export/<job_id>/xml?snapshot_id=<snapshot_id>&acknowledgement_id=<acknowledgement_id>
 ```
 
 The download response uses `application/xml`, sets `X-BG415A-Draft-Only: true`,
 and names the file as a BG415A draft. If readiness is blocked or acknowledgement
-is missing, the same route returns readiness/audit JSON instead of XML bytes.
+is missing, the download route returns a blocking audit response instead of XML bytes.
 
 ## Status Meanings
 

@@ -1,0 +1,1404 @@
+{
+  "schema_version": "BG415A.workbook_catalog.v1",
+  "catalog_id": "BG415A-MISV-5.07-official-workbook-coverage-audit-v1",
+  "misv_release_id": "misv-5.07-bg415a-owner-attested-2026-07-15",
+  "workbook_filename": "EO_Messages_5.07.xlsx",
+  "workbook_sha256": "9787cc9332edc443bd6b390c5433f9c6b8d33dbdc28c08c73af18347a4d9fcf1",
+  "worksheet": "BG415A",
+  "worksheet_range": "C6:J363",
+  "worksheet_entry_count": 358,
+  "referenced_rule_count": 150,
+  "defined_rule_count": 238,
+  "cl_nl_reference_count": 41,
+  "pseudo_list_ids": [
+    "RATES"
+  ],
+  "raw_optionality_counts": {
+    "required": 163,
+    "dependent": 114,
+    "optional": 69,
+    "cyrillic_optional": 12
+  },
+  "normalized_optionality_counts": {
+    "required": 163,
+    "dependent": 114,
+    "optional": 81,
+    "cyrillic_optional": 0
+  },
+  "normalized_rows_sha256": "90559b39142437de069180c087218ac230885ab610e49a4696781ec0461a6905",
+  "current_code_list_status": "not_checked",
+  "implemented_catalog": {
+    "catalog_id": "BG415A-MISV-5.07-draft-field-catalog",
+    "entry_count": 63,
+    "workbook_row_count": 61,
+    "referenced_rule_count": 57,
+    "code_list_reference_count": 9
+  },
+  "referenced_rules": [
+    {
+      "rule_id": "C0002",
+      "source_rows": [
+        51,
+        112,
+        153,
+        171
+      ],
+      "definition_row": 147,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0055",
+      "source_rows": [
+        99,
+        100
+      ],
+      "definition_row": 149,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0060",
+      "source_rows": [
+        186,
+        187
+      ],
+      "definition_row": 150,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0298",
+      "source_rows": [
+        195,
+        202
+      ],
+      "definition_row": 151,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0382",
+      "source_rows": [
+        96
+      ],
+      "definition_row": 152,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0394",
+      "source_rows": [
+        81,
+        82,
+        83,
+        84,
+        86,
+        89,
+        94,
+        321,
+        322,
+        323,
+        324,
+        325,
+        330,
+        331,
+        332,
+        333,
+        334,
+        335
+      ],
+      "definition_row": 153,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0596",
+      "source_rows": [
+        267,
+        268,
+        269,
+        270
+      ],
+      "definition_row": 155,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0614",
+      "source_rows": [
+        189,
+        276
+      ],
+      "definition_row": 156,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0617",
+      "source_rows": [
+        52,
+        54,
+        65,
+        67,
+        125,
+        127,
+        154,
+        156,
+        221,
+        223,
+        250,
+        252,
+        258,
+        260
+      ],
+      "definition_row": 158,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0618",
+      "source_rows": [
+        51,
+        150,
+        153
+      ],
+      "definition_row": 159,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0619",
+      "source_rows": [
+        21
+      ],
+      "definition_row": 160,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0620",
+      "source_rows": [
+        25
+      ],
+      "definition_row": 161,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0624",
+      "source_rows": [
+        230
+      ],
+      "definition_row": 163,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0627",
+      "source_rows": [
+        117
+      ],
+      "definition_row": 164,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0642",
+      "source_rows": [
+        61,
+        121,
+        189,
+        228,
+        271,
+        276
+      ],
+      "definition_row": 165,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0654",
+      "source_rows": [
+        112,
+        171
+      ],
+      "definition_row": 167,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0691",
+      "source_rows": [
+        144
+      ],
+      "definition_row": 168,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0699",
+      "source_rows": [
+        184
+      ],
+      "definition_row": 170,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0710",
+      "source_rows": [
+        150,
+        182
+      ],
+      "definition_row": 171,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0809",
+      "source_rows": [
+        49
+      ],
+      "definition_row": 175,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0820",
+      "source_rows": [
+        186
+      ],
+      "definition_row": 176,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0848",
+      "source_rows": [
+        37,
+        176
+      ],
+      "definition_row": 177,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0907",
+      "source_rows": [
+        101
+      ],
+      "definition_row": 178,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0919",
+      "source_rows": [
+        183
+      ],
+      "definition_row": 182,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0923",
+      "source_rows": [
+        35,
+        174
+      ],
+      "definition_row": 184,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0926",
+      "source_rows": [
+        85
+      ],
+      "definition_row": 185,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0931",
+      "source_rows": [
+        39
+      ],
+      "definition_row": 187,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "C0935",
+      "source_rows": [
+        148
+      ],
+      "definition_row": 188,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG002",
+      "source_rows": [
+        149
+      ],
+      "definition_row": 2,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG003",
+      "source_rows": [
+        235
+      ],
+      "definition_row": 3,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG004",
+      "source_rows": [
+        232
+      ],
+      "definition_row": 4,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG006",
+      "source_rows": [
+        40,
+        116
+      ],
+      "definition_row": 6,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG007",
+      "source_rows": [
+        47
+      ],
+      "definition_row": 7,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG009",
+      "source_rows": [
+        75
+      ],
+      "definition_row": 8,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG011",
+      "source_rows": [
+        73
+      ],
+      "definition_row": 9,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG013",
+      "source_rows": [
+        265
+      ],
+      "definition_row": 10,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG014",
+      "source_rows": [
+        265
+      ],
+      "definition_row": 11,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG015",
+      "source_rows": [
+        236,
+        237,
+        238,
+        239,
+        240,
+        241,
+        242,
+        243,
+        244,
+        245,
+        246,
+        247,
+        248
+      ],
+      "definition_row": 12,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG017",
+      "source_rows": [
+        60,
+        107,
+        118,
+        166
+      ],
+      "definition_row": 14,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG728",
+      "source_rows": [
+        64,
+        124,
+        220,
+        257
+      ],
+      "definition_row": 16,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "CBG834",
+      "source_rows": [
+        109,
+        168
+      ],
+      "definition_row": 18,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "G0019",
+      "source_rows": [
+        194
+      ],
+      "definition_row": 225,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "G0628",
+      "source_rows": [
+        183
+      ],
+      "definition_row": 229,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "G0880",
+      "source_rows": [
+        109,
+        168
+      ],
+      "definition_row": 230,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "G0907",
+      "source_rows": [
+        184
+      ],
+      "definition_row": 231,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0007",
+      "source_rows": [
+        115
+      ],
+      "definition_row": 189,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0010",
+      "source_rows": [
+        168
+      ],
+      "definition_row": 190,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0012",
+      "source_rows": [
+        64,
+        124,
+        220,
+        257
+      ],
+      "definition_row": 191,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0021",
+      "source_rows": [
+        187
+      ],
+      "definition_row": 192,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0641",
+      "source_rows": [
+        74
+      ],
+      "definition_row": 198,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0671",
+      "source_rows": [
+        64,
+        124
+      ],
+      "definition_row": 199,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0686",
+      "source_rows": [
+        80
+      ],
+      "definition_row": 200,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "R0933",
+      "source_rows": [
+        34
+      ],
+      "definition_row": 208,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG001",
+      "source_rows": [
+        17
+      ],
+      "definition_row": 20,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG002",
+      "source_rows": [
+        17
+      ],
+      "definition_row": 21,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG003",
+      "source_rows": [
+        17
+      ],
+      "definition_row": 22,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG007",
+      "source_rows": [
+        18
+      ],
+      "definition_row": 24,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG009",
+      "source_rows": [
+        162
+      ],
+      "definition_row": 25,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG010",
+      "source_rows": [
+        267
+      ],
+      "definition_row": null,
+      "coverage_status": "source_missing"
+    },
+    {
+      "rule_id": "RBG017",
+      "source_rows": [
+        187
+      ],
+      "definition_row": 30,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG019",
+      "source_rows": [
+        115
+      ],
+      "definition_row": 31,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG020",
+      "source_rows": [
+        26,
+        181
+      ],
+      "definition_row": 32,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG021",
+      "source_rows": [
+        21
+      ],
+      "definition_row": 33,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG022",
+      "source_rows": [
+        23
+      ],
+      "definition_row": 34,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG023",
+      "source_rows": [
+        24
+      ],
+      "definition_row": 35,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG024",
+      "source_rows": [
+        24
+      ],
+      "definition_row": 36,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG025",
+      "source_rows": [
+        178,
+        179
+      ],
+      "definition_row": 37,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG026",
+      "source_rows": [
+        191
+      ],
+      "definition_row": 38,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG028",
+      "source_rows": [
+        178
+      ],
+      "definition_row": 39,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG031",
+      "source_rows": [
+        17
+      ],
+      "definition_row": 42,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG033",
+      "source_rows": [
+        19
+      ],
+      "definition_row": 44,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG036",
+      "source_rows": [
+        25
+      ],
+      "definition_row": 46,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG037",
+      "source_rows": [
+        78
+      ],
+      "definition_row": 47,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG041",
+      "source_rows": [
+        145
+      ],
+      "definition_row": 49,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG042",
+      "source_rows": [
+        178
+      ],
+      "definition_row": 50,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG043",
+      "source_rows": [
+        308
+      ],
+      "definition_row": 51,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG044",
+      "source_rows": [
+        34,
+        306
+      ],
+      "definition_row": 52,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG045",
+      "source_rows": [
+        306
+      ],
+      "definition_row": 53,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG046",
+      "source_rows": [
+        308
+      ],
+      "definition_row": 54,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG047",
+      "source_rows": [
+        117
+      ],
+      "definition_row": 55,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG049",
+      "source_rows": [
+        28,
+        251
+      ],
+      "definition_row": 57,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG054",
+      "source_rows": [
+        181
+      ],
+      "definition_row": 59,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG056",
+      "source_rows": [
+        310
+      ],
+      "definition_row": 60,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG057",
+      "source_rows": [
+        21
+      ],
+      "definition_row": 61,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG059",
+      "source_rows": [
+        119
+      ],
+      "definition_row": 62,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG060",
+      "source_rows": [
+        119,
+        120
+      ],
+      "definition_row": 63,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG062",
+      "source_rows": [
+        200,
+        282
+      ],
+      "definition_row": 65,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG064",
+      "source_rows": [
+        25
+      ],
+      "definition_row": 66,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG066",
+      "source_rows": [
+        294
+      ],
+      "definition_row": 67,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG067",
+      "source_rows": [
+        294
+      ],
+      "definition_row": 68,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG068",
+      "source_rows": [
+        310
+      ],
+      "definition_row": 69,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG070",
+      "source_rows": [
+        297
+      ],
+      "definition_row": 70,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG073",
+      "source_rows": [
+        294
+      ],
+      "definition_row": 71,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG079",
+      "source_rows": [
+        200,
+        282
+      ],
+      "definition_row": 75,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG084",
+      "source_rows": [
+        161
+      ],
+      "definition_row": 80,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG087",
+      "source_rows": [
+        34,
+        217,
+        282,
+        291,
+        310
+      ],
+      "definition_row": 82,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG089",
+      "source_rows": [
+        136,
+        137,
+        305
+      ],
+      "definition_row": 83,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG093",
+      "source_rows": [
+        116,
+        117
+      ],
+      "definition_row": 86,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG094",
+      "source_rows": [
+        305
+      ],
+      "definition_row": 87,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG095",
+      "source_rows": [
+        10
+      ],
+      "definition_row": 88,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG099",
+      "source_rows": [
+        34
+      ],
+      "definition_row": 90,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG101",
+      "source_rows": [
+        20
+      ],
+      "definition_row": 91,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG103",
+      "source_rows": [
+        148
+      ],
+      "definition_row": 93,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG104",
+      "source_rows": [
+        165
+      ],
+      "definition_row": 94,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG105",
+      "source_rows": [
+        60,
+        118
+      ],
+      "definition_row": 95,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG106",
+      "source_rows": [
+        295
+      ],
+      "definition_row": 96,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG107",
+      "source_rows": [
+        297,
+        298,
+        303
+      ],
+      "definition_row": 97,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG108",
+      "source_rows": [
+        107,
+        166
+      ],
+      "definition_row": 98,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG109",
+      "source_rows": [
+        136
+      ],
+      "definition_row": 99,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG111",
+      "source_rows": [
+        165
+      ],
+      "definition_row": 101,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG113",
+      "source_rows": [
+        165
+      ],
+      "definition_row": 102,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG114",
+      "source_rows": [
+        116
+      ],
+      "definition_row": 103,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG118",
+      "source_rows": [
+        37,
+        176
+      ],
+      "definition_row": 107,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG120",
+      "source_rows": [
+        109,
+        168
+      ],
+      "definition_row": 108,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG121",
+      "source_rows": [
+        109,
+        168
+      ],
+      "definition_row": 109,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG122",
+      "source_rows": [
+        109,
+        168
+      ],
+      "definition_row": 110,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG125",
+      "source_rows": [
+        181
+      ],
+      "definition_row": 111,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG126",
+      "source_rows": [
+        181
+      ],
+      "definition_row": 112,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG140",
+      "source_rows": [
+        110,
+        169
+      ],
+      "definition_row": 116,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG141",
+      "source_rows": [
+        110,
+        169
+      ],
+      "definition_row": 117,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG181",
+      "source_rows": [
+        110,
+        169
+      ],
+      "definition_row": 121,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG182",
+      "source_rows": [
+        181
+      ],
+      "definition_row": 122,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG183",
+      "source_rows": [
+        181
+      ],
+      "definition_row": 123,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG185",
+      "source_rows": [
+        273
+      ],
+      "definition_row": 125,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG188",
+      "source_rows": [
+        34
+      ],
+      "definition_row": 128,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG189",
+      "source_rows": [
+        108,
+        167
+      ],
+      "definition_row": 129,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG190",
+      "source_rows": [
+        110,
+        169
+      ],
+      "definition_row": 130,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG191",
+      "source_rows": [
+        35,
+        174,
+        200,
+        282
+      ],
+      "definition_row": 131,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG193",
+      "source_rows": [
+        136
+      ],
+      "definition_row": 132,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG196",
+      "source_rows": [
+        148
+      ],
+      "definition_row": 133,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG198",
+      "source_rows": [
+        23,
+        147,
+        148
+      ],
+      "definition_row": 135,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "RBG202",
+      "source_rows": [
+        144,
+        181
+      ],
+      "definition_row": 137,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "S0022",
+      "source_rows": [
+        150
+      ],
+      "definition_row": 217,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "S0025",
+      "source_rows": [
+        186
+      ],
+      "definition_row": 218,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "S0028",
+      "source_rows": [
+        112,
+        171
+      ],
+      "definition_row": 219,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "S0029",
+      "source_rows": [
+        51,
+        153
+      ],
+      "definition_row": 220,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV001",
+      "source_rows": [
+        198,
+        213
+      ],
+      "definition_row": 235,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV002",
+      "source_rows": [
+        198,
+        213
+      ],
+      "definition_row": 236,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV003",
+      "source_rows": [
+        198
+      ],
+      "definition_row": 237,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV005",
+      "source_rows": [
+        215,
+        289
+      ],
+      "definition_row": 238,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV006",
+      "source_rows": [
+        215
+      ],
+      "definition_row": 239,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV007",
+      "source_rows": [
+        198,
+        280
+      ],
+      "definition_row": 240,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV008",
+      "source_rows": [
+        280,
+        287
+      ],
+      "definition_row": 241,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV009",
+      "source_rows": [
+        198,
+        213
+      ],
+      "definition_row": 242,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV010",
+      "source_rows": [
+        213,
+        287
+      ],
+      "definition_row": 243,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV011",
+      "source_rows": [
+        198,
+        213,
+        280,
+        287
+      ],
+      "definition_row": 244,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "SWV012",
+      "source_rows": [
+        198,
+        213,
+        280,
+        287
+      ],
+      "definition_row": 245,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "TR9085",
+      "source_rows": [
+        13
+      ],
+      "definition_row": 211,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "TRA001",
+      "source_rows": [
+        28,
+        42,
+        48,
+        50,
+        66,
+        126,
+        155,
+        222,
+        251,
+        259
+      ],
+      "definition_row": 210,
+      "coverage_status": "not_checked"
+    },
+    {
+      "rule_id": "TRBG001",
+      "source_rows": [
+        187
+      ],
+      "definition_row": 212,
+      "coverage_status": "not_checked"
+    }
+  ],
+  "anomalies": [
+    {
+      "code": "bg415n_release_note_without_xsd",
+      "status": "not_checked",
+      "source_reference": "ReleaseNotes_5.07.txt; source_inventory.json",
+      "message": "Release notes mention BG415N but the inspected archive contains no BG415N.xsd."
+    },
+    {
+      "code": "bg906d_bg906m_mismatch",
+      "status": "not_checked",
+      "source_reference": "EO_Messages_5.07.xlsx message matrix; MISV_XSDs_v.5.07/BG906M.xsd",
+      "message": "The workbook references BG906D while the archive supplies BG906M; authority clarification is required."
+    },
+    {
+      "code": "codelist_examples_not_current_source",
+      "status": "not_checked",
+      "source_reference": "EO_Messages_5.07.xlsx:CL",
+      "message": "The workbook labels CL values as examples and directs users to current Bulgarian Customs nomenclatures."
+    },
+    {
+      "code": "cyrillic_optionality_o",
+      "status": "not_checked",
+      "source_reference": "EO_Messages_5.07.xlsx:BG415A",
+      "message": "Twelve optionality cells use Cyrillic О and are normalized to Latin O while raw counts remain preserved."
+    },
+    {
+      "code": "undefined_rule_rbg010",
+      "status": "source_missing",
+      "source_reference": "EO_Messages_5.07.xlsx:BG415A:row:267; Rules&Conditions",
+      "message": "RBG010 is referenced by BG415A row 267 but has no definition in Rules&Conditions."
+    }
+  ]
+}

@@ -34,7 +34,10 @@ def test_bg415a_docs_reference_operator_routes_and_feature_flag() -> None:
     assert "CUSTOMS_FEATURE_XML_EXPORT=true" in combined_text or "CUSTOMS_FEATURE_XML_EXPORT='true'" in combined_text
     assert "/batch/export/<job_id>/xml/setup" in combined_text
     assert "/batch/export/<job_id>/xml/readiness" in combined_text
-    assert "/batch/export/<job_id>/xml?acknowledge_review=true" in combined_text
+    assert "/batch/export/<job_id>/xml/snapshots" in combined_text
+    assert "/batch/export/<job_id>/xml/snapshots/<snapshot_id>/approve" in combined_text
+    assert "/batch/export/<job_id>/xml/acknowledgements" in combined_text
+    assert "snapshot_id=<snapshot_id>&acknowledgement_id=<acknowledgement_id>" in combined_text
     assert "X-BG415A-Draft-Only: true" in combined_text
 
 
