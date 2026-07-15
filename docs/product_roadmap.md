@@ -191,6 +191,16 @@ A roadmap ticket is done when:
 - The final response reports files changed, behavior implemented, tests
   added/updated, exact commands run, command results, and limitations.
 
+## Current Backlog Bundles
+
+- `docs/backlog/batch_declaration_grade_reliability_epic.md` documents the
+  declaration-grade BATCH foundation.
+- `docs/backlog/set8_extraction_accuracy_epic.md` preserves the 10 defects from
+  the 15 July 2026 live SET_8 run.
+- `docs/backlog/llm_extraction_accuracy_flow_tickets.md` defines the 12-ticket
+  accuracy flow that extends the existing `DocumentObjectExtractionAgent`.
+- `docs/backlog/README.md` records status, counts, and recommended sequencing.
+
 ## Roadmap Ticket Order
 
 Use this default order unless a ticket explains why it must differ:
