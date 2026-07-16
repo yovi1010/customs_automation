@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from customs_assistant.core.observations import (
     ExtractionSourceRowIdentity,
     build_extraction_observation_id,
+    build_extraction_source_row_id,
 )
 
 if TYPE_CHECKING:
@@ -78,6 +79,10 @@ class ExtractionEvidenceRegion(BaseModel):
     material: bool
     observation_ids: tuple[str, ...] = Field(min_length=1)
     source_ids: tuple[str, ...] = ()
+    source_row_id: str | None = Field(
+        default=None,
+        pattern=r"^source-row-[0-9a-f]{24}$",
+    )
     table_id: str | None = None
     row_index: int | None = Field(default=None, ge=0)
     rotation_degrees: int = 0
@@ -132,6 +137,7 @@ class ExtractionEvidencePack(BaseModel):
     pack_id: str = Field(pattern=r"^evidence-pack-[0-9a-f]{24}$")
     artifact_id: str
     document_id: str
+    segment_id: str | None = None
     layout_capability: str
     requested_schema_keys: tuple[str, ...]
     regions: tuple[ExtractionEvidenceRegion, ...] = Field(min_length=1)
@@ -179,6 +185,7 @@ def build_extraction_evidence_pack(
     max_chars_per_chunk: int = 12_000,
     overlap_regions: int = 1,
     include_non_material: bool = True,
+    segment_id: str | None = None,
 ) -> ExtractionEvidencePack:
     """Build a deterministic, lossless inventory of material OCR evidence.
 
@@ -192,7 +199,11 @@ def build_extraction_evidence_pack(
         raise ValueError("overlap_regions must be between 0 and 5")
 
     requested_keys = tuple(dict.fromkeys(str(key).strip() for key in requested_schema_keys if str(key).strip()))
-    regions = _inventory_regions(artifact, deterministic_candidates)
+    regions = _inventory_regions(
+        artifact,
+        deterministic_candidates,
+        segment_id=segment_id,
+    )
     regions = _split_oversized_regions(
         regions,
         max_chars_per_chunk=max_chars_per_chunk,
@@ -224,6 +235,7 @@ def build_extraction_evidence_pack(
         "schema_version": EVIDENCE_PACK_VERSION,
         "artifact_id": artifact.artifact_id,
         "document_id": artifact.document_id,
+        "segment_id": segment_id,
         "requested_schema_keys": requested_keys,
         "region_ids": [region.region_id for region in regions],
         "chunk_hashes": [chunk.content_sha256 for chunk in chunks],
@@ -235,6 +247,7 @@ def build_extraction_evidence_pack(
         pack_id=pack_id,
         artifact_id=artifact.artifact_id,
         document_id=artifact.document_id,
+        segment_id=segment_id,
         layout_capability=artifact.layout_capability,
         requested_schema_keys=requested_keys,
         regions=regions,
@@ -303,10 +316,12 @@ def _render_untrusted_payload(payload: dict[str, object]) -> str:
 def _inventory_regions(
     artifact: OcrLayoutArtifact,
     deterministic_candidates: Sequence[DeterministicEvidenceCandidate],
+    *,
+    segment_id: str | None,
 ) -> tuple[ExtractionEvidenceRegion, ...]:
     regions: list[ExtractionEvidenceRegion] = []
     for page in sorted(artifact.pages, key=lambda item: item.page_number):
-        regions.extend(_page_regions(artifact, page))
+        regions.extend(_page_regions(artifact, page, segment_id=segment_id))
     if not regions and artifact.normalized_text:
         pages = artifact.normalized_text.split("\f")
         for page_number, text in enumerate(pages, 1):
@@ -349,6 +364,8 @@ def _inventory_regions(
 def _page_regions(
     artifact: OcrLayoutArtifact,
     page: OcrPageLayout,
+    *,
+    segment_id: str | None,
 ) -> list[ExtractionEvidenceRegion]:
     regions: list[ExtractionEvidenceRegion] = []
     blocks_by_id = {block.block_id: block for block in page.blocks}
@@ -374,7 +391,14 @@ def _page_regions(
             )
         )
     for table in page.tables:
-        regions.extend(_table_regions(artifact, page, table))
+        regions.extend(
+            _table_regions(
+                artifact,
+                page,
+                table,
+                segment_id=segment_id,
+            )
+        )
     for field in page.form_fields:
         text = " | ".join(part for part in (field.label.strip(), field.value.strip()) if part)
         if not text:
@@ -408,6 +432,8 @@ def _table_regions(
     artifact: OcrLayoutArtifact,
     page: OcrPageLayout,
     table: OcrLayoutTable,
+    *,
+    segment_id: str | None,
 ) -> list[ExtractionEvidenceRegion]:
     rows: dict[int, list[object]] = defaultdict(list)
     for cell in table.cells:
@@ -436,6 +462,7 @@ def _table_regions(
             observation_ids.append(_observation_id(artifact, f"table:{page.page_id}:{table.table_id}:header"))
         row_identity = ExtractionSourceRowIdentity(
             document_id=artifact.document_id or artifact.artifact_id,
+            segment_id=segment_id,
             page_id=page.page_id,
             page_number=page.page_number,
             table_id=table.table_id,
@@ -456,6 +483,7 @@ def _table_regions(
                 material=True,
                 local_identity=local_identity,
                 source_ids=tuple(source_ids),
+                source_row_id=build_extraction_source_row_id(row_identity),
                 observation_ids=tuple(observation_ids),
                 table_id=table.table_id,
                 row_index=row_index,
@@ -480,6 +508,7 @@ def _make_region(
     rotation_degrees: int,
     geometry_available: bool,
     observation_ids: tuple[str, ...] = (),
+    source_row_id: str | None = None,
     table_id: str | None = None,
     row_index: int | None = None,
 ) -> ExtractionEvidenceRegion:
@@ -498,6 +527,7 @@ def _make_region(
         material=material,
         observation_ids=observation_ids or (_observation_id(artifact, local_identity),),
         source_ids=tuple(dict.fromkeys(source_ids)),
+        source_row_id=source_row_id,
         table_id=table_id,
         row_index=row_index,
         rotation_degrees=rotation_degrees,

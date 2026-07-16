@@ -15,9 +15,21 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from customs_assistant.batch.document_intelligence.extraction_candidates import (
+    CANDIDATE_EXTRACTOR_PROFILE,
+    CANDIDATE_RESPONSE_VERSION,
+    CandidateChunkResponse,
+    CandidateFieldValue,
+    CandidateInvoiceRow,
+    CandidateRowDisposition,
+    CandidateRowDispositionKind,
+    candidate_row_regions,
+    parse_and_validate_candidate_chunk,
+)
 from customs_assistant.batch.document_intelligence.extraction_evidence import (
     DeterministicEvidenceCandidate,
     ExtractionEvidencePack,
+    ExtractionEvidenceRegion,
     build_extraction_evidence_pack,
     render_evidence_chunk_prompt,
 )
@@ -84,7 +96,11 @@ from customs_assistant.core.money import (
     parse_money_amount,
     reconcile_money_equations,
 )
-from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.core.observations import (
+    ExactCustomsNumber,
+    ExtractionSourceRowIdentity,
+    build_extraction_candidate_id,
+)
 from customs_assistant.observability.document_ai import emit_extraction_run_completed
 
 if TYPE_CHECKING:
@@ -110,8 +126,8 @@ Every selected material field and line item must include a short source_excerpt 
 from the OCR. Prefer net goods/transaction values when both tax-exclusive and
 tax-inclusive amounts are present.
 """
-DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION = "document-object-extraction.v2"
-DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION = "document-object-agent.v1"
+DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION = "document-object-extraction.v3"
+DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION = "document-object-agent.v2"
 
 _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _RAW_TABLE_MARKUP_RE = re.compile(
@@ -2394,6 +2410,9 @@ class DocumentObjectExtractionAgent:
         input_artifact_ids: list[str] | None = None,
         source_table_count: int = 0,
         source_row_signal_count: int | None = None,
+        row_inventory_override: list[ExtractionRowInventoryItem] | None = None,
+        contract_issue_codes: list[str] | None = None,
+        candidate_only: bool = False,
     ) -> SchemaExtractionResult:
         """Return a current value-plus-coverage result authored by the system."""
 
@@ -2522,10 +2541,45 @@ class DocumentObjectExtractionAgent:
                         material_missing.append(scoped_key)
 
         candidate_ids = [item.candidate_id for item in extraction.line_items]
+        if row_inventory_override is not None:
+            generated_by_source = {
+                item.source_row_id: item
+                for item in row_inventory
+                if item.candidate_ids
+            }
+            supplied_candidate_ids = {
+                candidate_id
+                for item in row_inventory_override
+                for candidate_id in item.candidate_ids
+            }
+            if supplied_candidate_ids != set(candidate_ids):
+                raise ValueError(
+                    "source row inventory must reference every generated candidate"
+                )
+            for item in row_inventory_override:
+                generated = generated_by_source.get(item.source_row_id)
+                if item.candidate_ids and generated is None:
+                    raise ValueError(
+                        "candidate source row is absent from positioned provenance"
+                    )
+            row_inventory = list(row_inventory_override)
         observation_ids = list(
-            dict.fromkeys(observation_id for item in extraction.line_items for observation_id in item.observation_ids)
+            dict.fromkeys(
+                [
+                    *(
+                        observation_id
+                        for item in extraction.line_items
+                        for observation_id in item.observation_ids
+                    ),
+                    *(
+                        observation_id
+                        for item in row_inventory
+                        for observation_id in item.source_observation_ids
+                    ),
+                ]
+            )
         )
-        unresolved_gap_codes: list[str] = []
+        unresolved_gap_codes: list[str] = list(contract_issue_codes or [])
         if unresolved_keys:
             unresolved_gap_codes.append("requested_key_unresolved")
         if requested_columns and not extraction.line_items:
@@ -2534,6 +2588,8 @@ class DocumentObjectExtractionAgent:
             unresolved_gap_codes.append("candidate_source_identity_missing")
         if extraction.validation_issues:
             unresolved_gap_codes.append("schema_validation_issue")
+        if candidate_only and extraction.line_items:
+            unresolved_gap_codes.append("candidate_review_required")
         source_anchor_check = self._schema_source_anchors_complete(extraction)
         if not source_anchor_check:
             unresolved_gap_codes.append("source_anchor_missing")
@@ -2563,7 +2619,7 @@ class DocumentObjectExtractionAgent:
         status = ExtractionRunStatus.COMPLETE
         if requested_columns and not extraction.line_items:
             status = ExtractionRunStatus.BLOCKED
-        elif (
+        elif candidate_only or (
             required_header_missing
             or unresolved_keys
             or extraction.validation_issues
@@ -2587,6 +2643,18 @@ class DocumentObjectExtractionAgent:
             if status == ExtractionRunStatus.BLOCKED
             else InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
         )
+        accepted_candidate_ids = [
+            candidate_id
+            for item in row_inventory
+            if item.disposition == "accepted"
+            for candidate_id in item.candidate_ids
+        ]
+        duplicate_candidate_ids = [
+            candidate_id
+            for item in row_inventory
+            if item.disposition == "duplicate"
+            for candidate_id in item.candidate_ids
+        ]
         coverage = ExtractionCoverageReport(
             status=status,
             line_state=line_state,
@@ -2596,8 +2664,8 @@ class DocumentObjectExtractionAgent:
                 source_row_signal_count if source_row_signal_count is not None else len(extraction.line_items)
             ),
             candidate_row_count=len(candidate_ids),
-            accepted_row_count=len(candidate_ids),
-            duplicate_candidate_count=0,
+            accepted_row_count=len(accepted_candidate_ids),
+            duplicate_candidate_count=len(duplicate_candidate_ids),
             header_required_missing=list(dict.fromkeys(required_header_missing)),
             material_field_missing=list(dict.fromkeys(material_missing)),
             unresolved_gap_codes=list(dict.fromkeys(unresolved_gap_codes)),
@@ -2606,8 +2674,8 @@ class DocumentObjectExtractionAgent:
             currency_check_passed=currency_check,
             source_anchor_check_passed=source_anchor_check,
             candidate_row_ids=candidate_ids,
-            accepted_candidate_ids=candidate_ids,
-            duplicate_candidate_ids=[],
+            accepted_candidate_ids=accepted_candidate_ids,
+            duplicate_candidate_ids=duplicate_candidate_ids,
             input_observation_ids=observation_ids,
         )
         payload = extraction.model_dump(
@@ -3320,29 +3388,51 @@ class DocumentObjectExtractionAgent:
             _trace_builder.set_provider(provider)
         evidence_started = _trace_builder.start_event() if _trace_builder is not None else None
         evidence_pack: ExtractionEvidencePack | None = None
+        use_candidate_layout = bool(
+            layout_artifact is not None
+            and review_schema.document_type == DocumentType.COMMERCIAL_INVOICE
+            and review_schema.line_item_columns
+        )
         try:
             prompt_input = ocr_text[: self.max_chars]
             if layout_artifact is not None:
+                evidence_artifact = (
+                    layout_artifact.model_copy(
+                        update={"document_id": _trace_builder.document_id}
+                    )
+                    if _trace_builder is not None
+                    else layout_artifact
+                )
                 evidence_pack = build_extraction_evidence_pack(
-                    layout_artifact,
+                    evidence_artifact,
                     requested_schema_keys=self._schema_requested_keys(review_schema),
                     deterministic_candidates=self._deterministic_evidence_candidates(
                         base_bundle
                     ),
                     max_chars_per_chunk=self.max_chars,
+                    segment_id=(
+                        _trace_builder.segment_id
+                        if _trace_builder is not None
+                        else None
+                    ),
                 )
-                prompt_input = "\n\n".join(
-                    render_evidence_chunk_prompt(evidence_pack, chunk)
-                    for chunk in evidence_pack.chunks
-                )
+                if not use_candidate_layout:
+                    prompt_input = "\n\n".join(
+                        render_evidence_chunk_prompt(evidence_pack, chunk)
+                        for chunk in evidence_pack.chunks
+                    )
                 if _trace_builder is not None:
                     _trace_builder.truncated = evidence_pack.truncated
-            prompt = self._prompt(
-                filename=filename,
-                ocr_text=prompt_input,
-                schema=review_schema,
-                base_bundle=base_bundle,
-                language=language,
+            prompt = (
+                ""
+                if use_candidate_layout
+                else self._prompt(
+                    filename=filename,
+                    ocr_text=prompt_input,
+                    schema=review_schema,
+                    base_bundle=base_bundle,
+                    language=language,
+                )
             )
         except Exception as exc:
             if _trace_builder is not None and evidence_started is not None:
@@ -3379,6 +3469,16 @@ class DocumentObjectExtractionAgent:
                     "evidence_chunks": len(evidence_pack.chunks) if evidence_pack is not None else 1,
                 },
                 issue_codes=evidence_issues,
+            )
+        if use_candidate_layout and evidence_pack is not None:
+            return await self._extract_primary_invoice_candidates(
+                provider=provider,
+                evidence_pack=evidence_pack,
+                schema=review_schema,
+                base_bundle=base_bundle,
+                filename=filename,
+                language=language,
+                trace_builder=_trace_builder,
             )
         language_instruction = prompt_response_instruction(language)
         generation_started = _trace_builder.start_event() if _trace_builder is not None else None
@@ -3643,6 +3743,12 @@ class DocumentObjectExtractionAgent:
             if isinstance(extraction, StructuredDocumentExtraction)
             else extraction
         )
+        if schema_extraction.extractor_profile_version == CANDIDATE_EXTRACTOR_PROFILE:
+            bundle = base_bundle.model_copy(deep=True)
+            self._append_schema_extraction_result(bundle, schema_extraction)
+            self._apply_document_record(bundle, schema_extraction, review_schema)
+            self._apply_validation_issues(bundle, schema_extraction)
+            return bundle, 0
         if ocr_text:
             existing_issues = list(schema_extraction.validation_issues)
             schema_extraction, issues = self._validated_extraction(
@@ -3679,6 +3785,591 @@ class DocumentObjectExtractionAgent:
         )
         self._apply_validation_issues(bundle, schema_extraction)
         return bundle, accepted_rows
+
+    async def _extract_primary_invoice_candidates(
+        self,
+        *,
+        provider: BaseLLMProvider,
+        evidence_pack: ExtractionEvidencePack,
+        schema: DocumentReviewSchema,
+        base_bundle: DocumentBundle | None,
+        filename: str,
+        language: str | None,
+        trace_builder: _ExtractionTraceBuilder | None,
+    ) -> SchemaExtractionResult:
+        """Generate and aggregate strict candidate responses for every evidence chunk."""
+
+        allowed_field_keys = {
+            field.key for field in schema.fields if field.agent_fill_allowed
+        }
+        responses: list[tuple[CandidateChunkResponse, set[str]]] = []
+        issue_codes: list[str] = []
+        provider_failures = 0
+        generation_started = (
+            trace_builder.start_event() if trace_builder is not None else None
+        )
+        language_instruction = prompt_response_instruction(language)
+        for chunk in evidence_pack.chunks:
+            prompt = self._primary_invoice_candidate_prompt(
+                filename=filename,
+                schema=schema,
+                evidence_pack=evidence_pack,
+                chunk_id=chunk.chunk_id,
+                base_bundle=base_bundle,
+                language=language,
+            )
+            try:
+                raw = await provider.generate(
+                    prompt=prompt,
+                    system=(
+                        f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n"
+                        "This is a non-authoritative exhaustive candidate pass. "
+                        "Account for every requested source region and cite only "
+                        "the supplied source observation IDs.\n\n"
+                        f"{language_instruction}"
+                    ),
+                    temperature=0.0,
+                    max_tokens=4000,
+                    json_mode=True,
+                )
+            except Exception:
+                provider_failures += 1
+                issue_codes.append("candidate_provider_failed")
+                continue
+            validated = parse_and_validate_candidate_chunk(
+                raw,
+                pack=evidence_pack,
+                chunk=chunk,
+                allowed_field_keys=allowed_field_keys,
+            )
+            issue_codes.extend(validated.issue_codes)
+            if validated.response is not None:
+                primary_region_ids = {
+                    region_id
+                    for region_id in chunk.region_ids
+                    if evidence_pack.region_by_id(region_id).fragment_index == 1
+                }
+                responses.append((validated.response, primary_region_ids))
+
+        if trace_builder is not None and generation_started is not None:
+            generation_status = (
+                ExtractionRunStatus.NEEDS_REVIEW
+                if provider_failures
+                else ExtractionRunStatus.COMPLETE
+            )
+            trace_builder.add_event(
+                stage=ExtractionStage.GENERATION,
+                status=generation_status,
+                reason_codes=(
+                    ["candidate_provider_partial"]
+                    if provider_failures
+                    else ["candidate_chunks_generated"]
+                ),
+                started=generation_started,
+                candidate_counts={
+                    "evidence_chunks": len(evidence_pack.chunks),
+                    "generated_chunks": len(evidence_pack.chunks) - provider_failures,
+                    "provider_failures": provider_failures,
+                },
+                issue_codes=(
+                    ["candidate_provider_failed"] if provider_failures else []
+                ),
+            )
+
+        parse_started = (
+            trace_builder.start_event() if trace_builder is not None else None
+        )
+        extraction, row_inventory, aggregation_issues = (
+            self._aggregate_primary_invoice_candidate_responses(
+                responses=responses,
+                evidence_pack=evidence_pack,
+                schema=schema,
+                base_bundle=base_bundle,
+                filename=filename,
+                segment_id=(trace_builder.segment_id if trace_builder else None),
+            )
+        )
+        issue_codes.extend(aggregation_issues)
+        issue_codes = list(dict.fromkeys(issue_codes))
+        if trace_builder is not None and parse_started is not None:
+            trace_builder.add_event(
+                stage=ExtractionStage.PARSE,
+                status=(
+                    ExtractionRunStatus.NEEDS_REVIEW
+                    if issue_codes
+                    else ExtractionRunStatus.COMPLETE
+                ),
+                reason_codes=(
+                    ["candidate_aggregation_review_required"]
+                    if issue_codes
+                    else ["candidate_chunks_aggregated"]
+                ),
+                started=parse_started,
+                candidate_counts={
+                    "parsed_chunks": len(responses),
+                    "inventoried_rows": len(row_inventory),
+                    "parsed_rows": len(extraction.line_items),
+                },
+                issue_codes=["coverage_failed"] if issue_codes else [],
+            )
+
+        extraction.extractor_profile_version = CANDIDATE_EXTRACTOR_PROFILE
+        self._stamp_extraction_lineage(
+            extraction,
+            filename=filename,
+            ocr_text=evidence_pack.pack_id,
+            schema=schema,
+            provider=provider,
+        )
+        extraction.prompt_sha = hashlib.sha256(
+            (
+                DOCUMENT_OBJECT_EXTRACTION_SYSTEM
+                + DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION
+                + CANDIDATE_RESPONSE_VERSION
+                + "".join(chunk.content_sha256 for chunk in evidence_pack.chunks)
+            ).encode("utf-8")
+        ).hexdigest()[:12]
+        extraction.extractor_profile_version = CANDIDATE_EXTRACTOR_PROFILE
+        validation_started = (
+            trace_builder.start_event() if trace_builder is not None else None
+        )
+        finalized = self._finalize_schema_extraction_contract(
+            extraction,
+            schema=schema,
+            filename=filename,
+            ocr_text=evidence_pack.pack_id,
+            trace_builder=trace_builder,
+            document_id=evidence_pack.document_id,
+            segment_id=(trace_builder.segment_id if trace_builder else None),
+            input_artifact_ids=[evidence_pack.artifact_id],
+            source_table_count=len(
+                {
+                    region.table_id
+                    for region in candidate_row_regions(evidence_pack)
+                    if region.table_id
+                }
+            ),
+            source_row_signal_count=len(row_inventory),
+            row_inventory_override=row_inventory,
+            contract_issue_codes=issue_codes,
+            candidate_only=True,
+        )
+        if trace_builder is not None and validation_started is not None:
+            trace_builder.add_event(
+                stage=ExtractionStage.VALIDATION,
+                status=finalized.status,
+                reason_codes=["candidate_coverage_requires_review"],
+                started=validation_started,
+                candidate_counts={
+                    "accepted_fields": len(finalized.fields) + len(finalized.totals),
+                    "accepted_rows": len(finalized.line_items),
+                    "inventoried_rows": len(finalized.row_inventory),
+                },
+                issue_codes=["coverage_failed"],
+            )
+        return finalized
+
+    def _primary_invoice_candidate_prompt(
+        self,
+        *,
+        filename: str,
+        schema: DocumentReviewSchema,
+        evidence_pack: ExtractionEvidencePack,
+        chunk_id: str,
+        base_bundle: DocumentBundle | None,
+        language: str | None,
+    ) -> str:
+        """Render the versioned exhaustive row-candidate prompt for one chunk."""
+
+        chunk = next(
+            item for item in evidence_pack.chunks if item.chunk_id == chunk_id
+        )
+        fields = [field.key for field in schema.fields if field.agent_fill_allowed]
+        columns = [
+            column.key
+            for column in schema.line_item_columns
+            if column.agent_fill_allowed
+        ]
+        return f"""
+Generate non-authoritative commercial-invoice extraction candidates.
+
+Response schema version: {CANDIDATE_RESPONSE_VERSION}
+Chunk ID: {chunk.chunk_id}
+Allowed header/total keys: {json.dumps(fields, ensure_ascii=False)}
+Allowed candidate row keys: {json.dumps(columns, ensure_ascii=False)}
+Existing deterministic values (retain these; conflicting model values are alternatives):
+{json.dumps(self._existing_fact_context(base_bundle), ensure_ascii=False)}
+
+Return one strict JSON object with document_type, role, fields, totals,
+alternatives, not_found_keys, row_responses, source_notes, confidence,
+schema_version, chunk_id, output_complete, and omitted_source_region_ids.
+For every primary table_header or table_row region in this chunk, return exactly
+one row_responses item. Use source_region_id, source_observation_ids,
+disposition (candidate, non_goods, duplicate, unresolved, or not_found), and a
+stable reason_code. Candidate rows may contain only the allowed candidate keys
+plus not_found_keys, source_excerpt, and confidence. Numeric tokens must be
+returned as strings. Similar descriptions remain separate when their source
+region IDs differ. Never infer a tariff code that is not printed.
+Language instruction: {prompt_response_instruction(language)}
+File label: {filename}
+
+{render_evidence_chunk_prompt(evidence_pack, chunk)}
+"""
+
+    def _aggregate_primary_invoice_candidate_responses(
+        self,
+        *,
+        responses: list[tuple[CandidateChunkResponse, set[str]]],
+        evidence_pack: ExtractionEvidencePack,
+        schema: DocumentReviewSchema,
+        base_bundle: DocumentBundle | None,
+        filename: str,
+        segment_id: str | None,
+    ) -> tuple[
+        SchemaExtractionResult,
+        list[ExtractionRowInventoryItem],
+        list[str],
+    ]:
+        """Aggregate chunk output by source identity without value-based dedupe."""
+
+        response_by_region: dict[str, CandidateRowDisposition] = {}
+        issues: list[str] = []
+        field_candidates: list[tuple[CandidateFieldValue, str]] = []
+        source_notes: list[str] = []
+        not_found_keys: list[str] = []
+        confidence_values: list[Decimal] = []
+        for response, primary_region_ids in responses:
+            confidence_values.append(response.confidence)
+            source_notes.extend(response.source_notes)
+            not_found_keys.extend(response.not_found_keys)
+            field_candidates.extend((item, "field") for item in response.fields)
+            field_candidates.extend((item, "total") for item in response.totals)
+            field_candidates.extend(
+                (item, "alternative") for item in response.alternatives
+            )
+            for disposition in response.row_dispositions:
+                if disposition.source_region_id not in primary_region_ids:
+                    continue
+                existing = response_by_region.get(disposition.source_region_id)
+                if existing is not None and existing != disposition:
+                    issues.append("candidate_row_response_conflict")
+                    response_by_region.pop(disposition.source_region_id, None)
+                    continue
+                response_by_region[disposition.source_region_id] = disposition
+
+        fields, totals, alternatives, field_notes = self._aggregate_candidate_fields(
+            field_candidates,
+            evidence_pack=evidence_pack,
+            base_bundle=base_bundle,
+            filename=filename,
+        )
+        source_notes.extend(field_notes)
+        issues.extend(
+            "candidate_field_source_unmatched"
+            for note in field_notes
+            if note.startswith("candidate_field_source_unmatched:")
+        )
+        line_items: list[SchemaLineItem] = []
+        row_inventory: list[ExtractionRowInventoryItem] = []
+        for sequence, region in enumerate(candidate_row_regions(evidence_pack), 1):
+            disposition = response_by_region.get(region.region_id)
+            source_observation_ids = tuple(region.observation_ids)
+            if disposition is None:
+                issues.append("candidate_row_disposition_missing")
+                row_inventory.append(
+                    ExtractionRowInventoryItem(
+                        source_row_id=region.source_row_id or region.region_id,
+                        source_sequence=sequence,
+                        source_observation_ids=source_observation_ids,
+                        disposition="unresolved",
+                        reason_codes=["candidate_row_disposition_missing"],
+                    )
+                )
+                continue
+            reason_code = disposition.reason_code or "source_row_candidate"
+            if disposition.disposition in {
+                CandidateRowDispositionKind.CANDIDATE,
+                CandidateRowDispositionKind.DUPLICATE,
+            }:
+                assert disposition.candidate is not None
+                duplicate_unproven = (
+                    disposition.disposition
+                    == CandidateRowDispositionKind.DUPLICATE
+                )
+                if duplicate_unproven:
+                    issues.append("duplicate_identity_unproven")
+                line_item = self._schema_line_from_candidate_row(
+                    disposition.candidate,
+                    region=region,
+                    evidence_pack=evidence_pack,
+                    filename=filename,
+                    segment_id=segment_id,
+                )
+                line_items.append(line_item)
+                row_inventory.append(
+                    ExtractionRowInventoryItem(
+                        source_row_id=region.source_row_id or region.region_id,
+                        source_sequence=sequence,
+                        candidate_ids=[line_item.candidate_id],
+                        source_observation_ids=line_item.observation_ids,
+                        disposition="accepted",
+                        reason_codes=(
+                            [reason_code, "duplicate_identity_unproven"]
+                            if duplicate_unproven
+                            else [reason_code]
+                        ),
+                    )
+                )
+                continue
+            if disposition.disposition == CandidateRowDispositionKind.NON_GOODS:
+                persisted_disposition = "excluded"
+            else:
+                persisted_disposition = "unresolved"
+                issues.append(reason_code)
+            row_inventory.append(
+                ExtractionRowInventoryItem(
+                    source_row_id=region.source_row_id or region.region_id,
+                    source_sequence=sequence,
+                    source_observation_ids=source_observation_ids,
+                    disposition=persisted_disposition,
+                    reason_codes=[reason_code],
+                )
+            )
+
+        extraction = SchemaExtractionResult(
+            document_type=schema.document_type,
+            role=schema.role,
+            fields=fields,
+            totals=totals,
+            alternatives=alternatives,
+            line_items=line_items,
+            not_found_keys=list(dict.fromkeys(not_found_keys)),
+            source_notes=list(dict.fromkeys(source_notes)),
+            confidence=float(
+                min(confidence_values) if confidence_values else Decimal("0.0")
+            ),
+            extractor_profile_version=CANDIDATE_EXTRACTOR_PROFILE,
+        )
+        return extraction, row_inventory, list(dict.fromkeys(issues))
+
+    def _aggregate_candidate_fields(
+        self,
+        candidates: list[tuple[CandidateFieldValue, str]],
+        *,
+        evidence_pack: ExtractionEvidencePack,
+        base_bundle: DocumentBundle | None,
+        filename: str,
+    ) -> tuple[
+        list[SchemaFieldValue],
+        list[SchemaFieldValue],
+        list[SchemaFieldValue],
+        list[str],
+    ]:
+        """Deduplicate chunk fields and retain deterministic disagreements as alternatives."""
+
+        deterministic = {
+            str(item.get("key")): item.get("value")
+            for item in self._existing_fact_context(base_bundle)
+            if item.get("key") and item.get("key") != "goods.line_item"
+        }
+        grouped: dict[str, list[tuple[CandidateFieldValue, str]]] = {}
+        for candidate, kind in candidates:
+            grouped.setdefault(candidate.key, []).append((candidate, kind))
+        fields: list[SchemaFieldValue] = []
+        totals: list[SchemaFieldValue] = []
+        alternatives: list[SchemaFieldValue] = []
+        notes: list[str] = []
+        for key, values in grouped.items():
+            distinct: list[tuple[CandidateFieldValue, str]] = []
+            seen_values: set[str] = set()
+            for candidate, kind in values:
+                normalized = json.dumps(
+                    candidate.value,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    default=str,
+                )
+                if normalized in seen_values:
+                    continue
+                seen_values.add(normalized)
+                distinct.append((candidate, kind))
+            converted: list[tuple[SchemaFieldValue, str, CandidateFieldValue]] = []
+            for candidate, kind in distinct:
+                value = self._schema_field_from_candidate(
+                    candidate,
+                    evidence_pack=evidence_pack,
+                    filename=filename,
+                )
+                if value is None:
+                    notes.append(f"candidate_field_source_unmatched:{key}")
+                    continue
+                converted.append((value, kind, candidate))
+            if not converted:
+                continue
+            value, kind, candidate = converted[0]
+            deterministic_value = deterministic.get(key)
+            conflicts_with_deterministic = (
+                key in deterministic
+                and str(deterministic_value).strip().casefold()
+                != str(candidate.value).strip().casefold()
+            )
+            if (
+                conflicts_with_deterministic
+                or kind == "alternative"
+                or len(converted) > 1
+            ):
+                alternatives.extend(item[0] for item in converted)
+                notes.append(
+                    f"deterministic_conflict:{key}"
+                    if conflicts_with_deterministic
+                    else f"candidate_conflict:{key}"
+                    if len(converted) > 1
+                    else f"candidate_alternative:{key}"
+                )
+            elif kind == "total":
+                totals.append(value)
+            else:
+                fields.append(value)
+        return fields, totals, alternatives, notes
+
+    @staticmethod
+    def _schema_field_from_candidate(
+        candidate: CandidateFieldValue,
+        *,
+        evidence_pack: ExtractionEvidencePack,
+        filename: str,
+    ) -> SchemaFieldValue | None:
+        """Convert one strict field payload into a source-cited schema candidate."""
+
+        normalized_excerpt = " ".join(candidate.source_excerpt.split()).casefold()
+        matching_region = next(
+            (
+                region
+                for region in evidence_pack.regions
+                if normalized_excerpt
+                and normalized_excerpt
+                in " ".join(region.text.split()).casefold()
+                and (
+                    not candidate.observation_ids
+                    or set(candidate.observation_ids)
+                    <= set(region.observation_ids)
+                )
+            ),
+            None,
+        )
+        if matching_region is None:
+            return None
+        observation_ids = list(candidate.observation_ids)
+        if not observation_ids and matching_region is not None:
+            observation_ids = list(matching_region.observation_ids)
+        provenance = EvidenceProvenance(
+            source_document=filename,
+            source_document_id=evidence_pack.document_id,
+            source_type="llm_candidate_extraction",
+            field_path=candidate.key,
+            excerpt=candidate.source_excerpt[:500],
+            page_id=(
+                matching_region.source_ids[0]
+                if matching_region and matching_region.source_ids
+                else ""
+            ),
+            page_number=(matching_region.page_number if matching_region else None),
+            table_id=(matching_region.table_id if matching_region else None),
+            source_region=(matching_region.region_id if matching_region else ""),
+            confidence=float(candidate.confidence),
+            observation_ids=observation_ids,
+        )
+        return SchemaFieldValue(
+            key=candidate.key,
+            value=candidate.value,
+            source_excerpt=candidate.source_excerpt,
+            confidence=float(candidate.confidence),
+            source_provenance=[provenance],
+            verification_status=FieldVerificationVerdict.NOT_CHECKED,
+        )
+
+    def _schema_line_from_candidate_row(
+        self,
+        candidate: CandidateInvoiceRow,
+        *,
+        region: ExtractionEvidenceRegion,
+        evidence_pack: ExtractionEvidencePack,
+        filename: str,
+        segment_id: str | None,
+    ) -> SchemaLineItem:
+        """Convert one row payload while deriving identity only from source coordinates."""
+
+        page_id = region.source_ids[0] if region.source_ids else ""
+        cell_ids = tuple(region.source_ids[2:])
+        identity = ExtractionSourceRowIdentity(
+            document_id=evidence_pack.document_id,
+            segment_id=segment_id,
+            page_id=page_id or None,
+            page_number=region.page_number,
+            table_id=region.table_id,
+            row_number=(region.row_index + 1 if region.row_index is not None else None),
+            cell_ids=cell_ids,
+        )
+        observation_id = region.observation_ids[0]
+        provenance = EvidenceProvenance(
+            source_document=filename,
+            source_document_id=evidence_pack.document_id,
+            source_type="llm_candidate_extraction",
+            field_path="line_items",
+            excerpt=(candidate.source_excerpt or region.text)[:500],
+            page_id=page_id,
+            page_number=region.page_number,
+            table_id=region.table_id,
+            row_number=(region.row_index + 1 if region.row_index is not None else None),
+            source_segment_id=segment_id or "",
+            source_region=region.region_id,
+            cell_ids=list(cell_ids),
+            confidence=float(candidate.confidence),
+            observation_ids=[observation_id],
+        )
+        return SchemaLineItem(
+            candidate_id=build_extraction_candidate_id(
+                identity,
+                candidate_kind="source_row",
+            ),
+            observation_ids=[observation_id],
+            not_found_keys=list(candidate.not_found_keys),
+            description=candidate.description,
+            quantity=self._candidate_decimal(candidate.quantity),
+            unit=candidate.unit,
+            unit_price=self._candidate_decimal(candidate.unit_price),
+            line_value=self._candidate_decimal(candidate.line_value),
+            currency=(candidate.currency or "").upper() or None,
+            origin_country=candidate.origin_country,
+            document_hs_code=candidate.document_hs_code,
+            trade_name=candidate.trade_name,
+            material_family=candidate.material_family,
+            polymer_type=candidate.polymer_type,
+            product_form=candidate.product_form,
+            grade_or_application=candidate.grade_or_application,
+            package_form=candidate.package_form,
+            package_count=self._candidate_decimal(candidate.package_count),
+            article_dimensions_present=candidate.article_dimensions_present,
+            finished_article_indicators=list(candidate.finished_article_indicators),
+            primary_form_indicators=list(candidate.primary_form_indicators),
+            source_excerpt=candidate.source_excerpt or region.text,
+            confidence=float(candidate.confidence),
+            source_provenance=[provenance],
+            verification_status=FieldVerificationVerdict.NOT_CHECKED,
+            requires_confirmation=True,
+        )
+
+    @staticmethod
+    def _candidate_decimal(value: object) -> Decimal | None:
+        """Parse an exact provider numeric token without binary-float arithmetic."""
+
+        if value is None or isinstance(value, bool):
+            return None
+        normalized = _normalize_amount_token(str(value))
+        try:
+            return Decimal(normalized)
+        except (InvalidOperation, ValueError):
+            return None
 
     def _prompt(
         self,

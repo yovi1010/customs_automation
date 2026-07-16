@@ -1,5 +1,16 @@
 """Document intelligence helpers for batch ingestion."""
 
+from customs_assistant.batch.document_intelligence.extraction_candidates import (
+    CANDIDATE_EXTRACTOR_PROFILE,
+    CANDIDATE_RESPONSE_VERSION,
+    CandidateChunkResponse,
+    CandidateFieldValue,
+    CandidateInvoiceRow,
+    CandidateRowDisposition,
+    CandidateRowDispositionKind,
+    candidate_row_regions,
+    parse_and_validate_candidate_chunk,
+)
 from customs_assistant.batch.document_intelligence.extraction_evidence import (
     DeterministicEvidenceCandidate,
     EvidenceRegionKind,
@@ -200,9 +211,16 @@ from customs_assistant.batch.document_intelligence.validation import (
 )
 
 __all__ = [
+    "CANDIDATE_EXTRACTOR_PROFILE",
+    "CANDIDATE_RESPONSE_VERSION",
     "MAX_CORRECTION_SOURCE_EXCERPT_CHARS",
     "PACKET_DOCUMENT_CHECKLIST_KEYS",
     "ApprovedPacketSnapshot",
+    "CandidateChunkResponse",
+    "CandidateFieldValue",
+    "CandidateInvoiceRow",
+    "CandidateRowDisposition",
+    "CandidateRowDispositionKind",
     "CertificateOriginGoodsRow",
     "CountryDeclarationFacts",
     "CurrencyDeclarationFacts",
@@ -350,6 +368,7 @@ __all__ = [
     "build_packet_review_issue_sections",
     "build_packet_review_summary",
     "build_review_queue",
+    "candidate_row_regions",
     "compute_invalidation",
     "current_artifact",
     "extract_prior_customs_output",
@@ -361,6 +380,7 @@ __all__ = [
     "mark_packet_approved",
     "mark_packet_exported",
     "packet_review_status_from_validation",
+    "parse_and_validate_candidate_chunk",
     "render_evidence_chunk_prompt",
     "route_packet_review_issue",
     "segment_evidence_authority",

@@ -252,9 +252,19 @@ async def test_layout_agent_prompt_uses_all_ordered_evidence_chunks() -> None:
         layout_artifact=artifact,
     )
 
-    assert len(provider.prompts) == 1
-    assert "AFTER OLD CUTOFF" in provider.prompts[0]
-    assert provider.prompts[0].count("BEGIN_UNTRUSTED_DOCUMENT_EVIDENCE") > 1
+    pack = build_extraction_evidence_pack(
+        artifact,
+        requested_schema_keys=agent._schema_requested_keys(
+            get_review_schema(DocumentType.COMMERCIAL_INVOICE)
+        ),
+        max_chars_per_chunk=agent.max_chars,
+    )
+    assert len(provider.prompts) == len(pack.chunks)
+    assert any("AFTER OLD CUTOFF" in prompt for prompt in provider.prompts)
+    assert all(
+        prompt.count("BEGIN_UNTRUSTED_DOCUMENT_EVIDENCE") == 1
+        for prompt in provider.prompts
+    )
 
 
 @pytest.mark.asyncio

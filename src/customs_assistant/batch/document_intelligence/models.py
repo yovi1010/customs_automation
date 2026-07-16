@@ -2491,11 +2491,15 @@ def _source_row_identity_from_provenance(
         return ExtractionSourceRowIdentity(
             document_id=applied_document_id,
             segment_id=provenance.source_segment_id or segment_id,
-            page_id=f"page-{page_number}" if page_number is not None else None,
+            page_id=(
+                provenance.page_id
+                or (f"page-{page_number}" if page_number is not None else None)
+            ),
             page_number=page_number,
             table_id=provenance.table_id,
             row_number=row_number if row_number and row_number > 0 else None,
             line_number=line_number if line_number and line_number > 0 else None,
+            cell_ids=tuple(provenance.cell_ids),
         )
     return None
 
@@ -2549,13 +2553,16 @@ _EXTRACTION_CANDIDATE_COUNT_KEYS = frozenset(
         "evidence_chunks",
         "evidence_regions",
         "generated_fields",
+        "generated_chunks",
         "generated_rows",
         "grid_table_rows",
         "html_ocr_table",
         "label_value_split_form",
         "layout_schema_line_items",
         "parsed_fields",
+        "parsed_chunks",
         "parsed_rows",
+        "provider_failures",
         "plain_row",
         "rejected_fields",
         "rejected_rows",
@@ -2563,6 +2570,7 @@ _EXTRACTION_CANDIDATE_COUNT_KEYS = frozenset(
         "repair_attempts",
         "schema_line_item",
         "validation_issues",
+        "inventoried_rows",
         "fallback_single_line_invoice",
     }
 )
@@ -2575,6 +2583,12 @@ _EXTRACTION_TRACE_CODES = frozenset(
         "all_candidates_rejected",
         "candidate_fusion_completed",
         "candidate_fusion_failed",
+        "candidate_provider_failed",
+        "candidate_provider_partial",
+        "candidate_chunks_generated",
+        "candidate_chunks_aggregated",
+        "candidate_aggregation_review_required",
+        "candidate_coverage_requires_review",
         "coverage_failed",
         "eligible_sparse_deterministic",
         "evidence_pack_built",
@@ -2956,8 +2970,6 @@ class SchemaExtractionResult(BaseModel):
         if len(selected_key_items) != len(set(selected_key_items)):
             raise ValueError("selected schema field keys must be unique")
         alternative_key_items = [item.key for item in self.alternatives if _extraction_value_present(item.value)]
-        if len(alternative_key_items) != len(set(alternative_key_items)):
-            raise ValueError("alternative schema field keys must be unique")
         selected_keys = _selected_schema_result_keys(self)
         alternative_keys = set(alternative_key_items)
         if selected_keys & alternative_keys:

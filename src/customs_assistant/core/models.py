@@ -505,6 +505,7 @@ class EvidenceProvenance(BaseModel):
         source_type: OCR, user text, table, model inference, or deterministic parser.
         field_path: Stable field key the evidence supports.
         excerpt: Short source excerpt shown to reviewers.
+        page_id: Stable provider-neutral page identifier when available.
         page_number: One-based page number when available.
         table_id: OCR table identifier when available.
         row_number: One-based row number within a table when available.
@@ -521,12 +522,14 @@ class EvidenceProvenance(BaseModel):
     source_type: str = "ocr"
     field_path: str = ""
     excerpt: str = ""
+    page_id: str = ""
     page_number: int | None = None
     table_id: str | None = None
     row_number: int | None = None
     line_number: int | None = None
     source_segment_id: str = ""
     source_region: str = ""
+    cell_ids: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     observation_ids: list[str] = Field(
         default_factory=list,
