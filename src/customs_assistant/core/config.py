@@ -945,8 +945,11 @@ class CustomsConfig(BaseModel):
     schema_agent_repair_max_attempts: int = Field(
         default_factory=lambda: _env_int("CUSTOMS_SCHEMA_AGENT_REPAIR_MAX_ATTEMPTS", 1),
         ge=0,
-        le=3,
-        description="Maximum schema extraction repair attempts; 0 disables repair.",
+        le=1,
+        description=(
+            "Maximum targeted schema extraction repair attempts; 0 disables "
+            "repair and the current policy permits one attempt only."
+        ),
     )
     schema_agent_max_chars: int = Field(
         default=int(os.getenv("CUSTOMS_SCHEMA_AGENT_MAX_CHARS", "12000"))

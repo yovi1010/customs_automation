@@ -169,13 +169,13 @@ class FailingProvider(FixedProvider):
         raise TimeoutError("synthetic provider timeout")
 
 
-class RepairSequenceProvider(FixedProvider):
-    """Fake provider returning one invalid extraction followed by repairs."""
+class LegacyWholePayloadRepairTrapProvider(FixedProvider):
+    """Fake provider exposing any obsolete pre-identity repair call."""
 
-    def __init__(self, repair_responses: list[str]) -> None:
+    def __init__(self, legacy_repair_response: str) -> None:
         super().__init__(self._invalid_total_payload())
-        self.repair_responses = repair_responses
-        self.repair_calls = 0
+        self.legacy_repair_response = legacy_repair_response
+        self.legacy_repair_calls = 0
 
     @staticmethod
     def _invalid_total_payload() -> str:
@@ -186,16 +186,14 @@ class RepairSequenceProvider(FixedProvider):
         return json.dumps(payload)
 
     async def generate(self, **kwargs: object) -> str:
-        """Return the initial failure or the next controlled repair response."""
+        """Return the initial failure and expose any legacy retry."""
 
         self.calls += 1
         prompt = str(kwargs.get("prompt", ""))
         if "Repair the schema extraction JSON" not in prompt:
             return self.response
-        self.repair_calls += 1
-        if self.repair_calls > len(self.repair_responses):
-            raise AssertionError("unexpected repair call")
-        return self.repair_responses[self.repair_calls - 1]
+        self.legacy_repair_calls += 1
+        return self.legacy_repair_response
 
 
 def _base_bundle() -> DocumentBundle:
@@ -452,42 +450,10 @@ async def test_fused_existing_row_counts_as_accepted_promotion() -> None:
 
 
 @pytest.mark.asyncio
-async def test_successful_repair_records_terminal_trace_and_attempt_count() -> None:
-    """A resolved validation issue records one successful bounded repair."""
+async def test_text_only_validation_failure_does_not_enter_repair_stage() -> None:
+    """Text-only extraction defers repair until stable post-fusion evidence exists."""
 
-    provider = RepairSequenceProvider([_payload()])
-    bundle = await DocumentObjectExtractionAgent(
-        llm_provider=provider,
-        enabled=True,
-        repair_enabled=True,
-        repair_max_attempts=2,
-        verify_material_fields=False,
-    ).enrich_bundle(
-        ocr_text=OCR_TEXT,
-        base_bundle=_base_bundle(),
-        filename="synthetic-invoice.pdf",
-        document_type_override=DocumentType.COMMERCIAL_INVOICE,
-    )
-
-    trace = bundle.extraction_run_traces[0]
-    repair_events = [
-        event for event in trace.events if event.stage == ExtractionStage.REPAIR
-    ]
-    assert provider.repair_calls == 1
-    assert trace.repair_attempt_count == 1
-    assert trace.terminal_status == ExtractionRunStatus.COMPLETE
-    assert len(repair_events) == 1
-    assert repair_events[0].status == ExtractionRunStatus.COMPLETE
-    assert repair_events[0].reason_codes == ["repair_succeeded"]
-    assert repair_events[0].candidate_counts["repair_attempts"] == 1
-
-
-@pytest.mark.asyncio
-async def test_exhausted_repair_records_review_status_and_attempt_count() -> None:
-    """An unresolved validation issue remains reviewable after the repair cap."""
-
-    invalid_payload = RepairSequenceProvider._invalid_total_payload()
-    provider = RepairSequenceProvider([invalid_payload])
+    provider = LegacyWholePayloadRepairTrapProvider(_payload())
     bundle = await DocumentObjectExtractionAgent(
         llm_provider=provider,
         enabled=True,
@@ -505,13 +471,52 @@ async def test_exhausted_repair_records_review_status_and_attempt_count() -> Non
     repair_events = [
         event for event in trace.events if event.stage == ExtractionStage.REPAIR
     ]
-    assert provider.repair_calls == 1
-    assert trace.repair_attempt_count == 1
+    assert provider.calls == 1
+    assert provider.legacy_repair_calls == 0
+    assert trace.repair_attempt_count == 0
     assert trace.terminal_status == ExtractionRunStatus.BLOCKED
-    assert len(repair_events) == 1
-    assert repair_events[0].status == ExtractionRunStatus.NEEDS_REVIEW
-    assert repair_events[0].candidate_counts["repair_attempts"] == 1
-    assert "repair_exhausted" in trace.issue_codes
+    assert repair_events == []
+    assert "validation_failed" in trace.issue_codes
+    assert "coverage_failed" in trace.issue_codes
+
+
+@pytest.mark.asyncio
+async def test_text_only_extraction_preserves_unrepaired_review_state() -> None:
+    """A legacy full-payload response cannot replace the original review state."""
+
+    provider = LegacyWholePayloadRepairTrapProvider(_payload())
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=provider,
+        enabled=True,
+        repair_enabled=True,
+        repair_max_attempts=1,
+        verify_material_fields=False,
+    ).enrich_bundle(
+        ocr_text=OCR_TEXT,
+        base_bundle=_base_bundle(),
+        filename="synthetic-invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    trace = bundle.extraction_run_traces[0]
+    repair_events = [
+        event for event in trace.events if event.stage == ExtractionStage.REPAIR
+    ]
+    assert provider.calls == 1
+    assert provider.legacy_repair_calls == 0
+    assert trace.repair_attempt_count == 0
+    assert trace.terminal_status == ExtractionRunStatus.BLOCKED
+    assert repair_events == []
+    result = bundle.schema_extraction_results[0]
+    assert next(
+        total.value
+        for total in result.totals
+        if total.key == "invoice.goods_value"
+    ) == "300.00 EUR"
+    assert any(
+        issue.field_key == "invoice.total_reconciliation"
+        for issue in result.validation_issues
+    )
 
 
 @pytest.mark.asyncio
@@ -688,6 +693,28 @@ def test_trace_round_trip_has_one_terminal_status() -> None:
 
     with pytest.raises(ValidationError):
         DocumentBundle(extraction_run_traces=[trace, trace])
+
+
+@pytest.mark.parametrize("historical_attempts", [2, 3])
+def test_historical_multi_attempt_trace_remains_readable(
+    historical_attempts: int,
+) -> None:
+    """The new one-attempt runtime policy does not invalidate persisted v1 traces."""
+
+    trace = ExtractionRunTrace(
+        run_id=f"run-historical-{historical_attempts}",
+        document_id="document-historical",
+        schema_document_type=DocumentType.COMMERCIAL_INVOICE,
+        schema_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        prompt_version="prompt-v1",
+        extractor_version="extractor-v1",
+        terminal_status=ExtractionRunStatus.NEEDS_REVIEW,
+        repair_attempt_count=historical_attempts,
+    )
+
+    restored = ExtractionRunTrace.model_validate_json(trace.model_dump_json())
+
+    assert restored.repair_attempt_count == historical_attempts
 
 
 def test_packet_reconciliation_preserves_child_extraction_trace(

@@ -120,8 +120,8 @@ def test_sanitized_runtime_freight_forward_fixture_anchors() -> None:
 
 
 @pytest.mark.asyncio
-async def test_repair_loop_stops_repeated_unanchored_freight_amount() -> None:
-    """Repeated identical unanchored freight repairs should stop after one retry."""
+async def test_text_only_unanchored_freight_skips_pre_identity_repair() -> None:
+    """Unanchored freight stays reviewable until stable repair evidence exists."""
 
     provider = RepeatedUnanchoredFreightProvider()
 
@@ -129,7 +129,7 @@ async def test_repair_loop_stops_repeated_unanchored_freight_amount() -> None:
         llm_provider=provider,
         enabled=True,
         repair_enabled=True,
-        repair_max_attempts=2,
+        repair_max_attempts=1,
     ).extract(
         ocr_text="Service invoice\nAmount 1,250.00 EUR",
         filename="freight_forward.pdf",
@@ -137,7 +137,8 @@ async def test_repair_loop_stops_repeated_unanchored_freight_amount() -> None:
     )
 
     assert extraction is not None
-    assert provider.repair_calls == 1
+    assert provider.calls == 1
+    assert provider.repair_calls == 0
     freight_issues = _freight_issues(extraction.validation_issues)
     assert len(freight_issues) == 1
     assert "Source excerpt" in freight_issues[0].message
@@ -147,6 +148,7 @@ class RepeatedUnanchoredFreightProvider:
     """Provider that keeps returning the same unanchored freight amount."""
 
     def __init__(self) -> None:
+        self.calls = 0
         self.repair_calls = 0
 
     async def generate(
@@ -160,6 +162,7 @@ class RepeatedUnanchoredFreightProvider:
     ) -> str:
         """Return the same invalid source excerpt for initial and repair calls."""
 
+        self.calls += 1
         if "Repair the schema extraction JSON" in prompt:
             self.repair_calls += 1
         return json.dumps(

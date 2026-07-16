@@ -379,14 +379,12 @@ class TaxInclusiveProvider(SchemaInvoiceProvider):
         return json.dumps(payload)
 
 
-class RepairSequenceProvider(SchemaInvoiceProvider):
-    """Provider returning a broken initial extraction and controlled repairs."""
+class LegacyWholePayloadRepairTrapProvider(SchemaInvoiceProvider):
+    """Provider exposing any obsolete whole-payload repair call."""
 
-    def __init__(self, repair_outcomes: list[str]) -> None:
-        self.repair_outcomes = repair_outcomes
+    def __init__(self) -> None:
         self.calls = 0
-        self.repair_calls = 0
-        self.repair_prompts: list[str] = []
+        self.legacy_repair_calls = 0
         self._base_payload: dict[str, object] | None = None
 
     async def generate(
@@ -401,44 +399,23 @@ class RepairSequenceProvider(SchemaInvoiceProvider):
         assert json_mode is True
         self.calls += 1
         if "Repair the schema extraction JSON" in prompt:
-            self.repair_calls += 1
-            self.repair_prompts.append(prompt)
-            if self.repair_calls > len(self.repair_outcomes):
-                raise AssertionError("unexpected repair call")
-            return self._repair_response(self.repair_outcomes[self.repair_calls - 1])
+            self.legacy_repair_calls += 1
+            if self._base_payload is None:
+                raise AssertionError("legacy repair requested before initial extraction")
+            payload = json.loads(json.dumps(self._base_payload))
+            for field in payload["fields"]:
+                if field["key"] == "invoice.invoice_number":
+                    field["value"] = "2026-05-28"
+                    field["source_excerpt"] = "Date 2026-05-28"
+            return json.dumps(payload)
 
         payload = json.loads(
             await super().generate(prompt, system, temperature, max_tokens, json_mode, tools)
         )
-        self._base_payload = payload
-        return json.dumps(self._payload_for_outcome("broken_total"))
-
-    def _repair_response(self, outcome: str) -> str:
-        """Return one controlled repair response."""
-
-        if outcome == "invalid_json":
-            return "{not valid json"
-        return json.dumps(self._payload_for_outcome(outcome))
-
-    def _payload_for_outcome(self, outcome: str) -> dict[str, object]:
-        """Return a schema payload variant without mutating previous attempts."""
-
-        if self._base_payload is None:
-            raise AssertionError("repair requested before initial extraction")
-        payload = json.loads(json.dumps(self._base_payload))
-        if outcome == "valid":
-            return payload
-        if outcome == "broken_total":
-            payload["totals"][0]["value"] = "1500.00 EUR"
-            payload["totals"][0]["source_excerpt"] = "Goods value 1500.00 EUR"
-            return payload
-        if outcome == "invalid_currency":
-            for field in payload["fields"]:
-                if field["key"] == "currency.transaction_currency":
-                    field["value"] = "PEN"
-                    field["source_excerpt"] = "Дата на издаване PEN"
-            return payload
-        raise AssertionError(f"unknown repair outcome: {outcome}")
+        self._base_payload = json.loads(json.dumps(payload))
+        payload["totals"][0]["value"] = "1500.00 EUR"
+        payload["totals"][0]["source_excerpt"] = "Goods value 1500.00 EUR"
+        return json.dumps(payload)
 
 
 class CountingFieldVerifierProvider:
@@ -1155,7 +1132,7 @@ def test_schema_agent_repair_max_attempts_defaults_to_one(monkeypatch: pytest.Mo
 async def test_schema_agent_repair_max_attempts_zero_disables_repair() -> None:
     """A max attempt cap of zero leaves current validation issues for review."""
 
-    provider = RepairSequenceProvider(["valid"])
+    provider = LegacyWholePayloadRepairTrapProvider()
 
     extraction = await DocumentObjectExtractionAgent(
         llm_provider=provider,
@@ -1169,15 +1146,27 @@ async def test_schema_agent_repair_max_attempts_zero_disables_repair() -> None:
     )
 
     assert extraction is not None
-    assert provider.repair_calls == 0
+    assert provider.calls == 1
+    assert provider.legacy_repair_calls == 0
     assert _has_issue(extraction, "does not equal")
 
 
-@pytest.mark.asyncio
-async def test_schema_agent_repair_max_attempts_one_runs_one_repair() -> None:
-    """A one-attempt cap applies one repair and surfaces remaining current issues."""
+def test_schema_agent_rejects_multiple_targeted_repair_attempts() -> None:
+    """The current targeted-repair policy permits at most one attempt."""
 
-    provider = RepairSequenceProvider(["invalid_currency", "valid"])
+    with pytest.raises(ValueError):
+        DocumentObjectExtractionAgent(
+            enabled=True,
+            repair_enabled=True,
+            repair_max_attempts=2,
+        )
+
+
+@pytest.mark.asyncio
+async def test_direct_text_extraction_never_runs_legacy_whole_payload_repair() -> None:
+    """Pre-identity text extraction keeps correct values and defers repair."""
+
+    provider = LegacyWholePayloadRepairTrapProvider()
 
     extraction = await DocumentObjectExtractionAgent(
         llm_provider=provider,
@@ -1191,106 +1180,14 @@ async def test_schema_agent_repair_max_attempts_one_runs_one_repair() -> None:
     )
 
     assert extraction is not None
-    assert provider.repair_calls == 1
-    assert not _has_issue(extraction, "does not equal")
-    assert _has_issue(extraction, "valid currency")
-
-
-@pytest.mark.asyncio
-async def test_schema_agent_repair_max_attempts_two_can_resolve_second_issue() -> None:
-    """A two-attempt cap sends only the current issues to the second repair."""
-
-    provider = RepairSequenceProvider(["invalid_currency", "valid"])
-
-    extraction = await DocumentObjectExtractionAgent(
-        llm_provider=provider,
-        enabled=True,
-        repair_enabled=True,
-        repair_max_attempts=2,
-    ).extract(
-        ocr_text=REPAIRABLE_INVOICE_OCR,
-        filename="invoice.pdf",
-        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
-    )
-
-    assert extraction is not None
-    assert provider.repair_calls == 2
-    assert extraction.validation_issues == []
-    assert "valid currency" in provider.repair_prompts[1]
-    assert "does not equal" not in provider.repair_prompts[1]
-    assert "validation_issues" not in provider.repair_prompts[1]
-
-
-@pytest.mark.asyncio
-async def test_schema_agent_repair_stops_early_when_issues_resolved() -> None:
-    """The repair loop stops before the cap once validation issues are gone."""
-
-    provider = RepairSequenceProvider(["valid", "broken_total"])
-
-    extraction = await DocumentObjectExtractionAgent(
-        llm_provider=provider,
-        enabled=True,
-        repair_enabled=True,
-        repair_max_attempts=2,
-    ).extract(
-        ocr_text=REPAIRABLE_INVOICE_OCR,
-        filename="invoice.pdf",
-        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
-    )
-
-    assert extraction is not None
-    assert provider.repair_calls == 1
-    assert extraction.validation_issues == []
-
-
-@pytest.mark.asyncio
-async def test_schema_agent_repair_hard_cap_prevents_infinite_loop() -> None:
-    """Persistent repair failures cannot exceed the configured hard cap."""
-
-    provider = RepairSequenceProvider(["broken_total", "broken_total"])
-
-    extraction = await DocumentObjectExtractionAgent(
-        llm_provider=provider,
-        enabled=True,
-        repair_enabled=True,
-        repair_max_attempts=2,
-    ).extract(
-        ocr_text=REPAIRABLE_INVOICE_OCR,
-        filename="invoice.pdf",
-        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
-    )
-
-    assert extraction is not None
-    assert provider.repair_calls == 2
+    assert provider.calls == 1
+    assert provider.legacy_repair_calls == 0
+    assert next(
+        field.value
+        for field in extraction.fields
+        if field.key == "invoice.invoice_number"
+    ) == "INV-777"
     assert _has_issue(extraction, "does not equal")
-
-
-@pytest.mark.asyncio
-async def test_schema_agent_invalid_repair_json_surfaces_review_issue() -> None:
-    """Invalid repair JSON keeps the current extraction and review issue."""
-
-    provider = RepairSequenceProvider(["invalid_json"])
-    base = DocumentReconciler().reconcile_text("Invoice", filename="invoice.pdf")
-
-    bundle = await DocumentObjectExtractionAgent(
-        llm_provider=provider,
-        enabled=True,
-        repair_enabled=True,
-        repair_max_attempts=1,
-    ).enrich_bundle(
-        ocr_text=REPAIRABLE_INVOICE_OCR,
-        base_bundle=base,
-        filename="invoice.pdf",
-        document_type_override=DocumentType.COMMERCIAL_INVOICE,
-    )
-
-    assert provider.repair_calls == 1
-    assert bundle.declaration_facts.reference_numbers.invoice_number is not None
-    assert bundle.declaration_facts.reference_numbers.invoice_number.value == "INV-777"
-    assert any(
-        "does not equal" in item
-        for item in bundle.missing_information
-    )
 
 
 def _has_issue(extraction: SchemaExtractionResult, message_fragment: str) -> bool:

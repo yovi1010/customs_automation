@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -21,6 +23,7 @@ from customs_assistant.batch.document_intelligence.models import (
     InvoiceLineExtractionResult,
     OcrTable,
     OcrTableRow,
+    _canonical_extraction_value,
 )
 from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.core.observations import (
@@ -153,6 +156,89 @@ def _persisted_complete_result(
 def _complete_result() -> InvoiceLineExtractionResult:
     candidate = _accepted_candidate()
     return _persisted_complete_result(_evaluate(candidate, (_accepted_inventory(candidate),)))
+
+
+def test_empty_explicit_not_found_preserves_historical_v1_hashes() -> None:
+    """An additive empty replay field cannot invalidate persisted v1 identities."""
+
+    result = _complete_result()
+    evaluation_input = result.coverage_evaluation_input
+    assert evaluation_input is not None
+    legacy_input = evaluation_input.model_dump(
+        mode="json",
+        exclude={
+            "legacy_coverage",
+            "legacy_coverage_invariants_passed",
+            "explicit_not_found_keys",
+        },
+    )
+    legacy_input["candidates"] = sorted(
+        legacy_input["candidates"],
+        key=lambda item: (
+            str(item.get("candidate_id", "")),
+            json.dumps(item, sort_keys=True, separators=(",", ":")),
+        ),
+    )
+    legacy_input["row_inventory"] = sorted(
+        legacy_input["row_inventory"],
+        key=lambda item: (int(item["source_sequence"]), str(item["source_row_id"])),
+    )
+    legacy_input["candidate_alternatives"] = sorted(
+        legacy_input["candidate_alternatives"],
+        key=lambda item: str(item["alternative_id"]),
+    )
+    legacy_input["amount_sources"] = sorted(
+        legacy_input["amount_sources"],
+        key=lambda item: str(item["amount_field"]),
+    )
+    for key in (
+        "required_line_fields",
+        "material_line_fields",
+        "prior_gap_codes",
+        "cross_document_warning_codes",
+    ):
+        legacy_input[key] = sorted(legacy_input[key])
+    expected_input_hash = hashlib.sha256(
+        json.dumps(
+            legacy_input,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    assert evaluation_input.content_sha256 == expected_input_hash
+    assert result.coverage.input_sha256 == expected_input_hash
+
+    legacy_result = result.model_dump(
+        mode="json",
+        exclude={
+            "content_sha256",
+            "decided_at",
+            "run_id",
+            "model_provider",
+            "model_id",
+            "repair_attempts",
+        },
+    )
+    nested_input = legacy_result["coverage_evaluation_input"]
+    assert isinstance(nested_input, dict)
+    nested_input.pop("explicit_not_found_keys", None)
+    expected_result_hash = hashlib.sha256(
+        json.dumps(
+            _canonical_extraction_value(legacy_result),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    assert result.content_sha256 == expected_result_hash
+    legacy_payload = result.model_dump(mode="json", exclude={"content_sha256"})
+    replay_payload = legacy_payload["coverage_evaluation_input"]
+    assert isinstance(replay_payload, dict)
+    replay_payload.pop("explicit_not_found_keys", None)
+    assert InvoiceLineExtractionResult.model_validate(legacy_payload) == result
 
 
 def test_complete_payload_rejects_candidate_value_changed_after_evaluation() -> None:

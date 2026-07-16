@@ -423,6 +423,7 @@ def evaluate_invoice_line_coverage(
     requested_keys: list[str] = []
     not_found_keys: list[str] = []
     unresolved_keys: list[str] = []
+    explicit_not_found_keys = set(evaluation_input.explicit_not_found_keys)
     transaction_currency = _normalize_coverage_currency(evaluation_input.transaction_currency)
     if _raw_currency_invalid(evaluation_input.transaction_currency):
         issues.append(
@@ -660,7 +661,10 @@ def evaluate_invoice_line_coverage(
                         )
                     )
                 continue
-            unresolved_keys.append(scoped_key)
+            if scoped_key in explicit_not_found_keys:
+                not_found_keys.append(scoped_key)
+            else:
+                unresolved_keys.append(scoped_key)
             issues.append(
                 _coverage_issue(
                     code="invoice_line_material_field_missing",

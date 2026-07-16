@@ -2762,6 +2762,7 @@ class ExtractionStage(StrEnum):
 _EXTRACTION_CANDIDATE_COUNT_KEYS = frozenset(
     {
         "accepted_fields",
+        "accepted_repair_operations",
         "accepted_rows",
         "deterministic_fields",
         "deterministic_rows",
@@ -2780,9 +2781,12 @@ _EXTRACTION_CANDIDATE_COUNT_KEYS = frozenset(
         "provider_failures",
         "plain_row",
         "rejected_fields",
+        "rejected_repair_operations",
         "rejected_rows",
         "reviewer_rescue_candidates",
         "repair_attempts",
+        "repair_input_tokens",
+        "repair_output_tokens",
         "schema_line_item",
         "validation_issues",
         "inventoried_rows",
@@ -2824,9 +2828,15 @@ _EXTRACTION_TRACE_CODES = frozenset(
         "provider_failed",
         "plain_text_fallback_used",
         "repair_exhausted",
+        "repair_candidate_projected",
+        "repair_no_improvement",
+        "repair_not_eligible",
+        "repair_operation_rejected",
         "repair_parse_failed",
         "repair_provider_failed",
         "repair_repeated_failure",
+        "repair_repeated_signature",
+        "repair_scope_too_large",
         "repair_succeeded",
         "repair_unresolved",
         "schema_has_no_line_columns",
@@ -2914,6 +2924,8 @@ class ExtractionRunTrace(BaseModel):
     events: list[ExtractionStageEvent] = Field(default_factory=list)
     issue_codes: list[str] = Field(default_factory=list)
     total_latency_ms: int | None = Field(default=None, ge=0)
+    # Historical whole-payload traces may contain two or three attempts. New
+    # runtime policy is enforced by the extraction agent and emits at most one.
     repair_attempt_count: int = Field(default=0, ge=0, le=3)
     failure_error_class: str | None = None
 
@@ -3806,6 +3818,7 @@ class InvoiceCoverageEvaluationInput(BaseModel):
     require_balanced: bool = False
     required_line_fields: tuple[str, ...] = ()
     material_line_fields: tuple[str, ...] = ()
+    explicit_not_found_keys: tuple[str, ...] = ()
     prior_gap_codes: tuple[str, ...] = ()
     cross_document_warning_codes: tuple[str, ...] = ()
     status_override: ExtractionRunStatus | None = None
@@ -3832,6 +3845,7 @@ class InvoiceCoverageEvaluationInput(BaseModel):
         semantic_collections = (
             self.required_line_fields,
             self.material_line_fields,
+            self.explicit_not_found_keys,
             self.prior_gap_codes,
             self.cross_document_warning_codes,
         )
@@ -3866,6 +3880,15 @@ class InvoiceCoverageEvaluationInput(BaseModel):
         if len(amount_source_fields) != len(set(amount_source_fields)):
             raise ValueError("coverage input amount source fields must be unique")
         known_candidates = set(populated_candidate_ids)
+        for scoped_key in self.explicit_not_found_keys:
+            match = re.fullmatch(
+                r"line_items\[([^\]]+)\]\.(description|quantity|unit|unit_price|line_value|currency|origin_country)",
+                scoped_key,
+            )
+            if match is None or match.group(1) not in known_candidates:
+                raise ValueError(
+                    "explicit_not_found_keys must reference a known invoice candidate field"
+                )
         if any(
             candidate_id not in known_candidates
             for item in self.row_inventory
@@ -3916,6 +3939,12 @@ class InvoiceCoverageEvaluationInput(BaseModel):
                 "legacy_coverage_invariants_passed",
             },
         )
+        # ``explicit_not_found_keys`` was added additively to the v1 replay
+        # contract. Omitting the empty default preserves hashes on historical
+        # v1 payloads that predate the field; non-empty repair decisions remain
+        # part of the authoritative digest.
+        if not payload.get("explicit_not_found_keys"):
+            payload.pop("explicit_not_found_keys", None)
         payload["candidates"] = sorted(
             payload["candidates"],
             key=lambda item: (
@@ -3948,10 +3977,12 @@ class InvoiceCoverageEvaluationInput(BaseModel):
         for key in (
             "required_line_fields",
             "material_line_fields",
+            "explicit_not_found_keys",
             "prior_gap_codes",
             "cross_document_warning_codes",
         ):
-            payload[key] = sorted(payload[key])
+            if key in payload:
+                payload[key] = sorted(payload[key])
         serialized = json.dumps(
             payload,
             sort_keys=True,
@@ -4096,6 +4127,278 @@ class InvoiceLineCandidateFusionResult(BaseModel):
     coverage_recompute_required: bool = True
 
 
+ExtractionRepairOperationKind = Literal[
+    "add_candidate",
+    "replace_candidate_value",
+    "split_candidate",
+    "join_row_fragments",
+    "mark_not_found",
+]
+ExtractionRepairFieldKey = Literal[
+    "description",
+    "quantity",
+    "unit",
+    "unit_price",
+    "line_value",
+    "currency",
+    "origin_country",
+]
+
+
+class ExtractionRepairCandidatePayload(BaseModel):
+    """Source-cited candidate values proposed by a targeted repair pass."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    description: str = Field(min_length=1, max_length=1_000)
+    quantity: str | None = Field(default=None, max_length=500)
+    unit: str | None = Field(default=None, max_length=500)
+    unit_price: str | None = Field(default=None, max_length=500)
+    line_value: str | None = Field(default=None, max_length=500)
+    currency: str | None = Field(default=None, max_length=500)
+    origin_country: str | None = Field(default=None, max_length=500)
+    source_observation_ids: tuple[str, ...] = Field(min_length=1)
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+
+    @field_validator(
+        "description",
+        "quantity",
+        "unit",
+        "unit_price",
+        "line_value",
+        "currency",
+        "origin_country",
+        mode="before",
+    )
+    @classmethod
+    def _normalize_source_strings(cls, value: object) -> object:
+        """Trim source strings while preserving their visible content."""
+
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @model_validator(mode="after")
+    def _validate_candidate_citations(self) -> "ExtractionRepairCandidatePayload":
+        if len(self.source_observation_ids) != len(
+            set(self.source_observation_ids)
+        ):
+            raise ValueError("repair candidate observation IDs must be unique")
+        if any(not item.strip() for item in self.source_observation_ids):
+            raise ValueError("repair candidate observation IDs must be non-empty")
+        if any(
+            not item.startswith("obs-") or len(item) > 128
+            for item in self.source_observation_ids
+        ):
+            raise ValueError("repair candidate citations must be opaque observation IDs")
+        return self
+
+
+class ExtractionRepairOperation(BaseModel):
+    """One constrained, source-cited mutation proposed against candidate state."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    operation_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}$",
+    )
+    operation: ExtractionRepairOperationKind
+    target_candidate_id: str | None = None
+    related_candidate_ids: tuple[str, ...] = ()
+    field_key: ExtractionRepairFieldKey | None = None
+    proposed_value: str | None = Field(default=None, max_length=1_000)
+    proposed_candidates: tuple[ExtractionRepairCandidatePayload, ...] = ()
+    source_observation_ids: tuple[str, ...] = Field(min_length=1)
+    reason_code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+
+    @field_validator("target_candidate_id", "proposed_value", mode="before")
+    @classmethod
+    def _normalize_optional_text(cls, value: object) -> object:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @model_validator(mode="after")
+    def _validate_operation_payload(self) -> "ExtractionRepairOperation":
+        if len(self.related_candidate_ids) != len(set(self.related_candidate_ids)):
+            raise ValueError("repair related candidate IDs must be unique")
+        if self.target_candidate_id in set(self.related_candidate_ids):
+            raise ValueError("repair target cannot also be a related candidate")
+        if len(self.source_observation_ids) != len(
+            set(self.source_observation_ids)
+        ):
+            raise ValueError("repair source observation IDs must be unique")
+        if any(not item.strip() for item in self.source_observation_ids):
+            raise ValueError("repair source observation IDs must be non-empty")
+        candidate_references = tuple(
+            item
+            for item in (self.target_candidate_id, *self.related_candidate_ids)
+            if item is not None
+        )
+        if any(
+            not item.startswith("candidate-") or len(item) > 128
+            for item in candidate_references
+        ):
+            raise ValueError("repair targets must be opaque candidate IDs")
+        if any(
+            not item.startswith("obs-") or len(item) > 128
+            for item in self.source_observation_ids
+        ):
+            raise ValueError("repair citations must be opaque observation IDs")
+        if any(
+            set(candidate.source_observation_ids)
+            - set(self.source_observation_ids)
+            for candidate in self.proposed_candidates
+        ):
+            raise ValueError("repair candidate citations must be declared by the operation")
+
+        no_field_value = self.field_key is None and self.proposed_value is None
+        if self.operation == "add_candidate":
+            if (
+                self.target_candidate_id is not None
+                or self.related_candidate_ids
+                or not no_field_value
+                or len(self.proposed_candidates) != 1
+            ):
+                raise ValueError("add_candidate requires exactly one cited candidate")
+        elif self.operation == "replace_candidate_value":
+            if (
+                self.target_candidate_id is None
+                or self.field_key is None
+                or self.proposed_value is None
+                or self.related_candidate_ids
+                or self.proposed_candidates
+            ):
+                raise ValueError(
+                    "replace_candidate_value requires a target, field, and value"
+                )
+        elif self.operation == "split_candidate":
+            if (
+                self.target_candidate_id is None
+                or self.related_candidate_ids
+                or not no_field_value
+                or len(self.proposed_candidates) < 2
+            ):
+                raise ValueError(
+                    "split_candidate requires a target and at least two candidates"
+                )
+        elif self.operation == "join_row_fragments":
+            if (
+                self.target_candidate_id is None
+                or not no_field_value
+                or len(self.proposed_candidates) != 1
+            ):
+                raise ValueError(
+                    "join_row_fragments requires a target and one candidate"
+                )
+        elif (
+            self.target_candidate_id is None
+            or self.field_key is None
+            or self.proposed_value is not None
+            or self.related_candidate_ids
+            or self.proposed_candidates
+        ):
+            raise ValueError("mark_not_found requires only a target and field")
+        return self
+
+
+class ExtractionRepairResponse(BaseModel):
+    """Strict versioned provider response containing targeted operations only."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["extraction_repair_response.v1"] = (
+        "extraction_repair_response.v1"
+    )
+    operations: tuple[ExtractionRepairOperation, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_unique_operations(self) -> "ExtractionRepairResponse":
+        operation_ids = [item.operation_id for item in self.operations]
+        if len(operation_ids) != len(set(operation_ids)):
+            raise ValueError("repair operation IDs must be unique")
+        return self
+
+
+class ExtractionRepairRejection(BaseModel):
+    """PII-safe reason why one repair operation was not projected."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    operation_id: str = "response"
+    operation: ExtractionRepairOperationKind | None = None
+    reason_code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")
+    target_candidate_ids: tuple[str, ...] = ()
+    source_observation_ids: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_safe_references(self) -> "ExtractionRepairRejection":
+        for values in (self.target_candidate_ids, self.source_observation_ids):
+            if len(values) != len(set(values)):
+                raise ValueError("repair rejection references must be unique")
+        return self
+
+
+ExtractionRepairAttemptStatus = Literal[
+    "not_eligible",
+    "parse_failed",
+    "provider_failed",
+    "rejected",
+    "projected",
+    "no_improvement",
+    "repeated_signature",
+]
+
+
+class ExtractionRepairAttemptDiagnostic(BaseModel):
+    """PII-safe before/after diagnostics for the single targeted repair pass."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["extraction_repair_attempt.v1"] = (
+        "extraction_repair_attempt.v1"
+    )
+    attempt_number: Literal[1] = 1
+    status: ExtractionRepairAttemptStatus
+    repair_signature: str = Field(default="", pattern=r"^(?:|[0-9a-f]{64})$")
+    before_input_sha256: str = Field(default="", pattern=r"^(?:|[0-9a-f]{64})$")
+    after_input_sha256: str = Field(default="", pattern=r"^(?:|[0-9a-f]{64})$")
+    before_issue_ids: tuple[str, ...] = ()
+    before_issue_codes: tuple[str, ...] = ()
+    after_issue_ids: tuple[str, ...] = ()
+    after_issue_codes: tuple[str, ...] = ()
+    accepted_operation_ids: tuple[str, ...] = ()
+    rejections: tuple[ExtractionRepairRejection, ...] = ()
+    improved: bool = False
+    duration_ms: int = Field(default=0, ge=0)
+    provider_call_count: int = Field(default=0, ge=0, le=1)
+    input_token_estimate: int = Field(default=0, ge=0)
+    output_token_estimate: int = Field(default=0, ge=0)
+    estimated_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
+
+    @model_validator(mode="after")
+    def _validate_attempt_diagnostics(self) -> "ExtractionRepairAttemptDiagnostic":
+        collections = (
+            self.before_issue_ids,
+            self.before_issue_codes,
+            self.after_issue_ids,
+            self.after_issue_codes,
+            self.accepted_operation_ids,
+        )
+        if any(len(values) != len(set(values)) for values in collections):
+            raise ValueError("repair diagnostic identifiers must be unique")
+        if self.status == "projected" and not self.accepted_operation_ids:
+            raise ValueError("projected repair requires an accepted operation")
+        if self.status != "projected" and self.improved:
+            raise ValueError("only a projected repair may claim improvement")
+        return self
+
+
 def _invoice_payload_claims_complete(payload: dict[str, object]) -> bool:
     """Return whether persisted v2 status fields coherently claim completion."""
 
@@ -4226,6 +4529,9 @@ class InvoiceLineExtractionResult(BaseModel):
     candidate_alternatives: list[InvoiceLineCandidateAlternative] = Field(
         default_factory=list
     )
+    repair_attempts: list[ExtractionRepairAttemptDiagnostic] = Field(
+        default_factory=list
+    )
     state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
     coverage_invariants_passed: bool = False
     unresolved_gaps: list[str] = Field(default_factory=list)
@@ -4266,6 +4572,8 @@ class InvoiceLineExtractionResult(BaseModel):
             input_observation_ids=self.input_observation_ids,
             migration_issue_codes=self.migration_issue_codes,
         )
+        if len(self.repair_attempts) > 1:
+            raise ValueError("invoice extraction permits at most one repair attempt")
         if self.status != self.coverage.status:
             raise ValueError("invoice extraction status must match coverage status")
         if self.schema_version == "invoice_line_extraction_result.v1":
@@ -4397,6 +4705,29 @@ class InvoiceLineExtractionResult(BaseModel):
         """Return deterministic invoice-row value-plus-coverage identity."""
 
         return _extraction_result_sha256(self)
+
+
+class TargetedExtractionRepairResult(BaseModel):
+    """Pure targeted-repair projection and PII-safe operation diagnostics."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    projection: InvoiceLineExtractionResult
+    accepted_operation_ids: tuple[str, ...] = ()
+    rejected_operations: tuple[ExtractionRepairRejection, ...] = ()
+    diagnostic: ExtractionRepairAttemptDiagnostic
+
+    @model_validator(mode="after")
+    def _validate_result_metadata(self) -> "TargetedExtractionRepairResult":
+        if len(self.accepted_operation_ids) != len(
+            set(self.accepted_operation_ids)
+        ):
+            raise ValueError("accepted repair operation IDs must be unique")
+        if self.accepted_operation_ids != self.diagnostic.accepted_operation_ids:
+            raise ValueError("repair result and diagnostic accepted IDs disagree")
+        if self.rejected_operations != self.diagnostic.rejections:
+            raise ValueError("repair result and diagnostic rejections disagree")
+        return self
 
 
 def _require_unique_contract_values(**collections: list[str]) -> None:
@@ -4887,8 +5218,17 @@ def _extraction_result_sha256(
             "run_id",
             "model_provider",
             "model_id",
+            # Repair diagnostics are execution/audit metadata. Any accepted
+            # semantic change is already represented by candidates, coverage,
+            # row inventory, and the canonical evaluator input.
+            "repair_attempts",
         },
     )
+    evaluation_input = payload.get("coverage_evaluation_input")
+    if isinstance(evaluation_input, dict) and not evaluation_input.get(
+        "explicit_not_found_keys"
+    ):
+        evaluation_input.pop("explicit_not_found_keys", None)
     for key in ("fields", "totals", "alternatives"):
         values = payload.get(key)
         if isinstance(values, list):
