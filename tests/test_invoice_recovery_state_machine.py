@@ -42,7 +42,7 @@ def test_repeated_header_and_wrapped_description_do_not_create_extra_goods() -> 
     assert bundle.invoice_line_extraction.state == InvoiceLineExtractionState.COMPLETE
 
 
-def test_unreconciled_invoice_total_is_partial_not_silent_success() -> None:
+def test_unreconciled_invoice_total_is_blocked_not_silent_success() -> None:
     text = """
     COMMERCIAL INVOICE
     Description Quantity Unit Price Amount
@@ -56,5 +56,5 @@ def test_unreconciled_invoice_total_is_partial_not_silent_success() -> None:
         document_type_override=DocumentType.COMMERCIAL_INVOICE,
     )
 
-    assert bundle.invoice_line_extraction.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+    assert bundle.invoice_line_extraction.state == InvoiceLineExtractionState.BLOCKED
     assert bundle.invoice_line_extraction.unresolved_gaps == ["invoice_total_unreconciled"]

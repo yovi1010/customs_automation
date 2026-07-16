@@ -62,27 +62,188 @@ class MoneyReconciliationResult(BaseModel):
     failures: list[MoneyEquationFailure] = Field(default_factory=list)
 
 
+# ISO 4217 List One currencies and funds, maintained locally so document
+# parsing never depends on a runtime network call. BGN is retained for
+# historical customs documents.
 _ISO_CURRENCY_CODES: Final[frozenset[str]] = frozenset(
     {
+        "AED",
+        "AFN",
+        "ALL",
+        "AMD",
+        "AOA",
+        "ARS",
+        "AUD",
+        "AWG",
+        "AZN",
+        "BAM",
+        "BBD",
+        "BDT",
         "BGN",
+        "BHD",
+        "BIF",
+        "BMD",
+        "BND",
+        "BOB",
+        "BOV",
+        "BRL",
+        "BSD",
+        "BTN",
+        "BWP",
+        "BYN",
+        "BZD",
         "CAD",
+        "CDF",
+        "CHE",
         "CHF",
+        "CHW",
+        "CLF",
+        "CLP",
         "CNY",
+        "COP",
+        "COU",
+        "CRC",
+        "CUP",
+        "CVE",
         "CZK",
+        "DJF",
         "DKK",
+        "DOP",
+        "DZD",
+        "EGP",
+        "ERN",
+        "ETB",
         "EUR",
+        "FJD",
+        "FKP",
         "GBP",
+        "GEL",
+        "GHS",
+        "GIP",
+        "GMD",
+        "GNF",
+        "GTQ",
+        "GYD",
+        "HKD",
+        "HNL",
+        "HTG",
         "HUF",
+        "IDR",
+        "ILS",
+        "INR",
+        "IQD",
+        "IRR",
+        "ISK",
+        "JMD",
+        "JOD",
         "JPY",
+        "KES",
+        "KGS",
+        "KHR",
+        "KMF",
+        "KPW",
         "KRW",
+        "KWD",
+        "KYD",
+        "KZT",
+        "LAK",
+        "LBP",
+        "LKR",
+        "LRD",
+        "LSL",
+        "LYD",
+        "MAD",
+        "MDL",
+        "MGA",
+        "MKD",
+        "MMK",
+        "MNT",
+        "MOP",
+        "MRU",
+        "MUR",
+        "MVR",
+        "MWK",
         "MXN",
+        "MXV",
+        "MYR",
+        "MZN",
+        "NAD",
+        "NGN",
+        "NIO",
         "NOK",
+        "NPR",
+        "NZD",
+        "OMR",
+        "PAB",
+        "PEN",
+        "PGK",
+        "PHP",
+        "PKR",
         "PLN",
+        "PYG",
+        "QAR",
         "RON",
+        "RSD",
+        "RUB",
+        "RWF",
+        "SAR",
+        "SBD",
+        "SCR",
+        "SDG",
         "SEK",
+        "SGD",
+        "SHP",
+        "SLE",
+        "SOS",
+        "SRD",
+        "SSP",
+        "STN",
+        "SVC",
+        "SYP",
+        "SZL",
+        "THB",
+        "TJS",
+        "TMT",
+        "TND",
+        "TOP",
         "TRY",
+        "TTD",
+        "TWD",
+        "TZS",
         "UAH",
+        "UGX",
         "USD",
+        "USN",
+        "UYI",
+        "UYU",
+        "UYW",
+        "UZS",
+        "VED",
+        "VES",
+        "VND",
+        "VUV",
+        "WST",
+        "XAD",
+        "XAF",
+        "XAG",
+        "XAU",
+        "XBA",
+        "XBB",
+        "XBC",
+        "XBD",
+        "XCD",
+        "XCG",
+        "XDR",
+        "XOF",
+        "XPD",
+        "XPF",
+        "XPT",
+        "XSU",
+        "XUA",
+        "YER",
+        "ZAR",
+        "ZMW",
+        "ZWG",
     }
 )
 _UNIT_LIKE_CURRENCY_TOKENS: Final[frozenset[str]] = frozenset(
@@ -163,6 +324,22 @@ def normalize_monetary_currency(value: str | None) -> str | None:
     if text in _CURRENCY_SYMBOLS:
         return _CURRENCY_SYMBOLS[text]
     return _extract_currency(text)
+
+
+def normalize_iso_currency_code(value: str | None) -> str | None:
+    """Normalize an explicitly labeled ISO 4217 transaction-currency code.
+
+    Unlike the generic OCR money normalizer, this accepts codes such as KGS
+    when they arrive through a typed currency field. ISO testing/no-currency
+    sentinels are intentionally absent from the authoritative code set.
+    """
+
+    text = (value or "").strip().upper()
+    if text in _ISO_CURRENCY_CODES:
+        return text
+    if text in _CURRENCY_SYMBOLS:
+        return _CURRENCY_SYMBOLS[text]
+    return None
 
 
 def parse_money_amount(
@@ -310,7 +487,7 @@ def _extract_currency(value: str) -> str | None:
 
     for match in re.finditer(r"\b[A-Za-z]{3}\b", value):
         code = match.group(0).upper()
-        if code in _ISO_CURRENCY_CODES:
+        if code in _ISO_CURRENCY_CODES and code not in _UNIT_LIKE_CURRENCY_TOKENS:
             return code
     for symbol, currency in _CURRENCY_SYMBOLS.items():
         if symbol in value:

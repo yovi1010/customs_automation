@@ -16,6 +16,9 @@ from customs_assistant.batch.document_intelligence.models import (
     ExtractionRowInventoryItem,
     ExtractionRunStatus,
     GoodsLineCandidate,
+    InvoiceCoverageEvaluationInput,
+    InvoiceCoverageEvaluationResult,
+    InvoiceCoverageReplayInputs,
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
     SchemaExtractionResult,
@@ -229,6 +232,35 @@ def _payload(model: SchemaExtractionResult | InvoiceLineExtractionResult) -> dic
     """Dump a model without its computed content digest for mutation tests."""
 
     return model.model_dump(mode="json", exclude={"content_sha256"})
+
+
+def _complete_invoice_payload() -> dict[str, object]:
+    """Return a current v2 payload that makes a trusted COMPLETE claim."""
+
+    payload = _payload(_invoice_result())
+    payload.update(
+        {
+            "status": ExtractionRunStatus.COMPLETE.value,
+            "state": InvoiceLineExtractionState.COMPLETE.value,
+            "coverage_invariants_passed": True,
+            "unresolved_gaps": [],
+        }
+    )
+    coverage = payload["coverage"]
+    assert isinstance(coverage, dict)
+    coverage.update(
+        {
+            "evaluator_version": "invoice_coverage.v1",
+            "input_sha256": "a" * 64,
+            "status": ExtractionRunStatus.COMPLETE.value,
+            "line_state": InvoiceLineExtractionState.COMPLETE.value,
+            "header_required_missing": [],
+            "material_field_missing": [],
+            "unresolved_gap_codes": [],
+            "source_anchor_check_passed": True,
+        }
+    )
+    return payload
 
 
 def test_schema_result_accounts_for_every_requested_key_exactly_once() -> None:
@@ -477,6 +509,163 @@ def test_complete_coverage_requires_every_candidate_disposition() -> None:
         )
 
 
+def test_signal_bearing_complete_coverage_requires_an_accepted_candidate() -> None:
+    """Invoice signals cannot produce a vacuous zero-row COMPLETE decision."""
+
+    with pytest.raises(
+        ValidationError,
+        match="signal-bearing complete coverage requires an accepted candidate",
+    ):
+        ExtractionCoverageReport(
+            status=ExtractionRunStatus.COMPLETE,
+            line_state=InvoiceLineExtractionState.COMPLETE,
+            invoice_signal_count=1,
+            source_anchor_check_passed=True,
+        )
+
+
+def test_invoice_evaluation_rejects_bypassed_empty_complete_coverage() -> None:
+    """Nested model-copy state cannot make an empty evaluation successful."""
+
+    unsafe_coverage = ExtractionCoverageReport().model_copy(
+        update={
+            "status": ExtractionRunStatus.COMPLETE,
+            "line_state": InvoiceLineExtractionState.COMPLETE,
+            "source_anchor_check_passed": True,
+        }
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match="complete invoice coverage evaluation requires an accepted candidate",
+    ):
+        InvoiceCoverageEvaluationResult(
+            coverage=unsafe_coverage,
+            coverage_invariants_passed=True,
+        )
+
+    with pytest.raises(
+        ValidationError,
+        match="legacy passed invoice coverage requires an accepted candidate",
+    ):
+        InvoiceCoverageEvaluationInput(
+            document_id="document-empty-evaluation",
+            legacy_coverage=unsafe_coverage,
+            legacy_coverage_invariants_passed=True,
+        )
+
+
+def test_invoice_result_rejects_bypassed_empty_complete_coverage() -> None:
+    """A current persisted result requires at least one accepted invoice row."""
+
+    unsafe_coverage = ExtractionCoverageReport().model_copy(
+        update={
+            "evaluator_version": "invoice_coverage.v1",
+            "input_sha256": "a" * 64,
+            "status": ExtractionRunStatus.COMPLETE,
+            "line_state": InvoiceLineExtractionState.COMPLETE,
+            "source_anchor_check_passed": True,
+        }
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match="complete invoice extraction requires an accepted candidate",
+    ):
+        InvoiceLineExtractionResult(
+            schema_version="invoice_line_extraction_result.v2",
+            status=ExtractionRunStatus.COMPLETE,
+            coverage=unsafe_coverage,
+            coverage_inputs=InvoiceCoverageReplayInputs(),
+            state=InvoiceLineExtractionState.COMPLETE,
+            coverage_invariants_passed=True,
+        )
+
+
+def test_complete_invoice_payload_rejects_reason_only_excluded_row() -> None:
+    """Historical reason labels cannot suppress a row during COMPLETE load."""
+
+    payload = _complete_invoice_payload()
+    row_inventory = payload["row_inventory"]
+    coverage = payload["coverage"]
+    assert isinstance(row_inventory, list)
+    assert isinstance(coverage, dict)
+    row_inventory.append(
+        ExtractionRowInventoryItem(
+            source_row_id=build_extraction_source_row_id(_SOURCE_IDENTITIES[1]),
+            source_sequence=2,
+            source_observation_ids=[_OBSERVATION_IDS[1]],
+            disposition="excluded",
+            reason_codes=["table_header"],
+        ).model_dump(mode="json")
+    )
+    coverage["source_row_signal_count"] = 2
+
+    with pytest.raises(
+        ValidationError,
+        match="complete invoice extraction requires proven excluded rows",
+    ):
+        InvoiceLineExtractionResult.model_validate(payload)
+
+
+def test_complete_invoice_payload_rejects_reason_only_duplicate_row() -> None:
+    """Historical duplicate labels require evaluator-stamped parser proof."""
+
+    payload = _complete_invoice_payload()
+    candidates = payload["candidates"]
+    row_inventory = payload["row_inventory"]
+    coverage = payload["coverage"]
+    assert isinstance(candidates, list)
+    assert isinstance(row_inventory, list)
+    assert isinstance(coverage, dict)
+
+    duplicate_candidate_id = build_extraction_candidate_id(
+        _SOURCE_IDENTITIES[1],
+        candidate_kind="source_row",
+    )
+    exact_quantity, exact_unit_price, exact_line_value = _exact_numbers()
+    duplicate_candidate = GoodsLineCandidate(
+        candidate_id=duplicate_candidate_id,
+        description="Synthetic test goods",
+        quantity=float(exact_quantity.value or Decimal(0)),
+        exact_quantity=exact_quantity,
+        unit="kg",
+        unit_price=float(exact_unit_price.value or Decimal(0)),
+        exact_unit_price=exact_unit_price,
+        value=float(exact_line_value.value or Decimal(0)),
+        exact_value=exact_line_value,
+        currency="EUR",
+        observation_ids=[_OBSERVATION_IDS[1]],
+        provenance=[_source_provenance()[1]],
+    )
+    candidates.append(duplicate_candidate.model_dump(mode="json"))
+    row_inventory.append(
+        ExtractionRowInventoryItem(
+            source_row_id=build_extraction_source_row_id(_SOURCE_IDENTITIES[1]),
+            source_sequence=2,
+            candidate_ids=[duplicate_candidate_id],
+            source_observation_ids=[_OBSERVATION_IDS[1]],
+            disposition="duplicate",
+            reason_codes=["exact_source_duplicate"],
+        ).model_dump(mode="json")
+    )
+    coverage.update(
+        {
+            "source_row_signal_count": 2,
+            "candidate_row_count": 2,
+            "duplicate_candidate_count": 1,
+            "candidate_row_ids": [_CANDIDATE_ID, duplicate_candidate_id],
+            "duplicate_candidate_ids": [duplicate_candidate_id],
+        }
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match="complete invoice extraction requires proven duplicate rows",
+    ):
+        InvoiceLineExtractionResult.model_validate(payload)
+
+
 @pytest.mark.parametrize(
     ("target", "field", "unknown_id", "message"),
     [
@@ -585,6 +774,70 @@ def test_invoice_result_rejects_one_candidate_owned_by_two_source_rows() -> None
         match="candidate_id must belong to exactly one source inventory row",
     ):
         InvoiceLineExtractionResult.model_validate(payload)
+
+
+def test_invoice_inventory_persists_conflict_lineage_without_second_ownership() -> None:
+    """A normalized ownership conflict cites a candidate without owning it."""
+
+    payload = _payload(_invoice_result())
+    row_inventory = payload["row_inventory"]
+    assert isinstance(row_inventory, list)
+    row_inventory.append(
+        {
+            "source_row_id": build_extraction_source_row_id(
+                _SOURCE_IDENTITIES[1]
+            ),
+            "source_sequence": 2,
+            "candidate_ids": [],
+            "conflicting_candidate_ids": [_CANDIDATE_ID],
+            "source_observation_ids": [_OBSERVATION_IDS[1]],
+            "disposition": "unresolved",
+            "reason_codes": ["candidate_inventory_ownership_conflict"],
+        }
+    )
+
+    restored = InvoiceLineExtractionResult.model_validate(payload)
+
+    assert restored.row_inventory[1].candidate_ids == ()
+    assert restored.row_inventory[1].conflicting_candidate_ids == (
+        _CANDIDATE_ID,
+    )
+
+
+def test_invoice_inventory_conflict_ids_are_validated_but_not_owned() -> None:
+    """Conflict lineage must reference a candidate and remain unresolved."""
+
+    payload = _payload(_invoice_result())
+    row_inventory = payload["row_inventory"]
+    assert isinstance(row_inventory, list)
+    row_inventory.append(
+        {
+            "source_row_id": build_extraction_source_row_id(
+                _SOURCE_IDENTITIES[1]
+            ),
+            "source_sequence": 2,
+            "candidate_ids": [],
+            "conflicting_candidate_ids": ["candidate-invented"],
+            "source_observation_ids": [_OBSERVATION_IDS[1]],
+            "disposition": "unresolved",
+            "reason_codes": ["candidate_inventory_ownership_conflict"],
+        }
+    )
+
+    with pytest.raises(ValidationError, match="conflict references an unknown"):
+        InvoiceLineExtractionResult.model_validate(payload)
+
+    with pytest.raises(
+        ValidationError,
+        match="ownership conflicts require an unresolved disposition",
+    ):
+        ExtractionRowInventoryItem(
+            source_row_id="source-row-conflict",
+            source_sequence=1,
+            conflicting_candidate_ids=[_CANDIDATE_ID],
+            source_observation_ids=[_OBSERVATION_IDS[0]],
+            disposition="accepted",
+        )
 
 
 @pytest.mark.parametrize(

@@ -34,6 +34,8 @@ from customs_assistant.batch.document_intelligence.structured_extraction import 
 from customs_assistant.core.money import (
     MoneyReconciliationInput,
     money_candidate_rejection_reason,
+    normalize_iso_currency_code,
+    normalize_monetary_currency,
     parse_money_amount,
     reconcile_money_equations,
 )
@@ -79,6 +81,45 @@ def test_reference_with_explicit_money_label_and_currency_remains_valid() -> Non
     assert parsed is not None
     assert parsed.amount == Decimal("24.00")
     assert parsed.currency == "EUR"
+
+
+@pytest.mark.parametrize(
+    "currency",
+    ["AED", "BHD", "BGN", "INR", "KES", "KGS", "RUB", "XAD", "XAU", "ZAR"],
+)
+def test_shared_currency_normalizer_accepts_global_iso_4217_codes(
+    currency: str,
+) -> None:
+    assert normalize_iso_currency_code(currency) == currency
+    parsed = parse_money_amount(f"125.00 {currency}")
+    assert parsed is not None
+    assert parsed.currency == (None if currency == "KGS" else currency)
+
+
+def test_generic_currency_normalizer_keeps_ambiguous_kgs_unit_neutral() -> None:
+    assert normalize_monetary_currency("KGS") is None
+    assert normalize_iso_currency_code("KGS") == "KGS"
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["ABC", "VAT", "LTR", "CIF", "KGM", "PCS", "PKG", "TON"],
+)
+def test_shared_currency_normalizer_rejects_non_iso_three_letter_tokens(
+    token: str,
+) -> None:
+    assert normalize_monetary_currency(token) is None
+    parsed = parse_money_amount(f"125.00 {token}")
+    assert parsed is not None
+    assert parsed.currency is None
+
+
+@pytest.mark.parametrize("sentinel", ["XXX", "XTS"])
+def test_iso_sentinels_are_not_authoritative_transaction_currencies(
+    sentinel: str,
+) -> None:
+    assert normalize_iso_currency_code(sentinel) is None
+    assert normalize_monetary_currency(sentinel) is None
 
 
 def test_exact_decimal_equations_cover_lines_adjustments_and_document_total() -> None:

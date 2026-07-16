@@ -11,12 +11,16 @@ import pytest
 from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
 from customs_assistant.batch.declaration_lines import normalize_declaration_lines
+from customs_assistant.batch.document_intelligence import DocumentReconciler
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
     DeclarationGoodsLine,
     DocumentBundle,
+    DocumentType,
+    ExtractionCoverageReport,
+    ExtractionRunStatus,
     GoodsLineCandidate,
     InvoiceDeclarationFacts,
     InvoiceLineExtractionResult,
@@ -246,6 +250,82 @@ def test_incomplete_invoice_line_extraction_blocks_even_when_rows_reconcile() ->
 
     assert report.status == "blocked"
     assert "invoice_line_extraction_incomplete" in {issue.code for issue in report.issues}
+
+
+@pytest.mark.parametrize("signal_bearing", [False, True])
+def test_empty_claimed_complete_extraction_is_blocking_despite_model_copy(
+    signal_bearing: bool,
+) -> None:
+    """Malformed nested state cannot turn an empty invoice into line-set success."""
+
+    unsafe_coverage = ExtractionCoverageReport().model_copy(
+        update={
+            "status": ExtractionRunStatus.COMPLETE,
+            "line_state": InvoiceLineExtractionState.COMPLETE,
+            "invoice_signal_count": int(signal_bearing),
+            "source_anchor_check_passed": True,
+        }
+    )
+    unsafe_extraction = InvoiceLineExtractionResult().model_copy(
+        update={
+            "schema_version": "invoice_line_extraction_result.v2",
+            "status": ExtractionRunStatus.COMPLETE,
+            "coverage": unsafe_coverage,
+            "state": InvoiceLineExtractionState.COMPLETE,
+            "coverage_invariants_passed": True,
+        }
+    )
+    bundle = DocumentBundle().model_copy(
+        update={"invoice_line_extraction": unsafe_extraction},
+        deep=True,
+    )
+    normalization = normalize_declaration_lines(bundle.declaration_facts)
+
+    report = pipeline_line_set_integrity_report(
+        bundle=bundle,
+        normalization=normalization,
+    )
+
+    assert report.status == "blocked"
+    issue = next(
+        item
+        for item in report.issues
+        if item.code == "invoice_line_extraction_incomplete"
+    )
+    assert "no accepted primary-invoice rows" in issue.reason
+
+
+def test_exact_coverage_failure_references_survive_line_set_gate() -> None:
+    """Downstream blocking retains the affected source IDs and repair action."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        COMMERCIAL INVOICE
+        | Description | Quantity | Unit | Unit Price EUR | Amount EUR |
+        | --- | ---: | --- | ---: | ---: |
+        | Synthetic polymer | 10 | KG | 2.00 | 20.00 |
+        Invoice total EUR 20.01
+        """,
+        filename="one-cent-mismatch.pdf",
+        source_type="synthetic",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+    normalization = normalize_declaration_lines(bundle.declaration_facts)
+
+    report = pipeline_line_set_integrity_report(
+        bundle=bundle,
+        normalization=normalization,
+    )
+    issue = next(
+        item
+        for item in report.issues
+        if item.code == "invoice_line_extraction_incomplete"
+    )
+
+    assert report.status == "blocked"
+    assert issue.affected_source_line_ids
+    assert "invoice_total_unreconciled" in issue.reason
+    assert "correct" in issue.reviewer_action.casefold()
 
 
 def test_split_requires_attributable_event_and_then_reconciles() -> None:

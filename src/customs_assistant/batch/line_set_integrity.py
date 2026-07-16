@@ -807,26 +807,84 @@ def _apply_extraction_state_gate(
     """Block incomplete or unscoped invoice extraction before decisions."""
 
     extraction = bundle.invoice_line_extraction
-    if not extraction.candidates:
+    has_invoice_signals = bool(
+        extraction.coverage.invoice_signal_count
+        or extraction.coverage.source_table_count
+        or extraction.coverage.source_row_signal_count
+    )
+    claimed_checked = bool(
+        extraction.status.value != "not_checked"
+        or extraction.coverage.status.value != "not_checked"
+        or extraction.state.value != "blocked"
+        or extraction.coverage_invariants_passed
+        or extraction.coverage.evaluator_version
+    )
+    if (
+        not extraction.candidates
+        and not has_invoice_signals
+        and not claimed_checked
+    ):
         return report
     problems: list[str] = []
+    if (
+        not extraction.coverage.accepted_candidate_ids
+        and (has_invoice_signals or claimed_checked)
+    ):
+        problems.append("no accepted primary-invoice rows")
     if extraction.state.value != "complete":
         problems.append(f"state={extraction.state.value}")
     if not extraction.coverage_invariants_passed:
         problems.append("coverage invariants did not pass")
-    if not _authoritative_extraction_candidates(bundle):
+    if extraction.candidates and not _authoritative_extraction_candidates(bundle):
         problems.append("no extracted row belongs to the reviewed primary-invoice scope")
     if not problems:
         return report
+    coverage_failures = tuple(
+        issue
+        for issue in extraction.coverage.issues
+        if issue.severity in {"review_required", "blocked"}
+    )
+    affected_ids = tuple(
+        dict.fromkeys(
+            identifier
+            for coverage_issue in coverage_failures
+            for identifier in (
+                *coverage_issue.source_row_ids,
+                *coverage_issue.affected_candidate_ids,
+            )
+        )
+    )
+    failure_codes = tuple(
+        dict.fromkeys(issue.code for issue in coverage_failures)
+    )
+    reviewer_actions = tuple(
+        dict.fromkeys(issue.suggested_action for issue in coverage_failures)
+    )
     issue = LineSetIntegrityIssue(
         issue_id="line_set.extraction.extraction.invoice_line_extraction_incomplete",
         code="invoice_line_extraction_incomplete",
         severity="blocking",
         from_stage=LineSetStage.EXTRACTION,
         to_stage=LineSetStage.EXTRACTION,
-        reason="Primary-invoice extraction is incomplete: " + "; ".join(problems) + ".",
+        affected_source_line_ids=affected_ids,
+        reason=(
+            "Primary-invoice extraction is incomplete: "
+            + "; ".join(
+                [
+                    *problems,
+                    *(
+                        ["coverage failures=" + ",".join(failure_codes)]
+                        if failure_codes
+                        else []
+                    ),
+                ]
+            )
+            + "."
+        ),
         reviewer_action=(
-            "Recover and review every primary-invoice row before classification, TARIC, or valuation."
+            " ".join(reviewer_actions)
+            if reviewer_actions
+            else "Recover and review every primary-invoice row before classification, TARIC, or valuation."
         ),
     )
     return report.model_copy(

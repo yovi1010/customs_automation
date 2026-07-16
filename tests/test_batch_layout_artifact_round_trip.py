@@ -149,8 +149,8 @@ def test_layout_refresh_preserves_failed_total_check_and_artifact_lineage() -> N
 
     extraction = bundle.invoice_line_extraction
     assert extraction.coverage.line_total_check_passed is False
-    assert extraction.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
-    assert extraction.status == ExtractionRunStatus.NEEDS_REVIEW
+    assert extraction.state == InvoiceLineExtractionState.BLOCKED
+    assert extraction.status == ExtractionRunStatus.BLOCKED
     assert "invoice_total_unreconciled" in extraction.unresolved_gaps
     assert artifact.artifact_id in extraction.input_artifact_ids
 
@@ -742,11 +742,11 @@ def test_packet_merge_synthesizes_missing_legacy_fusion_lineage() -> None:
             "\n".join(
                 [
                     "Commercial Invoice",
-                    f"Invoice Number: INV-MIXED-{index}",
+                    "Invoice Number: INV-MIXED",
                     "| Line | Description | Quantity | Unit | Unit Price | Amount EUR |",
                     "| --- | --- | ---: | --- | ---: | ---: |",
                     f"| 1 | Mixed goods {index} | 1 | kg | 10.00 | 10.00 |",
-                    "Invoice Total EUR 10.00",
+                    "Invoice Total EUR 20.00",
                 ]
             ),
             filename=f"mixed_invoice_{index}.pdf",
@@ -766,10 +766,12 @@ def test_packet_merge_synthesizes_missing_legacy_fusion_lineage() -> None:
         },
     )
     scope = PrimaryInvoiceScope(
+        parent_filename="mixed_invoice_packet.pdf",
         selected_primary_document="mixed_invoice_1.pdf",
         included_segments=[
             PrimaryInvoiceScopeSegment(
                 filename=f"mixed_invoice_{index}.pdf",
+                parent_filename="mixed_invoice_packet.pdf",
                 page_range=[index],
                 document_type=DocumentType.COMMERCIAL_INVOICE,
                 role=(

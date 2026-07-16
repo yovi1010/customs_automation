@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence.models import (
+    DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION,
     ExtractionCoverageReport,
     ExtractionRowInventoryItem,
     ExtractionRunStatus,
@@ -40,6 +41,76 @@ if TYPE_CHECKING:
 
 FUSION_POLICY_VERSION = "invoice-candidate-fusion.v1"
 
+_PROVEN_SOURCE_ROW_EXCLUSION_CODES = frozenset(
+    {
+        "blank_row",
+        "column_header",
+        "duplicate_parser_representation",
+        "non_goods_packaging_note",
+        "repeated_table_header",
+        "separator_row",
+        "subtotal_row",
+        "table_header",
+        "table_separator",
+        "total_row",
+    }
+)
+
+# These gaps describe the output of the deterministic coverage evaluator, not
+# independent source evidence.  A replay must derive them again from the
+# current candidates/inventory so a reviewer correction can clear a stale
+# precision, confirmation, arithmetic, currency, or total failure.
+EVALUATOR_RECOMPUTABLE_GAP_CODES = frozenset(
+    {
+        "candidate_confirmation_required",
+        "candidate_inventory_ownership_conflict",
+        "candidate_material_conflict",
+        "candidate_source_anchor_missing",
+        "candidate_verification_ambiguous",
+        "candidate_verification_disputed",
+        "candidate_verification_missing",
+        "coverage_recompute_required",
+        "currency_check_failed",
+        "currency_reconciliation_failed",
+        "duplicate_identity_unproven",
+        "exact_number_source_precision_unverified",
+        "invoice_declared_subtotal_currency_conflict",
+        "invoice_declared_subtotal_currency_unsupported",
+        "invoice_declared_subtotal_not_authoritative",
+        "invoice_declared_total_currency_conflict",
+        "invoice_declared_total_currency_unsupported",
+        "invoice_declared_total_not_authoritative",
+        "invoice_line_material_field_missing",
+        "invoice_line_material_measure_missing",
+        "invoice_line_number_source_precision_unverified",
+        "invoice_rows_missing",
+        "invoice_total_adjustment_currency_conflict",
+        "invoice_total_adjustment_currency_unsupported",
+        "invoice_total_adjustment_not_authoritative",
+        "invoice_total_adjustment_sign_ambiguous",
+        "invoice_total_freight_adjustment_not_permitted",
+        "invoice_total_insurance_adjustment_not_permitted",
+        "invoice_total_missing_for_reconciliation",
+        "invoice_total_source_precision_unverified",
+        "invoice_total_tax_adjustment_not_permitted",
+        "invoice_total_unreconciled",
+        "invoice_transaction_currency_unsupported",
+        "legacy_invoice_coverage_not_recomputed",
+        "line_total_check_failed",
+        "negative_invoice_row_not_allowed",
+        "prior_line_total_check_failed",
+        "quantity_price_check_failed",
+        "quantity_price_reconciliation_failed",
+        "source_anchor_missing",
+        "source_row_candidate_missing",
+        "source_row_exclusion_candidate_present",
+        "source_row_exclusion_unproven",
+        "source_row_unresolved",
+        "unit_price_calculated_requires_confirmation",
+        "unit_price_inferred_requires_confirmation",
+    }
+)
+
 _SOURCE_PRIORITY: dict[InvoiceLineCandidateSourceKind, int] = {
     "reviewer": 500,
     "layout": 400,
@@ -56,6 +127,76 @@ _MATERIAL_FIELDS = (
     "currency",
     "origin_country",
 )
+
+
+def filter_recomputable_invoice_coverage_gaps(
+    gaps: Sequence[str],
+) -> list[str]:
+    """Return non-evaluator gaps in stable first-seen order.
+
+    Inputs may contain historical display strings, so the same normalization
+    used at the evaluator boundary is applied before ownership is checked.
+    Strategy-attempt failures and the candidate-only review marker are also
+    transient orchestration state rather than durable coverage evidence.
+    """
+
+    retained: list[str] = []
+    for raw_gap in gaps:
+        normalized = re.sub(r"[^a-z0-9]+", "_", raw_gap.casefold()).strip("_")
+        if (
+            not normalized
+            or normalized in EVALUATOR_RECOMPUTABLE_GAP_CODES
+            or normalized == "candidate_review_required"
+            or normalized.startswith("strategy_failed_")
+        ):
+            continue
+        retained.append(normalized)
+    return list(dict.fromkeys(retained))
+
+
+def canonicalize_invoice_coverage_replay_candidates(
+    candidates: Sequence[GoodsLineCandidate],
+    *,
+    prior_coverages: Sequence[ExtractionCoverageReport] = (),
+) -> list[GoodsLineCandidate]:
+    """Remove only confirmation state previously synthesized by coverage.
+
+    The evaluator sets ``requires_confirmation`` when it calculates or infers a
+    unit price.  Feeding that output back as fresh input would otherwise add a
+    new generic candidate-confirmation issue on the next pass.  Prior issue
+    provenance lets the integration boundary distinguish that synthesized flag
+    from an independently supplied candidate confirmation requirement.
+    """
+
+    derived_confirmation_ids = {
+        candidate_id
+        for coverage in prior_coverages
+        for issue in coverage.issues
+        if issue.code
+        in {
+            "unit_price_calculated_requires_confirmation",
+            "unit_price_inferred_requires_confirmation",
+        }
+        for candidate_id in issue.affected_candidate_ids
+    }
+    independent_confirmation_ids = {
+        candidate_id
+        for coverage in prior_coverages
+        for issue in coverage.issues
+        if issue.code == "candidate_confirmation_required"
+        for candidate_id in issue.affected_candidate_ids
+    }
+    canonical: list[GoodsLineCandidate] = []
+    for candidate in candidates:
+        copied = candidate.model_copy(deep=True)
+        if (
+            copied.candidate_id in derived_confirmation_ids
+            and copied.candidate_id not in independent_confirmation_ids
+            and copied.unit_price_origin.value in {"calculated", "inferred"}
+        ):
+            copied.requires_confirmation = False
+        canonical.append(copied)
+    return canonical
 
 
 @dataclass
@@ -394,6 +535,7 @@ def build_coverage_neutral_invoice_extraction(
     document_id: str,
     segment_id: str | None,
     input_artifact_ids: Sequence[str] = (),
+    source_row_inventory: Sequence[ExtractionRowInventoryItem] = (),
 ) -> InvoiceLineExtractionResult:
     """Persist fused candidates while leaving coverage explicitly unevaluated.
 
@@ -461,6 +603,13 @@ def build_coverage_neutral_invoice_extraction(
         if old_candidate_id:
             candidate_id_map[old_candidate_id] = candidate.candidate_id
 
+    if source_row_inventory:
+        row_inventory = _preserve_source_row_inventory(
+            generated=row_inventory,
+            supplied=source_row_inventory,
+            candidate_id_map=candidate_id_map,
+        )
+
     fusion_inputs = [
         item.model_copy(
             deep=True,
@@ -518,7 +667,15 @@ def build_coverage_neutral_invoice_extraction(
                 *prior.unresolved_gaps,
                 *prior.coverage.unresolved_gap_codes,
                 *fusion.unresolved_gap_codes,
-                *(("source_row_anchor_missing",) if inferred_sequences else ()),
+                *(("candidate_source_anchor_missing",) if inferred_sequences else ()),
+                *(
+                    ("source_row_exclusion_candidate_present",)
+                    if any(
+                        item.disposition == "excluded" and item.candidate_ids
+                        for item in row_inventory
+                    )
+                    else ()
+                ),
             ]
         )
     )
@@ -537,11 +694,32 @@ def build_coverage_neutral_invoice_extraction(
     candidate_ids = [candidate.candidate_id for candidate in candidates]
     observation_ids = list(
         dict.fromkeys(
-            observation_id
-            for candidate in candidates
-            for observation_id in candidate.observation_ids
+            [
+                *(
+                    observation_id
+                    for item in row_inventory
+                    for observation_id in item.source_observation_ids
+                ),
+                *(
+                    observation_id
+                    for candidate in candidates
+                    for observation_id in candidate.observation_ids
+                ),
+            ]
         )
     )
+    accepted_candidate_ids = [
+        candidate_id
+        for item in row_inventory
+        if item.disposition == "accepted"
+        for candidate_id in item.candidate_ids
+    ]
+    duplicate_candidate_ids = [
+        candidate_id
+        for item in row_inventory
+        if item.disposition == "duplicate"
+        for candidate_id in item.candidate_ids
+    ]
     schema_inputs = [
         item for item in fusion_inputs if item.source_kind == "schema_agent"
     ]
@@ -567,14 +745,15 @@ def build_coverage_neutral_invoice_extraction(
             )
         )
     coverage = ExtractionCoverageReport(
+        legacy_shadow=prior.coverage.legacy_shadow,
         status=status,
         line_state=state,
         invoice_signal_count=prior.coverage.invoice_signal_count,
         source_table_count=prior.coverage.source_table_count,
         source_row_signal_count=len(row_inventory),
         candidate_row_count=len(candidate_ids),
-        accepted_row_count=len(candidate_ids),
-        duplicate_candidate_count=0,
+        accepted_row_count=len(accepted_candidate_ids),
+        duplicate_candidate_count=len(duplicate_candidate_ids),
         material_field_missing=[] if candidates else ["line_items"],
         unresolved_gap_codes=gaps,
         quantity_price_checks_passed=None,
@@ -582,7 +761,8 @@ def build_coverage_neutral_invoice_extraction(
         currency_check_passed=None,
         source_anchor_check_passed=bool(candidates) and not inferred_sequences,
         candidate_row_ids=candidate_ids,
-        accepted_candidate_ids=candidate_ids,
+        accepted_candidate_ids=accepted_candidate_ids,
+        duplicate_candidate_ids=duplicate_candidate_ids,
         input_observation_ids=observation_ids,
     )
     return InvoiceLineExtractionResult(
@@ -615,6 +795,168 @@ def build_coverage_neutral_invoice_extraction(
         state=state,
         coverage_invariants_passed=False,
         unresolved_gaps=gaps,
+        coverage_inputs=prior.coverage_inputs.model_copy(deep=True),
+    )
+
+
+def _preserve_source_row_inventory(
+    *,
+    generated: Sequence[ExtractionRowInventoryItem],
+    supplied: Sequence[ExtractionRowInventoryItem],
+    candidate_id_map: dict[str, str],
+) -> list[ExtractionRowInventoryItem]:
+    """Retain excluded/unresolved evidence rows around fused candidates."""
+
+    generated_by_row = {item.source_row_id: item for item in generated}
+    generated_by_candidate = {
+        candidate_id: item
+        for item in generated
+        for candidate_id in item.candidate_ids
+    }
+    known_candidates = set(generated_by_candidate)
+    result: list[ExtractionRowInventoryItem] = []
+    owned_candidates: set[str] = set()
+    used_rows: set[str] = set()
+    used_sequences: set[int] = set()
+    for supplied_item in sorted(
+        supplied,
+        key=lambda item: (item.source_sequence, item.source_row_id),
+    ):
+        mapped_ids = tuple(
+            dict.fromkeys(
+                candidate_id_map.get(candidate_id, candidate_id)
+                for candidate_id in supplied_item.candidate_ids
+                if candidate_id_map.get(candidate_id, candidate_id)
+                in known_candidates
+            )
+        )
+        matched = generated_by_row.get(supplied_item.source_row_id)
+        if matched is None:
+            matched = next(
+                (
+                    generated_by_candidate[candidate_id]
+                    for candidate_id in mapped_ids
+                    if candidate_id in generated_by_candidate
+                ),
+                None,
+            )
+        if matched is not None:
+            mapped_ids = matched.candidate_ids
+            source_row_id = matched.source_row_id
+            observation_ids = tuple(
+                dict.fromkeys(
+                    [
+                        *supplied_item.source_observation_ids,
+                        *matched.source_observation_ids,
+                    ]
+                )
+            )
+            disposition, reason_codes = _preserved_source_row_disposition(
+                supplied_item,
+                generated_disposition=matched.disposition,
+            )
+        else:
+            source_row_id = supplied_item.source_row_id
+            observation_ids = supplied_item.source_observation_ids
+            disposition, reason_codes = _preserved_source_row_disposition(
+                supplied_item,
+                generated_disposition=None,
+            )
+            if disposition is None:
+                continue
+        mapped_ids = tuple(
+            candidate_id
+            for candidate_id in mapped_ids
+            if candidate_id not in owned_candidates
+        )
+        if not mapped_ids and disposition in {"accepted", "duplicate"}:
+            # Candidate-bearing rows are regenerated from the active fusion.
+            # An unmapped prior accepted row is stale representation lineage,
+            # not new unresolved source evidence.
+            continue
+        if source_row_id in used_rows:
+            continue
+        sequence = supplied_item.source_sequence
+        if sequence in used_sequences:
+            sequence = max(used_sequences, default=0) + 1
+        result.append(
+            supplied_item.model_copy(
+                update={
+                    "source_row_id": source_row_id,
+                    "source_sequence": sequence,
+                    "candidate_ids": mapped_ids,
+                    "source_observation_ids": observation_ids,
+                    "disposition": disposition,
+                    "reason_codes": tuple(dict.fromkeys(reason_codes)),
+                    "disposition_proof_origin": (
+                        supplied_item.disposition_proof_origin
+                        if disposition == "excluded"
+                        else None
+                    ),
+                    "disposition_proof_version": (
+                        supplied_item.disposition_proof_version
+                        if disposition == "excluded"
+                        else ""
+                    ),
+                },
+                deep=True,
+            )
+        )
+        owned_candidates.update(mapped_ids)
+        used_rows.add(source_row_id)
+        used_sequences.add(sequence)
+    for generated_item in generated:
+        missing_ids = tuple(
+            candidate_id
+            for candidate_id in generated_item.candidate_ids
+            if candidate_id not in owned_candidates
+        )
+        if not missing_ids:
+            continue
+        sequence = generated_item.source_sequence
+        if sequence in used_sequences:
+            sequence = max(used_sequences, default=0) + 1
+        result.append(
+            generated_item.model_copy(
+                update={"source_sequence": sequence, "candidate_ids": missing_ids},
+                deep=True,
+            )
+        )
+        owned_candidates.update(missing_ids)
+        used_sequences.add(sequence)
+    return sorted(result, key=lambda item: (item.source_sequence, item.source_row_id))
+
+
+def _preserved_source_row_disposition(
+    supplied_item: ExtractionRowInventoryItem,
+    *,
+    generated_disposition: str | None,
+) -> tuple[str | None, list[str]]:
+    """Return a conservative disposition for supplied source-row evidence."""
+
+    reasons = list(supplied_item.reason_codes)
+    if supplied_item.disposition in {"accepted", "duplicate"}:
+        if generated_disposition is None:
+            return None, reasons
+        return generated_disposition, reasons
+    if supplied_item.disposition == "unresolved":
+        return "unresolved", reasons
+    if _source_row_exclusion_is_proven(supplied_item):
+        return "excluded", reasons
+    reasons.append("unrecognized_exclusion_reason")
+    return "unresolved", reasons
+
+
+def _source_row_exclusion_is_proven(
+    item: ExtractionRowInventoryItem,
+) -> bool:
+    """Return whether deterministic reason codes justify excluding a row."""
+
+    return bool(
+        item.disposition_proof_origin == "deterministic_source_semantics"
+        and item.disposition_proof_version
+        == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+        and _PROVEN_SOURCE_ROW_EXCLUSION_CODES & set(item.reason_codes)
     )
 
 

@@ -14,9 +14,6 @@ from app.pages.batch.fasthtml_routes import (
     _packet_queue_item_choices,
     _packet_review_checklist_label,
 )
-from customs_assistant.batch.document_intelligence.packet_consistency import (
-    PacketConsistencyReviewer,
-)
 from customs_assistant.batch.declaration_lines import (
     NormalizedDeclarationLine,
     normalize_declaration_lines,
@@ -29,6 +26,29 @@ from customs_assistant.batch.declaration_valuation import (
     declaration_valuation_input_from_bundle,
     value_declaration_lines_from_bundle,
 )
+from customs_assistant.batch.document_intelligence import (
+    DocumentInput,
+    DocumentObjectExtractionAgent,
+    DocumentReconciler,
+    DocumentRecord,
+    DocumentRole,
+    DocumentTriageGroup,
+    DocumentTriageResult,
+    DocumentType,
+    DocumentValidationEngine,
+    build_packet_document_checklist,
+    get_review_schema,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    PacketDocumentChecklistStatus,
+    SchemaExtractionResult,
+    SchemaFieldValue,
+    SchemaLineItem,
+)
+from customs_assistant.batch.document_intelligence.packet_consistency import (
+    PacketConsistencyReviewer,
+)
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueueItem,
     ReviewQueueSourceReference,
@@ -40,27 +60,7 @@ from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
 )
-from customs_assistant.batch.document_intelligence import (
-    DocumentInput,
-    DocumentRecord,
-    DocumentReconciler,
-    DocumentObjectExtractionAgent,
-    DocumentRole,
-    DocumentTriageGroup,
-    DocumentTriageResult,
-    DocumentType,
-    DocumentValidationEngine,
-    build_packet_document_checklist,
-    get_review_schema,
-)
 from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
-from customs_assistant.batch.document_intelligence.models import (
-    DocumentBundle,
-    PacketDocumentChecklistStatus,
-    SchemaExtractionResult,
-    SchemaFieldValue,
-    SchemaLineItem,
-)
 from customs_assistant.core.config import get_config
 from customs_assistant.core.models import (
     ConfidenceLevel,
@@ -90,6 +90,41 @@ PE - HDPE PIPE - HOSTALEN CRP100 BLACK 23,375 MT EUR 1.100,00/MT EUR 25.712,50
 TOTAL 23,375 MT EUR 1.100,00/MT EUR 25.712,50
 PAYMENT TERM CASH IN ADVANCE
 """
+
+
+def test_set8_continuation_header_and_subtotal_are_not_goods_rows() -> None:
+    """Repeated table structure remains evidence without inflating line count."""
+
+    text = """
+    COMMERCIAL INVOICE
+    | Description | Quantity | Unit | Unit price USD | Amount USD |
+    | --- | ---: | --- | ---: | ---: |
+    | PHOSPHORIC ACID 85 PCT | 13.3 | MT | 810.00 | 10773.00 |
+    | SUBTOTAL | | | | 10773.00 |
+    | Description | Quantity | Unit | Unit price USD | Amount USD |
+    | --- | ---: | --- | ---: | ---: |
+    | PHOSPHORIC ACID 85 PCT | 39.6 | MT | 785.00 | 31086.00 |
+    Invoice total USD 41859.00
+    """
+
+    bundle = DocumentReconciler().reconcile_text(
+        text,
+        filename="SET_8_continuation_invoice.pdf",
+        source_type="synthetic",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert len(bundle.invoice_line_extraction.candidates) == 2
+    assert sum(
+        Decimal(str(candidate.value))
+        for candidate in bundle.invoice_line_extraction.candidates
+        if candidate.value is not None
+    ) == Decimal("41859.00")
+    assert all(
+        "description" not in candidate.description.casefold()
+        and "subtotal" not in candidate.description.casefold()
+        for candidate in bundle.invoice_line_extraction.candidates
+    )
 
 
 ATR_MOVEMENT_CERTIFICATE = """

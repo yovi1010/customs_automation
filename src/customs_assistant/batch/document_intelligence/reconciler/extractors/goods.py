@@ -17,9 +17,16 @@ from customs_assistant.batch.document_intelligence.merging import (
 )
 from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
     effective_candidate_currency,
+    filter_recomputable_invoice_coverage_gaps,
     fuse_invoice_line_candidates,
 )
+from customs_assistant.batch.document_intelligence.extraction_coverage import (
+    INVOICE_COVERAGE_EVALUATOR_VERSION,
+    canonicalize_invoice_coverage_evaluation_input,
+    evaluate_invoice_line_coverage,
+)
 from customs_assistant.batch.document_intelligence.models import (
+    DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION,
     DeclarationFact,
     DeclarationFactBundle,
     DeclarationFactCategory,
@@ -35,7 +42,10 @@ from customs_assistant.batch.document_intelligence.models import (
     ExtractionCoverageReport,
     ExtractionRowInventoryItem,
     ExtractionRunStatus,
+    FieldValueOrigin,
     GoodsLineCandidate,
+    InvoiceCoverageEvaluationInput,
+    InvoiceCoverageReplayInputs,
     InvoiceLineCandidateAlternative,
     InvoiceLineCandidateBatch,
     InvoiceLineFusionInput,
@@ -45,9 +55,13 @@ from customs_assistant.batch.document_intelligence.models import (
     InvoiceLineStrategyAttempt,
     OcrTable,
     OcrTableRow,
+    ReviewTotalsMode,
     TransportEvidence,
     ValuationEvidence,
     stamp_goods_candidate_source_identity,
+)
+from customs_assistant.batch.document_intelligence.review_schemas import (
+    get_review_schema,
 )
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
@@ -60,7 +74,13 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     party_aliases,
 )
 from customs_assistant.core.log_safety import log_safe_event
-from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.core.observations import (
+    ExactCustomsNumber,
+    ExtractionSourceRowIdentity,
+    build_extraction_candidate_id,
+    build_extraction_observation_id,
+    build_extraction_source_row_id,
+)
 from customs_assistant.batch.document_intelligence.table_columns import (
     resolve_table_column_role,
 )
@@ -83,6 +103,21 @@ from customs_assistant.core.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+_PROVEN_INVOICE_ROW_EXCLUSION_CODES = frozenset(
+    {
+        "blank_row",
+        "column_header",
+        "duplicate_parser_representation",
+        "non_goods_packaging_note",
+        "repeated_table_header",
+        "separator_row",
+        "subtotal_row",
+        "table_header",
+        "table_separator",
+        "total_row",
+    }
+)
 
 
 class _OcrHtmlTableParser(HTMLParser):
@@ -536,6 +571,13 @@ class GoodsExtractorMixin:
             if not candidates
             else InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
         )
+        source_row_inventory = self._invoice_table_row_inventory(
+            candidates=candidates,
+            tables=tables,
+            document_id=applied_document_id,
+            segment_id=segment_id,
+            language_codes=applied_language_codes,
+        )
         return self._build_current_invoice_line_extraction_result(
             normalized_text=normalized_text,
             document_id=applied_document_id,
@@ -552,6 +594,7 @@ class GoodsExtractorMixin:
             coverage_invariants_passed=False,
             unresolved_gaps=unresolved_gaps,
             recompute_coverage_after_fusion=True,
+            row_inventory_override=(source_row_inventory or None),
         )
 
     def _assign_deterministic_representation_aliases(
@@ -637,6 +680,327 @@ class GoodsExtractorMixin:
         )
         return "\x1f".join((*source_scope, *material))
 
+    def _invoice_table_row_inventory(
+        self,
+        *,
+        candidates: Sequence[GoodsLineCandidate],
+        tables: Sequence[OcrTable],
+        document_id: str,
+        segment_id: str | None,
+        language_codes: list[str],
+    ) -> list[ExtractionRowInventoryItem]:
+        """Inventory every row in a deterministically recognized goods table."""
+
+        primary_candidates: dict[str, GoodsLineCandidate] = {}
+        secondary_candidate_rows: set[str] = set()
+        continuation_excerpts = {
+            re.sub(r"\s+", " ", provenance.excerpt).casefold().strip()
+            for candidate in candidates
+            for provenance in candidate.provenance
+            if provenance.excerpt.strip()
+        }
+        for candidate in candidates:
+            identities = [
+                identity
+                for provenance in candidate.provenance
+                if (
+                    identity := self._invoice_provenance_row_identity(
+                        provenance,
+                        document_id=document_id,
+                        segment_id=segment_id,
+                    )
+                )
+                is not None
+            ]
+            if not identities or not candidate.candidate_id:
+                continue
+            primary_index = next(
+                (
+                    index
+                    for index, identity in enumerate(identities)
+                    if build_extraction_candidate_id(
+                        identity,
+                        candidate_kind="source_row",
+                    )
+                    == candidate.candidate_id
+                ),
+                0,
+            )
+            primary_row_id = build_extraction_source_row_id(
+                identities[primary_index]
+            )
+            primary_candidates.setdefault(primary_row_id, candidate)
+            secondary_candidate_rows.update(
+                build_extraction_source_row_id(identity)
+                for index, identity in enumerate(identities)
+                if index != primary_index
+            )
+
+        inventory: list[ExtractionRowInventoryItem] = []
+        source_sequence = 0
+        for table in tables:
+            header_index, roles = self._table_header_roles(table, language_codes)
+            if table.source_format == "plain" and table.rows:
+                header_index = 0
+            if header_index is None:
+                continue
+            for row_index, row in enumerate(table.rows):
+                identity = self._invoice_table_row_identity(
+                    table,
+                    row,
+                    row_index=row_index,
+                    document_id=document_id,
+                    segment_id=segment_id,
+                )
+                source_sequence += 1
+                source_row_id = build_extraction_source_row_id(identity)
+                observation_id = build_extraction_observation_id(identity)
+                candidate = primary_candidates.get(source_row_id)
+                if candidate is not None:
+                    inventory.append(
+                        ExtractionRowInventoryItem(
+                            source_row_id=source_row_id,
+                            source_sequence=source_sequence,
+                            candidate_ids=(candidate.candidate_id,),
+                            source_observation_ids=tuple(
+                                dict.fromkeys(
+                                    [*candidate.observation_ids, observation_id]
+                                )
+                            ),
+                            disposition="accepted",
+                            reason_codes=("source_row_candidate",),
+                        )
+                    )
+                    continue
+                if source_row_id in secondary_candidate_rows:
+                    disposition = "excluded"
+                    reason_code = "duplicate_parser_representation"
+                else:
+                    disposition, reason_code = self._invoice_table_row_disposition(
+                        row,
+                        row_index=row_index,
+                        header_index=header_index,
+                        roles=roles,
+                        language_codes=language_codes,
+                        continuation_excerpts=continuation_excerpts,
+                    )
+                inventory.append(
+                    ExtractionRowInventoryItem(
+                        source_row_id=source_row_id,
+                        source_sequence=source_sequence,
+                        source_observation_ids=(observation_id,),
+                        disposition=disposition,
+                        reason_codes=(reason_code,),
+                        disposition_proof_origin=(
+                            "deterministic_source_semantics"
+                            if disposition == "excluded"
+                            and reason_code
+                            in _PROVEN_INVOICE_ROW_EXCLUSION_CODES
+                            else None
+                        ),
+                        disposition_proof_version=(
+                            DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+                            if disposition == "excluded"
+                            and reason_code
+                            in _PROVEN_INVOICE_ROW_EXCLUSION_CODES
+                            else ""
+                        ),
+                    )
+                )
+        return inventory
+
+    def _invoice_table_row_disposition(
+        self,
+        row: OcrTableRow,
+        *,
+        row_index: int,
+        header_index: int,
+        roles: dict[str, list[int]],
+        language_codes: list[str],
+        continuation_excerpts: set[str],
+    ) -> tuple[str, str]:
+        """Return a conservative deterministic disposition for one table row."""
+
+        row_text = " ".join(cell for cell in row.cells if cell).strip()
+        normalized = re.sub(
+            r"\s+",
+            " ",
+            row_text or row.excerpt.strip(),
+        ).strip()
+        if row_index < header_index:
+            return "excluded", "non_goods_preamble"
+        if row_index == header_index:
+            return "excluded", "table_header"
+        if self._row_repeats_goods_header(row, language_codes):
+            return "excluded", "repeated_table_header"
+        if not normalized:
+            return "excluded", "blank_row"
+        if re.fullmatch(r"[-_=:;|\s]+", normalized):
+            return "excluded", "separator_row"
+        description = (
+            self._description_from_cells(row, roles)
+            if roles and row.cells
+            else normalized
+        )
+        total_reason = self._invoice_total_label_row_reason(description)
+        if total_reason is not None:
+            return "excluded", total_reason
+        if (
+            self._invoice_non_goods_note_row_reason(description) is not None
+            and self._invoice_note_row_has_no_material_cells(row, roles)
+        ):
+            return "excluded", "non_goods_packaging_note"
+        if any(
+            excerpt
+            and normalized.casefold() in excerpt
+            and normalized.casefold() != excerpt
+            for excerpt in continuation_excerpts
+        ):
+            return "excluded", "description_continuation"
+        if description and self._non_goods_description(description):
+            return "unresolved", "non_goods_supporting_row_unverified"
+        if any(character.isalpha() for character in normalized):
+            return "unresolved", "unclassified_goods_row"
+        return "unresolved", "unclassified_invoice_row"
+
+    @staticmethod
+    def _invoice_total_label_row_reason(value: str | None) -> str | None:
+        """Recognize only closed, label-like subtotal and total rows."""
+
+        if not value:
+            return None
+        normalized = re.sub(r"\s+", " ", value).casefold().strip(" :-=")
+        amount_suffix = (
+            r"(?:\s*[:=-]?\s*(?:[a-z]{3}\s*)?"
+            r"[-+]?\d[\d\s.,']*(?:\s*[a-z]{3})?)?"
+        )
+        subtotal_label = (
+            r"(?:sub[ -]?total(?:\s+(?:amount|value))?|zwischensumme)"
+        )
+        total_label = (
+            r"(?:(?:invoice|grand|goods)\s+(?:total|value)"
+            r"(?:\s+amount)?|total(?:\s+(?:amount|value))?|"
+            r"summe|toplam|общо|vat(?:\s+(?:amount|total))?|"
+            r"tax(?:\s+(?:amount|total))?)"
+        )
+        if re.fullmatch(subtotal_label + amount_suffix, normalized):
+            return "subtotal_row"
+        if re.fullmatch(total_label + amount_suffix, normalized):
+            return "total_row"
+        return None
+
+    @staticmethod
+    def _invoice_non_goods_note_row_reason(value: str | None) -> str | None:
+        """Recognize an explicit packaging-note label, never a goods name."""
+
+        if not value:
+            return None
+        normalized = re.sub(r"\s+", " ", value).casefold().strip()
+        if re.match(
+            r"^(?:packaging|packing|package)\s+"
+            r"(?:note|notes|remark|remarks|information)\s*:",
+            normalized,
+        ):
+            return "non_goods_packaging_note"
+        return None
+
+    @staticmethod
+    def _invoice_note_row_has_no_material_cells(
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+    ) -> bool:
+        """Return whether a labelled note has no commercial row values."""
+
+        if not row.cells:
+            return True
+        description_indices = set(roles.get("description", []))
+        if not description_indices:
+            if len(row.cells) == 1:
+                description_indices = {0}
+            else:
+                return False
+        return not any(
+            cell.strip()
+            for index, cell in enumerate(row.cells)
+            if index not in description_indices
+        )
+
+    @staticmethod
+    def _invoice_table_row_identity(
+        table: OcrTable,
+        row: OcrTableRow,
+        *,
+        row_index: int,
+        document_id: str,
+        segment_id: str | None,
+    ) -> ExtractionSourceRowIdentity:
+        """Return the canonical identity of one normalized OCR table row."""
+
+        page_number = (
+            row.page_number
+            if row.page_number is not None and row.page_number > 0
+            else None
+        )
+        row_number = (
+            row.row_number
+            if row.row_number is not None and row.row_number > 0
+            else row_index + 1
+        )
+        line_number = (
+            row.line_number
+            if row.line_number is not None and row.line_number > 0
+            else None
+        )
+        return ExtractionSourceRowIdentity(
+            document_id=document_id,
+            segment_id=segment_id,
+            page_id=(f"page-{page_number}" if page_number is not None else None),
+            page_number=page_number,
+            table_id=table.table_id,
+            row_number=row_number,
+            line_number=line_number,
+        )
+
+    @staticmethod
+    def _invoice_provenance_row_identity(
+        provenance: EvidenceProvenance,
+        *,
+        document_id: str,
+        segment_id: str | None,
+    ) -> ExtractionSourceRowIdentity | None:
+        """Return a positioned identity from candidate provenance when present."""
+
+        row_number = (
+            provenance.row_number
+            if provenance.row_number is not None and provenance.row_number > 0
+            else None
+        )
+        line_number = (
+            provenance.line_number
+            if provenance.line_number is not None and provenance.line_number > 0
+            else None
+        )
+        if row_number is None and line_number is None and not provenance.cell_ids:
+            return None
+        page_number = (
+            provenance.page_number
+            if provenance.page_number is not None and provenance.page_number > 0
+            else None
+        )
+        return ExtractionSourceRowIdentity(
+            document_id=provenance.source_document_id or document_id,
+            segment_id=provenance.source_segment_id or segment_id,
+            page_id=(
+                provenance.page_id
+                or (f"page-{page_number}" if page_number is not None else None)
+            ),
+            page_number=page_number,
+            table_id=provenance.table_id or None,
+            row_number=row_number,
+            line_number=line_number,
+            cell_ids=tuple(sorted(set(provenance.cell_ids))),
+        )
+
     def _build_current_invoice_line_extraction_result(
         self,
         *,
@@ -661,9 +1025,18 @@ class GoodsExtractorMixin:
         prior_line_total_check_passed: bool | None = None,
         prior_currency_check_passed: bool | None = None,
         recompute_coverage_after_fusion: bool = False,
+        row_inventory_override: Sequence[ExtractionRowInventoryItem] | None = None,
+        declared_total: ExactCustomsNumber | None = None,
+        declared_subtotal: ExactCustomsNumber | None = None,
+        transaction_currency: str | None = None,
+        explicit_currency_conversion: bool = False,
+        allow_negative_rows: bool = False,
+        coverage_inputs: InvoiceCoverageReplayInputs | None = None,
+        prior_coverage: ExtractionCoverageReport | None = None,
     ) -> InvoiceLineExtractionResult:
-        """Build a current, source-anchored invoice extraction contract."""
+        """Build an invoice extraction using the authoritative coverage gate."""
 
+        candidates = [candidate.model_copy(deep=True) for candidate in candidates]
         applied_gaps = list(dict.fromkeys(unresolved_gaps or []))
         row_inventory: list[ExtractionRowInventoryItem] = []
         inferred_anchor_sequences: set[int] = set()
@@ -722,6 +1095,19 @@ class GoodsExtractorMixin:
                     )
                 row_inventory.append(inventory_item)
 
+        row_inventory = self._merge_invoice_coverage_inventory(
+            generated=row_inventory,
+            supplied=row_inventory_override,
+            candidate_id_map=candidate_id_map,
+        )
+        if any(
+            item.disposition == "excluded" and item.candidate_ids
+            for item in row_inventory
+        ):
+            applied_gaps.append("source_row_exclusion_candidate_present")
+        if any(item.disposition == "unresolved" for item in row_inventory):
+            applied_gaps.append("source_row_unresolved")
+
         applied_fusion_inputs = [
             item.model_copy(
                 deep=True,
@@ -759,14 +1145,7 @@ class GoodsExtractorMixin:
             for item in (merge_diagnostics or [])
         ]
 
-        source_anchors_complete = (
-            bool(candidates) and len(row_inventory) == len(candidates) and not inferred_anchor_sequences
-        )
-        if candidates and not source_anchors_complete:
-            applied_gaps.append("source_row_anchor_missing")
-            state = InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW
-            coverage_invariants_passed = False
-
+        source_anchors_complete = bool(candidates) and not inferred_anchor_sequences
         quantity_price_check = self._conservative_invoice_check(
             self._invoice_quantity_price_check(candidates),
             prior_quantity_price_checks_passed,
@@ -776,15 +1155,21 @@ class GoodsExtractorMixin:
             prior_currency_check_passed,
         )
         line_total_check = self._conservative_invoice_check(
-            self._invoice_line_total_check(
-                normalized_text,
-                candidates,
-            ),
+            self._invoice_line_total_check(normalized_text, candidates),
             prior_line_total_check_passed,
         )
+        if (
+            prior_line_total_check_passed is False
+            and self._invoice_line_total_check(normalized_text, candidates) is None
+        ):
+            applied_gaps.append("prior_line_total_check_failed")
         exact_number_review_required = any(
             exact_number is not None
-            and (exact_number.ambiguous or exact_number.requires_review or exact_number.migrated_from_float)
+            and (
+                exact_number.ambiguous
+                or exact_number.requires_review
+                or exact_number.migrated_from_float
+            )
             for candidate in candidates
             for exact_number in (
                 candidate.exact_quantity,
@@ -793,15 +1178,10 @@ class GoodsExtractorMixin:
             )
         )
         material_measure_missing = any(
-            (
-                candidate.exact_value is None
-                and candidate.value is None
-            )
+            candidate.exact_value is None
+            and candidate.value is None
             and not (
-                (
-                    candidate.exact_quantity is not None
-                    or candidate.quantity is not None
-                )
+                (candidate.exact_quantity is not None or candidate.quantity is not None)
                 and (
                     candidate.exact_unit_price is not None
                     or candidate.unit_price is not None
@@ -830,6 +1210,8 @@ class GoodsExtractorMixin:
             )
             for candidate in candidates
         )
+        if not source_anchors_complete and candidates:
+            applied_gaps.append("candidate_source_anchor_missing")
         if quantity_price_check is False:
             applied_gaps.append("quantity_price_reconciliation_failed")
         if currency_check is False:
@@ -839,88 +1221,245 @@ class GoodsExtractorMixin:
         if exact_number_review_required:
             applied_gaps.append("exact_number_source_precision_unverified")
         if material_measure_missing:
-            applied_gaps.append("invoice_line_material_measure_missing")
+            applied_gaps.append("invoice_line_material_field_missing")
         if material_currency_missing:
-            applied_gaps.append("invoice_line_currency_missing")
+            applied_gaps.append("invoice_line_material_field_missing")
         applied_gaps = list(dict.fromkeys(applied_gaps))
+
+        legacy_state = state
+        legacy_passed = coverage_invariants_passed
+        if candidates and not source_anchors_complete:
+            legacy_state = InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW
+            legacy_passed = False
         if (
             recompute_coverage_after_fusion
             and candidates
             and source_anchors_complete
             and not applied_gaps
         ):
-            state = InvoiceLineExtractionState.COMPLETE
-            coverage_invariants_passed = True
-        if candidates and applied_gaps and state == InvoiceLineExtractionState.COMPLETE:
-            state = InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
-            coverage_invariants_passed = False
-
-        status = status_override or {
+            legacy_state = InvoiceLineExtractionState.COMPLETE
+            legacy_passed = True
+        if applied_gaps and legacy_state == InvoiceLineExtractionState.COMPLETE:
+            legacy_state = InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+            legacy_passed = False
+        if status_override in {ExtractionRunStatus.FAILED, ExtractionRunStatus.NOT_CHECKED}:
+            legacy_state = InvoiceLineExtractionState.BLOCKED
+            legacy_passed = False
+        legacy_status = status_override or {
             InvoiceLineExtractionState.COMPLETE: ExtractionRunStatus.COMPLETE,
-            InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY: (ExtractionRunStatus.NEEDS_REVIEW),
-            InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW: (ExtractionRunStatus.NEEDS_REVIEW),
+            InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY: ExtractionRunStatus.NEEDS_REVIEW,
+            InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW: ExtractionRunStatus.NEEDS_REVIEW,
             InvoiceLineExtractionState.BLOCKED: ExtractionRunStatus.BLOCKED,
-        }[state]
+        }[legacy_state]
         candidate_ids = [candidate.candidate_id for candidate in candidates]
         input_observation_ids = list(
-            dict.fromkeys(observation_id for candidate in candidates for observation_id in candidate.observation_ids)
+            dict.fromkeys(
+                [
+                    *(
+                        observation_id
+                        for item in row_inventory
+                        for observation_id in item.source_observation_ids
+                    ),
+                    *(
+                        observation_id
+                        for candidate in candidates
+                        for observation_id in candidate.observation_ids
+                    ),
+                ]
+            )
         )
-        requested_keys, not_found_keys = self._invoice_candidate_field_accounting(candidates)
-        unresolved_keys: list[str] = []
-        if not candidates and status == ExtractionRunStatus.NOT_CHECKED:
-            requested_keys = []
-            not_found_keys = []
-        elif not candidates:
-            requested_keys = ["line_items[*].description"]
-            unresolved_keys = ["line_items[*].description"]
-        elif not source_anchors_complete:
-            unresolved_keys = [
-                f"line_items[{candidate.candidate_id}].source_anchor"
-                for source_sequence, candidate in enumerate(candidates, 1)
-                if not candidate.observation_ids or source_sequence in inferred_anchor_sequences
-            ]
-            requested_keys.extend(unresolved_keys)
-
-        material_field_missing = []
-        if not candidates and status != ExtractionRunStatus.NOT_CHECKED:
-            material_field_missing.append("line_items")
-        if material_measure_missing:
-            material_field_missing.append("line_items[*].value_or_quantity_price")
-        if material_currency_missing:
-            material_field_missing.append("line_items[*].currency")
-        coverage = ExtractionCoverageReport(
-            status=status,
-            line_state=state,
+        accepted_ids = [
+            candidate_id
+            for item in row_inventory
+            if item.disposition == "accepted"
+            for candidate_id in item.candidate_ids
+        ]
+        duplicate_ids = [
+            candidate_id
+            for item in row_inventory
+            if item.disposition == "duplicate"
+            for candidate_id in item.candidate_ids
+        ]
+        legacy_coverage = ExtractionCoverageReport(
+            status=legacy_status,
+            line_state=legacy_state,
             invoice_signal_count=self._invoice_signal_count(normalized_text),
             source_table_count=len(tables),
             source_row_signal_count=len(row_inventory),
             candidate_row_count=len(candidate_ids),
-            accepted_row_count=len(candidate_ids),
-            duplicate_candidate_count=0,
-            material_field_missing=material_field_missing,
+            accepted_row_count=len(accepted_ids),
+            duplicate_candidate_count=len(duplicate_ids),
+            material_field_missing=(
+                (["line_items"] if not candidates else [])
+                + (["line_items[*].value_or_quantity_price"] if material_measure_missing else [])
+                + (["line_items[*].currency"] if material_currency_missing else [])
+            ),
             unresolved_gap_codes=applied_gaps,
             quantity_price_checks_passed=quantity_price_check,
             line_total_check_passed=line_total_check,
             currency_check_passed=currency_check,
             source_anchor_check_passed=source_anchors_complete,
             candidate_row_ids=candidate_ids,
-            accepted_candidate_ids=candidate_ids,
+            accepted_candidate_ids=accepted_ids,
+            duplicate_candidate_ids=duplicate_ids,
             input_observation_ids=input_observation_ids,
+        )
+        active_gaps, cross_document_warnings = self._invoice_coverage_gap_inputs(
+            applied_gaps
+        )
+        source_declared_total = self._invoice_declared_total_exact(
+            normalized_text,
+            candidates,
+        )
+        replay_inputs = (
+            coverage_inputs.model_copy(deep=True)
+            if coverage_inputs is not None
+            else None
+        )
+        inferred_currency = self._single_invoice_currency(candidates)
+        invoice_policy = get_review_schema(
+            DocumentType.COMMERCIAL_INVOICE
+        ).totals_policy.model_copy(deep=True)
+        if replay_inputs is None:
+            initial_total = declared_total or source_declared_total
+            replay_inputs = InvoiceCoverageReplayInputs(
+                declared_total=initial_total,
+                declared_total_origin=(
+                    FieldValueOrigin.PRINTED
+                    if initial_total is not None
+                    else FieldValueOrigin.MISSING
+                ),
+                declared_subtotal=declared_subtotal,
+                declared_subtotal_origin=(
+                    FieldValueOrigin.PRINTED
+                    if declared_subtotal is not None
+                    else FieldValueOrigin.MISSING
+                ),
+                transaction_currency=transaction_currency or inferred_currency,
+                transaction_currency_origin=(
+                    FieldValueOrigin.PRINTED
+                    if transaction_currency
+                    else FieldValueOrigin.INFERRED
+                    if inferred_currency
+                    else FieldValueOrigin.MISSING
+                ),
+                totals_policy=invoice_policy,
+                explicit_currency_conversion=explicit_currency_conversion,
+                allow_negative_rows=allow_negative_rows,
+            )
+        if source_declared_total is not None:
+            replay_updates: dict[str, object] = {}
+            if (
+                replay_inputs.declared_total is None
+                or replay_inputs.declared_total_origin
+                in {
+                    FieldValueOrigin.CALCULATED,
+                    FieldValueOrigin.INFERRED,
+                    FieldValueOrigin.MISSING,
+                }
+            ):
+                replay_updates.update(
+                    declared_total=source_declared_total,
+                    declared_total_origin=FieldValueOrigin.PRINTED,
+                )
+            if replay_inputs.totals_policy.mode is ReviewTotalsMode.NONE:
+                replay_updates["totals_policy"] = invoice_policy
+            if replay_inputs.transaction_currency is None and inferred_currency:
+                replay_updates.update(
+                    transaction_currency=inferred_currency,
+                    transaction_currency_origin=FieldValueOrigin.INFERRED,
+                )
+            if replay_updates:
+                replay_inputs = replay_inputs.model_copy(
+                    update=replay_updates,
+                    deep=True,
+                )
+        replay_is_active = replay_inputs is not None
+        persisted_replay_inputs = replay_inputs or InvoiceCoverageReplayInputs()
+        replay_gap = persisted_replay_inputs.total_reconciliation_gap_code
+        if replay_gap is not None:
+            active_gaps.append(replay_gap)
+        applied_total = (
+            persisted_replay_inputs.evaluation_declared_total
+            if replay_is_active
+            else declared_total or source_declared_total
+        )
+        applied_subtotal = (
+            persisted_replay_inputs.evaluation_declared_subtotal
+            if replay_is_active
+            else declared_subtotal
+        )
+        applied_transaction_currency = (
+            persisted_replay_inputs.evaluation_transaction_currency
+            if replay_is_active
+            else transaction_currency
+        ) or transaction_currency or self._single_invoice_currency(candidates)
+        applied_explicit_conversion = (
+            persisted_replay_inputs.explicit_currency_conversion
+            if replay_is_active
+            else explicit_currency_conversion
+        )
+        applied_allow_negative_rows = (
+            persisted_replay_inputs.allow_negative_rows
+            if replay_is_active
+            else allow_negative_rows
+        )
+        shadow_coverage = prior_coverage or legacy_coverage
+        shadow_passed = (
+            prior_coverage.status is ExtractionRunStatus.COMPLETE
+            and prior_coverage.line_state is InvoiceLineExtractionState.COMPLETE
+            if prior_coverage is not None
+            else legacy_passed
+        )
+        evaluation_input = InvoiceCoverageEvaluationInput(
+            evaluator_version=INVOICE_COVERAGE_EVALUATOR_VERSION,
+            document_id=document_id or "unknown-invoice-document",
+            segment_id=segment_id,
+            candidates=tuple(candidates),
+            row_inventory=tuple(row_inventory),
+            candidate_alternatives=tuple(applied_candidate_alternatives),
+            invoice_signal_count=self._invoice_signal_count(normalized_text),
+            source_table_count=len(tables),
+            declared_total=applied_total,
+            declared_subtotal=applied_subtotal,
+            amount_sources=persisted_replay_inputs.amount_sources,
+            transaction_currency=applied_transaction_currency,
+            explicit_currency_conversion=applied_explicit_conversion,
+            allow_negative_rows=applied_allow_negative_rows,
+            require_balanced=(
+                persisted_replay_inputs.totals_policy.require_balanced
+            ),
+            required_line_fields=("description", "line_value", "currency"),
+            material_line_fields=(),
+            prior_gap_codes=tuple(active_gaps),
+            cross_document_warning_codes=tuple(cross_document_warnings),
+            status_override=status_override,
+            legacy_coverage=shadow_coverage,
+            legacy_coverage_invariants_passed=shadow_passed,
+        )
+        evaluation = evaluate_invoice_line_coverage(evaluation_input)
+        persisted_evaluation_input = (
+            canonicalize_invoice_coverage_evaluation_input(
+                evaluation_input,
+                evaluation,
+            )
         )
         return InvoiceLineExtractionResult(
             schema_version="invoice_line_extraction_result.v2",
             document_id=document_id,
             segment_id=segment_id,
             input_artifact_ids=list(dict.fromkeys(input_artifact_ids or [])),
-            input_observation_ids=input_observation_ids,
+            input_observation_ids=list(evaluation.coverage.input_observation_ids),
             extractor_profile_version="candidate_r3.contract.v1",
-            status=status,
-            coverage=coverage,
-            requested_keys=list(dict.fromkeys(requested_keys)),
-            not_found_keys=list(dict.fromkeys(not_found_keys)),
-            unresolved_keys=list(dict.fromkeys(unresolved_keys)),
-            row_inventory=row_inventory,
-            candidates=candidates,
+            status=evaluation.coverage.status,
+            coverage=evaluation.coverage,
+            coverage_inputs=persisted_replay_inputs,
+            coverage_evaluation_input=persisted_evaluation_input,
+            requested_keys=list(evaluation.requested_keys),
+            not_found_keys=list(evaluation.not_found_keys),
+            unresolved_keys=list(evaluation.unresolved_keys),
+            row_inventory=list(evaluation.row_inventory),
+            candidates=list(evaluation.candidates),
             tables=tables,
             warnings=warnings,
             strategy_attempts=strategy_attempts,
@@ -928,12 +1467,266 @@ class GoodsExtractorMixin:
             fusion_policy_version=fusion_policy_version,
             fusion_inputs=applied_fusion_inputs,
             candidate_alternatives=applied_candidate_alternatives,
-            state=state,
-            coverage_invariants_passed=(
-                coverage_invariants_passed and status == ExtractionRunStatus.COMPLETE and source_anchors_complete
+            state=evaluation.coverage.line_state,
+            coverage_invariants_passed=evaluation.coverage_invariants_passed,
+            unresolved_gaps=list(
+                dict.fromkeys(
+                    [
+                        *evaluation.coverage.unresolved_gap_codes,
+                        *(
+                            ["invoice_line_material_measure_missing"]
+                            if material_measure_missing
+                            else []
+                        ),
+                        *(
+                            ["invoice_line_currency_missing"]
+                            if material_currency_missing
+                            else []
+                        ),
+                    ]
+                )
             ),
-            unresolved_gaps=applied_gaps,
         )
+
+    @staticmethod
+    def _merge_invoice_coverage_inventory(
+        *,
+        generated: Sequence[ExtractionRowInventoryItem],
+        supplied: Sequence[ExtractionRowInventoryItem] | None,
+        candidate_id_map: dict[str, str],
+    ) -> list[ExtractionRowInventoryItem]:
+        """Merge full evidence inventory with generated candidate identities."""
+
+        generated_items = [item.model_copy(deep=True) for item in generated]
+        if supplied is None:
+            return generated_items
+        known_candidate_ids = {
+            candidate_id
+            for item in generated_items
+            for candidate_id in item.candidate_ids
+        }
+        generated_by_row = {item.source_row_id: item for item in generated_items}
+        generated_by_candidate = {
+            candidate_id: item
+            for item in generated_items
+            for candidate_id in item.candidate_ids
+        }
+        merged: list[ExtractionRowInventoryItem] = []
+        owned_candidates: set[str] = set()
+        used_rows: set[str] = set()
+        used_sequences: set[int] = set()
+        for supplied_item in sorted(
+            supplied,
+            key=lambda item: (item.source_sequence, item.source_row_id),
+        ):
+            mapped_ids = tuple(
+                dict.fromkeys(
+                    candidate_id_map.get(candidate_id, candidate_id)
+                    for candidate_id in supplied_item.candidate_ids
+                    if candidate_id_map.get(candidate_id, candidate_id)
+                    in known_candidate_ids
+                )
+            )
+            generated_item = generated_by_row.get(supplied_item.source_row_id)
+            if generated_item is None:
+                generated_item = next(
+                    (
+                        generated_by_candidate[candidate_id]
+                        for candidate_id in mapped_ids
+                        if candidate_id in generated_by_candidate
+                    ),
+                    None,
+                )
+            if generated_item is not None:
+                mapped_ids = generated_item.candidate_ids
+                source_row_id = generated_item.source_row_id
+                observation_ids = tuple(
+                    dict.fromkeys(
+                        [
+                            *supplied_item.source_observation_ids,
+                            *generated_item.source_observation_ids,
+                        ]
+                    )
+                )
+                disposition, reason_codes = (
+                    GoodsExtractorMixin._preserved_invoice_row_disposition(
+                        supplied_item,
+                        generated_disposition=generated_item.disposition,
+                    )
+                )
+            else:
+                source_row_id = supplied_item.source_row_id
+                observation_ids = supplied_item.source_observation_ids
+                disposition, reason_codes = (
+                    GoodsExtractorMixin._preserved_invoice_row_disposition(
+                        supplied_item,
+                        generated_disposition=None,
+                    )
+                )
+                if disposition is None:
+                    continue
+            mapped_ids = tuple(
+                candidate_id
+                for candidate_id in mapped_ids
+                if candidate_id not in owned_candidates
+            )
+            if not mapped_ids and disposition in {"accepted", "duplicate"}:
+                continue
+            sequence = supplied_item.source_sequence
+            if source_row_id in used_rows:
+                continue
+            if sequence in used_sequences:
+                sequence = max(used_sequences, default=0) + 1
+            merged.append(
+                supplied_item.model_copy(
+                    update={
+                        "source_row_id": source_row_id,
+                        "source_sequence": sequence,
+                        "candidate_ids": mapped_ids,
+                        "source_observation_ids": observation_ids,
+                        "disposition": disposition,
+                        "reason_codes": tuple(dict.fromkeys(reason_codes)),
+                        "disposition_proof_origin": (
+                            supplied_item.disposition_proof_origin
+                            if disposition == "excluded"
+                            else None
+                        ),
+                        "disposition_proof_version": (
+                            supplied_item.disposition_proof_version
+                            if disposition == "excluded"
+                            else ""
+                        ),
+                    },
+                    deep=True,
+                )
+            )
+            owned_candidates.update(mapped_ids)
+            used_rows.add(source_row_id)
+            used_sequences.add(sequence)
+        for generated_item in generated_items:
+            missing_ids = tuple(
+                candidate_id
+                for candidate_id in generated_item.candidate_ids
+                if candidate_id not in owned_candidates
+            )
+            if not missing_ids:
+                continue
+            sequence = generated_item.source_sequence
+            if sequence in used_sequences:
+                sequence = max(used_sequences, default=0) + 1
+            merged.append(
+                generated_item.model_copy(
+                    update={
+                        "source_sequence": sequence,
+                        "candidate_ids": missing_ids,
+                    },
+                    deep=True,
+                )
+            )
+            owned_candidates.update(missing_ids)
+            used_sequences.add(sequence)
+        return sorted(merged, key=lambda item: (item.source_sequence, item.source_row_id))
+
+    @staticmethod
+    def _preserved_invoice_row_disposition(
+        supplied_item: ExtractionRowInventoryItem,
+        *,
+        generated_disposition: str | None,
+    ) -> tuple[str | None, list[str]]:
+        """Keep non-candidate evidence conservative across candidate rebuilds."""
+
+        reasons = list(supplied_item.reason_codes)
+        if supplied_item.disposition in {"accepted", "duplicate"}:
+            if generated_disposition is None:
+                return None, reasons
+            return generated_disposition, reasons
+        if supplied_item.disposition == "unresolved":
+            return "unresolved", reasons
+        if (
+            supplied_item.disposition_proof_origin
+            == "deterministic_source_semantics"
+            and supplied_item.disposition_proof_version
+            == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+            and _PROVEN_INVOICE_ROW_EXCLUSION_CODES & set(reasons)
+        ):
+            return "excluded", reasons
+        reasons.append("unrecognized_exclusion_reason")
+        return "unresolved", reasons
+
+    @staticmethod
+    def _invoice_coverage_gap_inputs(
+        gaps: Sequence[str],
+    ) -> tuple[list[str], list[str]]:
+        """Split active extraction gaps from warning-only packing/weight gaps."""
+
+        active: list[str] = []
+        warnings: list[str] = []
+        for normalized in filter_recomputable_invoice_coverage_gaps(gaps):
+            target = (
+                warnings
+                if any(token in normalized for token in ("packing", "weight"))
+                else active
+            )
+            target.append(normalized)
+        return list(dict.fromkeys(active)), list(dict.fromkeys(warnings))
+
+    def _invoice_declared_total_exact(
+        self,
+        normalized_text: str,
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> ExactCustomsNumber | None:
+        """Parse the printed invoice/goods total without binary float conversion."""
+
+        total_lines = [
+            line
+            for line in normalized_text.splitlines()
+            if re.search(
+                r"\b(?:grand\s+total|(?:invoice|goods)\s+(?:total|value)|"
+                r"total\s+(?:invoice(?:\s+value)?|amount))\b",
+                line,
+                re.IGNORECASE,
+            )
+        ]
+        if not total_lines:
+            return None
+        matches = list(
+            re.finditer(
+                r"(?<![A-Za-z0-9-])[-+]?(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?![A-Za-z0-9-])",
+                total_lines[-1],
+            )
+        )
+        matches = [
+            match
+            for match in matches
+            if not self._amount_match_is_percent(total_lines[-1], match)
+            and not self._amount_match_is_slash_ratio(total_lines[-1], match)
+        ]
+        if not matches:
+            return None
+        try:
+            parsed = ExactCustomsNumber.parse(
+                matches[-1].group(0),
+                locale=None,
+                currency=self._single_invoice_currency(candidates),
+            )
+        except ValueError:
+            return None
+        return parsed
+
+    @staticmethod
+    def _single_invoice_currency(
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> str | None:
+        """Return one consistent row currency, leaving conflicts to evaluation."""
+
+        currencies: set[str] = set()
+        for candidate in candidates:
+            currency = effective_candidate_currency(candidate)
+            if isinstance(currency, tuple):
+                currencies.update(currency)
+            elif currency:
+                currencies.add(currency)
+        return next(iter(currencies)) if len(currencies) == 1 else None
 
     @staticmethod
     def _conservative_invoice_check(
@@ -2172,6 +2965,8 @@ class GoodsExtractorMixin:
         candidates: list[GoodsLineCandidate] = []
         header_row = table.rows[header_index]
         for row in table.rows[header_index + 1 :]:
+            if self._row_repeats_goods_header(row, language_codes):
+                continue
             if candidates and self._row_is_description_continuation(row, roles):
                 self._append_candidate_continuation(candidates[-1], row)
                 continue
@@ -2189,6 +2984,26 @@ class GoodsExtractorMixin:
                 candidates.append(candidate)
                 continue
         return candidates
+
+    def _row_repeats_goods_header(
+        self,
+        row: OcrTableRow,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether a continuation-page row repeats goods column labels."""
+
+        repeated_roles = {
+            role
+            for cell in row.cells
+            if (role := self._column_role(cell, language_codes)) is not None
+        }
+        has_description = bool(
+            repeated_roles & {"description", "description_component"}
+        )
+        has_measure = bool(
+            repeated_roles & {"quantity", "unit_price", "line_value"}
+        )
+        return has_description and has_measure
 
     def _table_header_roles(
         self,

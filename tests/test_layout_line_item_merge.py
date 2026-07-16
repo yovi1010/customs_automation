@@ -124,7 +124,7 @@ def test_layout_only_lines_refresh_invoice_line_extraction_diagnostics(
 ) -> None:
     """Layout-only line recovery should not retain stale text-pass failures."""
 
-    base_bundle = _text_bundle([])
+    base_bundle = _text_bundle([], declared_total=Decimal("35.00"))
     assert "no_invoice_lines_extracted" in base_bundle.invoice_line_extraction.warnings
 
     bundle = _reconcile_layout_with_base(
@@ -353,11 +353,15 @@ def test_layout_alias_rejects_positioned_row_with_conflicting_line_anchor() -> N
     ) == [""]
 
 
-def _text_bundle(rows: Sequence[Sequence[str]]) -> DocumentBundle:
+def _text_bundle(
+    rows: Sequence[Sequence[str]],
+    *,
+    declared_total: Decimal | None = None,
+) -> DocumentBundle:
     """Return a text-derived bundle with deterministic goods rows."""
 
     bundle = DocumentReconciler().reconcile_text(
-        _invoice_text(rows),
+        _invoice_text(rows, declared_total=declared_total),
         filename=_FILENAME,
         source_type=_TEXT_SOURCE,
         document_type_override=DocumentType.COMMERCIAL_INVOICE,
@@ -389,10 +393,18 @@ def _reconcile_layout_with_base(
     )
 
 
-def _invoice_text(rows: Sequence[Sequence[str]]) -> str:
+def _invoice_text(
+    rows: Sequence[Sequence[str]],
+    *,
+    declared_total: Decimal | None = None,
+) -> str:
     """Return sanitized markdown invoice text for deterministic extraction."""
 
-    total = sum(Decimal(row[5]) for row in rows)
+    total = (
+        declared_total
+        if declared_total is not None
+        else sum(Decimal(row[5]) for row in rows)
+    )
     body = "\n".join("| " + " | ".join(row) + " |" for row in rows)
     return "\n".join(
         [

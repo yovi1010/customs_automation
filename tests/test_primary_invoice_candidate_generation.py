@@ -420,6 +420,7 @@ async def test_every_inventory_row_has_an_explicit_final_disposition() -> None:
     ]
     assert [item.source_sequence for item in result.row_inventory] == [1, 2, 3, 4, 5]
     assert result.coverage.source_row_signal_count == 5
+    assert "source_row_exclusion_unproven" not in result.coverage.unresolved_gap_codes
     assert "row_content_ambiguous" in result.coverage.unresolved_gap_codes
 
 
@@ -489,6 +490,100 @@ async def test_partial_row_response_is_explicitly_reviewable() -> None:
 
 
 @pytest.mark.asyncio
+async def test_model_non_goods_label_cannot_exclude_a_distinct_goods_row() -> None:
+    """A fabricated header reason cannot override deterministic row semantics."""
+
+    artifact = _set8_artifact()
+    pack = _pack(artifact)
+    responses = _complete_row_responses(pack)
+    responses[1] = _response_for_region(
+        _region(pack, "13.3 MT"),
+        "non_goods",
+        reason_code="table_header",
+    )
+
+    result = await _extract(
+        artifact,
+        _StaticProvider(json.dumps(_payload(responses))),
+    )
+
+    assert result is not None
+    affected_row = next(
+        item
+        for item in result.row_inventory
+        if item.source_observation_ids
+        == tuple(_region(pack, "13.3 MT").observation_ids)
+    )
+    assert affected_row.disposition == "unresolved"
+    assert "source_row_exclusion_unproven" in result.coverage.unresolved_gap_codes
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Total Quartz motor oil",
+        "packing machine",
+        "freight elevator parts",
+        "transport container",
+    ],
+)
+def test_model_non_goods_hard_negatives_have_no_deterministic_proof(
+    description: str,
+) -> None:
+    """Goods names containing charge-like words remain outside the allowlist."""
+
+    pack = _pack(_set8_artifact())
+    region = _region(pack, "13.3 MT").model_copy(
+        update={
+            "text": (
+                f"description={description} | quantity=1 | amount=10.00 USD"
+            )
+        }
+    )
+
+    assert (
+        DocumentObjectExtractionAgent._deterministic_non_goods_region_reason(
+            region
+        )
+        is None
+    )
+
+
+def test_explicit_packaging_note_has_deterministic_non_goods_proof() -> None:
+    """A source-authored packaging-note label is safely excluded from goods."""
+
+    pack = _pack(_set8_artifact())
+
+    assert (
+        DocumentObjectExtractionAgent._deterministic_non_goods_region_reason(
+            _region(pack, "Packaging note")
+        )
+        == "non_goods_packaging_note"
+    )
+
+
+def test_packaging_label_with_commercial_values_is_not_proven_non_goods() -> None:
+    """A packaging-prefixed goods row remains reviewable when values exist."""
+
+    pack = _pack(_set8_artifact())
+    region = _region(pack, "Packaging note").model_copy(
+        update={
+            "text": (
+                "description=Packaging information: sample kit | quantity=2 | "
+                "package=BOX | unit_price=25.00 | amount=50.00"
+            )
+        }
+    )
+
+    assert (
+        DocumentObjectExtractionAgent._deterministic_non_goods_region_reason(
+            region
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
 async def test_candidates_do_not_overwrite_deterministic_values_or_promote_rows() -> None:
     artifact = _set8_artifact()
     pack = _pack(artifact)
@@ -552,7 +647,7 @@ async def test_candidates_do_not_overwrite_deterministic_values_or_promote_rows(
     assert len(enriched.schema_extraction_results[-1].line_items) == 2
     assert len(enriched.invoice_line_extraction.candidates) == 2
     assert enriched.invoice_line_extraction.coverage_invariants_passed is False
-    assert "coverage_recompute_required" in (
+    assert "source_row_unresolved" in (
         enriched.invoice_line_extraction.unresolved_gaps
     )
     assert {

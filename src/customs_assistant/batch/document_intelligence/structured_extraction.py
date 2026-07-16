@@ -12,12 +12,15 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from math import gcd
 from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
     build_coverage_neutral_invoice_extraction,
+    canonicalize_invoice_coverage_replay_candidates,
+    filter_recomputable_invoice_coverage_gaps,
     fuse_invoice_line_candidates,
     invoice_line_candidate_replay_key,
 )
@@ -32,8 +35,14 @@ from customs_assistant.batch.document_intelligence.extraction_candidates import 
     candidate_row_regions,
     parse_and_validate_candidate_chunk,
 )
+from customs_assistant.batch.document_intelligence.extraction_coverage import (
+    INVOICE_COVERAGE_EVALUATOR_VERSION,
+    canonicalize_invoice_coverage_evaluation_input,
+    evaluate_invoice_line_coverage,
+)
 from customs_assistant.batch.document_intelligence.extraction_evidence import (
     DeterministicEvidenceCandidate,
+    EvidenceRegionKind,
     ExtractionEvidencePack,
     ExtractionEvidenceRegion,
     build_extraction_evidence_pack,
@@ -43,6 +52,7 @@ from customs_assistant.batch.document_intelligence.material_field_verifier impor
     MaterialFieldVerifier,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION,
     CertificateOriginGoodsRow,
     DeclarationFact,
     DeclarationFactCategory,
@@ -64,7 +74,12 @@ from customs_assistant.batch.document_intelligence.models import (
     FieldVerificationResult,
     FieldVerificationVerdict,
     GoodsLineCandidate,
+    InvoiceCoverageAmountField,
+    InvoiceCoverageAmountSource,
+    InvoiceCoverageEvaluationInput,
+    InvoiceCoverageReplayInputs,
     InvoiceLineCandidateBatch,
+    InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
     ReviewFieldSpec,
     ReviewFieldType,
@@ -107,6 +122,7 @@ from customs_assistant.core.observations import (
     ExactCustomsNumber,
     ExtractionSourceRowIdentity,
     build_extraction_candidate_id,
+    build_extraction_observation_id,
 )
 from customs_assistant.observability.document_ai import emit_extraction_run_completed
 
@@ -1561,7 +1577,14 @@ class DocumentObjectExtractionAgent:
         fields: list[SchemaFieldValue] = []
         totals: list[SchemaFieldValue] = []
 
-        def append_field(key: str, value: object | None, excerpt: str, confidence: float = 0.88) -> None:
+        def append_field(
+            key: str,
+            value: object | None,
+            excerpt: str,
+            confidence: float = 0.88,
+            *,
+            value_origin: FieldValueOrigin = FieldValueOrigin.PRINTED,
+        ) -> None:
             if value in (None, "") or any(field.key == key for field in [*fields, *totals]):
                 return
             target = totals if key.startswith("invoice.") and "amount" in key else fields
@@ -1581,6 +1604,7 @@ class DocumentObjectExtractionAgent:
                             confidence=confidence,
                         )
                     ],
+                    value_origin=value_origin,
                 )
             )
 
@@ -1672,12 +1696,24 @@ class DocumentObjectExtractionAgent:
         if not any(value.key == "currency.transaction_currency" for value in fields):
             currency = next((item.currency for item in line_items if item.currency), None)
             if currency:
-                append_field("currency.transaction_currency", currency, " ".join(lines[:5]), 0.82)
+                append_field(
+                    "currency.transaction_currency",
+                    currency,
+                    " ".join(lines[:5]),
+                    0.82,
+                    value_origin=FieldValueOrigin.INFERRED,
+                )
         if line_items and not any(value.key == "invoice.goods_value" for value in totals):
             line_sum = sum(Decimal(str(item.line_value)) for item in line_items if item.line_value is not None)
             currency = next((item.currency for item in line_items if item.currency), None)
             if currency:
-                append_field("invoice.goods_value", f"{line_sum:.2f} {currency}", line_items[0].source_excerpt, 0.82)
+                append_field(
+                    "invoice.goods_value",
+                    f"{line_sum:.2f} {currency}",
+                    line_items[0].source_excerpt,
+                    0.82,
+                    value_origin=FieldValueOrigin.CALCULATED,
+                )
         return fields, totals
 
     @staticmethod
@@ -2423,6 +2459,7 @@ class DocumentObjectExtractionAgent:
     ) -> SchemaExtractionResult:
         """Return a current value-plus-coverage result authored by the system."""
 
+        prior_coverage_for_replay = extraction.coverage.model_copy(deep=True)
         applied_document_id = document_id or (
             trace_builder.document_id
             if trace_builder is not None
@@ -2685,6 +2722,119 @@ class DocumentObjectExtractionAgent:
             duplicate_candidate_ids=duplicate_candidate_ids,
             input_observation_ids=observation_ids,
         )
+        if (
+            schema.document_type == DocumentType.COMMERCIAL_INVOICE
+            and not candidate_only
+        ):
+            coverage_inputs = self._schema_invoice_coverage_inputs(
+                extraction,
+                schema=schema,
+            )
+            transaction_currency = coverage_inputs.transaction_currency or ""
+            coverage_candidates = tuple(
+                GoodsLineCandidate(
+                    candidate_id=item.candidate_id,
+                    description=item.description,
+                    value=item.line_value,
+                    exact_value=item.exact_line_value,
+                    currency=item.currency or transaction_currency,
+                    quantity=item.quantity,
+                    exact_quantity=item.exact_quantity,
+                    unit=item.unit,
+                    unit_price=item.unit_price,
+                    exact_unit_price=item.exact_unit_price,
+                    origin_country=item.origin_country,
+                    source_document_type=schema.document_type,
+                    confidence=item.confidence,
+                    provenance=[
+                        provenance.model_copy(deep=True)
+                        for provenance in item.source_provenance
+                    ],
+                    observation_ids=list(item.observation_ids),
+                    requires_confirmation=item.requires_confirmation,
+                    unit_price_origin=item.unit_price_origin,
+                    verification_status=item.verification_status,
+                    strategy_name="schema_invoice_coverage",
+                )
+                for item in extraction.line_items
+            )
+            coverage_candidates = tuple(
+                canonicalize_invoice_coverage_replay_candidates(
+                    coverage_candidates,
+                    prior_coverages=(prior_coverage_for_replay,),
+                )
+            )
+            prior_gap_codes = filter_recomputable_invoice_coverage_gaps(
+                unresolved_gap_codes
+            )
+            if required_header_missing:
+                prior_gap_codes.append("header_required_missing")
+            cross_document_warning_codes = [
+                code
+                for code in prior_gap_codes
+                if any(token in code for token in ("packing", "weight"))
+            ]
+            prior_gap_codes = [
+                code
+                for code in prior_gap_codes
+                if code not in cross_document_warning_codes
+            ]
+            if coverage_inputs.total_reconciliation_gap_code is not None:
+                prior_gap_codes.append(
+                    coverage_inputs.total_reconciliation_gap_code
+                )
+            evaluation = evaluate_invoice_line_coverage(
+                InvoiceCoverageEvaluationInput(
+                    evaluator_version=INVOICE_COVERAGE_EVALUATOR_VERSION,
+                    document_id=applied_document_id,
+                    segment_id=applied_segment_id,
+                    candidates=coverage_candidates,
+                    row_inventory=tuple(row_inventory),
+                    invoice_signal_count=len(selected_header_keys),
+                    source_table_count=source_table_count,
+                    declared_total=coverage_inputs.evaluation_declared_total,
+                    declared_subtotal=(
+                        coverage_inputs.evaluation_declared_subtotal
+                    ),
+                    amount_sources=coverage_inputs.amount_sources,
+                    transaction_currency=(
+                        coverage_inputs.evaluation_transaction_currency
+                    ),
+                    explicit_currency_conversion=(
+                        coverage_inputs.explicit_currency_conversion
+                    ),
+                    allow_negative_rows=coverage_inputs.allow_negative_rows,
+                    require_balanced=(
+                        coverage_inputs.totals_policy.require_balanced
+                    ),
+                    required_line_fields=(
+                        "description",
+                        "line_value",
+                        "currency",
+                    ),
+                    prior_gap_codes=tuple(dict.fromkeys(prior_gap_codes)),
+                    cross_document_warning_codes=tuple(
+                        dict.fromkeys(cross_document_warning_codes)
+                    ),
+                    legacy_coverage=coverage,
+                    legacy_coverage_invariants_passed=(
+                        status == ExtractionRunStatus.COMPLETE
+                    ),
+                )
+            )
+            evaluated_by_id = {
+                candidate.candidate_id: candidate
+                for candidate in evaluation.candidates
+            }
+            for item in extraction.line_items:
+                evaluated = evaluated_by_id[item.candidate_id]
+                item.unit_price = evaluated.unit_price
+                item.exact_unit_price = evaluated.exact_unit_price
+                item.unit_price_origin = evaluated.unit_price_origin
+                item.requires_confirmation = evaluated.requires_confirmation
+            coverage = evaluation.coverage
+            status = coverage.status
+            observation_ids = list(coverage.input_observation_ids)
         payload = extraction.model_dump(
             mode="python",
             exclude={"content_sha256"},
@@ -3844,20 +3994,29 @@ class DocumentObjectExtractionAgent:
                         or prior_invoice_extraction.segment_id
                     ),
                 )
-                bundle.invoice_line_extraction = (
-                    build_coverage_neutral_invoice_extraction(
-                        prior_invoice_extraction,
-                        fusion,
-                        document_id=(
-                            schema_extraction.document_id
-                            or prior_invoice_extraction.document_id
-                        ),
-                        segment_id=(
-                            schema_extraction.segment_id
-                            or prior_invoice_extraction.segment_id
-                        ),
-                        input_artifact_ids=schema_extraction.input_artifact_ids,
-                    )
+                coverage_neutral = build_coverage_neutral_invoice_extraction(
+                    prior_invoice_extraction,
+                    fusion,
+                    document_id=(
+                        schema_extraction.document_id
+                        or prior_invoice_extraction.document_id
+                    ),
+                    segment_id=(
+                        schema_extraction.segment_id
+                        or prior_invoice_extraction.segment_id
+                    ),
+                    input_artifact_ids=schema_extraction.input_artifact_ids,
+                    source_row_inventory=schema_extraction.row_inventory,
+                )
+                bundle.invoice_line_extraction = self._evaluate_fused_invoice_coverage(
+                    coverage_neutral,
+                    schema_extraction=schema_extraction,
+                    schema=review_schema,
+                    bundle=bundle,
+                    legacy_coverage=prior_invoice_extraction.coverage,
+                    legacy_coverage_invariants_passed=(
+                        prior_invoice_extraction.coverage_invariants_passed
+                    ),
                 )
             return bundle, 0
         if ocr_text:
@@ -3896,6 +4055,550 @@ class DocumentObjectExtractionAgent:
         )
         self._apply_validation_issues(bundle, schema_extraction)
         return bundle, accepted_rows
+
+    def _evaluate_fused_invoice_coverage(
+        self,
+        extraction: InvoiceLineExtractionResult,
+        *,
+        schema_extraction: SchemaExtractionResult,
+        schema: DocumentReviewSchema,
+        bundle: DocumentBundle,
+        legacy_coverage: ExtractionCoverageReport | None = None,
+        legacy_coverage_invariants_passed: bool = False,
+    ) -> InvoiceLineExtractionResult:
+        """Promote fused invoice rows only through the deterministic evaluator."""
+
+        ignored_gaps = {
+            "candidate_confirmation_required",
+            "candidate_review_required",
+            "coverage_recompute_required",
+            "currency_reconciliation_failed",
+            "invoice_line_material_field_missing",
+            "invoice_rows_missing",
+            "invoice_total_unreconciled",
+            "quantity_price_reconciliation_failed",
+            "requested_key_unresolved",
+            "schema_validation_issue",
+            "source_anchor_missing",
+            "source_row_candidate_missing",
+            "source_row_unresolved",
+        }
+        active_gaps: list[str] = []
+        cross_document_warnings: list[str] = []
+        replay_gaps = filter_recomputable_invoice_coverage_gaps(
+            extraction.unresolved_gaps
+        )
+        for raw_gap in replay_gaps:
+            gap = re.sub(r"[^a-z0-9]+", "_", raw_gap.casefold()).strip("_")
+            if not gap or gap in ignored_gaps or gap.startswith("strategy_failed_"):
+                continue
+            target = (
+                cross_document_warnings
+                if any(token in gap for token in ("packing", "weight"))
+                else active_gaps
+            )
+            target.append(gap)
+        coverage_inputs = self._schema_invoice_coverage_inputs(
+            schema_extraction,
+            schema=schema,
+            bundle=bundle,
+            prior=extraction.coverage_inputs,
+        )
+        if coverage_inputs.total_reconciliation_gap_code is not None:
+            active_gaps.append(coverage_inputs.total_reconciliation_gap_code)
+        evaluation_input = InvoiceCoverageEvaluationInput(
+            evaluator_version=INVOICE_COVERAGE_EVALUATOR_VERSION,
+            document_id=extraction.document_id or "unknown-invoice-document",
+            segment_id=extraction.segment_id,
+            candidates=tuple(
+                canonicalize_invoice_coverage_replay_candidates(
+                    extraction.candidates,
+                    prior_coverages=(extraction.coverage,),
+                )
+            ),
+            row_inventory=tuple(extraction.row_inventory),
+            candidate_alternatives=tuple(extraction.candidate_alternatives),
+            invoice_signal_count=max(
+                extraction.coverage.invoice_signal_count,
+                schema_extraction.coverage.invoice_signal_count,
+            ),
+            source_table_count=max(
+                extraction.coverage.source_table_count,
+                schema_extraction.coverage.source_table_count,
+            ),
+            declared_total=coverage_inputs.evaluation_declared_total,
+            declared_subtotal=coverage_inputs.evaluation_declared_subtotal,
+            amount_sources=coverage_inputs.amount_sources,
+            transaction_currency=(
+                coverage_inputs.evaluation_transaction_currency
+            ),
+            explicit_currency_conversion=(
+                coverage_inputs.explicit_currency_conversion
+            ),
+            allow_negative_rows=coverage_inputs.allow_negative_rows,
+            require_balanced=(
+                coverage_inputs.totals_policy.require_balanced
+            ),
+            required_line_fields=("description", "line_value", "currency"),
+            material_line_fields=(),
+            prior_gap_codes=tuple(dict.fromkeys(active_gaps)),
+            cross_document_warning_codes=tuple(
+                dict.fromkeys(cross_document_warnings)
+            ),
+            legacy_coverage=legacy_coverage or extraction.coverage,
+            legacy_coverage_invariants_passed=(
+                legacy_coverage_invariants_passed
+                if legacy_coverage is not None
+                else extraction.coverage_invariants_passed
+            ),
+        )
+        evaluation = evaluate_invoice_line_coverage(evaluation_input)
+        persisted_evaluation_input = (
+            canonicalize_invoice_coverage_evaluation_input(
+                evaluation_input,
+                evaluation,
+            )
+        )
+        payload = extraction.model_dump(mode="python", exclude={"content_sha256"})
+        payload.update(
+            {
+                "input_observation_ids": list(
+                    evaluation.coverage.input_observation_ids
+                ),
+                "status": evaluation.coverage.status,
+                "coverage": evaluation.coverage,
+                "coverage_inputs": coverage_inputs,
+                "coverage_evaluation_input": persisted_evaluation_input,
+                "requested_keys": list(evaluation.requested_keys),
+                "not_found_keys": list(evaluation.not_found_keys),
+                "unresolved_keys": list(evaluation.unresolved_keys),
+                "row_inventory": list(evaluation.row_inventory),
+                "candidates": list(evaluation.candidates),
+                "state": evaluation.coverage.line_state,
+                "coverage_invariants_passed": (
+                    evaluation.coverage_invariants_passed
+                ),
+                "unresolved_gaps": list(
+                    evaluation.coverage.unresolved_gap_codes
+                ),
+            }
+        )
+        return InvoiceLineExtractionResult.model_validate(payload)
+
+    def _schema_invoice_coverage_inputs(
+        self,
+        extraction: SchemaExtractionResult,
+        *,
+        schema: DocumentReviewSchema,
+        bundle: DocumentBundle | None = None,
+        prior: InvoiceCoverageReplayInputs | None = None,
+    ) -> InvoiceCoverageReplayInputs:
+        """Build replayable invoice coverage inputs without promoting derivations."""
+
+        prior_inputs = prior or InvoiceCoverageReplayInputs()
+        prior_amount_sources = {
+            source.amount_field: source
+            for source in prior_inputs.amount_sources
+        }
+        selected_amount_sources: dict[
+            InvoiceCoverageAmountField,
+            InvoiceCoverageAmountSource,
+        ] = {}
+        currency_value, currency_origin = self._schema_coverage_currency(
+            extraction,
+            bundle=bundle,
+        )
+        currency_value, currency_origin = self._prefer_authoritative_coverage_value(
+            current_value=currency_value,
+            current_origin=currency_origin,
+            prior_value=prior_inputs.transaction_currency,
+            prior_origin=prior_inputs.transaction_currency_origin,
+        )
+        current_subtotal, current_subtotal_origin = self._schema_coverage_value(
+            extraction,
+            key="invoice.goods_value",
+            currency=currency_value or "",
+        )
+        current_subtotal_source = self._schema_coverage_amount_source(
+            extraction,
+            key="invoice.goods_value",
+            amount_field="declared_subtotal",
+        )
+        declared_subtotal, subtotal_origin = self._prefer_authoritative_coverage_value(
+            current_value=current_subtotal,
+            current_origin=current_subtotal_origin,
+            prior_value=prior_inputs.declared_subtotal,
+            prior_origin=prior_inputs.declared_subtotal_origin,
+        )
+        subtotal_source = self._coverage_source_for_selected_value(
+            selected_value=declared_subtotal,
+            selected_origin=subtotal_origin,
+            current_value=current_subtotal,
+            current_origin=current_subtotal_origin,
+            current_source=current_subtotal_source,
+            prior_value=prior_inputs.declared_subtotal,
+            prior_origin=prior_inputs.declared_subtotal_origin,
+            prior_source=prior_amount_sources.get("declared_subtotal"),
+        )
+        if subtotal_source is not None:
+            selected_amount_sources["declared_subtotal"] = subtotal_source
+
+        current_total, current_total_origin = self._schema_coverage_value(
+            extraction,
+            key="invoice.total_amount",
+            currency=currency_value or "",
+        )
+        current_total_source = self._schema_coverage_amount_source(
+            extraction,
+            key="invoice.total_amount",
+            amount_field="declared_total",
+        )
+        declared_total, total_origin = self._prefer_authoritative_coverage_value(
+            current_value=current_total,
+            current_origin=current_total_origin,
+            prior_value=prior_inputs.declared_total,
+            prior_origin=prior_inputs.declared_total_origin,
+        )
+        total_source = self._coverage_source_for_selected_value(
+            selected_value=declared_total,
+            selected_origin=total_origin,
+            current_value=current_total,
+            current_origin=current_total_origin,
+            current_source=current_total_source,
+            prior_value=prior_inputs.declared_total,
+            prior_origin=prior_inputs.declared_total_origin,
+            prior_source=prior_amount_sources.get("declared_total"),
+        )
+        if total_source is not None:
+            selected_amount_sources["declared_total"] = total_source
+        adjustment_values: dict[
+            str,
+            tuple[ExactCustomsNumber | None, FieldValueOrigin],
+        ] = {}
+        for attr_name, field_key in (
+            ("discount_amount", "invoice.discount_amount"),
+            ("credit_amount", "invoice.credit_amount"),
+            ("tax_amount", "invoice.tax_amount"),
+            ("freight_amount", "valuation.freight_amount"),
+            ("insurance_amount", "valuation.insurance_amount"),
+        ):
+            current_value, current_origin = self._schema_coverage_value(
+                extraction,
+                key=field_key,
+                currency=currency_value or "",
+            )
+            current_source = self._schema_coverage_amount_source(
+                extraction,
+                key=field_key,
+                amount_field=attr_name,
+            )
+            selected_value, selected_origin = self._prefer_authoritative_coverage_value(
+                current_value=current_value,
+                current_origin=current_origin,
+                prior_value=getattr(prior_inputs, attr_name),
+                prior_origin=getattr(prior_inputs, f"{attr_name}_origin"),
+            )
+            adjustment_values[attr_name] = (selected_value, selected_origin)
+            selected_source = self._coverage_source_for_selected_value(
+                selected_value=selected_value,
+                selected_origin=selected_origin,
+                current_value=current_value,
+                current_origin=current_origin,
+                current_source=current_source,
+                prior_value=getattr(prior_inputs, attr_name),
+                prior_origin=getattr(prior_inputs, f"{attr_name}_origin"),
+                prior_source=prior_amount_sources.get(attr_name),
+            )
+            if selected_source is not None:
+                selected_amount_sources[attr_name] = selected_source
+        return InvoiceCoverageReplayInputs(
+            declared_total=declared_total,
+            declared_total_origin=total_origin,
+            declared_subtotal=declared_subtotal,
+            declared_subtotal_origin=subtotal_origin,
+            discount_amount=adjustment_values["discount_amount"][0],
+            discount_amount_origin=adjustment_values["discount_amount"][1],
+            credit_amount=adjustment_values["credit_amount"][0],
+            credit_amount_origin=adjustment_values["credit_amount"][1],
+            tax_amount=adjustment_values["tax_amount"][0],
+            tax_amount_origin=adjustment_values["tax_amount"][1],
+            freight_amount=adjustment_values["freight_amount"][0],
+            freight_amount_origin=adjustment_values["freight_amount"][1],
+            insurance_amount=adjustment_values["insurance_amount"][0],
+            insurance_amount_origin=adjustment_values["insurance_amount"][1],
+            transaction_currency=currency_value,
+            transaction_currency_origin=currency_origin,
+            totals_policy=schema.totals_policy.model_copy(deep=True),
+            amount_sources=tuple(
+                selected_amount_sources[field_name]
+                for field_name in (
+                    "declared_total",
+                    "declared_subtotal",
+                    "discount_amount",
+                    "credit_amount",
+                    "tax_amount",
+                    "freight_amount",
+                    "insurance_amount",
+                )
+                if field_name in selected_amount_sources
+            ),
+            explicit_currency_conversion=(
+                prior_inputs.explicit_currency_conversion
+            ),
+            allow_negative_rows=prior_inputs.allow_negative_rows,
+        )
+
+    @staticmethod
+    def _schema_coverage_value(
+        extraction: SchemaExtractionResult,
+        *,
+        key: str,
+        currency: str,
+    ) -> tuple[ExactCustomsNumber | None, FieldValueOrigin]:
+        """Return an exact schema amount together with its persisted origin."""
+
+        selected = next(
+            (
+                field
+                for field in [*extraction.totals, *extraction.fields]
+                if field.key == key
+                and field.value is not None
+                and field.value != ""
+            ),
+            None,
+        )
+        if selected is None:
+            return None, FieldValueOrigin.MISSING
+        parsed = parse_money_amount(
+            str(selected.value),
+            default_currency=currency or None,
+        )
+        if parsed is None:
+            return None, FieldValueOrigin.MISSING
+        source_token = DocumentObjectExtractionAgent._schema_coverage_amount_token(
+            selected.value
+        )
+        if source_token is None:
+            return None, FieldValueOrigin.MISSING
+        exact = ExactCustomsNumber.parse(
+            source_token,
+            locale=None,
+            currency=parsed.currency or currency or None,
+        )
+        if exact.value is not None and exact.value != parsed.amount:
+            exact = exact.model_copy(
+                update={
+                    "ambiguous": True,
+                    "requires_review": True,
+                }
+            )
+        if selected.verification_status in {
+            FieldVerificationVerdict.DISPUTED,
+            FieldVerificationVerdict.AMBIGUOUS,
+            FieldVerificationVerdict.MISSING,
+        }:
+            exact = exact.model_copy(update={"requires_review": True})
+        value_origin = selected.value_origin
+        if (
+            value_origin is FieldValueOrigin.PRINTED
+            and not selected.source_provenance
+            and not selected.source_excerpt.strip()
+        ):
+            value_origin = FieldValueOrigin.INFERRED
+        return exact, value_origin
+
+    @staticmethod
+    def _schema_coverage_amount_source(
+        extraction: SchemaExtractionResult,
+        *,
+        key: str,
+        amount_field: InvoiceCoverageAmountField,
+    ) -> InvoiceCoverageAmountSource | None:
+        """Return canonical positioned lineage for one selected schema amount."""
+
+        selected = next(
+            (
+                field
+                for field in [*extraction.totals, *extraction.fields]
+                if field.key == key
+                and field.value is not None
+                and field.value != ""
+            ),
+            None,
+        )
+        if selected is None:
+            return None
+        identities: list[ExtractionSourceRowIdentity] = []
+        seen: set[str] = set()
+        for provenance in selected.source_provenance:
+            row_number = (
+                provenance.row_number
+                if provenance.row_number is not None
+                and provenance.row_number > 0
+                else None
+            )
+            line_number = (
+                provenance.line_number
+                if provenance.line_number is not None
+                and provenance.line_number > 0
+                else None
+            )
+            if row_number is None and line_number is None and not provenance.cell_ids:
+                continue
+            document_id = provenance.source_document_id or extraction.document_id
+            if not document_id:
+                continue
+            page_number = (
+                provenance.page_number
+                if provenance.page_number is not None
+                and provenance.page_number > 0
+                else None
+            )
+            identity = ExtractionSourceRowIdentity(
+                document_id=document_id,
+                segment_id=(
+                    provenance.source_segment_id or extraction.segment_id
+                ),
+                page_id=(
+                    provenance.page_id
+                    or (
+                        f"page-{page_number}"
+                        if page_number is not None
+                        else None
+                    )
+                ),
+                page_number=page_number,
+                table_id=provenance.table_id,
+                row_number=row_number,
+                line_number=line_number,
+                cell_ids=tuple(sorted(set(provenance.cell_ids))),
+            )
+            identity_key = identity.model_dump_json()
+            if identity_key in seen:
+                continue
+            seen.add(identity_key)
+            identities.append(identity)
+        if not identities:
+            return None
+        return InvoiceCoverageAmountSource(
+            amount_field=amount_field,
+            source_identities=tuple(identities),
+            observation_ids=tuple(
+                build_extraction_observation_id(identity)
+                for identity in identities
+            ),
+        )
+
+    @staticmethod
+    def _coverage_source_for_selected_value(
+        *,
+        selected_value: ExactCustomsNumber | None,
+        selected_origin: FieldValueOrigin,
+        current_value: ExactCustomsNumber | None,
+        current_origin: FieldValueOrigin,
+        current_source: InvoiceCoverageAmountSource | None,
+        prior_value: ExactCustomsNumber | None,
+        prior_origin: FieldValueOrigin,
+        prior_source: InvoiceCoverageAmountSource | None,
+    ) -> InvoiceCoverageAmountSource | None:
+        """Keep only lineage that supports the amount selected for replay."""
+
+        if selected_value is None:
+            return None
+        for value, origin, source in (
+            (current_value, current_origin, current_source),
+            (prior_value, prior_origin, prior_source),
+        ):
+            if (
+                source is not None
+                and value == selected_value
+                and origin is selected_origin
+            ):
+                return source.model_copy(deep=True)
+        for value, source in (
+            (current_value, current_source),
+            (prior_value, prior_source),
+        ):
+            if source is not None and value == selected_value:
+                return source.model_copy(deep=True)
+        return None
+
+    @staticmethod
+    def _schema_coverage_amount_token(value: object) -> str | None:
+        """Return the original numeric token used by a schema money value."""
+
+        matches = [
+            match.group(0).strip()
+            for match in _AMOUNT_TOKEN_RE.finditer(
+                str("" if value is None else value)
+            )
+            if match.group(0).strip()
+        ]
+        if not matches:
+            return None
+        return max(matches, key=len)
+
+    def _schema_coverage_currency(
+        self,
+        extraction: SchemaExtractionResult,
+        *,
+        bundle: DocumentBundle | None,
+    ) -> tuple[str | None, FieldValueOrigin]:
+        """Return transaction currency and whether it was printed or inferred."""
+
+        selected = next(
+            (
+                field
+                for field in [*extraction.fields, *extraction.totals]
+                if field.key == "currency.transaction_currency" and field.value
+            ),
+            None,
+        )
+        if selected is not None:
+            evidence = _currency_evidence_from_text(str(selected.value))
+            if evidence is not None:
+                return evidence.code, selected.value_origin
+        if bundle is not None:
+            fact = bundle.declaration_facts.currencies.transaction_currency
+            if fact is not None and fact.value:
+                evidence = _currency_evidence_from_text(str(fact.value))
+                if evidence is not None:
+                    return evidence.code, fact.value_origin
+        currencies = {
+            str(item.currency).strip().upper()
+            for item in extraction.line_items
+            if item.currency and re.fullmatch(r"[A-Za-z]{3}", str(item.currency).strip())
+        }
+        if not currencies and bundle is not None:
+            currencies = {
+                candidate.currency.strip().upper()
+                for candidate in bundle.goods_candidates
+                if re.fullmatch(r"[A-Za-z]{3}", candidate.currency.strip())
+            }
+        if len(currencies) == 1:
+            return next(iter(currencies)), FieldValueOrigin.INFERRED
+        return None, FieldValueOrigin.MISSING
+
+    @staticmethod
+    def _prefer_authoritative_coverage_value(
+        *,
+        current_value: object | None,
+        current_origin: FieldValueOrigin,
+        prior_value: object | None,
+        prior_origin: FieldValueOrigin,
+    ) -> tuple[object | None, FieldValueOrigin]:
+        """Prefer current source evidence, retaining prior evidence over derivations."""
+
+        authoritative = {FieldValueOrigin.PRINTED, FieldValueOrigin.REVIEWER}
+        if current_value is not None and current_origin in authoritative:
+            return current_value, current_origin
+        if prior_value is not None and prior_origin in authoritative:
+            return prior_value, prior_origin
+        if current_value is not None:
+            return current_value, current_origin
+        if prior_value is not None:
+            return prior_value, prior_origin
+        return None, FieldValueOrigin.MISSING
 
     async def _extract_primary_invoice_candidates(
         self,
@@ -4233,9 +4936,22 @@ File label: {filename}
                 )
                 continue
             if disposition.disposition == CandidateRowDispositionKind.NON_GOODS:
-                persisted_disposition = "excluded"
+                proven_reason = self._deterministic_non_goods_region_reason(
+                    region
+                )
+                if proven_reason is not None:
+                    persisted_disposition = "excluded"
+                    reason_codes = [proven_reason]
+                else:
+                    persisted_disposition = "unresolved"
+                    reason_codes = [
+                        reason_code,
+                        "source_row_exclusion_unproven",
+                    ]
+                    issues.append("source_row_exclusion_unproven")
             else:
                 persisted_disposition = "unresolved"
+                reason_codes = [reason_code]
                 issues.append(reason_code)
             row_inventory.append(
                 ExtractionRowInventoryItem(
@@ -4243,7 +4959,17 @@ File label: {filename}
                     source_sequence=sequence,
                     source_observation_ids=source_observation_ids,
                     disposition=persisted_disposition,
-                    reason_codes=[reason_code],
+                    reason_codes=reason_codes,
+                    disposition_proof_origin=(
+                        "deterministic_source_semantics"
+                        if persisted_disposition == "excluded"
+                        else None
+                    ),
+                    disposition_proof_version=(
+                        DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+                        if persisted_disposition == "excluded"
+                        else ""
+                    ),
                 )
             )
 
@@ -4262,6 +4988,64 @@ File label: {filename}
             extractor_profile_version=CANDIDATE_EXTRACTOR_PROFILE,
         )
         return extraction, row_inventory, list(dict.fromkeys(issues))
+
+    @staticmethod
+    def _deterministic_non_goods_region_reason(
+        region: ExtractionEvidenceRegion,
+    ) -> str | None:
+        """Return a non-goods reason proven by deterministic region semantics.
+
+        A model-authored disposition or reason code is not evidence. Only the
+        provider-neutral region kind and narrow source-text patterns may remove
+        a row from the candidate inventory without human review.
+        """
+
+        if region.kind is EvidenceRegionKind.TABLE_HEADER:
+            return "table_header"
+        if region.kind is not EvidenceRegionKind.TABLE_ROW:
+            return None
+        text = re.sub(r"\s+", " ", region.text).casefold().strip()
+        description = text.split("|", 1)[0]
+        if "=" in description:
+            description = description.split("=", 1)[1].strip()
+        subtotal_labels = {
+            "subtotal",
+            "sub total",
+            "sub-total",
+            "subtotal amount",
+            "subtotal value",
+        }
+        total_labels = {
+            "grand total",
+            "grand total amount",
+            "invoice total",
+            "invoice total amount",
+            "invoice value",
+            "total",
+            "total amount",
+            "total value",
+            "vat",
+            "vat amount",
+            "tax",
+            "tax amount",
+        }
+        normalized_label = description.strip(" :-=")
+        if normalized_label in subtotal_labels | total_labels:
+            return (
+                "subtotal_row"
+                if normalized_label in subtotal_labels
+                else "total_row"
+            )
+        if re.match(
+            r"^(?:packaging|packing|package)\s+"
+            r"(?:note|notes|remark|remarks|information)\s*:",
+            description,
+        ) and all(
+            "=" in segment and not segment.partition("=")[2].strip()
+            for segment in text.split("|")[1:]
+        ):
+            return "non_goods_packaging_note"
+        return None
 
     def _aggregate_candidate_fields(
         self,
@@ -6488,8 +7272,8 @@ OCR text:
             line_total = self._exact_schema_number(item.exact_line_value, item.line_value)
             if quantity is None or line_total is None or quantity <= 0:
                 continue
-            unit_price = line_total / quantity
-            if unit_price * quantity != line_total:
+            unit_price = self._terminating_decimal_quotient(line_total, quantity)
+            if unit_price is None:
                 issues.append(
                     SchemaValidationIssue(
                         field_key="goods.unit_price",
@@ -6514,6 +7298,44 @@ OCR text:
             item.unit_price_origin = FieldValueOrigin.CALCULATED
             item.requires_confirmation = True
         return issues
+
+    @staticmethod
+    def _terminating_decimal_quotient(
+        dividend: Decimal,
+        divisor: Decimal,
+    ) -> Decimal | None:
+        """Return an exact finite decimal quotient, or ``None`` if it repeats."""
+
+        if divisor == 0:
+            return None
+        dividend_numerator, dividend_denominator = dividend.as_integer_ratio()
+        divisor_numerator, divisor_denominator = divisor.as_integer_ratio()
+        numerator = dividend_numerator * divisor_denominator
+        denominator = dividend_denominator * divisor_numerator
+        if denominator < 0:
+            numerator = -numerator
+            denominator = -denominator
+        common = gcd(abs(numerator), denominator)
+        numerator //= common
+        denominator //= common
+        powers_of_two = 0
+        while denominator % 2 == 0:
+            powers_of_two += 1
+            denominator //= 2
+        powers_of_five = 0
+        while denominator % 5 == 0:
+            powers_of_five += 1
+            denominator //= 5
+        if denominator != 1:
+            return None
+        scale = max(powers_of_two, powers_of_five)
+        scaled_numerator = (
+            numerator
+            * (2 ** (scale - powers_of_two))
+            * (5 ** (scale - powers_of_five))
+        )
+        digits = tuple(int(digit) for digit in str(abs(scaled_numerator)))
+        return Decimal((int(scaled_numerator < 0), digits, -scale))
 
     def _exclude_impossible_money_outliers(
         self,
@@ -6646,6 +7468,7 @@ OCR text:
                 freight=totals_by_key.get("valuation.freight_amount") or Decimal("0"),
                 insurance=totals_by_key.get("valuation.insurance_amount") or Decimal("0"),
                 document_total=invoice_total,
+                tolerance=Decimal("0"),
             )
         )
         issues.extend(

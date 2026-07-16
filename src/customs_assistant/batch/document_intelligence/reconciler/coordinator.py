@@ -25,13 +25,17 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     ExtractionRunStatus,
+    FieldValueOrigin,
     GoodsLineCandidate,
+    InvoiceCoverageAmountSource,
+    InvoiceCoverageReplayInputs,
     InvoiceLineCandidateBatch,
     InvoiceLineCandidateFusionResult,
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
     InvoiceLineStrategyAttempt,
     PrimaryInvoiceScope,
+    ReviewTotalsMode,
     SchemaExtractionResult,
     SegmentEvidenceAuthority,
     TransportEvidence,
@@ -42,6 +46,8 @@ from customs_assistant.batch.document_intelligence.models import (
 )
 from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
     FUSION_POLICY_VERSION,
+    canonicalize_invoice_coverage_replay_candidates,
+    filter_recomputable_invoice_coverage_gaps,
     fuse_invoice_line_candidates,
     invoice_line_candidate_replay_key,
 )
@@ -101,6 +107,10 @@ from customs_assistant.core.models import (
     EvidenceConflict,
     EvidenceFact,
     EvidenceProvenance,
+)
+from customs_assistant.core.observations import (
+    ExactCustomsNumber,
+    build_extraction_observation_id,
 )
 
 if TYPE_CHECKING:
@@ -1340,7 +1350,10 @@ class DocumentReconciler(
         """Refresh invoice-line diagnostics after layout rows replace candidates."""
 
         extraction = bundle.invoice_line_extraction
-        candidate_copies = [candidate.model_copy(deep=True) for candidate in merged_candidates]
+        candidate_copies = canonicalize_invoice_coverage_replay_candidates(
+            merged_candidates,
+            prior_coverages=(extraction.coverage,),
+        )
         warnings = list(extraction.warnings)
         if candidate_copies:
             warnings = [warning for warning in warnings if warning != "no_invoice_lines_extracted"]
@@ -1416,17 +1429,12 @@ class DocumentReconciler(
         coverage_neutral_required = any(
             item.source_kind == "schema_agent" for item in fusion.fusion_inputs
         )
-        prior_gaps = list(
-            dict.fromkeys(
-                gap
-                for gap in [
-                    *extraction.unresolved_gaps,
-                    *extraction.coverage.unresolved_gap_codes,
-                    *fusion.unresolved_gap_codes,
-                ]
-                if coverage_neutral_required
-                or gap != "coverage_recompute_required"
-            )
+        prior_gaps = filter_recomputable_invoice_coverage_gaps(
+            [
+                *extraction.unresolved_gaps,
+                *extraction.coverage.unresolved_gap_codes,
+                *fusion.unresolved_gap_codes,
+            ]
         )
         applied_input_artifact_ids = list(
             dict.fromkeys(
@@ -1436,6 +1444,9 @@ class DocumentReconciler(
                 ]
             )
         )
+        replay_inputs = extraction.coverage_inputs
+        if replay_inputs.total_reconciliation_gap_code is not None:
+            prior_gaps.append(replay_inputs.total_reconciliation_gap_code)
         bundle.invoice_line_extraction = self._build_current_invoice_line_extraction_result(
             normalized_text=source_text,
             document_id=document_id,
@@ -1456,10 +1467,19 @@ class DocumentReconciler(
             coverage_invariants_passed=False,
             unresolved_gaps=prior_gaps,
             input_artifact_ids=applied_input_artifact_ids,
-            prior_quantity_price_checks_passed=extraction.coverage.quantity_price_checks_passed,
-            prior_line_total_check_passed=extraction.coverage.line_total_check_passed,
-            prior_currency_check_passed=extraction.coverage.currency_check_passed,
             recompute_coverage_after_fusion=not coverage_neutral_required,
+            row_inventory_override=extraction.row_inventory,
+            declared_total=replay_inputs.evaluation_declared_total,
+            declared_subtotal=replay_inputs.evaluation_declared_subtotal,
+            transaction_currency=(
+                replay_inputs.evaluation_transaction_currency
+            ),
+            explicit_currency_conversion=(
+                replay_inputs.explicit_currency_conversion
+            ),
+            allow_negative_rows=replay_inputs.allow_negative_rows,
+            coverage_inputs=replay_inputs,
+            prior_coverage=extraction.coverage,
         )
 
     @staticmethod
@@ -1997,6 +2017,242 @@ class DocumentReconciler(
                 merged.append(result.model_copy(deep=True))
         return merged
 
+    @classmethod
+    def _merge_invoice_coverage_inputs(
+        cls,
+        inputs: Sequence[InvoiceCoverageReplayInputs],
+    ) -> tuple[InvoiceCoverageReplayInputs, list[str]]:
+        """Merge primary-invoice replay inputs without guessing conflicts."""
+
+        relevant = [item for item in inputs if cls._coverage_inputs_are_present(item)]
+        if not relevant:
+            return InvoiceCoverageReplayInputs(), []
+        gaps: list[str] = []
+        policy_by_payload = {
+            json.dumps(
+                item.totals_policy.model_dump(mode="json"),
+                sort_keys=True,
+                separators=(",", ":"),
+            ): item.totals_policy.model_copy(deep=True)
+            for item in relevant
+        }
+        if len(policy_by_payload) == 1:
+            totals_policy = next(iter(policy_by_payload.values()))
+        else:
+            totals_policy = InvoiceCoverageReplayInputs().totals_policy
+            gaps.append("invoice_coverage_totals_policy_conflict")
+
+        exact_fields = (
+            ("declared_total", "invoice_coverage_declared_total_conflict"),
+            ("declared_subtotal", "invoice_coverage_declared_subtotal_conflict"),
+            ("discount_amount", "invoice_coverage_discount_conflict"),
+            ("credit_amount", "invoice_coverage_credit_conflict"),
+            ("tax_amount", "invoice_coverage_tax_conflict"),
+            ("freight_amount", "invoice_coverage_freight_conflict"),
+            ("insurance_amount", "invoice_coverage_insurance_conflict"),
+        )
+        merged_exact: dict[
+            str,
+            tuple[ExactCustomsNumber | None, FieldValueOrigin],
+        ] = {}
+        for field_name, conflict_code in exact_fields:
+            value, origin, conflicted = cls._merge_exact_coverage_values(
+                [
+                    (
+                        getattr(item, field_name),
+                        getattr(item, f"{field_name}_origin"),
+                    )
+                    for item in relevant
+                ]
+            )
+            merged_exact[field_name] = (value, origin)
+            if conflicted:
+                gaps.append(conflict_code)
+
+        currency, currency_origin, currency_conflict = cls._merge_currency_coverage_values(
+            [
+                (item.transaction_currency, item.transaction_currency_origin)
+                for item in relevant
+            ]
+        )
+        if currency_conflict:
+            gaps.append("invoice_coverage_transaction_currency_conflict")
+        conversion_values = {
+            item.explicit_currency_conversion for item in relevant
+        }
+        negative_values = {item.allow_negative_rows for item in relevant}
+        if len(conversion_values) > 1:
+            gaps.append("invoice_coverage_conversion_policy_conflict")
+        if len(negative_values) > 1:
+            gaps.append("invoice_coverage_negative_row_policy_conflict")
+        amount_sources = tuple(
+            source
+            for field_name, _conflict_code in exact_fields
+            if (
+                source := cls._merge_coverage_amount_sources(
+                    relevant,
+                    field_name=field_name,
+                    selected_value=merged_exact[field_name][0],
+                )
+            )
+            is not None
+        )
+        merged = InvoiceCoverageReplayInputs(
+            declared_total=merged_exact["declared_total"][0],
+            declared_total_origin=merged_exact["declared_total"][1],
+            declared_subtotal=merged_exact["declared_subtotal"][0],
+            declared_subtotal_origin=merged_exact["declared_subtotal"][1],
+            discount_amount=merged_exact["discount_amount"][0],
+            discount_amount_origin=merged_exact["discount_amount"][1],
+            credit_amount=merged_exact["credit_amount"][0],
+            credit_amount_origin=merged_exact["credit_amount"][1],
+            tax_amount=merged_exact["tax_amount"][0],
+            tax_amount_origin=merged_exact["tax_amount"][1],
+            freight_amount=merged_exact["freight_amount"][0],
+            freight_amount_origin=merged_exact["freight_amount"][1],
+            insurance_amount=merged_exact["insurance_amount"][0],
+            insurance_amount_origin=merged_exact["insurance_amount"][1],
+            transaction_currency=currency,
+            transaction_currency_origin=currency_origin,
+            totals_policy=totals_policy,
+            amount_sources=amount_sources,
+            explicit_currency_conversion=(
+                next(iter(conversion_values))
+                if len(conversion_values) == 1
+                else False
+            ),
+            allow_negative_rows=(
+                next(iter(negative_values))
+                if len(negative_values) == 1
+                else False
+            ),
+        )
+        if merged.total_reconciliation_gap_code is not None:
+            gaps.append(merged.total_reconciliation_gap_code)
+        return merged, list(dict.fromkeys(gaps))
+
+    @staticmethod
+    def _coverage_inputs_are_present(inputs: InvoiceCoverageReplayInputs) -> bool:
+        """Return whether a replay contract contains evidence or active policy."""
+
+        return bool(
+            inputs.declared_total is not None
+            or inputs.declared_subtotal is not None
+            or inputs.discount_amount is not None
+            or inputs.credit_amount is not None
+            or inputs.tax_amount is not None
+            or inputs.freight_amount is not None
+            or inputs.insurance_amount is not None
+            or inputs.transaction_currency is not None
+            or inputs.totals_policy.mode is not ReviewTotalsMode.NONE
+            or inputs.explicit_currency_conversion
+            or inputs.allow_negative_rows
+        )
+
+    @classmethod
+    def _merge_exact_coverage_values(
+        cls,
+        values: Sequence[tuple[ExactCustomsNumber | None, FieldValueOrigin]],
+    ) -> tuple[ExactCustomsNumber | None, FieldValueOrigin, bool]:
+        """Merge equivalent exact values and reject contradictory evidence."""
+
+        present = [(value, origin) for value, origin in values if value is not None]
+        if not present:
+            return None, FieldValueOrigin.MISSING, False
+        by_value: dict[tuple[object, ...], list[tuple[ExactCustomsNumber, FieldValueOrigin]]] = {}
+        for value, origin in present:
+            assert value is not None
+            key = (value.model_dump_json(),)
+            by_value.setdefault(key, []).append((value, origin))
+        if len(by_value) > 1:
+            return None, FieldValueOrigin.MISSING, True
+        candidates = next(iter(by_value.values()))
+        candidates.sort(
+            key=lambda item: (
+                -cls._coverage_origin_rank(item[1]),
+                item[0].model_dump_json(),
+            )
+        )
+        selected, origin = candidates[0]
+        return selected.model_copy(deep=True), origin, False
+
+    @staticmethod
+    def _merge_coverage_amount_sources(
+        inputs: Sequence[InvoiceCoverageReplayInputs],
+        *,
+        field_name: str,
+        selected_value: ExactCustomsNumber | None,
+    ) -> InvoiceCoverageAmountSource | None:
+        """Combine canonical lineage that supports one merged replay amount."""
+
+        if selected_value is None:
+            return None
+        selected_payload = selected_value.model_dump_json()
+        identities_by_payload = {}
+        for inputs_item in inputs:
+            input_value = getattr(inputs_item, field_name)
+            if (
+                input_value is None
+                or input_value.model_dump_json() != selected_payload
+            ):
+                continue
+            source = next(
+                (
+                    item
+                    for item in inputs_item.amount_sources
+                    if item.amount_field == field_name
+                ),
+                None,
+            )
+            if source is None:
+                continue
+            for identity in source.source_identities:
+                identities_by_payload[identity.model_dump_json()] = identity
+        if not identities_by_payload:
+            return None
+        identities = tuple(
+            identities_by_payload[key]
+            for key in sorted(identities_by_payload)
+        )
+        return InvoiceCoverageAmountSource(
+            amount_field=field_name,
+            source_identities=identities,
+            observation_ids=tuple(
+                build_extraction_observation_id(identity)
+                for identity in identities
+            ),
+        )
+
+    @classmethod
+    def _merge_currency_coverage_values(
+        cls,
+        values: Sequence[tuple[str | None, FieldValueOrigin]],
+    ) -> tuple[str | None, FieldValueOrigin, bool]:
+        """Merge one transaction currency and retain its strongest origin."""
+
+        present = [(value, origin) for value, origin in values if value is not None]
+        currencies = {value for value, _origin in present}
+        if not currencies:
+            return None, FieldValueOrigin.MISSING, False
+        if len(currencies) > 1:
+            return None, FieldValueOrigin.MISSING, True
+        currency = next(iter(currencies))
+        origin = max(
+            (item_origin for _value, item_origin in present),
+            key=cls._coverage_origin_rank,
+        )
+        return currency, origin, False
+
+    @staticmethod
+    def _coverage_origin_rank(origin: FieldValueOrigin) -> int:
+        return {
+            FieldValueOrigin.MISSING: 0,
+            FieldValueOrigin.INFERRED: 1,
+            FieldValueOrigin.CALCULATED: 2,
+            FieldValueOrigin.PRINTED: 3,
+            FieldValueOrigin.REVIEWER: 4,
+        }[origin]
+
     def _merge_invoice_line_extraction_results(
         self,
         child_bundles: Sequence[DocumentBundle],
@@ -2134,21 +2390,15 @@ class DocumentReconciler(
         for bundle, normalized_fusion in normalized_child_fusions:
             if normalized_fusion is None:
                 continue
-            coverage_neutral_required = any(
-                item.source_kind == "schema_agent"
-                for item in normalized_fusion.fusion_inputs
-            )
-            unresolved_gaps.extend(
-                gap
-                for gap in normalized_fusion.unresolved_gap_codes
-                if coverage_neutral_required
-                or gap != "coverage_recompute_required"
-            )
+            unresolved_gaps.extend(normalized_fusion.unresolved_gap_codes)
             if (
                 bundle.invoice_line_extraction.candidates
                 and not bundle.invoice_line_extraction.fusion_inputs
             ):
                 unresolved_gaps.append("fusion_lineage_synthesized")
+        unresolved_gaps = filter_recomputable_invoice_coverage_gaps(
+            unresolved_gaps
+        )
         state = (
             InvoiceLineExtractionState.BLOCKED
             if not candidate_layer_candidates or not routed_bundles
@@ -2165,10 +2415,13 @@ class DocumentReconciler(
             if InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW in child_states
             else InvoiceLineExtractionState.COMPLETE
         )
-        candidate_copies = [
-            candidate.model_copy(deep=True)
-            for candidate in candidate_layer_candidates
-        ]
+        candidate_copies = canonicalize_invoice_coverage_replay_candidates(
+            candidate_layer_candidates,
+            prior_coverages=tuple(
+                bundle.invoice_line_extraction.coverage
+                for bundle in routed_bundles
+            ),
+        )
         for candidate in candidate_copies:
             for provenance in candidate.provenance:
                 if provenance.source_document_id:
@@ -2266,7 +2519,14 @@ class DocumentReconciler(
             if fusion_inputs_by_id
             else ""
         )
-        return self._build_current_invoice_line_extraction_result(
+        replay_inputs, replay_gap_codes = self._merge_invoice_coverage_inputs(
+            [
+                bundle.invoice_line_extraction.coverage_inputs
+                for bundle in routed_bundles
+            ]
+        )
+        unresolved_gaps.extend(replay_gap_codes)
+        merged_extraction = self._build_current_invoice_line_extraction_result(
             normalized_text=source_text,
             document_id=document_id,
             segment_id=None,
@@ -2299,7 +2559,23 @@ class DocumentReconciler(
             coverage_invariants_passed=(state == InvoiceLineExtractionState.COMPLETE),
             unresolved_gaps=unresolved_gaps,
             input_artifact_ids=input_artifact_ids,
+            row_inventory_override=[
+                item.model_copy(deep=True)
+                for bundle in routed_bundles
+                for item in bundle.invoice_line_extraction.row_inventory
+            ],
+            declared_total=replay_inputs.evaluation_declared_total,
+            declared_subtotal=replay_inputs.evaluation_declared_subtotal,
+            transaction_currency=(
+                replay_inputs.evaluation_transaction_currency
+            ),
+            explicit_currency_conversion=(
+                replay_inputs.explicit_currency_conversion
+            ),
+            allow_negative_rows=replay_inputs.allow_negative_rows,
+            coverage_inputs=replay_inputs,
         )
+        return merged_extraction
 
     def _demote_auto_primary_documents_after_explicit_selection(
         self,
@@ -2603,16 +2879,7 @@ class DocumentReconciler(
             fusion_inputs = rebuilt_fusion.fusion_inputs
             candidate_alternatives = rebuilt_fusion.candidate_alternatives
             merge_diagnostics = rebuilt_fusion.merge_diagnostics
-            coverage_neutral_required = any(
-                item.source_kind == "schema_agent"
-                for item in rebuilt_fusion.fusion_inputs
-            )
-            rebuilt_fusion_gaps = [
-                gap
-                for gap in rebuilt_fusion.unresolved_gap_codes
-                if coverage_neutral_required
-                or gap != "coverage_recompute_required"
-            ]
+            rebuilt_fusion_gaps = list(rebuilt_fusion.unresolved_gap_codes)
         else:
             candidate_copies = [
                 candidate.model_copy(deep=True)
@@ -2638,20 +2905,25 @@ class DocumentReconciler(
             ]
             rebuilt_operational_fusion = None
             rebuilt_fusion_gaps = []
-        prior_gaps = list(
-            dict.fromkeys(
-                [
-                    *extraction.unresolved_gaps,
-                    *extraction.coverage.unresolved_gap_codes,
-                    *rebuilt_fusion_gaps,
-                    *(
-                        ["source_page_coordinate_out_of_range"]
-                        if page_coordinate_out_of_range
-                        else []
-                    ),
-                ]
-            )
+        candidate_copies = canonicalize_invoice_coverage_replay_candidates(
+            candidate_copies,
+            prior_coverages=(extraction.coverage,),
         )
+        prior_gaps = filter_recomputable_invoice_coverage_gaps(
+            [
+                *extraction.unresolved_gaps,
+                *extraction.coverage.unresolved_gap_codes,
+                *rebuilt_fusion_gaps,
+                *(
+                    ["source_page_coordinate_out_of_range"]
+                    if page_coordinate_out_of_range
+                    else []
+                ),
+            ]
+        )
+        replay_inputs = extraction.coverage_inputs
+        if replay_inputs.total_reconciliation_gap_code is not None:
+            prior_gaps.append(replay_inputs.total_reconciliation_gap_code)
         status_override = (
             extraction.status
             if extraction.status
@@ -2682,13 +2954,18 @@ class DocumentReconciler(
             input_artifact_ids=artifact_ids,
             force_recompute_identity=True,
             status_override=status_override,
-            prior_quantity_price_checks_passed=(
-                extraction.coverage.quantity_price_checks_passed
+            row_inventory_override=extraction.row_inventory,
+            declared_total=replay_inputs.evaluation_declared_total,
+            declared_subtotal=replay_inputs.evaluation_declared_subtotal,
+            transaction_currency=(
+                replay_inputs.evaluation_transaction_currency
             ),
-            prior_line_total_check_passed=(
-                extraction.coverage.line_total_check_passed
+            explicit_currency_conversion=(
+                replay_inputs.explicit_currency_conversion
             ),
-            prior_currency_check_passed=extraction.coverage.currency_check_passed,
+            allow_negative_rows=replay_inputs.allow_negative_rows,
+            coverage_inputs=replay_inputs,
+            prior_coverage=extraction.coverage,
         )
         operational_source = (
             rebuilt_operational_fusion.candidates

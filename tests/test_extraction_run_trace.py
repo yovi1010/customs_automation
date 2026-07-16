@@ -507,7 +507,7 @@ async def test_exhausted_repair_records_review_status_and_attempt_count() -> Non
     ]
     assert provider.repair_calls == 1
     assert trace.repair_attempt_count == 1
-    assert trace.terminal_status == ExtractionRunStatus.NEEDS_REVIEW
+    assert trace.terminal_status == ExtractionRunStatus.BLOCKED
     assert len(repair_events) == 1
     assert repair_events[0].status == ExtractionRunStatus.NEEDS_REVIEW
     assert repair_events[0].candidate_counts["repair_attempts"] == 1

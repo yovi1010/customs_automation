@@ -90,8 +90,9 @@ def test_all_strategies_run_and_partial_html_does_not_hide_rows() -> None:
     assert [item.strategy_name for item in result.strategy_attempts] == list(reconciler._INVOICE_LINE_STRATEGY_REGISTRY)
     assert calls == ["html_ocr_table", "grid_table_rows", "label_value_split_form"]
     assert [item.description for item in result.candidates] == ["Goods A", "Goods B", "Goods C"]
-    assert result.state == InvoiceLineExtractionState.COMPLETE
-    assert result.coverage_invariants_passed is True
+    assert result.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+    assert result.coverage_invariants_passed is False
+    assert "invoice_total_missing_for_reconciliation" in result.unresolved_gaps
     assert result.fusion_policy_version
 
 
@@ -152,7 +153,12 @@ def test_strategy_error_is_reviewable_and_other_candidates_survive() -> None:
 
     assert [item.description for item in result.candidates] == ["Recovered goods"]
     assert result.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
-    assert result.unresolved_gaps == ["strategy_failed:html_ocr_table"]
+    assert result.coverage_invariants_passed is False
+    assert result.unresolved_gaps == ["invoice_total_missing_for_reconciliation"]
+    assert result.coverage.legacy_shadow is not None
+    assert "strategy_failed_html_ocr_table" in (
+        result.coverage.legacy_shadow.unresolved_gap_codes
+    )
     assert "sensitive provider payload" not in " ".join(result.warnings)
 
 
@@ -331,7 +337,7 @@ def test_cell_only_source_anchor_is_canonical_without_inventing_a_line() -> None
     assert "source_row_anchor_missing" not in result.unresolved_gaps
 
 
-def test_builder_persists_artifacts_and_retains_prior_failed_check() -> None:
+def test_builder_persists_artifacts_and_clears_stale_prior_failed_check() -> None:
     reconciler = DocumentReconciler()
     result = reconciler._build_current_invoice_line_extraction_result(
         normalized_text="Goods A",
@@ -348,9 +354,10 @@ def test_builder_persists_artifacts_and_retains_prior_failed_check() -> None:
     )
 
     assert result.input_artifact_ids == ["artifact-1"]
-    assert result.coverage.line_total_check_passed is False
+    assert result.coverage.line_total_check_passed is None
     assert result.status == ExtractionRunStatus.NEEDS_REVIEW
-    assert "invoice_total_unreconciled" in result.unresolved_gaps
+    assert "prior_line_total_check_failed" not in result.unresolved_gaps
+    assert "invoice_total_missing_for_reconciliation" in result.unresolved_gaps
 
 
 def test_description_only_fused_row_cannot_claim_complete_coverage() -> None:
@@ -418,7 +425,10 @@ def test_value_only_fused_row_without_currency_cannot_claim_complete_coverage() 
     assert result.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
     assert result.coverage_invariants_passed is False
     assert "invoice_line_currency_missing" in result.unresolved_gaps
-    assert "line_items[*].currency" in result.coverage.material_field_missing
+    assert (
+        f"line_items[{result.candidates[0].candidate_id}].currency"
+        in result.coverage.material_field_missing
+    )
 
 
 def test_exact_monetary_currency_is_populated_and_checked_for_completeness() -> None:
@@ -501,6 +511,7 @@ def test_mixed_or_internal_exact_currencies_block_completeness() -> None:
     assert result.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
     assert result.coverage.currency_check_passed is False
     assert "currency_reconciliation_failed" in result.unresolved_gaps
+    assert "invoice_total_missing_for_reconciliation" in result.unresolved_gaps
 
     internal = candidates[0].model_copy(deep=True)
     internal.currency = ""

@@ -90,6 +90,14 @@ def test_goods_value_only_reconciliation_keeps_existing_behavior() -> None:
     assert _messages_for(issues, "invoice.total_reconciliation")
 
 
+def test_one_cent_goods_value_difference_fails_exact_reconciliation() -> None:
+    """A one-cent variation is not accepted without a typed rounding policy."""
+
+    issues = _line_total_issues(goods_value="150.01 EUR")
+
+    assert _messages_for(issues, "invoice.total_reconciliation")
+
+
 def test_invoice_total_only_reconciliation_keeps_existing_adjusted_behavior() -> None:
     """Invoice total alone should reconcile against adjusted line sum."""
 

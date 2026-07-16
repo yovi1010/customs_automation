@@ -35,6 +35,7 @@ from customs_assistant.core.models import (
     ReviewSeverity,
     ShipmentRouteLeg,
 )
+from customs_assistant.core.money import normalize_iso_currency_code
 from customs_assistant.core.observations import (
     ExactCustomsNumber,
     ExtractionSourceRowIdentity,
@@ -1709,6 +1710,8 @@ class FieldValueOrigin(StrEnum):
 
     PRINTED = "printed"
     CALCULATED = "calculated"
+    INFERRED = "inferred"
+    MISSING = "missing"
     REVIEWER = "reviewer"
 
 
@@ -1982,8 +1985,10 @@ class ReviewTotalsPolicy(BaseModel):
         require_balanced: Whether arithmetic mismatch should require review.
     """
 
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     mode: ReviewTotalsMode = ReviewTotalsMode.NONE
-    compare_field_keys: list[str] = Field(default_factory=list)
+    compare_field_keys: tuple[str, ...] = ()
     allow_freight_total: bool = False
     allow_tax_total: bool = False
     require_balanced: bool = False
@@ -2243,6 +2248,23 @@ class InvoiceLineExtractionState(StrEnum):
     BLOCKED = "blocked"
 
 
+DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION = "invoice-row-disposition.v1"
+_DETERMINISTIC_PROVEN_ROW_EXCLUSION_CODES = frozenset(
+    {
+        "blank_row",
+        "column_header",
+        "duplicate_parser_representation",
+        "non_goods_packaging_note",
+        "repeated_table_header",
+        "separator_row",
+        "subtotal_row",
+        "table_header",
+        "table_separator",
+        "total_row",
+    }
+)
+
+
 class ExtractionRowInventoryItem(BaseModel):
     """One source row and its candidate/observation disposition."""
 
@@ -2251,6 +2273,7 @@ class ExtractionRowInventoryItem(BaseModel):
     source_row_id: str = Field(min_length=1)
     source_sequence: int = Field(ge=1)
     candidate_ids: tuple[str, ...] = ()
+    conflicting_candidate_ids: tuple[str, ...] = ()
     source_observation_ids: tuple[str, ...] = Field(min_length=1)
     disposition: Literal[
         "accepted",
@@ -2259,17 +2282,152 @@ class ExtractionRowInventoryItem(BaseModel):
         "unresolved",
     ]
     reason_codes: tuple[str, ...] = ()
+    disposition_proof_origin: Literal[
+        "deterministic_source_semantics",
+        "canonical_parser_representation",
+    ] | None = None
+    disposition_proof_version: str = ""
 
     @model_validator(mode="after")
     def _validate_inventory_identity(self) -> "ExtractionRowInventoryItem":
         if len(self.candidate_ids) != len(set(self.candidate_ids)):
             raise ValueError("row candidate_ids must be unique")
+        if len(self.conflicting_candidate_ids) != len(
+            set(self.conflicting_candidate_ids)
+        ):
+            raise ValueError("row conflicting_candidate_ids must be unique")
+        if set(self.candidate_ids) & set(self.conflicting_candidate_ids):
+            raise ValueError(
+                "row owned and conflicting candidate IDs must be disjoint"
+            )
+        if self.conflicting_candidate_ids and self.disposition != "unresolved":
+            raise ValueError(
+                "candidate ownership conflicts require an unresolved disposition"
+            )
         if len(self.source_observation_ids) != len(set(self.source_observation_ids)):
             raise ValueError("row source_observation_ids must be unique")
         if self.disposition in {"accepted", "duplicate"} and not self.candidate_ids:
             raise ValueError("accepted or duplicate rows require a candidate_id")
         if any(not _EXTRACTION_TRACE_CODE_RE.fullmatch(code) for code in self.reason_codes):
             raise ValueError("row reason_codes must be stable machine codes")
+        if bool(self.disposition_proof_origin) != bool(
+            self.disposition_proof_version
+        ):
+            raise ValueError(
+                "row disposition proof origin and version must be set together"
+            )
+        if self.disposition_proof_origin == "deterministic_source_semantics":
+            if self.disposition != "excluded":
+                raise ValueError(
+                    "deterministic disposition proof applies only to excluded rows"
+                )
+        elif (
+            self.disposition_proof_origin == "canonical_parser_representation"
+            and self.disposition != "duplicate"
+        ):
+            raise ValueError(
+                "parser-representation proof applies only to duplicate rows"
+            )
+        if self.disposition_proof_origin is not None and (
+            self.disposition_proof_version
+            != DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+        ):
+            raise ValueError("unsupported row disposition proof version")
+        return self
+
+
+class ExtractionCoverageIssue(BaseModel):
+    """One deterministic failure or warning from extraction coverage checks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    issue_id: str = Field(min_length=1)
+    code: str = Field(min_length=1)
+    severity: ReviewSeverity
+    affected_candidate_ids: tuple[str, ...] = ()
+    field_keys: tuple[str, ...] = ()
+    source_row_ids: tuple[str, ...] = ()
+    source_observation_ids: tuple[str, ...] = ()
+    suggested_action: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_stable_references(self) -> "ExtractionCoverageIssue":
+        collections = (
+            self.affected_candidate_ids,
+            self.field_keys,
+            self.source_row_ids,
+            self.source_observation_ids,
+        )
+        if any(len(values) != len(set(values)) for values in collections):
+            raise ValueError("coverage issue references must be unique")
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", self.code):
+            raise ValueError("coverage issue code must be a stable machine code")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}", self.issue_id):
+            raise ValueError("coverage issue_id must be a stable technical identifier")
+        return self
+
+
+class ExtractionCoverageFieldDecision(BaseModel):
+    """Typed origin and review state for one evaluated material field."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    candidate_id: str = ""
+    field_key: str = Field(min_length=1)
+    origin: FieldValueOrigin
+    value_present: bool
+    requires_confirmation: bool = False
+    observation_ids: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_origin_semantics(self) -> "ExtractionCoverageFieldDecision":
+        if len(self.observation_ids) != len(set(self.observation_ids)):
+            raise ValueError("coverage field observation_ids must be unique")
+        if self.origin is FieldValueOrigin.MISSING and self.value_present:
+            raise ValueError("missing coverage fields cannot carry a value")
+        if self.origin is not FieldValueOrigin.MISSING and not self.value_present:
+            raise ValueError("non-missing coverage fields require a value")
+        if self.origin in {
+            FieldValueOrigin.CALCULATED,
+            FieldValueOrigin.INFERRED,
+        } and not self.requires_confirmation:
+            raise ValueError("calculated or inferred fields require confirmation")
+        return self
+
+
+class ExtractionCoverageLegacyShadow(BaseModel):
+    """Prior evaluator decision retained for versioned shadow comparison."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    evaluator_version: str = "legacy"
+    input_sha256: str = ""
+    status: ExtractionRunStatus = ExtractionRunStatus.NOT_CHECKED
+    line_state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
+    coverage_invariants_passed: bool = False
+    unresolved_gap_codes: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_shadow_decision(self) -> "ExtractionCoverageLegacyShadow":
+        if not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}",
+            self.evaluator_version,
+        ):
+            raise ValueError("legacy evaluator_version must be a stable technical label")
+        if self.input_sha256 and not re.fullmatch(r"[0-9a-f]{64}", self.input_sha256):
+            raise ValueError("legacy coverage input_sha256 must be a SHA-256 digest")
+        if len(self.unresolved_gap_codes) != len(set(self.unresolved_gap_codes)):
+            raise ValueError("legacy unresolved_gap_codes must be unique")
+        if any(
+            not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code)
+            for code in self.unresolved_gap_codes
+        ):
+            raise ValueError("legacy unresolved_gap_codes must be stable machine codes")
+        if self.coverage_invariants_passed and (
+            self.status is not ExtractionRunStatus.COMPLETE
+            or self.line_state is not InvoiceLineExtractionState.COMPLETE
+        ):
+            raise ValueError("legacy passed invariants require complete coverage")
         return self
 
 
@@ -2279,6 +2437,11 @@ class ExtractionCoverageReport(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: str = "extraction_coverage.v1"
+    evaluator_version: str = ""
+    input_sha256: str = ""
+    issues: tuple[ExtractionCoverageIssue, ...] = ()
+    field_decisions: tuple[ExtractionCoverageFieldDecision, ...] = ()
+    legacy_shadow: ExtractionCoverageLegacyShadow | None = None
     status: ExtractionRunStatus = ExtractionRunStatus.NOT_CHECKED
     line_state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
     invoice_signal_count: int = Field(default=0, ge=0)
@@ -2312,6 +2475,24 @@ class ExtractionCoverageReport(BaseModel):
         )
         if any(len(values) != len(set(values)) for values in semantic_lists):
             raise ValueError("coverage identity and gap lists must be unique")
+        if bool(self.evaluator_version) != bool(self.input_sha256):
+            raise ValueError("coverage evaluator_version and input_sha256 must be set together")
+        if self.evaluator_version and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}",
+            self.evaluator_version,
+        ):
+            raise ValueError("coverage evaluator_version must be a stable technical label")
+        if self.input_sha256 and not re.fullmatch(r"[0-9a-f]{64}", self.input_sha256):
+            raise ValueError("coverage input_sha256 must be a SHA-256 digest")
+        issue_ids = [issue.issue_id for issue in self.issues]
+        if len(issue_ids) != len(set(issue_ids)):
+            raise ValueError("coverage issue_ids must be unique")
+        decision_keys = [
+            (decision.candidate_id, decision.field_key)
+            for decision in self.field_decisions
+        ]
+        if len(decision_keys) != len(set(decision_keys)):
+            raise ValueError("coverage field decisions must be unique per candidate and field")
         known_candidates = set(self.candidate_row_ids)
         unknown_accepted = set(self.accepted_candidate_ids) - known_candidates
         unknown_duplicates = set(self.duplicate_candidate_ids) - known_candidates
@@ -2319,6 +2500,24 @@ class ExtractionCoverageReport(BaseModel):
             raise ValueError("coverage references an unknown candidate_id")
         if set(self.accepted_candidate_ids) & set(self.duplicate_candidate_ids):
             raise ValueError("accepted and duplicate candidate IDs must be disjoint")
+        known_observations = set(self.input_observation_ids)
+        for issue in self.issues:
+            if set(issue.affected_candidate_ids) - known_candidates:
+                raise ValueError("coverage issue references an unknown candidate_id")
+            if set(issue.source_observation_ids) - known_observations:
+                raise ValueError("coverage issue references an unknown observation_id")
+        for decision in self.field_decisions:
+            if decision.candidate_id and decision.candidate_id not in known_candidates:
+                raise ValueError("coverage field decision references an unknown candidate_id")
+            if set(decision.observation_ids) - known_observations:
+                raise ValueError("coverage field decision references an unknown observation_id")
+        unresolved_issue_codes = {
+            issue.code
+            for issue in self.issues
+            if issue.severity in {"review_required", "blocked"}
+        }
+        if self.evaluator_version and unresolved_issue_codes - set(self.unresolved_gap_codes):
+            raise ValueError("coverage failures must appear in unresolved_gap_codes")
         if self.candidate_row_count != len(self.candidate_row_ids):
             raise ValueError("candidate_row_count must match candidate_row_ids")
         if self.accepted_row_count != len(self.accepted_candidate_ids):
@@ -2328,6 +2527,15 @@ class ExtractionCoverageReport(BaseModel):
         if self.status == ExtractionRunStatus.COMPLETE:
             if self.line_state != InvoiceLineExtractionState.COMPLETE:
                 raise ValueError("complete coverage requires complete line state")
+            if (
+                self.invoice_signal_count
+                or self.source_table_count
+                or self.source_row_signal_count
+                or self.candidate_row_count
+            ) and not self.accepted_candidate_ids:
+                raise ValueError(
+                    "signal-bearing complete coverage requires an accepted candidate"
+                )
             if self.header_required_missing or self.material_field_missing or self.unresolved_gap_codes:
                 raise ValueError("complete coverage cannot retain unresolved gaps")
             if not self.source_anchor_check_passed:
@@ -2341,6 +2549,13 @@ class ExtractionCoverageReport(BaseModel):
                 )
             ):
                 raise ValueError("complete coverage cannot retain failed checks")
+            if any(
+                issue.severity in {"review_required", "blocked"}
+                for issue in self.issues
+            ):
+                raise ValueError("complete coverage cannot retain unresolved issues")
+            if any(decision.requires_confirmation for decision in self.field_decisions):
+                raise ValueError("complete coverage cannot retain unconfirmed field decisions")
             if (set(self.accepted_candidate_ids) | set(self.duplicate_candidate_ids)) != known_candidates:
                 raise ValueError("complete coverage must account for every candidate disposition")
         elif self.status == ExtractionRunStatus.NEEDS_REVIEW and self.line_state not in {
@@ -2950,6 +3165,28 @@ class SchemaExtractionResult(BaseModel):
             observation_ids=known_observations,
         )
         _validate_inventory_coverage_dispositions(self.row_inventory, self.coverage)
+        if self.status is ExtractionRunStatus.COMPLETE:
+            if any(
+                item.disposition == "excluded"
+                and not _inventory_exclusion_has_deterministic_proof(item)
+                for item in self.row_inventory
+            ):
+                raise ValueError(
+                    "complete invoice extraction requires proven excluded rows"
+                )
+            if any(
+                item.disposition == "duplicate"
+                and not (
+                    item.disposition_proof_origin
+                    == "canonical_parser_representation"
+                    and item.disposition_proof_version
+                    == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+                )
+                for item in self.row_inventory
+            ):
+                raise ValueError(
+                    "complete invoice extraction requires proven duplicate rows"
+                )
         _validate_canonical_row_source_identities(
             rows=[
                 (
@@ -3122,6 +3359,705 @@ class InvoiceLineCandidateAlternative(BaseModel):
     reason_code: str = "candidate_material_conflict"
 
 
+InvoiceCoverageAmountField = Literal[
+    "declared_total",
+    "declared_subtotal",
+    "discount_amount",
+    "credit_amount",
+    "tax_amount",
+    "freight_amount",
+    "insurance_amount",
+]
+
+
+class InvoiceCoverageAmountSource(BaseModel):
+    """Immutable source lineage for one persisted invoice amount.
+
+    Source coordinates and observation IDs are stored together so a replayed
+    total or adjustment remains tied to the immutable OCR evidence from which
+    it was selected.  The field is additive to the v1 replay contract; callers
+    that have not yet captured typed lineage can continue to omit it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    amount_field: InvoiceCoverageAmountField
+    source_identities: tuple[ExtractionSourceRowIdentity, ...] = Field(
+        min_length=1
+    )
+    observation_ids: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_source_lineage(self) -> "InvoiceCoverageAmountSource":
+        if len(self.source_identities) != len(set(self.source_identities)):
+            raise ValueError("coverage amount source identities must be unique")
+        if len(self.observation_ids) != len(set(self.observation_ids)):
+            raise ValueError("coverage amount observation_ids must be unique")
+        expected_observation_ids = {
+            build_extraction_observation_id(identity)
+            for identity in self.source_identities
+        }
+        if set(self.observation_ids) != expected_observation_ids:
+            raise ValueError(
+                "coverage amount observation_ids must match source identities"
+            )
+        return self
+
+
+def _exact_decimal_linear_combination(
+    terms: tuple[tuple[int, Decimal], ...],
+) -> Decimal:
+    """Return an exact signed sum without using ambient Decimal precision."""
+
+    if not terms:
+        return Decimal(0)
+    if any(multiplier not in {-1, 1} for multiplier, _ in terms):
+        raise ValueError("exact decimal multipliers must be -1 or 1")
+    if any(not value.is_finite() for _, value in terms):
+        raise ValueError("exact decimal terms must be finite")
+
+    common_exponent = min(int(value.as_tuple().exponent) for _, value in terms)
+    total_coefficient = 0
+    for multiplier, value in terms:
+        decimal_tuple = value.as_tuple()
+        coefficient = int("".join(str(digit) for digit in decimal_tuple.digits) or "0")
+        if decimal_tuple.sign:
+            coefficient = -coefficient
+        coefficient *= 10 ** (int(decimal_tuple.exponent) - common_exponent)
+        total_coefficient += multiplier * coefficient
+
+    digits = tuple(int(digit) for digit in str(abs(total_coefficient))) or (0,)
+    return Decimal((int(total_coefficient < 0), digits, common_exponent))
+
+
+class InvoiceCoverageReplayInputs(BaseModel):
+    """Persisted source values and policy needed to replay invoice coverage.
+
+    Calculated or inferred totals remain available for audit and UI display but
+    are deliberately ineligible to prove the line-total invariant. Only exact
+    printed or reviewer-confirmed values can become active evaluator inputs.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["invoice_coverage_replay_inputs.v1"] = (
+        "invoice_coverage_replay_inputs.v1"
+    )
+    declared_total: ExactCustomsNumber | None = None
+    declared_total_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    declared_subtotal: ExactCustomsNumber | None = None
+    declared_subtotal_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    discount_amount: ExactCustomsNumber | None = None
+    discount_amount_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    credit_amount: ExactCustomsNumber | None = None
+    credit_amount_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    tax_amount: ExactCustomsNumber | None = None
+    tax_amount_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    freight_amount: ExactCustomsNumber | None = None
+    freight_amount_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    insurance_amount: ExactCustomsNumber | None = None
+    insurance_amount_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    transaction_currency: str | None = None
+    transaction_currency_origin: FieldValueOrigin = FieldValueOrigin.MISSING
+    totals_policy: ReviewTotalsPolicy = Field(default_factory=ReviewTotalsPolicy)
+    amount_sources: tuple[InvoiceCoverageAmountSource, ...] = ()
+    explicit_currency_conversion: bool = False
+    allow_negative_rows: bool = False
+
+    @field_validator("transaction_currency", mode="before")
+    @classmethod
+    def _normalize_replay_currency(cls, value: object) -> str | None:
+        text = str(value or "").strip().upper()
+        if not text:
+            return None
+        if not re.fullmatch(r"[A-Z]{3}", text):
+            raise ValueError("coverage replay currency must be a three-letter code")
+        return text
+
+    @model_validator(mode="after")
+    def _validate_replay_origins(self) -> "InvoiceCoverageReplayInputs":
+        for field_name, origin in (
+            ("declared_total", self.declared_total_origin),
+            ("declared_subtotal", self.declared_subtotal_origin),
+            ("discount_amount", self.discount_amount_origin),
+            ("credit_amount", self.credit_amount_origin),
+            ("tax_amount", self.tax_amount_origin),
+            ("freight_amount", self.freight_amount_origin),
+            ("insurance_amount", self.insurance_amount_origin),
+            ("transaction_currency", self.transaction_currency_origin),
+        ):
+            present = getattr(self, field_name) is not None
+            if present == (origin is FieldValueOrigin.MISSING):
+                raise ValueError(
+                    f"{field_name} and its value origin must agree on presence"
+                )
+        if len(self.totals_policy.compare_field_keys) != len(
+            set(self.totals_policy.compare_field_keys)
+        ):
+            raise ValueError("coverage replay total comparison keys must be unique")
+        source_fields = [source.amount_field for source in self.amount_sources]
+        if len(source_fields) != len(set(source_fields)):
+            raise ValueError("coverage replay amount source fields must be unique")
+        for source in self.amount_sources:
+            if getattr(self, source.amount_field) is None:
+                raise ValueError(
+                    "coverage amount source requires its persisted amount value"
+                )
+        return self
+
+    @property
+    def evaluation_declared_subtotal(self) -> ExactCustomsNumber | None:
+        """Return the exact line-sum target allowed by the totals policy."""
+
+        if (
+            self.totals_policy.mode is not ReviewTotalsMode.COMMERCIAL_INVOICE
+        ):
+            return None
+        if self.total_reconciliation_gap_code is not None:
+            return None
+        printed_subtotal = self._authoritative_exact(
+            self.declared_subtotal,
+            self.declared_subtotal_origin,
+        )
+        if (
+            printed_subtotal is not None
+            and "invoice.goods_value" in self.totals_policy.compare_field_keys
+        ):
+            return printed_subtotal
+        return self._adjusted_authoritative_total_target()
+
+    @property
+    def evaluation_declared_total(self) -> ExactCustomsNumber | None:
+        """Return an independent adjusted-total target when a subtotal also applies.
+
+        A total-only invoice keeps the historical single-target behavior through
+        :attr:`evaluation_declared_subtotal`.  When the source also prints an
+        authoritative subtotal, this second target makes the adjusted document
+        total independently visible to the coverage evaluator.
+        """
+
+        if (
+            self.totals_policy.mode is not ReviewTotalsMode.COMMERCIAL_INVOICE
+            or self.total_reconciliation_gap_code is not None
+        ):
+            return None
+        printed_subtotal = self._authoritative_exact(
+            self.declared_subtotal,
+            self.declared_subtotal_origin,
+        )
+        if (
+            printed_subtotal is None
+            or "invoice.goods_value" not in self.totals_policy.compare_field_keys
+        ):
+            return None
+        return self._adjusted_authoritative_total_target()
+
+    def _adjusted_authoritative_total_target(
+        self,
+    ) -> ExactCustomsNumber | None:
+        """Return the authoritative total adjusted to a goods-line target."""
+
+        document_total = self._authoritative_exact(
+            self.declared_total,
+            self.declared_total_origin,
+        )
+        if (
+            document_total is None
+            or "invoice.total_amount" not in self.totals_policy.compare_field_keys
+        ):
+            return None
+        adjustments = {
+            "discount": self._authoritative_optional_amount(
+                self.discount_amount,
+                self.discount_amount_origin,
+            ),
+            "credit": self._authoritative_optional_amount(
+                self.credit_amount,
+                self.credit_amount_origin,
+            ),
+            "tax": (
+                self._authoritative_optional_amount(
+                    self.tax_amount,
+                    self.tax_amount_origin,
+                )
+                if self.totals_policy.allow_tax_total
+                else Decimal("0")
+            ),
+            "freight": (
+                self._authoritative_optional_amount(
+                    self.freight_amount,
+                    self.freight_amount_origin,
+                )
+                if self.totals_policy.allow_freight_total
+                else Decimal("0")
+            ),
+            "insurance": (
+                self._authoritative_optional_amount(
+                    self.insurance_amount,
+                    self.insurance_amount_origin,
+                )
+                if self.totals_policy.allow_freight_total
+                else Decimal("0")
+            ),
+        }
+        target = _exact_decimal_linear_combination(
+            (
+                (1, document_total.value),
+                (1, adjustments["discount"]),
+                (1, adjustments["credit"]),
+                (-1, adjustments["tax"]),
+                (-1, adjustments["freight"]),
+                (-1, adjustments["insurance"]),
+            )
+        )
+        return ExactCustomsNumber.parse(
+            format(target, "f"),
+            locale="en",
+            currency=(
+                document_total.currency
+                or self.evaluation_transaction_currency
+            ),
+        )
+
+    @property
+    def total_reconciliation_gap_code(self) -> str | None:
+        """Return a stable gap when a present total component is not usable."""
+
+        if self.tax_amount is not None and not self.totals_policy.allow_tax_total:
+            return "invoice_total_tax_adjustment_not_permitted"
+        if (
+            self.freight_amount is not None
+            and not self.totals_policy.allow_freight_total
+        ):
+            return "invoice_total_freight_adjustment_not_permitted"
+        if (
+            self.insurance_amount is not None
+            and not self.totals_policy.allow_freight_total
+        ):
+            return "invoice_total_insurance_adjustment_not_permitted"
+        transaction_currency = self.evaluation_transaction_currency
+        if (
+            transaction_currency
+            and normalize_iso_currency_code(transaction_currency) is None
+        ):
+            return "invoice_transaction_currency_unsupported"
+        for field_name, value in (
+            ("subtotal", self.declared_subtotal),
+            ("total", self.declared_total),
+        ):
+            currency_gap = self._amount_currency_gap(value)
+            if currency_gap is not None:
+                return f"invoice_declared_{field_name}_currency_{currency_gap}"
+        for value in (
+            self.discount_amount,
+            self.credit_amount,
+            self.tax_amount,
+            self.freight_amount,
+            self.insurance_amount,
+        ):
+            currency_gap = self._amount_currency_gap(value)
+            if currency_gap is not None:
+                return f"invoice_total_adjustment_currency_{currency_gap}"
+        authoritative_subtotal = self._authoritative_exact(
+            self.declared_subtotal,
+            self.declared_subtotal_origin,
+        )
+        authoritative_total = self._authoritative_exact(
+            self.declared_total,
+            self.declared_total_origin,
+        )
+        if self.declared_total is not None and authoritative_total is None:
+            return "invoice_declared_total_not_authoritative"
+        if (
+            self.declared_subtotal is not None
+            and authoritative_subtotal is None
+            and authoritative_total is None
+        ):
+            return "invoice_declared_subtotal_not_authoritative"
+
+        authoritative_adjustments: list[ExactCustomsNumber] = []
+        for value, origin in (
+            (self.discount_amount, self.discount_amount_origin),
+            (self.credit_amount, self.credit_amount_origin),
+            (self.tax_amount, self.tax_amount_origin),
+            (self.freight_amount, self.freight_amount_origin),
+            (self.insurance_amount, self.insurance_amount_origin),
+        ):
+            if value is None:
+                continue
+            authoritative = self._authoritative_exact(value, origin)
+            if authoritative is None:
+                return "invoice_total_adjustment_not_authoritative"
+            if authoritative.value < 0:
+                return "invoice_total_adjustment_sign_ambiguous"
+            authoritative_adjustments.append(authoritative)
+
+        reference_currency = normalize_iso_currency_code(
+            self.evaluation_transaction_currency
+        )
+        for field_name, value in (
+            ("subtotal", authoritative_subtotal),
+            ("total", authoritative_total),
+        ):
+            if value is None or not value.currency:
+                continue
+            value_currency = normalize_iso_currency_code(value.currency)
+            if value_currency is None:
+                return f"invoice_declared_{field_name}_currency_unsupported"
+            if reference_currency is None:
+                reference_currency = value_currency
+                continue
+            if value_currency != reference_currency:
+                return f"invoice_declared_{field_name}_currency_conflict"
+        for value in authoritative_adjustments:
+            if not value.currency:
+                continue
+            value_currency = normalize_iso_currency_code(value.currency)
+            if value_currency is None:
+                return "invoice_total_adjustment_currency_unsupported"
+            if reference_currency is None:
+                reference_currency = value_currency
+            elif value_currency != reference_currency:
+                return "invoice_total_adjustment_currency_conflict"
+        return None
+
+    @property
+    def evaluation_transaction_currency(self) -> str | None:
+        """Return an explicit source-authoritative transaction currency."""
+
+        if self.transaction_currency_origin not in {
+            FieldValueOrigin.PRINTED,
+            FieldValueOrigin.REVIEWER,
+        }:
+            return None
+        return self.transaction_currency
+
+    @staticmethod
+    def _authoritative_exact(
+        value: ExactCustomsNumber | None,
+        origin: FieldValueOrigin,
+    ) -> ExactCustomsNumber | None:
+        if origin not in {FieldValueOrigin.PRINTED, FieldValueOrigin.REVIEWER}:
+            return None
+        if value is None or value.value is None:
+            return None
+        if (
+            value.ambiguous
+            or value.requires_review
+            or value.currency_mismatch
+            or value.rounding_applied
+            or value.migrated_from_float
+            or (
+                bool(value.currency)
+                and normalize_iso_currency_code(value.currency) is None
+            )
+        ):
+            return None
+        return value
+
+    @staticmethod
+    def _amount_currency_gap(
+        value: ExactCustomsNumber | None,
+    ) -> Literal["conflict", "unsupported"] | None:
+        """Return an explicit gap for unsafe source currency evidence."""
+
+        if value is None:
+            return None
+        if value.currency_mismatch:
+            return "conflict"
+        if value.currency and normalize_iso_currency_code(value.currency) is None:
+            return "unsupported"
+        return None
+
+    @classmethod
+    def _authoritative_optional_amount(
+        cls,
+        value: ExactCustomsNumber | None,
+        origin: FieldValueOrigin,
+    ) -> Decimal:
+        if value is None:
+            return Decimal("0")
+        authoritative = cls._authoritative_exact(value, origin)
+        return authoritative.value if authoritative is not None else Decimal("0")
+
+
+class InvoiceCoverageEvaluationInput(BaseModel):
+    """Versioned, deterministic inputs to invoice coverage evaluation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["invoice_coverage_evaluation_input.v1"] = (
+        "invoice_coverage_evaluation_input.v1"
+    )
+    evaluator_version: str = "invoice_coverage.v1"
+    document_id: str = Field(min_length=1)
+    segment_id: str | None = None
+    candidates: tuple[GoodsLineCandidate, ...] = ()
+    row_inventory: tuple[ExtractionRowInventoryItem, ...] = ()
+    candidate_alternatives: tuple[InvoiceLineCandidateAlternative, ...] = ()
+    invoice_signal_count: int = Field(default=0, ge=0)
+    source_table_count: int = Field(default=0, ge=0)
+    declared_total: ExactCustomsNumber | None = None
+    declared_subtotal: ExactCustomsNumber | None = None
+    amount_sources: tuple[InvoiceCoverageAmountSource, ...] = ()
+    transaction_currency: str | None = None
+    explicit_currency_conversion: bool = False
+    allow_negative_rows: bool = False
+    require_balanced: bool = False
+    required_line_fields: tuple[str, ...] = ()
+    material_line_fields: tuple[str, ...] = ()
+    prior_gap_codes: tuple[str, ...] = ()
+    cross_document_warning_codes: tuple[str, ...] = ()
+    status_override: ExtractionRunStatus | None = None
+    legacy_coverage: ExtractionCoverageReport | None = None
+    legacy_coverage_invariants_passed: bool = False
+
+    @field_validator("transaction_currency", mode="before")
+    @classmethod
+    def _normalize_transaction_currency(cls, value: object) -> str | None:
+        text = str(value or "").strip().upper()
+        if not text:
+            return None
+        if not re.fullmatch(r"[A-Z]{3}", text):
+            raise ValueError("transaction_currency must be a three-letter currency code")
+        return text
+
+    @model_validator(mode="after")
+    def _validate_evaluation_input(self) -> "InvoiceCoverageEvaluationInput":
+        if not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}",
+            self.evaluator_version,
+        ):
+            raise ValueError("evaluator_version must be a stable technical label")
+        semantic_collections = (
+            self.required_line_fields,
+            self.material_line_fields,
+            self.prior_gap_codes,
+            self.cross_document_warning_codes,
+        )
+        if any(len(values) != len(set(values)) for values in semantic_collections):
+            raise ValueError("coverage evaluation semantic inputs must be unique")
+        if any(
+            not field_key.strip()
+            for field_key in (*self.required_line_fields, *self.material_line_fields)
+        ):
+            raise ValueError("coverage evaluation field keys must be non-empty")
+        if any(
+            not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code)
+            for code in (*self.prior_gap_codes, *self.cross_document_warning_codes)
+        ):
+            raise ValueError("coverage evaluation gap codes must be stable machine codes")
+        row_ids = [item.source_row_id for item in self.row_inventory]
+        sequences = [item.source_sequence for item in self.row_inventory]
+        if len(row_ids) != len(set(row_ids)) or len(sequences) != len(set(sequences)):
+            raise ValueError("coverage input row IDs and sequences must be unique")
+        populated_candidate_ids = [
+            candidate.candidate_id
+            for candidate in self.candidates
+            if candidate.candidate_id
+        ]
+        if len(populated_candidate_ids) != len(self.candidates):
+            raise ValueError("coverage input candidates require stable candidate_ids")
+        if len(populated_candidate_ids) != len(set(populated_candidate_ids)):
+            raise ValueError("coverage input candidate_ids must be unique when present")
+        amount_source_fields = [
+            source.amount_field for source in self.amount_sources
+        ]
+        if len(amount_source_fields) != len(set(amount_source_fields)):
+            raise ValueError("coverage input amount source fields must be unique")
+        known_candidates = set(populated_candidate_ids)
+        if any(
+            candidate_id not in known_candidates
+            for item in self.row_inventory
+            for candidate_id in (
+                *item.candidate_ids,
+                *item.conflicting_candidate_ids,
+            )
+        ):
+            raise ValueError("coverage input row inventory references an unknown candidate_id")
+        alternative_ids = [item.alternative_id for item in self.candidate_alternatives]
+        if len(alternative_ids) != len(set(alternative_ids)):
+            raise ValueError("coverage input alternative IDs must be unique")
+        if known_candidates and any(
+            item.selected_candidate_id not in known_candidates
+            for item in self.candidate_alternatives
+        ):
+            raise ValueError("coverage input alternative references an unknown candidate_id")
+        if self.legacy_coverage_invariants_passed and (
+            self.legacy_coverage is None
+            or self.legacy_coverage.status is not ExtractionRunStatus.COMPLETE
+            or self.legacy_coverage.line_state is not InvoiceLineExtractionState.COMPLETE
+        ):
+            raise ValueError("legacy passed invariants require complete legacy coverage")
+        if (
+            self.legacy_coverage_invariants_passed
+            and self.legacy_coverage is not None
+            and not self.legacy_coverage.accepted_candidate_ids
+        ):
+            raise ValueError(
+                "legacy passed invoice coverage requires an accepted candidate"
+            )
+        if self.status_override not in {
+            None,
+            ExtractionRunStatus.NOT_CHECKED,
+            ExtractionRunStatus.FAILED,
+        }:
+            raise ValueError("coverage status_override must be not_checked or failed")
+        return self
+
+    @property
+    def content_sha256(self) -> str:
+        """Return deterministic identity for active evaluator inputs only."""
+
+        payload = self.model_dump(
+            mode="json",
+            exclude={
+                "legacy_coverage",
+                "legacy_coverage_invariants_passed",
+            },
+        )
+        payload["candidates"] = sorted(
+            payload["candidates"],
+            key=lambda item: (
+                str(item.get("candidate_id", "")),
+                json.dumps(item, sort_keys=True, separators=(",", ":")),
+            ),
+        )
+        payload["row_inventory"] = sorted(
+            payload["row_inventory"],
+            key=lambda item: (int(item["source_sequence"]), str(item["source_row_id"])),
+        )
+        payload["candidate_alternatives"] = sorted(
+            payload["candidate_alternatives"],
+            key=lambda item: str(item["alternative_id"]),
+        )
+        payload["amount_sources"] = sorted(
+            payload["amount_sources"],
+            key=lambda item: str(item["amount_field"]),
+        )
+        for source in payload["amount_sources"]:
+            source["source_identities"] = sorted(
+                source["source_identities"],
+                key=lambda item: json.dumps(
+                    item,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+            )
+            source["observation_ids"] = sorted(source["observation_ids"])
+        for key in (
+            "required_line_fields",
+            "material_line_fields",
+            "prior_gap_codes",
+            "cross_document_warning_codes",
+        ):
+            payload[key] = sorted(payload[key])
+        serialized = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+class InvoiceCoverageEvaluationResult(BaseModel):
+    """Pure invoice coverage output used to build the persisted extraction."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    candidates: tuple[GoodsLineCandidate, ...] = ()
+    row_inventory: tuple[ExtractionRowInventoryItem, ...] = ()
+    amount_sources: tuple[InvoiceCoverageAmountSource, ...] = ()
+    coverage: ExtractionCoverageReport
+    requested_keys: tuple[str, ...] = ()
+    not_found_keys: tuple[str, ...] = ()
+    unresolved_keys: tuple[str, ...] = ()
+    coverage_invariants_passed: bool = False
+
+    @model_validator(mode="after")
+    def _validate_evaluation_result(self) -> "InvoiceCoverageEvaluationResult":
+        semantic_collections = (
+            self.requested_keys,
+            self.not_found_keys,
+            self.unresolved_keys,
+        )
+        if any(len(values) != len(set(values)) for values in semantic_collections):
+            raise ValueError("coverage result key dispositions must be unique")
+        requested = set(self.requested_keys)
+        not_found = set(self.not_found_keys)
+        unresolved = set(self.unresolved_keys)
+        if (not_found | unresolved) - requested:
+            raise ValueError("coverage result dispositions must be requested")
+        if not_found & unresolved:
+            raise ValueError("coverage result not-found and unresolved keys must be disjoint")
+        candidate_ids = [candidate.candidate_id for candidate in self.candidates]
+        if any(not candidate_id for candidate_id in candidate_ids):
+            raise ValueError("evaluated candidates require stable candidate_ids")
+        if len(candidate_ids) != len(set(candidate_ids)):
+            raise ValueError("evaluated candidate_ids must be unique")
+        amount_source_fields = [
+            source.amount_field for source in self.amount_sources
+        ]
+        if len(amount_source_fields) != len(set(amount_source_fields)):
+            raise ValueError("evaluated amount source fields must be unique")
+        known_candidates = set(candidate_ids)
+        if known_candidates != set(self.coverage.candidate_row_ids):
+            raise ValueError("coverage candidate inventory must match evaluated candidates")
+        known_observations = set(self.coverage.input_observation_ids)
+        if any(
+            set(candidate.observation_ids) - known_observations
+            for candidate in self.candidates
+        ):
+            raise ValueError("evaluated candidate references an unknown observation_id")
+        _validate_row_inventory(
+            list(self.row_inventory),
+            candidate_ids=known_candidates,
+            observation_ids=known_observations,
+        )
+        _validate_inventory_coverage_dispositions(
+            list(self.row_inventory),
+            self.coverage,
+        )
+        if (
+            self.coverage.evaluator_version
+            and self.coverage.source_row_signal_count != len(self.row_inventory)
+        ):
+            raise ValueError("coverage source-row count must match row inventory")
+        known_source_rows = {
+            item.source_row_id for item in self.row_inventory
+        } | {
+            build_extraction_source_row_id(identity)
+            for source in self.amount_sources
+            for identity in source.source_identities
+        }
+        if any(
+            set(issue.source_row_ids) - known_source_rows
+            for issue in self.coverage.issues
+        ):
+            raise ValueError("coverage issue references an unknown source_row_id")
+        amount_observation_ids = {
+            observation_id
+            for source in self.amount_sources
+            for observation_id in source.observation_ids
+        }
+        if amount_observation_ids - known_observations:
+            raise ValueError(
+                "evaluated amount source references an unknown observation_id"
+            )
+        expected_passed = (
+            self.coverage.status is ExtractionRunStatus.COMPLETE
+            and self.coverage.line_state is InvoiceLineExtractionState.COMPLETE
+        )
+        if expected_passed and not self.coverage.accepted_candidate_ids:
+            raise ValueError(
+                "complete invoice coverage evaluation requires an accepted candidate"
+            )
+        if self.coverage_invariants_passed != expected_passed:
+            raise ValueError("coverage_invariants_passed must match the authoritative coverage state")
+        return self
+
+
 class InvoiceLineMergeDiagnostic(BaseModel):
     """Diagnostics for candidate merge or de-duplication decisions.
 
@@ -3160,6 +4096,94 @@ class InvoiceLineCandidateFusionResult(BaseModel):
     coverage_recompute_required: bool = True
 
 
+def _invoice_payload_claims_complete(payload: dict[str, object]) -> bool:
+    """Return whether persisted v2 status fields coherently claim completion."""
+
+    coverage = payload.get("coverage")
+    if isinstance(coverage, ExtractionCoverageReport):
+        coverage_status: object = coverage.status
+        coverage_line_state: object = coverage.line_state
+    elif isinstance(coverage, dict):
+        coverage_status = coverage.get("status")
+        coverage_line_state = coverage.get("line_state")
+    else:
+        return False
+
+    def _is_complete(value: object) -> bool:
+        return value == ExtractionRunStatus.COMPLETE or value == "complete"
+
+    return all(
+        _is_complete(value)
+        for value in (
+            payload.get("status"),
+            payload.get("state"),
+            coverage_status,
+            coverage_line_state,
+        )
+    )
+
+
+def _invoice_payload_has_evaluator_metadata(payload: dict[str, object]) -> bool:
+    """Return whether persisted coverage identifies its evaluator and input."""
+
+    coverage = payload.get("coverage")
+    if isinstance(coverage, ExtractionCoverageReport):
+        return bool(coverage.evaluator_version and coverage.input_sha256)
+    if not isinstance(coverage, dict):
+        return False
+    return bool(coverage.get("evaluator_version") and coverage.get("input_sha256"))
+
+
+def _invoice_payload_has_replay_policy(payload: dict[str, object]) -> bool:
+    """Return whether v2 explicitly persisted coverage replay policy inputs."""
+
+    replay = payload.get("coverage_inputs")
+    if isinstance(replay, InvoiceCoverageReplayInputs):
+        return True
+    return isinstance(replay, dict) and "totals_policy" in replay
+
+
+def _downgrade_legacy_invoice_payload(
+    payload: dict[str, object],
+) -> dict[str, object]:
+    """Conservatively migrate an invoice payload whose coverage is untrusted."""
+
+    migrated = dict(payload)
+    migrated["schema_version"] = "invoice_line_extraction_result.v1"
+    migrated["status"] = ExtractionRunStatus.NOT_CHECKED
+    migrated["coverage"] = ExtractionCoverageReport().model_dump(mode="json")
+    migrated["coverage_inputs"] = InvoiceCoverageReplayInputs().model_dump(
+        mode="json"
+    )
+    migrated["state"] = InvoiceLineExtractionState.BLOCKED
+    migrated["coverage_invariants_passed"] = False
+    issues = list(migrated.get("migration_issue_codes") or [])
+    if "legacy_invoice_coverage_not_recomputed" not in issues:
+        issues.append("legacy_invoice_coverage_not_recomputed")
+    migrated["migration_issue_codes"] = issues
+    migrated["input_observation_ids"] = []
+    migrated["requested_keys"] = []
+    migrated["not_found_keys"] = []
+    migrated["unresolved_keys"] = []
+    migrated["row_inventory"] = []
+    legacy_candidates = migrated.get("candidates")
+    if isinstance(legacy_candidates, list):
+        migrated["candidates"] = [
+            {
+                **(
+                    candidate.model_dump(mode="python")
+                    if isinstance(candidate, GoodsLineCandidate)
+                    else candidate
+                ),
+                "candidate_id": "",
+                "observation_ids": [],
+            }
+            for candidate in legacy_candidates
+            if isinstance(candidate, (dict, GoodsLineCandidate))
+        ]
+    return migrated
+
+
 class InvoiceLineExtractionResult(BaseModel):
     """Deterministic invoice-line extraction result.
 
@@ -3183,6 +4207,10 @@ class InvoiceLineExtractionResult(BaseModel):
     extractor_profile_version: str = ""
     status: ExtractionRunStatus = ExtractionRunStatus.NOT_CHECKED
     coverage: ExtractionCoverageReport = Field(default_factory=ExtractionCoverageReport)
+    coverage_inputs: InvoiceCoverageReplayInputs = Field(
+        default_factory=InvoiceCoverageReplayInputs
+    )
+    coverage_evaluation_input: InvoiceCoverageEvaluationInput | None = None
     requested_keys: list[str] = Field(default_factory=list)
     not_found_keys: list[str] = Field(default_factory=list)
     unresolved_keys: list[str] = Field(default_factory=list)
@@ -3212,39 +4240,19 @@ class InvoiceLineExtractionResult(BaseModel):
         migrated = dict(value)
         version = migrated.get("schema_version")
         if version == "invoice_line_extraction_result.v2":
-            if "coverage" not in migrated or "status" not in migrated:
-                raise ValueError("current invoice extraction requires status and coverage")
             if "legacy_invoice_coverage_not_recomputed" in set(migrated.get("migration_issue_codes") or []):
                 raise ValueError("legacy invoice migration marker is reserved")
+            if _invoice_payload_claims_complete(migrated) and not (
+                _invoice_payload_has_evaluator_metadata(migrated)
+                and _invoice_payload_has_replay_policy(migrated)
+            ):
+                return _downgrade_legacy_invoice_payload(migrated)
+            if "coverage" not in migrated or "status" not in migrated:
+                raise ValueError("current invoice extraction requires status and coverage")
             return migrated
         if version not in {None, "invoice_line_extraction_result.v1"}:
             raise ValueError("unsupported invoice extraction schema_version")
-        migrated["schema_version"] = "invoice_line_extraction_result.v1"
-        migrated["status"] = ExtractionRunStatus.NOT_CHECKED
-        migrated["coverage"] = ExtractionCoverageReport().model_dump(mode="json")
-        migrated["state"] = InvoiceLineExtractionState.BLOCKED
-        migrated["coverage_invariants_passed"] = False
-        issues = list(migrated.get("migration_issue_codes") or [])
-        if "legacy_invoice_coverage_not_recomputed" not in issues:
-            issues.append("legacy_invoice_coverage_not_recomputed")
-        migrated["migration_issue_codes"] = issues
-        migrated["input_observation_ids"] = []
-        migrated["requested_keys"] = []
-        migrated["not_found_keys"] = []
-        migrated["unresolved_keys"] = []
-        migrated["row_inventory"] = []
-        legacy_candidates = migrated.get("candidates")
-        if isinstance(legacy_candidates, list):
-            migrated["candidates"] = [
-                {
-                    **(candidate.model_dump(mode="python") if isinstance(candidate, GoodsLineCandidate) else candidate),
-                    "candidate_id": "",
-                    "observation_ids": [],
-                }
-                for candidate in legacy_candidates
-                if isinstance(candidate, (dict, GoodsLineCandidate))
-            ]
-        return migrated
+        return _downgrade_legacy_invoice_payload(migrated)
 
     @model_validator(mode="after")
     def _validate_current_coverage(self) -> "InvoiceLineExtractionResult":
@@ -3284,6 +4292,13 @@ class InvoiceLineExtractionResult(BaseModel):
         )
         if self.status != expected_status:
             raise ValueError("invoice line state and extraction status disagree")
+        if (
+            self.status is ExtractionRunStatus.COMPLETE
+            and not self.coverage.accepted_candidate_ids
+        ):
+            raise ValueError(
+                "complete invoice extraction requires an accepted candidate"
+            )
         candidate_ids = [candidate.candidate_id for candidate in self.candidates]
         if any(not candidate_id for candidate_id in candidate_ids):
             raise ValueError("current invoice candidates require stable candidate_ids")
@@ -3301,6 +4316,15 @@ class InvoiceLineExtractionResult(BaseModel):
         known_observations = set(self.coverage.input_observation_ids)
         if set(self.input_observation_ids) != known_observations:
             raise ValueError("result and coverage observation inventories must match")
+        replay_observation_ids = {
+            observation_id
+            for source in self.coverage_inputs.amount_sources
+            for observation_id in source.observation_ids
+        }
+        if replay_observation_ids - known_observations:
+            raise ValueError(
+                "coverage amount source references an unknown observation_id"
+            )
         for candidate in self.candidates:
             if not candidate.observation_ids:
                 raise ValueError("current invoice rows require source observation_ids")
@@ -3312,6 +4336,29 @@ class InvoiceLineExtractionResult(BaseModel):
             observation_ids=known_observations,
         )
         _validate_inventory_coverage_dispositions(self.row_inventory, self.coverage)
+        if self.status is ExtractionRunStatus.COMPLETE:
+            if any(
+                item.disposition == "excluded"
+                and not _inventory_exclusion_has_deterministic_proof(item)
+                for item in self.row_inventory
+            ):
+                raise ValueError(
+                    "complete invoice extraction requires proven excluded rows"
+                )
+            if any(
+                item.disposition == "duplicate"
+                and not (
+                    item.disposition_proof_origin
+                    == "canonical_parser_representation"
+                    and item.disposition_proof_version
+                    == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+                )
+                for item in self.row_inventory
+            ):
+                raise ValueError(
+                    "complete invoice extraction requires proven duplicate rows"
+                )
+            _validate_complete_invoice_exclusion_sources(self)
         _validate_canonical_row_source_identities(
             rows=[
                 (
@@ -3341,6 +4388,7 @@ class InvoiceLineExtractionResult(BaseModel):
             raise ValueError("requested invoice extraction key is unaccounted: " + sorted(unaccounted)[0])
         if self.status != ExtractionRunStatus.COMPLETE and self.coverage_invariants_passed:
             raise ValueError("non-complete invoice extraction cannot pass coverage invariants")
+        _validate_invoice_coverage_evaluator_replay(self)
         return self
 
     @computed_field
@@ -3357,6 +4405,183 @@ def _require_unique_contract_values(**collections: list[str]) -> None:
     for field_name, values in collections.items():
         if len(values) != len(set(values)):
             raise ValueError(f"{field_name} must contain unique values")
+
+
+def _validate_invoice_coverage_evaluator_replay(
+    result: InvoiceLineExtractionResult,
+) -> None:
+    """Replay persisted evaluator input and reject stale or forged decisions."""
+
+    evaluation_input = result.coverage_evaluation_input
+    if not result.coverage.evaluator_version:
+        if evaluation_input is not None:
+            raise ValueError(
+                "coverage evaluator input requires evaluator metadata"
+            )
+        return
+    if evaluation_input is None:
+        raise ValueError("evaluated invoice coverage requires replay input")
+    if evaluation_input.evaluator_version != result.coverage.evaluator_version:
+        raise ValueError("coverage evaluator version disagrees with replay input")
+    if evaluation_input.content_sha256 != result.coverage.input_sha256:
+        raise ValueError("coverage evaluator input digest mismatch")
+
+    # Local import avoids a module cycle: the pure evaluator imports these
+    # contracts, while persisted result validation must independently replay it.
+    from customs_assistant.batch.document_intelligence.extraction_coverage import (
+        evaluate_invoice_line_coverage,
+    )
+
+    replayed = evaluate_invoice_line_coverage(evaluation_input)
+    replayed_coverage = replayed.coverage.model_copy(
+        update={
+            "legacy_shadow": result.coverage.legacy_shadow,
+            # Reviewer-facing issue details and field decisions may retain
+            # richer first-pass source context. The authoritative gate is the
+            # replayed status, counts, checks, IDs, and unresolved code set.
+            "issues": result.coverage.issues,
+            "field_decisions": result.coverage.field_decisions,
+        },
+        deep=True,
+    )
+    if (
+        result.status is ExtractionRunStatus.COMPLETE
+        and replayed_coverage != result.coverage
+    ):
+        differing_fields = sorted(
+            field_name
+            for field_name in ExtractionCoverageReport.model_fields
+            if getattr(replayed_coverage, field_name)
+            != getattr(result.coverage, field_name)
+        )
+        raise ValueError(
+            "persisted invoice coverage disagrees with evaluator replay: "
+            + ",".join(differing_fields)
+        )
+    if list(replayed.candidates) != result.candidates:
+        raise ValueError(
+            "coverage evaluator input digest mismatch: persisted candidates changed"
+        )
+    if list(replayed.row_inventory) != result.row_inventory:
+        raise ValueError(
+            "coverage evaluator input digest mismatch: persisted row inventory changed"
+        )
+    if replayed.amount_sources != result.coverage_inputs.amount_sources:
+        raise ValueError("persisted amount sources disagree with evaluator replay")
+    if list(replayed.requested_keys) != result.requested_keys:
+        raise ValueError("persisted requested keys disagree with evaluator replay")
+    if list(replayed.not_found_keys) != result.not_found_keys:
+        raise ValueError("persisted not-found keys disagree with evaluator replay")
+    if list(replayed.unresolved_keys) != result.unresolved_keys:
+        raise ValueError("persisted unresolved keys disagree with evaluator replay")
+    if replayed.coverage_invariants_passed != result.coverage_invariants_passed:
+        raise ValueError("persisted coverage gate disagrees with evaluator replay")
+    if result.status != replayed.coverage.status or result.state != replayed.coverage.line_state:
+        raise ValueError("persisted invoice state disagrees with evaluator replay")
+    if result.status is ExtractionRunStatus.COMPLETE and (
+        evaluation_input.declared_total
+        != result.coverage_inputs.evaluation_declared_total
+        or evaluation_input.declared_subtotal
+        != result.coverage_inputs.evaluation_declared_subtotal
+        or (
+            result.coverage_inputs.evaluation_transaction_currency is not None
+            and evaluation_input.transaction_currency
+            != result.coverage_inputs.evaluation_transaction_currency
+        )
+        or evaluation_input.explicit_currency_conversion
+        != result.coverage_inputs.explicit_currency_conversion
+        or evaluation_input.allow_negative_rows
+        != result.coverage_inputs.allow_negative_rows
+        or evaluation_input.require_balanced
+        != result.coverage_inputs.totals_policy.require_balanced
+    ):
+        raise ValueError("persisted coverage policy disagrees with evaluator replay")
+
+
+def _validate_complete_invoice_exclusion_sources(
+    result: InvoiceLineExtractionResult,
+) -> None:
+    """Reject persisted packaging-note proof contradicted by table values."""
+
+    packaging_rows = [
+        item
+        for item in result.row_inventory
+        if item.disposition == "excluded"
+        and "non_goods_packaging_note" in item.reason_codes
+    ]
+    if not packaging_rows:
+        return
+
+    rows_by_source_id: dict[str, list[OcrTableRow]] = {}
+    rows_by_sequence: list[OcrTableRow] = []
+    for table in result.tables:
+        for row_index, row in enumerate(table.rows):
+            rows_by_sequence.append(row)
+            page_number = (
+                row.page_number
+                if row.page_number is not None and row.page_number > 0
+                else None
+            )
+            identity = ExtractionSourceRowIdentity(
+                document_id=result.document_id,
+                segment_id=result.segment_id,
+                page_id=(
+                    f"page-{page_number}"
+                    if page_number is not None
+                    else None
+                ),
+                page_number=page_number,
+                table_id=table.table_id,
+                row_number=(
+                    row.row_number
+                    if row.row_number is not None and row.row_number > 0
+                    else row_index + 1
+                ),
+                line_number=(
+                    row.line_number
+                    if row.line_number is not None and row.line_number > 0
+                    else None
+                ),
+            )
+            rows_by_source_id.setdefault(
+                build_extraction_source_row_id(identity),
+                [],
+            ).append(row)
+
+    for inventory_item in packaging_rows:
+        source_rows = rows_by_source_id.get(inventory_item.source_row_id, [])
+        if (
+            not source_rows
+            and inventory_item.source_sequence <= len(rows_by_sequence)
+        ):
+            source_rows = [
+                rows_by_sequence[inventory_item.source_sequence - 1]
+            ]
+        if not source_rows or not all(
+            _persisted_packaging_note_row_is_safe(row) for row in source_rows
+        ):
+            raise ValueError(
+                "packaging-note exclusion proof conflicts with source row values"
+            )
+
+
+def _persisted_packaging_note_row_is_safe(row: OcrTableRow) -> bool:
+    """Return whether a source table row is only an explicit note label."""
+
+    populated_cells = [
+        re.sub(r"\s+", " ", cell).strip()
+        for cell in row.cells
+        if cell and cell.strip()
+    ]
+    if len(populated_cells) != 1:
+        return False
+    return bool(
+        re.match(
+            r"^(?:packaging|packing|package)\s+"
+            r"(?:note|notes|remark|remarks|information)\s*:",
+            populated_cells[0].casefold(),
+        )
+    )
 
 
 def _validate_invoice_fusion_references(
@@ -3433,6 +4658,10 @@ def _validate_row_inventory(
     for item in inventory:
         if set(item.candidate_ids) - candidate_ids:
             raise ValueError("row inventory references an unknown candidate_id")
+        if set(item.conflicting_candidate_ids) - candidate_ids:
+            raise ValueError(
+                "row inventory conflict references an unknown candidate_id"
+            )
         if set(item.source_observation_ids) - observation_ids:
             raise ValueError("row inventory references an unknown observation_id")
         for candidate_id in item.candidate_ids:
@@ -3460,6 +4689,21 @@ def _validate_inventory_coverage_dispositions(
         raise ValueError("row inventory accepted dispositions disagree with coverage")
     if inventory_duplicates != set(coverage.duplicate_candidate_ids):
         raise ValueError("row inventory duplicate dispositions disagree with coverage")
+
+
+def _inventory_exclusion_has_deterministic_proof(
+    item: ExtractionRowInventoryItem,
+) -> bool:
+    """Return whether an excluded row carries trusted, versioned proof."""
+
+    return bool(
+        not item.candidate_ids
+        and item.disposition_proof_origin == "deterministic_source_semantics"
+        and item.disposition_proof_version
+        == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+        and _DETERMINISTIC_PROVEN_ROW_EXCLUSION_CODES
+        & set(item.reason_codes)
+    )
 
 
 def _validate_canonical_row_source_identities(
@@ -3672,16 +4916,21 @@ _EXTRACTION_SET_LIST_KEYS = frozenset(
         "accepted_candidate_ids",
         "candidate_ids",
         "candidate_row_ids",
+        "conflicting_candidate_ids",
         "duplicate_candidate_ids",
         "header_required_missing",
         "input_artifact_ids",
         "input_observation_ids",
+        "issues",
         "material_field_missing",
         "migration_issue_codes",
         "not_found_keys",
         "observation_ids",
         "reason_codes",
         "requested_keys",
+        "amount_sources",
+        "field_decisions",
+        "source_identities",
         "source_observation_ids",
         "unresolved_gap_codes",
         "unresolved_keys",
