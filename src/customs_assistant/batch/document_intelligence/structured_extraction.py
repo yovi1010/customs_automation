@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -15,6 +16,11 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+    build_coverage_neutral_invoice_extraction,
+    fuse_invoice_line_candidates,
+    invoice_line_candidate_replay_key,
+)
 from customs_assistant.batch.document_intelligence.extraction_candidates import (
     CANDIDATE_EXTRACTOR_PROFILE,
     CANDIDATE_RESPONSE_VERSION,
@@ -58,6 +64,7 @@ from customs_assistant.batch.document_intelligence.models import (
     FieldVerificationResult,
     FieldVerificationVerdict,
     GoodsLineCandidate,
+    InvoiceLineCandidateBatch,
     InvoiceLineExtractionState,
     ReviewFieldSpec,
     ReviewFieldType,
@@ -3748,6 +3755,110 @@ class DocumentObjectExtractionAgent:
             self._append_schema_extraction_result(bundle, schema_extraction)
             self._apply_document_record(bundle, schema_extraction, review_schema)
             self._apply_validation_issues(bundle, schema_extraction)
+            if (
+                review_schema.document_type == DocumentType.COMMERCIAL_INVOICE
+                and schema_extraction.line_items
+            ):
+                currency = self._schema_currency(schema_extraction, bundle)
+                schema_candidates = [
+                    candidate
+                    for item in schema_extraction.line_items
+                    if (
+                        candidate := self._candidate_from_item(
+                            item,
+                            document_type=review_schema.document_type,
+                            currency=currency,
+                            filename=filename,
+                            source_type="llm_extraction",
+                        )
+                    )
+                    is not None
+                ]
+                strategy_batches: list[InvoiceLineCandidateBatch] = []
+                prior_invoice_extraction = bundle.invoice_line_extraction
+                if prior_invoice_extraction.fusion_inputs:
+                    for item in prior_invoice_extraction.fusion_inputs:
+                        candidate = item.candidate.model_copy(deep=True)
+                        strategy_batches.append(
+                            InvoiceLineCandidateBatch(
+                                source_kind=item.source_kind,
+                                strategy_name=item.strategy_name,
+                                candidates=[candidate],
+                                candidate_identity_aliases=[
+                                    item.source_identity_alias_id
+                                ],
+                            )
+                        )
+                else:
+                    deterministic_by_strategy: dict[
+                        str,
+                        list[GoodsLineCandidate],
+                    ] = {}
+                    for candidate in bundle.goods_candidates:
+                        deterministic_by_strategy.setdefault(
+                            candidate.strategy_name
+                            or "deterministic_goods_extractor",
+                            [],
+                        ).append(candidate.model_copy(deep=True))
+                    strategy_batches.extend(
+                        InvoiceLineCandidateBatch(
+                            source_kind="deterministic",
+                            strategy_name=strategy_name,
+                            candidates=deterministic_by_strategy[strategy_name],
+                        )
+                        for strategy_name in sorted(deterministic_by_strategy)
+                    )
+                prior_schema_key_counts = Counter(
+                    invoice_line_candidate_replay_key(item.candidate)
+                    for item in prior_invoice_extraction.fusion_inputs
+                    if item.source_kind == "schema_agent"
+                    and item.strategy_name == "schema_agent_candidate_r4"
+                )
+                novel_schema_candidates: list[GoodsLineCandidate] = []
+                for candidate in schema_candidates:
+                    replay_key = invoice_line_candidate_replay_key(candidate)
+                    if prior_schema_key_counts[replay_key] > 0:
+                        prior_schema_key_counts[replay_key] -= 1
+                        continue
+                    novel_schema_candidates.append(candidate)
+                if novel_schema_candidates:
+                    strategy_batches.append(
+                        InvoiceLineCandidateBatch(
+                            source_kind="schema_agent",
+                            strategy_name="schema_agent_candidate_r4",
+                            candidates=novel_schema_candidates,
+                            reason=(
+                                "Source-cited schema-agent rows retained in the "
+                                "review candidate layer."
+                            ),
+                        )
+                    )
+                fusion = fuse_invoice_line_candidates(
+                    strategy_batches,
+                    document_id=(
+                        schema_extraction.document_id
+                        or prior_invoice_extraction.document_id
+                    ),
+                    segment_id=(
+                        schema_extraction.segment_id
+                        or prior_invoice_extraction.segment_id
+                    ),
+                )
+                bundle.invoice_line_extraction = (
+                    build_coverage_neutral_invoice_extraction(
+                        prior_invoice_extraction,
+                        fusion,
+                        document_id=(
+                            schema_extraction.document_id
+                            or prior_invoice_extraction.document_id
+                        ),
+                        segment_id=(
+                            schema_extraction.segment_id
+                            or prior_invoice_extraction.segment_id
+                        ),
+                        input_artifact_ids=schema_extraction.input_artifact_ids,
+                    )
+                )
             return bundle, 0
         if ocr_text:
             existing_issues = list(schema_extraction.validation_issues)

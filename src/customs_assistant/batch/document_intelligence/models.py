@@ -2482,7 +2482,7 @@ def _source_row_identity_from_provenance(
     for provenance in provenance_items or [EvidenceProvenance()]:
         row_number = provenance.row_number
         line_number = provenance.line_number or fallback_line_number
-        if row_number is None and line_number is None:
+        if row_number is None and line_number is None and not provenance.cell_ids:
             continue
         applied_document_id = provenance.source_document_id or document_id
         if not applied_document_id:
@@ -2499,7 +2499,7 @@ def _source_row_identity_from_provenance(
             table_id=provenance.table_id,
             row_number=row_number if row_number and row_number > 0 else None,
             line_number=line_number if line_number and line_number > 0 else None,
-            cell_ids=tuple(provenance.cell_ids),
+            cell_ids=tuple(sorted(set(provenance.cell_ids))),
         )
     return None
 
@@ -3062,6 +3062,66 @@ class InvoiceLineStrategyAttempt(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+InvoiceLineCandidateSourceKind = Literal[
+    "reviewer",
+    "layout",
+    "deterministic",
+    "schema_agent",
+    "unknown",
+]
+
+
+class InvoiceLineCandidateBatch(BaseModel):
+    """Candidate proposals emitted by one invoice extraction strategy."""
+
+    source_kind: InvoiceLineCandidateSourceKind = "unknown"
+    strategy_name: str
+    candidates: list[GoodsLineCandidate] = Field(default_factory=list)
+    candidate_identity_aliases: list[str] = Field(default_factory=list)
+    status: Literal["available", "failed"] = "available"
+    reason: str = ""
+
+    @model_validator(mode="after")
+    def validate_candidate_identity_aliases(self) -> "InvoiceLineCandidateBatch":
+        """Require an explicit alias disposition for every candidate or none."""
+
+        if self.candidate_identity_aliases and len(
+            self.candidate_identity_aliases
+        ) != len(self.candidates):
+            raise ValueError("candidate_identity_aliases must align with candidates")
+        return self
+
+
+class InvoiceLineFusionInput(BaseModel):
+    """Persisted proposal and its deterministic fusion disposition."""
+
+    input_candidate_id: str
+    source_kind: InvoiceLineCandidateSourceKind
+    strategy_name: str
+    source_row_id: str = ""
+    source_identity_alias_id: str = ""
+    source_priority: int = Field(ge=0)
+    candidate: GoodsLineCandidate
+    disposition: Literal[
+        "selected",
+        "merged",
+        "duplicate",
+        "alternative",
+    ] = "selected"
+    output_candidate_ids: tuple[str, ...] = ()
+
+
+class InvoiceLineCandidateAlternative(BaseModel):
+    """Reviewable material-value alternative for one physical source row."""
+
+    alternative_id: str
+    selected_candidate_id: str
+    input_candidate_id: str
+    candidate: GoodsLineCandidate
+    conflicting_fields: tuple[str, ...] = ()
+    reason_code: str = "candidate_material_conflict"
+
+
 class InvoiceLineMergeDiagnostic(BaseModel):
     """Diagnostics for candidate merge or de-duplication decisions.
 
@@ -3078,6 +3138,26 @@ class InvoiceLineMergeDiagnostic(BaseModel):
     description: str = ""
     candidate_key: str = ""
     reason: str = ""
+    input_candidate_ids: tuple[str, ...] = ()
+    output_candidate_ids: tuple[str, ...] = ()
+    source_row_ids: tuple[str, ...] = ()
+    conflict_fields: tuple[str, ...] = ()
+    fusion_policy_version: str = ""
+
+
+class InvoiceLineCandidateFusionResult(BaseModel):
+    """Deterministic, coverage-neutral output of candidate fusion."""
+
+    fusion_policy_version: str
+    candidates: list[GoodsLineCandidate] = Field(default_factory=list)
+    fusion_inputs: list[InvoiceLineFusionInput] = Field(default_factory=list)
+    candidate_alternatives: list[InvoiceLineCandidateAlternative] = Field(
+        default_factory=list
+    )
+    merge_diagnostics: list[InvoiceLineMergeDiagnostic] = Field(default_factory=list)
+    failed_strategy_names: list[str] = Field(default_factory=list)
+    unresolved_gap_codes: list[str] = Field(default_factory=list)
+    coverage_recompute_required: bool = True
 
 
 class InvoiceLineExtractionResult(BaseModel):
@@ -3113,6 +3193,11 @@ class InvoiceLineExtractionResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     strategy_attempts: list[InvoiceLineStrategyAttempt] = Field(default_factory=list)
     merge_diagnostics: list[InvoiceLineMergeDiagnostic] = Field(default_factory=list)
+    fusion_policy_version: str = ""
+    fusion_inputs: list[InvoiceLineFusionInput] = Field(default_factory=list)
+    candidate_alternatives: list[InvoiceLineCandidateAlternative] = Field(
+        default_factory=list
+    )
     state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
     coverage_invariants_passed: bool = False
     unresolved_gaps: list[str] = Field(default_factory=list)
@@ -3204,6 +3289,13 @@ class InvoiceLineExtractionResult(BaseModel):
             raise ValueError("current invoice candidates require stable candidate_ids")
         if len(candidate_ids) != len(set(candidate_ids)):
             raise ValueError("invoice candidate_ids must be unique")
+        _validate_invoice_fusion_references(
+            fusion_policy_version=self.fusion_policy_version,
+            fusion_inputs=self.fusion_inputs,
+            alternatives=self.candidate_alternatives,
+            diagnostics=self.merge_diagnostics,
+            candidate_ids=set(candidate_ids),
+        )
         if set(candidate_ids) != set(self.coverage.candidate_row_ids):
             raise ValueError("coverage candidate inventory must match invoice candidates")
         known_observations = set(self.coverage.input_observation_ids)
@@ -3265,6 +3357,63 @@ def _require_unique_contract_values(**collections: list[str]) -> None:
     for field_name, values in collections.items():
         if len(values) != len(set(values)):
             raise ValueError(f"{field_name} must contain unique values")
+
+
+def _validate_invoice_fusion_references(
+    *,
+    fusion_policy_version: str,
+    fusion_inputs: list[InvoiceLineFusionInput],
+    alternatives: list[InvoiceLineCandidateAlternative],
+    diagnostics: list[InvoiceLineMergeDiagnostic],
+    candidate_ids: set[str],
+) -> None:
+    """Reject broken audit references in persisted candidate fusion state."""
+
+    diagnostic_fusion_state = any(
+        diagnostic.input_candidate_ids
+        or diagnostic.output_candidate_ids
+        or diagnostic.fusion_policy_version
+        for diagnostic in diagnostics
+    )
+    if not (
+        fusion_inputs
+        or alternatives
+        or fusion_policy_version
+        or diagnostic_fusion_state
+    ):
+        return
+    if not fusion_policy_version:
+        raise ValueError("persisted invoice fusion state requires a policy version")
+    input_ids = [item.input_candidate_id for item in fusion_inputs]
+    if any(not input_id for input_id in input_ids) or len(input_ids) != len(
+        set(input_ids)
+    ):
+        raise ValueError("invoice fusion input IDs must be non-empty and unique")
+    known_input_ids = set(input_ids)
+    referenced_output_ids: set[str] = set()
+    alternative_ids = [item.alternative_id for item in alternatives]
+    if any(not alternative_id for alternative_id in alternative_ids) or len(
+        alternative_ids
+    ) != len(set(alternative_ids)):
+        raise ValueError("invoice fusion alternative IDs must be non-empty and unique")
+    for item in fusion_inputs:
+        if not item.output_candidate_ids:
+            raise ValueError("invoice fusion input requires a selected output candidate")
+        if set(item.output_candidate_ids) - candidate_ids:
+            raise ValueError("invoice fusion input references an unknown output candidate")
+        referenced_output_ids.update(item.output_candidate_ids)
+    if referenced_output_ids != candidate_ids:
+        raise ValueError("every selected invoice candidate requires fusion input lineage")
+    for alternative in alternatives:
+        if alternative.input_candidate_id not in known_input_ids:
+            raise ValueError("invoice fusion alternative references an unknown input")
+        if alternative.selected_candidate_id not in candidate_ids:
+            raise ValueError("invoice fusion alternative references an unknown selected candidate")
+    for diagnostic in diagnostics:
+        if set(diagnostic.input_candidate_ids) - known_input_ids:
+            raise ValueError("invoice fusion diagnostic references an unknown input")
+        if set(diagnostic.output_candidate_ids) - candidate_ids:
+            raise ValueError("invoice fusion diagnostic references an unknown output candidate")
 
 
 def _validate_row_inventory(

@@ -1,5 +1,10 @@
 """Document intelligence helpers for batch ingestion."""
 
+from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+    FUSION_POLICY_VERSION,
+    build_coverage_neutral_invoice_extraction,
+    fuse_invoice_line_candidates,
+)
 from customs_assistant.batch.document_intelligence.extraction_candidates import (
     CANDIDATE_EXTRACTOR_PROFILE,
     CANDIDATE_RESPONSE_VERSION,
@@ -71,8 +76,12 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     IncotermDeclarationFacts,
     InvoiceDeclarationFacts,
+    InvoiceLineCandidateAlternative,
+    InvoiceLineCandidateBatch,
+    InvoiceLineCandidateFusionResult,
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
+    InvoiceLineFusionInput,
     InvoiceLineMergeDiagnostic,
     InvoiceLineStrategyAttempt,
     OcrTable,
@@ -213,6 +222,7 @@ from customs_assistant.batch.document_intelligence.validation import (
 __all__ = [
     "CANDIDATE_EXTRACTOR_PROFILE",
     "CANDIDATE_RESPONSE_VERSION",
+    "FUSION_POLICY_VERSION",
     "MAX_CORRECTION_SOURCE_EXCERPT_CHARS",
     "PACKET_DOCUMENT_CHECKLIST_KEYS",
     "ApprovedPacketSnapshot",
@@ -288,8 +298,12 @@ __all__ = [
     "IncotermDeclarationFacts",
     "InvalidationResult",
     "InvoiceDeclarationFacts",
+    "InvoiceLineCandidateAlternative",
+    "InvoiceLineCandidateBatch",
+    "InvoiceLineCandidateFusionResult",
     "InvoiceLineExtractionResult",
     "InvoiceLineExtractionState",
+    "InvoiceLineFusionInput",
     "InvoiceLineMergeDiagnostic",
     "InvoiceLineStrategyAttempt",
     "MaterialFieldVerifier",
@@ -360,6 +374,7 @@ __all__ = [
     "append_human_correction_event",
     "apply_review_corrections",
     "apply_review_queue_action",
+    "build_coverage_neutral_invoice_extraction",
     "build_customs_output_variances",
     "build_evidence_specific_review_questions",
     "build_extraction_evidence_pack",
@@ -372,6 +387,7 @@ __all__ = [
     "compute_invalidation",
     "current_artifact",
     "extract_prior_customs_output",
+    "fuse_invoice_line_candidates",
     "get_review_schema",
     "has_positive_air_waybill_structure",
     "invalidate_for_snapshot_change",

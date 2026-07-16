@@ -15,6 +15,10 @@ from customs_assistant.batch.document_intelligence.reconciler.calibration import
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
+from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+    effective_candidate_currency,
+    fuse_invoice_line_candidates,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactBundle,
@@ -32,6 +36,9 @@ from customs_assistant.batch.document_intelligence.models import (
     ExtractionRowInventoryItem,
     ExtractionRunStatus,
     GoodsLineCandidate,
+    InvoiceLineCandidateAlternative,
+    InvoiceLineCandidateBatch,
+    InvoiceLineFusionInput,
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
     InvoiceLineMergeDiagnostic,
@@ -380,17 +387,16 @@ class GoodsExtractorMixin:
             normalized_text,
             applied_language_codes,
         )
-        candidates: list[GoodsLineCandidate] = []
-        seen: set[str] = set()
-        seen_identity: set[str] = set()
+        strategy_candidates_seen: list[GoodsLineCandidate] = []
+        strategy_batches: list[InvoiceLineCandidateBatch] = []
         attempts: list[InvoiceLineStrategyAttempt] = []
-        merge_diagnostics: list[InvoiceLineMergeDiagnostic] = []
         warnings: list[str] = []
+        supporting_candidate_keys: set[str] = set()
 
         for strategy_name in self._INVOICE_LINE_STRATEGY_REGISTRY:
             skip_reason = self._invoice_line_strategy_skip_reason(
                 strategy_name,
-                candidates=candidates,
+                candidates=strategy_candidates_seen,
                 tables=tables,
                 normalized_text=normalized_text,
             )
@@ -418,6 +424,14 @@ class GoodsExtractorMixin:
                 logger.warning("Invoice line strategy failed: %s", strategy_name)
                 warning = f"invoice_line_strategy_failed:{strategy_name}"
                 warnings.append(warning)
+                strategy_batches.append(
+                    InvoiceLineCandidateBatch(
+                        source_kind="deterministic",
+                        strategy_name=strategy_name,
+                        status="failed",
+                        reason="Strategy failed; other extraction evidence was retained.",
+                    )
+                )
                 attempts.append(
                     InvoiceLineStrategyAttempt(
                         strategy_name=strategy_name,
@@ -427,42 +441,100 @@ class GoodsExtractorMixin:
                     )
                 )
                 continue
-            accepted_count = self._accept_invoice_line_strategy_candidates(
-                candidates,
-                strategy_candidates,
-                strategy_name=strategy_name,
-                strategy_reason=reason,
-                seen=seen,
-                seen_identity=seen_identity,
-                merge_diagnostics=merge_diagnostics,
+            if document_type != DocumentType.COMMERCIAL_INVOICE:
+                unique_supporting_candidates: list[GoodsLineCandidate] = []
+                for candidate in strategy_candidates:
+                    candidate_key = self._goods_candidate_key(candidate)
+                    if candidate_key in supporting_candidate_keys:
+                        continue
+                    supporting_candidate_keys.add(candidate_key)
+                    unique_supporting_candidates.append(candidate)
+                strategy_candidates = unique_supporting_candidates
+            for candidate in strategy_candidates:
+                candidate.strategy_name = strategy_name
+                candidate.strategy_reason = reason
+            strategy_candidates_seen.extend(strategy_candidates)
+            strategy_batches.append(
+                InvoiceLineCandidateBatch(
+                    source_kind="deterministic",
+                    strategy_name=strategy_name,
+                    candidates=[
+                        candidate.model_copy(deep=True)
+                        for candidate in strategy_candidates
+                    ],
+                    reason=reason,
+                )
             )
-            rejected_count = len(strategy_candidates) - accepted_count
-            status = "accepted" if accepted_count else "rejected" if strategy_candidates else "no_candidates"
             attempts.append(
                 InvoiceLineStrategyAttempt(
                     strategy_name=strategy_name,
-                    status=status,
+                    status="pending_fusion" if strategy_candidates else "no_candidates",
                     candidate_count=len(strategy_candidates),
-                    accepted_count=accepted_count,
-                    rejected_count=rejected_count,
                     reason=reason,
                     warnings=strategy_warnings,
                 )
             )
             warnings.extend(strategy_warnings)
 
+        self._assign_deterministic_representation_aliases(strategy_batches)
+        fusion = fuse_invoice_line_candidates(
+            strategy_batches,
+            document_id=applied_document_id,
+            segment_id=segment_id,
+        )
+        candidates = [candidate.model_copy(deep=True) for candidate in fusion.candidates]
+        dispositions_by_strategy: dict[str, list[str]] = {}
+        for fusion_input in fusion.fusion_inputs:
+            dispositions_by_strategy.setdefault(fusion_input.strategy_name, []).append(
+                fusion_input.disposition
+            )
+        attempts = [
+            attempt
+            if attempt.status in {"error", "skipped", "no_candidates"}
+            else attempt.model_copy(
+                update={
+                    "status": (
+                        "accepted"
+                        if any(
+                            disposition != "duplicate"
+                            for disposition in dispositions_by_strategy.get(
+                                attempt.strategy_name,
+                                [],
+                            )
+                        )
+                        else "rejected"
+                    ),
+                    "accepted_count": sum(
+                        disposition != "duplicate"
+                        for disposition in dispositions_by_strategy.get(
+                            attempt.strategy_name,
+                            [],
+                        )
+                    ),
+                    "rejected_count": sum(
+                        disposition == "duplicate"
+                        for disposition in dispositions_by_strategy.get(
+                            attempt.strategy_name,
+                            [],
+                        )
+                    ),
+                }
+            )
+            for attempt in attempts
+        ]
         if not candidates:
             warnings.append("no_invoice_lines_extracted")
-        failed_strategies = [attempt.strategy_name for attempt in attempts if attempt.status == "error"]
-        unresolved_gaps = [f"strategy_failed:{name}" for name in failed_strategies]
+        unresolved_gaps = [
+            gap
+            for gap in fusion.unresolved_gap_codes
+            if gap != "coverage_recompute_required"
+        ]
         if self._invoice_total_is_unreconciled(normalized_text, candidates):
             unresolved_gaps.append("invoice_total_unreconciled")
         state = (
             InvoiceLineExtractionState.BLOCKED
             if not candidates
             else InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
-            if unresolved_gaps
-            else InvoiceLineExtractionState.COMPLETE
         )
         return self._build_current_invoice_line_extraction_result(
             normalized_text=normalized_text,
@@ -472,11 +544,98 @@ class GoodsExtractorMixin:
             tables=tables,
             warnings=warnings,
             strategy_attempts=attempts,
-            merge_diagnostics=merge_diagnostics,
+            merge_diagnostics=fusion.merge_diagnostics,
+            fusion_policy_version=fusion.fusion_policy_version,
+            fusion_inputs=fusion.fusion_inputs,
+            candidate_alternatives=fusion.candidate_alternatives,
             state=state,
-            coverage_invariants_passed=state == InvoiceLineExtractionState.COMPLETE,
+            coverage_invariants_passed=False,
             unresolved_gaps=unresolved_gaps,
+            recompute_coverage_after_fusion=True,
         )
+
+    def _assign_deterministic_representation_aliases(
+        self,
+        strategy_batches: Sequence[InvoiceLineCandidateBatch],
+    ) -> None:
+        """Alias exact cross-parser proposals from one physical source line."""
+
+        grouped: dict[str, list[tuple[int, int, str]]] = {}
+        for batch_index, batch in enumerate(strategy_batches):
+            if batch.status == "failed":
+                continue
+            for candidate_index, candidate in enumerate(batch.candidates):
+                key = self._deterministic_representation_key(candidate)
+                if key:
+                    grouped.setdefault(key, []).append(
+                        (batch_index, candidate_index, batch.strategy_name)
+                    )
+        aliases_by_batch: dict[int, list[str]] = {}
+        for key, items in grouped.items():
+            if len({item[2] for item in items}) < 2:
+                continue
+            alias = "representation-" + hashlib.sha256(
+                key.encode("utf-8")
+            ).hexdigest()[:24]
+            for batch_index, candidate_index, _strategy_name in items:
+                aliases = aliases_by_batch.setdefault(
+                    batch_index,
+                    [""] * len(strategy_batches[batch_index].candidates),
+                )
+                aliases[candidate_index] = alias
+        for batch_index, aliases in aliases_by_batch.items():
+            strategy_batches[batch_index].candidate_identity_aliases = aliases
+
+    @staticmethod
+    def _deterministic_representation_key(
+        candidate: GoodsLineCandidate,
+    ) -> str:
+        """Return an exact source-line key shared by deterministic parsers."""
+
+        if not candidate.provenance:
+            return ""
+        provenance = candidate.provenance[0]
+        if provenance.line_number is None or not provenance.excerpt.strip():
+            return ""
+        parser_prefixes = (
+            "markdown-table-",
+            "html-table-",
+            "plain-table-",
+            "flattened-invoice-lines",
+            "split-form-invoice-lines",
+        )
+        parser_representation = bool(
+            provenance.table_id
+            and provenance.table_id.startswith(parser_prefixes)
+        )
+        table_scope = (
+            "deterministic-parser-representation"
+            if parser_representation
+            else provenance.table_id or ""
+        )
+        row_scope = "" if parser_representation else str(provenance.row_number or 0)
+        cell_scope = "|".join(sorted(set(provenance.cell_ids)))
+        material = (
+            candidate.description.casefold().strip(),
+            "" if candidate.quantity is None else str(Decimal(str(candidate.quantity)).normalize()),
+            (candidate.unit or "").casefold().strip(),
+            "" if candidate.unit_price is None else str(Decimal(str(candidate.unit_price)).normalize()),
+            "" if candidate.value is None else str(Decimal(str(candidate.value)).normalize()),
+            candidate.currency.casefold().strip(),
+            (candidate.origin_country or "").casefold().strip(),
+        )
+        source_scope = (
+            provenance.source_document_id or provenance.source_document,
+            provenance.source_segment_id,
+            provenance.page_id,
+            "" if provenance.page_number is None else str(provenance.page_number),
+            table_scope,
+            row_scope,
+            cell_scope,
+            str(provenance.line_number),
+            re.sub(r"\s+", " ", provenance.excerpt).casefold().strip(),
+        )
+        return "\x1f".join((*source_scope, *material))
 
     def _build_current_invoice_line_extraction_result(
         self,
@@ -489,6 +648,9 @@ class GoodsExtractorMixin:
         warnings: list[str],
         strategy_attempts: list[InvoiceLineStrategyAttempt],
         merge_diagnostics: list[InvoiceLineMergeDiagnostic] | None = None,
+        fusion_policy_version: str = "",
+        fusion_inputs: list[InvoiceLineFusionInput] | None = None,
+        candidate_alternatives: list[InvoiceLineCandidateAlternative] | None = None,
         state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED,
         coverage_invariants_passed: bool = False,
         unresolved_gaps: list[str] | None = None,
@@ -498,13 +660,22 @@ class GoodsExtractorMixin:
         prior_quantity_price_checks_passed: bool | None = None,
         prior_line_total_check_passed: bool | None = None,
         prior_currency_check_passed: bool | None = None,
+        recompute_coverage_after_fusion: bool = False,
     ) -> InvoiceLineExtractionResult:
         """Build a current, source-anchored invoice extraction contract."""
 
         applied_gaps = list(dict.fromkeys(unresolved_gaps or []))
         row_inventory: list[ExtractionRowInventoryItem] = []
         inferred_anchor_sequences: set[int] = set()
+        candidate_id_map: dict[str, str] = {}
         for source_sequence, candidate in enumerate(candidates, 1):
+            effective_currency = effective_candidate_currency(candidate)
+            if not candidate.currency.strip() and isinstance(
+                effective_currency,
+                str,
+            ):
+                candidate.currency = effective_currency
+            prior_candidate_id = candidate.candidate_id
             if not candidate.provenance:
                 candidate.provenance = [
                     EvidenceProvenance(
@@ -519,7 +690,9 @@ class GoodsExtractorMixin:
                 ]
                 inferred_anchor_sequences.add(source_sequence)
             elif not any(
-                provenance.row_number is not None or provenance.line_number is not None
+                provenance.row_number is not None
+                or provenance.line_number is not None
+                or bool(provenance.cell_ids)
                 for provenance in candidate.provenance
             ):
                 candidate.provenance[0].line_number = source_sequence
@@ -538,6 +711,8 @@ class GoodsExtractorMixin:
                 force_recompute=force_recompute_identity,
             )
             if inventory_item is not None:
+                if prior_candidate_id and prior_candidate_id != candidate.candidate_id:
+                    candidate_id_map[prior_candidate_id] = candidate.candidate_id
                 if source_sequence in inferred_anchor_sequences:
                     inventory_item = inventory_item.model_copy(
                         update={
@@ -546,6 +721,43 @@ class GoodsExtractorMixin:
                         }
                     )
                 row_inventory.append(inventory_item)
+
+        applied_fusion_inputs = [
+            item.model_copy(
+                deep=True,
+                update={
+                    "output_candidate_ids": tuple(
+                        candidate_id_map.get(candidate_id, candidate_id)
+                        for candidate_id in item.output_candidate_ids
+                    )
+                },
+            )
+            for item in (fusion_inputs or [])
+        ]
+        applied_candidate_alternatives = [
+            item.model_copy(
+                deep=True,
+                update={
+                    "selected_candidate_id": candidate_id_map.get(
+                        item.selected_candidate_id,
+                        item.selected_candidate_id,
+                    )
+                },
+            )
+            for item in (candidate_alternatives or [])
+        ]
+        applied_merge_diagnostics = [
+            item.model_copy(
+                deep=True,
+                update={
+                    "output_candidate_ids": tuple(
+                        candidate_id_map.get(candidate_id, candidate_id)
+                        for candidate_id in item.output_candidate_ids
+                    )
+                },
+            )
+            for item in (merge_diagnostics or [])
+        ]
 
         source_anchors_complete = (
             bool(candidates) and len(row_inventory) == len(candidates) and not inferred_anchor_sequences
@@ -580,6 +792,44 @@ class GoodsExtractorMixin:
                 candidate.exact_value,
             )
         )
+        material_measure_missing = any(
+            (
+                candidate.exact_value is None
+                and candidate.value is None
+            )
+            and not (
+                (
+                    candidate.exact_quantity is not None
+                    or candidate.quantity is not None
+                )
+                and (
+                    candidate.exact_unit_price is not None
+                    or candidate.unit_price is not None
+                )
+            )
+            for candidate in candidates
+        )
+        material_currency_missing = any(
+            (
+                candidate.exact_value is not None
+                or candidate.value is not None
+                or candidate.exact_unit_price is not None
+                or candidate.unit_price is not None
+            )
+            and not (
+                candidate.currency.strip()
+                or any(
+                    exact_number is not None
+                    and exact_number.currency
+                    and exact_number.currency.strip()
+                    for exact_number in (
+                        candidate.exact_unit_price,
+                        candidate.exact_value,
+                    )
+                )
+            )
+            for candidate in candidates
+        )
         if quantity_price_check is False:
             applied_gaps.append("quantity_price_reconciliation_failed")
         if currency_check is False:
@@ -588,7 +838,19 @@ class GoodsExtractorMixin:
             applied_gaps.append("invoice_total_unreconciled")
         if exact_number_review_required:
             applied_gaps.append("exact_number_source_precision_unverified")
+        if material_measure_missing:
+            applied_gaps.append("invoice_line_material_measure_missing")
+        if material_currency_missing:
+            applied_gaps.append("invoice_line_currency_missing")
         applied_gaps = list(dict.fromkeys(applied_gaps))
+        if (
+            recompute_coverage_after_fusion
+            and candidates
+            and source_anchors_complete
+            and not applied_gaps
+        ):
+            state = InvoiceLineExtractionState.COMPLETE
+            coverage_invariants_passed = True
         if candidates and applied_gaps and state == InvoiceLineExtractionState.COMPLETE:
             state = InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
             coverage_invariants_passed = False
@@ -619,11 +881,13 @@ class GoodsExtractorMixin:
             ]
             requested_keys.extend(unresolved_keys)
 
-        material_field_missing = (
-            ["line_items"]
-            if not candidates and status != ExtractionRunStatus.NOT_CHECKED
-            else []
-        )
+        material_field_missing = []
+        if not candidates and status != ExtractionRunStatus.NOT_CHECKED:
+            material_field_missing.append("line_items")
+        if material_measure_missing:
+            material_field_missing.append("line_items[*].value_or_quantity_price")
+        if material_currency_missing:
+            material_field_missing.append("line_items[*].currency")
         coverage = ExtractionCoverageReport(
             status=status,
             line_state=state,
@@ -660,7 +924,10 @@ class GoodsExtractorMixin:
             tables=tables,
             warnings=warnings,
             strategy_attempts=strategy_attempts,
-            merge_diagnostics=merge_diagnostics or [],
+            merge_diagnostics=applied_merge_diagnostics,
+            fusion_policy_version=fusion_policy_version,
+            fusion_inputs=applied_fusion_inputs,
+            candidate_alternatives=applied_candidate_alternatives,
             state=state,
             coverage_invariants_passed=(
                 coverage_invariants_passed and status == ExtractionRunStatus.COMPLETE and source_anchors_complete
@@ -767,9 +1034,15 @@ class GoodsExtractorMixin:
         self,
         candidates: Sequence[GoodsLineCandidate],
     ) -> bool | None:
-        """Check currency consistency when row currencies are explicit."""
+        """Check explicit and exact monetary currency consistency."""
 
-        currencies = {candidate.currency.strip().upper() for candidate in candidates if candidate.currency.strip()}
+        currencies: set[str] = set()
+        for candidate in candidates:
+            effective_currency = effective_candidate_currency(candidate)
+            if isinstance(effective_currency, tuple):
+                currencies.update(effective_currency)
+            elif effective_currency:
+                currencies.add(effective_currency)
         if not currencies:
             return None
         return len(currencies) == 1
@@ -831,6 +1104,12 @@ class GoodsExtractorMixin:
         has_plain_table = any(table.source_format == "plain" for table in tables)
         if strategy_name == "plain_row":
             return "Structured candidates exist; overlapping plain-row fallback is not applicable."
+        if (
+            strategy_name == "label_value_split_form"
+            and any(table.source_format in {"html", "markdown"} for table in tables)
+            and not self._invoice_total_is_unreconciled(normalized_text, candidates)
+        ):
+            return "Complete structured table rows exist; split-form recovery is not applicable."
         if strategy_name == "fallback_single_line_invoice" and (
             not has_plain_table or not self._invoice_total_is_unreconciled(normalized_text, candidates)
         ):

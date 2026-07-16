@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from decimal import Decimal
-
-import pytest
+from typing import TYPE_CHECKING
 
 from customs_assistant.batch.document_intelligence import DocumentReconciler, DocumentType
-from customs_assistant.batch.document_intelligence.models import DocumentBundle
+from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+    build_coverage_neutral_invoice_extraction,
+    fuse_invoice_line_candidates,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    GoodsLineCandidate,
+    InvoiceLineCandidateBatch,
+    InvoiceLineExtractionState,
+)
 from customs_assistant.batch.ocr_quality import (
     OcrBoundingBox,
     OcrLayoutArtifact,
@@ -16,6 +23,12 @@ from customs_assistant.batch.ocr_quality import (
     OcrPageLayout,
     OcrTableCell,
 )
+from customs_assistant.core.models import EvidenceProvenance
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import pytest
 
 _FILENAME = "merge_safety_invoice.pdf"
 _TEXT_SOURCE = "text_extraction"
@@ -124,6 +137,9 @@ def test_layout_only_lines_refresh_invoice_line_extraction_diagnostics(
     assert _candidate_descriptions(bundle) == ["Steel bolts", "Copper washers"]
     assert len(extraction.candidates) == 2
     assert "no_invoice_lines_extracted" not in extraction.warnings
+    assert extraction.state == InvoiceLineExtractionState.COMPLETE
+    assert extraction.coverage_invariants_passed is True
+    assert extraction.fusion_policy_version
 
     layout_attempt = next(
         attempt
@@ -133,11 +149,208 @@ def test_layout_only_lines_refresh_invoice_line_extraction_diagnostics(
     assert layout_attempt.status == "accepted"
     assert layout_attempt.candidate_count == 2
     assert layout_attempt.accepted_count == 2
-    assert any(
+    assert not any(
         diagnostic.action == "replaced"
-        and diagnostic.strategy_name == "layout_schema_line_items"
         for diagnostic in extraction.merge_diagnostics
     )
+
+
+def test_identical_layout_replay_is_idempotent_across_three_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reprocessing one artifact must not grow fusion history or counts."""
+
+    artifact = _layout_artifact(_THREE_TEXT_ROWS[:2])
+    first = _reconcile_layout_with_base(
+        monkeypatch,
+        base_bundle=_text_bundle(_THREE_TEXT_ROWS[:2]),
+        artifact=artifact,
+    )
+    second = _reconcile_layout_with_base(
+        monkeypatch,
+        base_bundle=first,
+        artifact=artifact,
+    )
+    third = _reconcile_layout_with_base(
+        monkeypatch,
+        base_bundle=second,
+        artifact=artifact,
+    )
+
+    extractions = [
+        first.invoice_line_extraction,
+        second.invoice_line_extraction,
+        third.invoice_line_extraction,
+    ]
+    assert [
+        [candidate.candidate_id for candidate in extraction.candidates]
+        for extraction in extractions
+    ].count(
+        [candidate.candidate_id for candidate in extractions[0].candidates]
+    ) == 3
+    assert [
+        [item.input_candidate_id for item in extraction.fusion_inputs]
+        for extraction in extractions
+    ].count(
+        [item.input_candidate_id for item in extractions[0].fusion_inputs]
+    ) == 3
+    assert [
+        [item.model_dump(mode="json") for item in extraction.candidate_alternatives]
+        for extraction in extractions
+    ].count(
+        [
+            item.model_dump(mode="json")
+            for item in extractions[0].candidate_alternatives
+        ]
+    ) == 3
+    assert [
+        [item.model_dump(mode="json") for item in extraction.merge_diagnostics]
+        for extraction in extractions
+    ].count(
+        [item.model_dump(mode="json") for item in extractions[0].merge_diagnostics]
+    ) == 3
+    assert len({extraction.content_sha256 for extraction in extractions}) == 1
+    for extraction in extractions:
+        attempt = next(
+            item
+            for item in extraction.strategy_attempts
+            if item.strategy_name == "layout_schema_line_items"
+        )
+        assert attempt.accepted_count >= 0
+        assert attempt.rejected_count >= 0
+        assert attempt.accepted_count + attempt.rejected_count == attempt.candidate_count
+
+
+def test_layout_rerun_does_not_promote_schema_agent_only_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Model-only proposals stay in review state after layout reconciliation."""
+
+    base_bundle = _text_bundle([])
+    prior = base_bundle.invoice_line_extraction
+    schema_fusion = fuse_invoice_line_candidates(
+        [
+            InvoiceLineCandidateBatch(
+                source_kind="schema_agent",
+                strategy_name="schema_agent_candidate_r4",
+                candidates=[
+                    GoodsLineCandidate(
+                        description="LLM-only review row",
+                        provenance=[
+                            EvidenceProvenance(
+                                source_document=_FILENAME,
+                                source_document_id=prior.document_id,
+                                source_type="llm_extraction",
+                                table_id="schema-lines",
+                                row_number=50,
+                                line_number=60,
+                            )
+                        ],
+                    )
+                ],
+            )
+        ],
+        document_id=prior.document_id,
+    )
+    base_bundle.invoice_line_extraction = (
+        build_coverage_neutral_invoice_extraction(
+            prior,
+            schema_fusion,
+            document_id=prior.document_id,
+            segment_id=None,
+        )
+    )
+
+    bundle = _reconcile_layout_with_base(
+        monkeypatch,
+        base_bundle=base_bundle,
+        artifact=_layout_artifact(_THREE_TEXT_ROWS[:1]),
+    )
+
+    assert _candidate_descriptions(bundle) == ["Steel bolts"]
+    assert _declaration_line_descriptions(bundle) == ["Steel bolts"]
+    assert {
+        candidate.description
+        for candidate in bundle.invoice_line_extraction.candidates
+    } == {"LLM-only review row", "Steel bolts"}
+    assert {
+        item.source_kind
+        for item in bundle.invoice_line_extraction.fusion_inputs
+    } == {"layout", "schema_agent"}
+
+
+def test_layout_alias_rejects_conflicting_line_and_cell_only_anchors() -> None:
+    """Exact values cannot alias rows whose only physical anchors disagree."""
+
+    reconciler = DocumentReconciler()
+    existing = GoodsLineCandidate(
+        candidate_id="candidate-aaaaaaaaaaaaaaaaaaaaaaaa",
+        description="Identical goods",
+        quantity=10.0,
+        value=20.0,
+        provenance=[
+            EvidenceProvenance(
+                source_document=_FILENAME,
+                source_type=_TEXT_SOURCE,
+                page_number=1,
+                table_id="source-lines",
+                line_number=10,
+            )
+        ],
+    )
+    different_line = existing.model_copy(deep=True)
+    different_line.candidate_id = ""
+    different_line.provenance[0].source_type = _LAYOUT_SOURCE
+    different_line.provenance[0].line_number = 20
+
+    assert reconciler._align_layout_candidate_source_aliases(
+        [different_line],
+        existing_candidates=[existing],
+    ) == [""]
+
+    existing.provenance[0].line_number = None
+    existing.provenance[0].cell_ids = ["cell-a"]
+    different_cell = existing.model_copy(deep=True)
+    different_cell.candidate_id = ""
+    different_cell.provenance[0].source_type = _LAYOUT_SOURCE
+    different_cell.provenance[0].cell_ids = ["cell-b"]
+    assert reconciler._align_layout_candidate_source_aliases(
+        [different_cell],
+        existing_candidates=[existing],
+    ) == [""]
+
+
+def test_layout_alias_rejects_positioned_row_with_conflicting_line_anchor() -> None:
+    """A shared row ordinal cannot erase a conflicting line coordinate."""
+
+    reconciler = DocumentReconciler()
+    existing = GoodsLineCandidate(
+        candidate_id="candidate-bbbbbbbbbbbbbbbbbbbbbbbb",
+        description="Identical goods",
+        quantity=10.0,
+        value=20.0,
+        provenance=[
+            EvidenceProvenance(
+                source_document=_FILENAME,
+                source_type=_TEXT_SOURCE,
+                page_number=1,
+                table_id="plain-table-1",
+                row_number=1,
+                line_number=10,
+            )
+        ],
+    )
+    conflicting = existing.model_copy(deep=True)
+    conflicting.candidate_id = ""
+    conflicting.provenance[0].source_type = _LAYOUT_SOURCE
+    conflicting.provenance[0].page_number = 1
+    conflicting.provenance[0].table_id = "layout-goods-lines"
+    conflicting.provenance[0].line_number = 20
+
+    assert reconciler._align_layout_candidate_source_aliases(
+        [conflicting],
+        existing_candidates=[existing],
+    ) == [""]
 
 
 def _text_bundle(rows: Sequence[Sequence[str]]) -> DocumentBundle:

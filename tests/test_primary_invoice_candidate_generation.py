@@ -550,6 +550,36 @@ async def test_candidates_do_not_overwrite_deterministic_values_or_promote_rows(
     )
     assert not enriched.goods_candidates
     assert len(enriched.schema_extraction_results[-1].line_items) == 2
+    assert len(enriched.invoice_line_extraction.candidates) == 2
+    assert enriched.invoice_line_extraction.coverage_invariants_passed is False
+    assert "coverage_recompute_required" in (
+        enriched.invoice_line_extraction.unresolved_gaps
+    )
+    assert {
+        item.source_kind
+        for item in enriched.invoice_line_extraction.fusion_inputs
+    } == {"schema_agent"}
+
+    extraction_before_replay = enriched.invoice_line_extraction.model_dump(
+        mode="json"
+    )
+    replayed = DocumentObjectExtractionAgent(
+        enabled=False,
+        repair_enabled=False,
+        verify_material_fields=False,
+    ).apply_extraction(
+        base_bundle=enriched,
+        extraction=enriched.schema_extraction_results[-1],
+        filename="SET_8_synthetic_invoice.pdf",
+        source_type="llm_extraction",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        ocr_text=artifact.normalized_text,
+    )
+    assert (
+        replayed.invoice_line_extraction.model_dump(mode="json")
+        == extraction_before_replay
+    )
+    assert not replayed.goods_candidates
 
 
 @pytest.mark.asyncio

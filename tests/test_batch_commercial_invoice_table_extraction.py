@@ -151,8 +151,8 @@ def test_invoice_line_strategy_registry_explains_no_line_extracted() -> None:
     assert "no_invoice_lines_extracted" in result.warnings
 
 
-def test_invoice_line_strategy_registry_records_dedupe_diagnostics() -> None:
-    """Duplicate rows should be explicit in merge diagnostics."""
+def test_invoice_line_strategy_registry_preserves_identical_positioned_rows() -> None:
+    """Equal values on distinct physical rows must not be de-duplicated."""
 
     duplicate_row = (
         "| 2 | PE-HDPE PIPE - HOSTALEN CRP100 BLACK | 23.375 | MT | "
@@ -171,11 +171,11 @@ def test_invoice_line_strategy_registry_records_dedupe_diagnostics() -> None:
         raw_text=text,
     )
 
-    assert len(result.candidates) == 1
+    assert len(result.candidates) == 2
+    assert len({candidate.candidate_id for candidate in result.candidates}) == 2
     assert any(
-        diagnostic.action == "deduped"
-        and diagnostic.strategy_name == "html_ocr_table"
-        and diagnostic.description == EXPECTED_GOODS_LINE["description"]
+        diagnostic.action == "split"
+        and len(diagnostic.output_candidate_ids) == 2
         for diagnostic in result.merge_diagnostics
     )
 
@@ -336,6 +336,7 @@ def test_flattened_invoice_row_preserves_four_decimal_unit_price() -> None:
     assert candidate.exact_unit_price.canonical == "1.0048"
     assert result.coverage.quantity_price_checks_passed is True
     assert result.coverage_invariants_passed is True
+    assert result.fusion_policy_version
 
 
 def test_split_form_line_invoice_row_extracts_goods_values() -> None:

@@ -92,6 +92,42 @@ def test_all_strategies_run_and_partial_html_does_not_hide_rows() -> None:
     assert [item.description for item in result.candidates] == ["Goods A", "Goods B", "Goods C"]
     assert result.state == InvoiceLineExtractionState.COMPLETE
     assert result.coverage_invariants_passed is True
+    assert result.fusion_policy_version
+
+
+def test_exact_rows_from_distinct_non_parser_tables_are_not_aliased() -> None:
+    """Cross-strategy equality cannot erase distinct physical table rows."""
+
+    reconciler = DocumentReconciler()
+    first = _candidate("Repeated goods", 1)
+    second = _candidate("Repeated goods", 1)
+    first.provenance[0].table_id = "physical-table-a"
+    second.provenance[0].table_id = "physical-table-b"
+    first.provenance[0].excerpt = "Repeated goods 10 KG"
+    second.provenance[0].excerpt = "Repeated goods 10 KG"
+
+    def strategies(name: str, **_: object):
+        if name == "html_ocr_table":
+            return [first], [], "first physical table"
+        if name == "grid_table_rows":
+            return [second], [], "second physical table"
+        return [], [], "not applicable"
+
+    with patch.object(
+        reconciler,
+        "_invoice_line_strategy_candidates",
+        side_effect=strategies,
+    ):
+        result = reconciler._extract_invoice_line_candidates(
+            "COMMERCIAL INVOICE",
+            document_type=DocumentType.COMMERCIAL_INVOICE,
+            filename="invoice.pdf",
+            source_type="synthetic",
+            document_id="doc-distinct-tables",
+        )
+
+    assert len(result.candidates) == 2
+    assert len({candidate.candidate_id for candidate in result.candidates}) == 2
 
 
 def test_strategy_error_is_reviewable_and_other_candidates_survive() -> None:
@@ -249,6 +285,52 @@ def test_goods_identity_replaces_stale_ids_and_force_recomputes_observations() -
     assert candidate.provenance[0].observation_ids == candidate.observation_ids
 
 
+def test_cell_only_source_anchor_is_canonical_without_inventing_a_line() -> None:
+    """Cell IDs alone are a stable row anchor and retain canonical ordering."""
+
+    candidate = GoodsLineCandidate(
+        description="Cell-positioned goods",
+        provenance=[
+            EvidenceProvenance(
+                source_document="invoice.pdf",
+                source_document_id="doc-cells",
+                source_segment_id="seg-cells",
+                source_type="synthetic",
+                table_id="table-cells",
+                cell_ids=["cell-b", "cell-a", "cell-b"],
+            )
+        ],
+    )
+    result = DocumentReconciler()._build_current_invoice_line_extraction_result(
+        normalized_text="Cell-positioned goods",
+        document_id="doc-cells",
+        segment_id="seg-cells",
+        candidates=[candidate],
+        tables=[],
+        warnings=[],
+        strategy_attempts=[],
+        state=InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+        recompute_coverage_after_fusion=True,
+    )
+    identity = ExtractionSourceRowIdentity(
+        document_id="doc-cells",
+        segment_id="seg-cells",
+        table_id="table-cells",
+        cell_ids=("cell-a", "cell-b"),
+    )
+
+    assert result.candidates[0].candidate_id == build_extraction_candidate_id(
+        identity,
+        candidate_kind="source_row",
+    )
+    assert result.candidates[0].observation_ids == [
+        build_extraction_observation_id(identity)
+    ]
+    assert result.candidates[0].provenance[0].line_number is None
+    assert result.coverage.source_anchor_check_passed is True
+    assert "source_row_anchor_missing" not in result.unresolved_gaps
+
+
 def test_builder_persists_artifacts_and_retains_prior_failed_check() -> None:
     reconciler = DocumentReconciler()
     result = reconciler._build_current_invoice_line_extraction_result(
@@ -269,6 +351,177 @@ def test_builder_persists_artifacts_and_retains_prior_failed_check() -> None:
     assert result.coverage.line_total_check_passed is False
     assert result.status == ExtractionRunStatus.NEEDS_REVIEW
     assert "invoice_total_unreconciled" in result.unresolved_gaps
+
+
+def test_description_only_fused_row_cannot_claim_complete_coverage() -> None:
+    """A positioned description without any monetary measure stays reviewable."""
+
+    candidate = GoodsLineCandidate(
+        description="Description-only goods",
+        provenance=[
+            EvidenceProvenance(
+                source_document="invoice.pdf",
+                source_document_id="doc-description-only",
+                source_type="synthetic_layout",
+                table_id="layout-lines",
+                row_number=1,
+                line_number=3,
+            )
+        ],
+    )
+    result = DocumentReconciler()._build_current_invoice_line_extraction_result(
+        normalized_text="Description-only goods",
+        document_id="doc-description-only",
+        segment_id=None,
+        candidates=[candidate],
+        tables=[],
+        warnings=[],
+        strategy_attempts=[],
+        state=InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+        recompute_coverage_after_fusion=True,
+    )
+
+    assert result.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+    assert result.coverage_invariants_passed is False
+    assert "invoice_line_material_measure_missing" in result.unresolved_gaps
+
+
+def test_value_only_fused_row_without_currency_cannot_claim_complete_coverage() -> None:
+    """A monetary row needs currency evidence before coverage can complete."""
+
+    candidate = GoodsLineCandidate(
+        description="Value-only goods",
+        value=10.0,
+        provenance=[
+            EvidenceProvenance(
+                source_document="invoice.pdf",
+                source_document_id="doc-value-only",
+                source_type="synthetic_layout",
+                table_id="layout-lines",
+                row_number=1,
+                line_number=3,
+            )
+        ],
+    )
+    result = DocumentReconciler()._build_current_invoice_line_extraction_result(
+        normalized_text="Value-only goods 10.00",
+        document_id="doc-value-only",
+        segment_id=None,
+        candidates=[candidate],
+        tables=[],
+        warnings=[],
+        strategy_attempts=[],
+        state=InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+        recompute_coverage_after_fusion=True,
+    )
+
+    assert result.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+    assert result.coverage_invariants_passed is False
+    assert "invoice_line_currency_missing" in result.unresolved_gaps
+    assert "line_items[*].currency" in result.coverage.material_field_missing
+
+
+def test_exact_monetary_currency_is_populated_and_checked_for_completeness() -> None:
+    """A consistent exact currency can safely populate the canonical row field."""
+
+    candidate = GoodsLineCandidate(
+        description="Exact-currency goods",
+        value=10.0,
+        exact_value=ExactCustomsNumber.parse(
+            "10.00",
+            locale="en",
+            currency="EUR",
+        ),
+        provenance=[
+            EvidenceProvenance(
+                source_document="invoice.pdf",
+                source_document_id="doc-exact-currency",
+                source_type="synthetic_layout",
+                table_id="layout-lines",
+                row_number=1,
+                line_number=3,
+            )
+        ],
+    )
+    result = DocumentReconciler()._build_current_invoice_line_extraction_result(
+        normalized_text="Exact-currency goods 10.00",
+        document_id="doc-exact-currency",
+        segment_id=None,
+        candidates=[candidate],
+        tables=[],
+        warnings=[],
+        strategy_attempts=[],
+        state=InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+        recompute_coverage_after_fusion=True,
+    )
+
+    assert result.candidates[0].currency == "EUR"
+    assert result.coverage.currency_check_passed is True
+    assert not any(key.endswith(".currency") for key in result.not_found_keys)
+
+
+def test_mixed_or_internal_exact_currencies_block_completeness() -> None:
+    """Exact monetary currency conflicts must remain reviewable."""
+
+    candidates = []
+    for row, currency in enumerate(("EUR", "USD"), 1):
+        candidates.append(
+            GoodsLineCandidate(
+                description=f"Mixed-currency goods {row}",
+                value=10.0,
+                exact_value=ExactCustomsNumber.parse(
+                    "10.00",
+                    locale="en",
+                    currency=currency,
+                ),
+                provenance=[
+                    EvidenceProvenance(
+                        source_document="invoice.pdf",
+                        source_document_id="doc-mixed-currency",
+                        source_type="synthetic_layout",
+                        table_id="layout-lines",
+                        row_number=row,
+                        line_number=row + 2,
+                    )
+                ],
+            )
+        )
+    result = DocumentReconciler()._build_current_invoice_line_extraction_result(
+        normalized_text="Mixed-currency goods",
+        document_id="doc-mixed-currency",
+        segment_id=None,
+        candidates=candidates,
+        tables=[],
+        warnings=[],
+        strategy_attempts=[],
+        state=InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+        recompute_coverage_after_fusion=True,
+    )
+
+    assert result.state == InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+    assert result.coverage.currency_check_passed is False
+    assert "currency_reconciliation_failed" in result.unresolved_gaps
+
+    internal = candidates[0].model_copy(deep=True)
+    internal.currency = ""
+    internal.exact_unit_price = ExactCustomsNumber.parse(
+        "5.00",
+        locale="en",
+        currency="USD",
+    )
+    internal_result = DocumentReconciler()._build_current_invoice_line_extraction_result(
+        normalized_text="Internal currency mismatch",
+        document_id="doc-mixed-currency",
+        segment_id=None,
+        candidates=[internal],
+        tables=[],
+        warnings=[],
+        strategy_attempts=[],
+        state=InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+        recompute_coverage_after_fusion=True,
+    )
+    assert internal_result.coverage.currency_check_passed is False
+    assert "currency_reconciliation_failed" in internal_result.unresolved_gaps
 
 
 def test_structured_invoice_preserves_unit_price_and_metric_ton_scale() -> None:
