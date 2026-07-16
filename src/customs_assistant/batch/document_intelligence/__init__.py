@@ -1,5 +1,14 @@
 """Document intelligence helpers for batch ingestion."""
 
+from customs_assistant.batch.document_intelligence.extraction_evidence import (
+    DeterministicEvidenceCandidate,
+    EvidenceRegionKind,
+    ExtractionEvidenceChunk,
+    ExtractionEvidencePack,
+    ExtractionEvidenceRegion,
+    build_extraction_evidence_pack,
+    render_evidence_chunk_prompt,
+)
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
     MaterialFieldVerifier,
 )
@@ -208,6 +217,7 @@ __all__ = [
     "DeclarationSourceAnchor",
     "DerivedArtifact",
     "DerivedArtifactKind",
+    "DeterministicEvidenceCandidate",
     "DocumentBundle",
     "DocumentEvidenceUse",
     "DocumentFileRoleSummary",
@@ -235,8 +245,12 @@ __all__ = [
     "DocumentValidationReport",
     "DocumentValidationSeverity",
     "DocumentValidationStatus",
+    "EvidenceRegionKind",
     "EvidenceSpecificReviewQuestion",
     "ExtractionCoverageReport",
+    "ExtractionEvidenceChunk",
+    "ExtractionEvidencePack",
+    "ExtractionEvidenceRegion",
     "ExtractionProfile",
     "ExtractionRowInventoryItem",
     "ExtractionRunStatus",
@@ -330,6 +344,7 @@ __all__ = [
     "apply_review_queue_action",
     "build_customs_output_variances",
     "build_evidence_specific_review_questions",
+    "build_extraction_evidence_pack",
     "build_packet_document_checklist",
     "build_packet_readiness_state",
     "build_packet_review_issue_sections",
@@ -346,6 +361,7 @@ __all__ = [
     "mark_packet_approved",
     "mark_packet_exported",
     "packet_review_status_from_validation",
+    "render_evidence_chunk_prompt",
     "route_packet_review_issue",
     "segment_evidence_authority",
     "segment_hard_negative_reason",

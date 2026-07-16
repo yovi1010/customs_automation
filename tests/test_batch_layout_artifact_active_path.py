@@ -4,6 +4,10 @@ import pytest
 
 import app.main as batch_app
 from customs_assistant.batch.document_intelligence import DocumentInput, DocumentReconciler
+from customs_assistant.batch.document_intelligence.extraction_evidence import (
+    EvidenceRegionKind,
+    build_extraction_evidence_pack,
+)
 from customs_assistant.batch.ocr_artifacts import canonicalize_layout_artifact
 from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from tests.fixtures.ocr_layout_customs_case import invoice_layout_payload
@@ -34,9 +38,7 @@ def test_layout_aware_reconciliation_preserves_source_ids() -> None:
 
 def test_layout_aware_reconciliation_rejects_silent_text_substitution() -> None:
     with pytest.raises(ValueError, match="layout artifact"):
-        DocumentReconciler().reconcile_layout_documents(
-            [DocumentInput(filename="invoice.pdf", text="plain text only")]
-        )
+        DocumentReconciler().reconcile_layout_documents([DocumentInput(filename="invoice.pdf", text="plain text only")])
 
 
 def test_active_upload_cache_and_segment_path_carry_layout(monkeypatch) -> None:
@@ -72,3 +74,18 @@ def test_active_upload_cache_and_segment_path_carry_layout(monkeypatch) -> None:
 
     assert inputs[0].layout_artifacts[0].artifact_id == artifact.artifact_id
     assert inputs[0].layout_artifacts[0].pages[0].tables[0].table_id == "table-1"
+
+
+def test_active_layout_artifact_projects_into_extraction_evidence_inventory() -> None:
+    artifact = _artifact()
+
+    pack = build_extraction_evidence_pack(
+        artifact,
+        requested_schema_keys=["invoice.number", "line_items.description"],
+    )
+
+    assert pack.artifact_id == artifact.artifact_id
+    assert any(
+        region.kind == EvidenceRegionKind.TABLE_ROW and "table-1" in region.source_ids for region in pack.regions
+    )
+    assert {region.page_number for region in pack.regions} == {1}

@@ -15,6 +15,12 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from customs_assistant.batch.document_intelligence.extraction_evidence import (
+    DeterministicEvidenceCandidate,
+    ExtractionEvidencePack,
+    build_extraction_evidence_pack,
+    render_evidence_chunk_prompt,
+)
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
     MaterialFieldVerifier,
 )
@@ -1895,6 +1901,7 @@ class DocumentObjectExtractionAgent:
         source_type: str = "llm_inferred",
         document_type_override: DocumentType | None = None,
         language: str | None = None,
+        layout_artifact: OcrLayoutArtifact | None = None,
     ) -> DocumentBundle:
         """Return a bundle enriched with validated schema-normalized fields.
 
@@ -1905,6 +1912,7 @@ class DocumentObjectExtractionAgent:
             source_type: Provenance source type for inferred fields.
             document_type_override: Reviewer-selected document type, if any.
             language: Preferred language for user-facing notes and rationale.
+            layout_artifact: Canonical layout evidence for the same document.
 
         Returns:
             Original or enriched document bundle with one persisted terminal
@@ -1927,6 +1935,7 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             ocr_text=ocr_text,
             schema=schema,
+            layout_artifact=layout_artifact,
         )
         eligibility_started = trace_builder.start_event()
         if not self.enabled:
@@ -1975,6 +1984,7 @@ class DocumentObjectExtractionAgent:
                     schema=schema,
                     base_bundle=schema_base,
                     language=language,
+                    layout_artifact=layout_artifact,
                     _trace_builder=trace_builder,
                 )
             except Exception as exc:
@@ -2117,6 +2127,12 @@ class DocumentObjectExtractionAgent:
             terminal_status = promotion_status
             if trace_builder.truncated and terminal_status == ExtractionRunStatus.COMPLETE:
                 terminal_status = ExtractionRunStatus.NEEDS_REVIEW
+            if terminal_status == ExtractionRunStatus.COMPLETE and {
+                "layout_geometry_partially_unavailable",
+                "layout_geometry_unavailable",
+                "plain_text_fallback_used",
+            } & set(trace_builder.issue_codes):
+                terminal_status = ExtractionRunStatus.NEEDS_REVIEW
             enriched_bundle = self._finalize_trace_bundle(
                 enriched_bundle,
                 trace_builder,
@@ -2154,6 +2170,7 @@ class DocumentObjectExtractionAgent:
         filename: str,
         ocr_text: str,
         schema: DocumentReviewSchema,
+        layout_artifact: OcrLayoutArtifact | None = None,
     ) -> _ExtractionTraceBuilder:
         """Return a trace builder bound to opaque document and artifact IDs."""
 
@@ -2182,6 +2199,20 @@ class DocumentObjectExtractionAgent:
                 for artifact_id in dict.fromkeys(record.source_artifact_ids)
             ]
             page_range = list(dict.fromkeys(record.page_range))
+        elif layout_artifact is not None:
+            document_identity = (
+                layout_artifact.document_id
+                or layout_artifact.artifact_id
+                or filename
+            )
+        if layout_artifact is not None and layout_artifact.artifact_id:
+            artifact_id = self._opaque_trace_id(
+                "artifact",
+                bundle.bundle_id,
+                layout_artifact.artifact_id,
+            )
+            if artifact_id not in artifact_ids:
+                artifact_ids.append(artifact_id)
         document_id = self._opaque_trace_id(
             "doc",
             bundle.bundle_id,
@@ -2198,7 +2229,13 @@ class DocumentObjectExtractionAgent:
             ),
             None,
         )
-        input_page_count = len(page_range) if page_range else (ocr_text.count("\f") + 1 if ocr_text else 0)
+        input_page_count = (
+            len(layout_artifact.pages)
+            if layout_artifact is not None
+            else len(page_range)
+            if page_range
+            else (ocr_text.count("\f") + 1 if ocr_text else 0)
+        )
         return _ExtractionTraceBuilder(
             prior_run_id=prior_run_id,
             document_id=document_id,
@@ -2208,7 +2245,11 @@ class DocumentObjectExtractionAgent:
             input_artifact_ids=artifact_ids,
             input_character_count=len(ocr_text),
             input_page_count=input_page_count,
-            truncated=len(ocr_text) > self.max_chars,
+            truncated=(
+                False
+                if layout_artifact is not None
+                else len(ocr_text) > self.max_chars
+            ),
         )
 
     @staticmethod
@@ -3251,6 +3292,7 @@ class DocumentObjectExtractionAgent:
         schema: DocumentReviewSchema | None = None,
         base_bundle: DocumentBundle | None = None,
         language: str | None = None,
+        layout_artifact: OcrLayoutArtifact | None = None,
         _trace_builder: _ExtractionTraceBuilder | None = None,
     ) -> SchemaExtractionResult | None:
         """Extract schema fields from OCR text.
@@ -3261,6 +3303,7 @@ class DocumentObjectExtractionAgent:
             schema: Review schema to extract against.
             base_bundle: Deterministic bundle used for prompt context.
             language: Preferred language for user-facing notes and rationale.
+            layout_artifact: Canonical layout evidence for deterministic packing.
             _trace_builder: Internal stage trace owned by ``enrich_bundle``.
 
         Returns:
@@ -3276,10 +3319,27 @@ class DocumentObjectExtractionAgent:
         if _trace_builder is not None:
             _trace_builder.set_provider(provider)
         evidence_started = _trace_builder.start_event() if _trace_builder is not None else None
+        evidence_pack: ExtractionEvidencePack | None = None
         try:
+            prompt_input = ocr_text[: self.max_chars]
+            if layout_artifact is not None:
+                evidence_pack = build_extraction_evidence_pack(
+                    layout_artifact,
+                    requested_schema_keys=self._schema_requested_keys(review_schema),
+                    deterministic_candidates=self._deterministic_evidence_candidates(
+                        base_bundle
+                    ),
+                    max_chars_per_chunk=self.max_chars,
+                )
+                prompt_input = "\n\n".join(
+                    render_evidence_chunk_prompt(evidence_pack, chunk)
+                    for chunk in evidence_pack.chunks
+                )
+                if _trace_builder is not None:
+                    _trace_builder.truncated = evidence_pack.truncated
             prompt = self._prompt(
                 filename=filename,
-                ocr_text=ocr_text[: self.max_chars],
+                ocr_text=prompt_input,
                 schema=review_schema,
                 base_bundle=base_bundle,
                 language=language,
@@ -3296,22 +3356,29 @@ class DocumentObjectExtractionAgent:
                 )
             raise
         if _trace_builder is not None and evidence_started is not None:
+            evidence_issues = list(evidence_pack.issue_codes) if evidence_pack is not None else []
+            if _trace_builder.truncated and "input_truncated" not in evidence_issues:
+                evidence_issues.append("input_truncated")
             evidence_status = (
-                ExtractionRunStatus.NEEDS_REVIEW if _trace_builder.truncated else ExtractionRunStatus.COMPLETE
+                ExtractionRunStatus.NEEDS_REVIEW
+                if evidence_issues
+                else ExtractionRunStatus.COMPLETE
             )
-            evidence_reason = "input_truncated" if _trace_builder.truncated else "evidence_pack_built"
+            evidence_reasons = evidence_issues or ["evidence_pack_built"]
             _trace_builder.add_event(
                 stage=ExtractionStage.EVIDENCE_PACK,
                 status=evidence_status,
-                reason_codes=[evidence_reason],
+                reason_codes=evidence_reasons,
                 started=evidence_started,
                 candidate_counts={
                     "deterministic_fields": len(
                         self._existing_fact_context(base_bundle) if base_bundle is not None else []
                     ),
                     "deterministic_rows": len(base_bundle.goods_candidates) if base_bundle is not None else 0,
+                    "evidence_regions": len(evidence_pack.regions) if evidence_pack is not None else 1,
+                    "evidence_chunks": len(evidence_pack.chunks) if evidence_pack is not None else 1,
                 },
-                issue_codes=["input_truncated"] if _trace_builder.truncated else [],
+                issue_codes=evidence_issues,
             )
         language_instruction = prompt_response_instruction(language)
         generation_started = _trace_builder.start_event() if _trace_builder is not None else None
@@ -6859,6 +6926,63 @@ OCR text:
                 }
             )
         return rows
+
+    @staticmethod
+    def _schema_requested_keys(schema: DocumentReviewSchema) -> tuple[str, ...]:
+        """Return the ordered schema keys the evidence inventory must cover."""
+
+        return tuple(
+            dict.fromkeys(
+                [
+                    *(
+                        field.key
+                        for field in schema.fields
+                        if field.agent_fill_allowed
+                    ),
+                    *(
+                        column.key
+                        for column in schema.line_item_columns
+                        if column.agent_fill_allowed
+                    ),
+                    *schema.totals_policy.compare_field_keys,
+                ]
+            )
+        )
+
+    def _deterministic_evidence_candidates(
+        self,
+        bundle: DocumentBundle | None,
+    ) -> tuple[DeterministicEvidenceCandidate, ...]:
+        """Project current deterministic values into the evidence-pack contract."""
+
+        if bundle is None:
+            return ()
+        candidates: list[DeterministicEvidenceCandidate] = []
+        for row in self._existing_fact_context(bundle):
+            key = str(row.get("key") or "").strip()
+            value = row.get("value")
+            if not key or value is None:
+                continue
+            observation_ids: tuple[str, ...] = ()
+            if key == "goods.line_item":
+                matching = next(
+                    (
+                        candidate
+                        for candidate in bundle.goods_candidates
+                        if candidate.description == str(value)
+                    ),
+                    None,
+                )
+                if matching is not None:
+                    observation_ids = tuple(dict.fromkeys(matching.observation_ids))
+            candidates.append(
+                DeterministicEvidenceCandidate(
+                    key=key,
+                    value=str(value),
+                    observation_ids=observation_ids,
+                )
+            )
+        return tuple(candidates)
 
     def _normalized_schema_value(
         self,

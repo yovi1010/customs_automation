@@ -5441,6 +5441,7 @@ async def _enrich_finalized_shipment_bundle(
         or source_filename
         or "uploaded_invoice"
     )
+    primary_file_id = _batch_row_id(resolved_primary_file)
     enriched = await agent.enrich_bundle(
         ocr_text=primary_extraction_text,
         base_bundle=shipment_bundle,
@@ -5448,6 +5449,11 @@ async def _enrich_finalized_shipment_bundle(
         source_type="authoritative_llm_schema_extraction",
         document_type_override=DocumentType.COMMERCIAL_INVOICE,
         language=get_lang(),
+        layout_artifact=(
+            _ocr_layout_artifact_cache.get(primary_file_id)
+            if primary_file_id is not None
+            else None
+        ),
     )
     return agent.record_unchecked_documents(enriched)
 
@@ -5730,6 +5736,7 @@ async def _build_review_document_bundle(
             filename=filename,
             document_type_override=document_type_override,
             language=get_lang(),
+            layout_artifact=artifact,
         )
     except Exception as exc:
         logger.warning(
