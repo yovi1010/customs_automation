@@ -106,7 +106,8 @@ def test_authoritative_finalization_trace_reaches_persisted_batch_job(
 
     ocr_text = (
         "Commercial invoice INV-SAFE-1\n"
-        "Seller Synthetic Seller\nBuyer Synthetic Buyer\nCurrency EUR\n"
+        "Date 2026-07-01\nSeller Synthetic Seller\n"
+        "Buyer Synthetic Buyer\nCurrency EUR\n"
         "Goods value 20.00 EUR\nInvoice total 20.00 EUR\n"
         "Synthetic goods | 2 EA | 10.00 EUR | 20.00 EUR"
     )
@@ -124,6 +125,12 @@ def test_authoritative_finalization_trace_reaches_persisted_batch_job(
                             "key": "invoice.invoice_number",
                             "value": "INV-SAFE-1",
                             "source_excerpt": "Commercial invoice INV-SAFE-1",
+                            "confidence": 0.9,
+                        },
+                        {
+                            "key": "invoice.invoice_date",
+                            "value": "2026-07-01",
+                            "source_excerpt": "Date 2026-07-01",
                             "confidence": 0.9,
                         },
                         {
@@ -167,11 +174,32 @@ def test_authoritative_finalization_trace_reaches_persisted_batch_job(
                             "unit_price": "10.00",
                             "line_value": "20.00",
                             "currency": "EUR",
+                            "not_found_keys": [
+                                "document_hs_code",
+                                "trade_name",
+                                "material_family",
+                                "polymer_type",
+                                "product_form",
+                                "grade_or_application",
+                                "package_form",
+                                "article_dimensions_present",
+                                "finished_article_indicators",
+                                "primary_form_indicators",
+                            ],
                             "source_excerpt": (
                                 "Synthetic goods | 2 EA | 10.00 EUR | 20.00 EUR"
                             ),
                             "confidence": 0.9,
                         }
+                    ],
+                    "not_found_keys": [
+                        "incoterm.code",
+                        "incoterm.named_place",
+                        "country.origin_country",
+                        "invoice.tax_amount",
+                        "invoice.discount_amount",
+                        "valuation.freight_amount",
+                        "valuation.insurance_amount",
                     ],
                     "confidence": 0.9,
                 }

@@ -30,16 +30,38 @@ from customs_assistant.batch.line_set_integrity import (
     LineSetIntegrityBlockedError,
     LineSetStage,
     build_line_set_integrity_report,
+    line_set_snapshot_from_goods_candidates,
     line_set_snapshot_from_goods_lines,
     line_set_snapshot_from_normalized_lines,
     line_set_snapshot_from_processed_items,
     line_set_snapshot_from_reviewed_rows,
     pipeline_line_set_integrity_report,
 )
-from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+from customs_assistant.core.models import EvidenceProvenance
 
 from .batch_set1_helpers import FakeClassifier, hostalen_classification_result
+
+
+def test_extraction_snapshot_prefers_source_candidate_identity_over_values() -> None:
+    """A corrected row retains its source-derived identity across value edits."""
+
+    original = GoodsLineCandidate(
+        candidate_id="candidate-source-row-1",
+        description="Original goods",
+        quantity=1,
+        value=10,
+        currency="EUR",
+    )
+    corrected = original.model_copy(
+        update={"description": "Corrected goods", "quantity": 2, "value": 25}
+    )
+
+    original_snapshot = line_set_snapshot_from_goods_candidates([original])
+    corrected_snapshot = line_set_snapshot_from_goods_candidates([corrected])
+
+    assert original_snapshot.entries[0].source_line_id == "candidate-source-row-1"
+    assert corrected_snapshot.entries[0].source_line_id == "candidate-source-row-1"
 
 
 def test_set7_five_reviewed_grades_keep_identity_totals_and_hash_through_output() -> None:

@@ -1,21 +1,29 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+from customs_assistant.batch.document_intelligence import DocumentReconciler
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    DocumentInput,
+    DocumentRole,
+    DocumentType,
+    ExtractionCoverageReport,
+    ExtractionRunStatus,
+    ExtractionRunTrace,
+    InvoiceLineExtractionState,
+    SchemaExtractionResult,
+)
 from customs_assistant.batch.document_intelligence.snapshots import (
     ApprovedPacketSnapshot,
     PacketSnapshotLedger,
     ReviewedPacketSnapshot,
 )
-from customs_assistant.batch.document_intelligence.models import (
-    DocumentBundle,
-    DocumentRole,
-    DocumentType,
-    ExtractionRunStatus,
-    ExtractionRunTrace,
-)
 from customs_assistant.batch.models import BatchJob, UploadedInvoice
+from customs_assistant.batch.ocr_artifacts import canonicalize_layout_artifact
+from customs_assistant.batch.ocr_quality import OcrLayoutArtifact
 from customs_assistant.batch.orchestration import BatchJobRepository
 from customs_assistant.batch.processor import BatchProcessor
+from tests.fixtures.ocr_layout_customs_case import invoice_layout_payload
 
 
 def test_job_round_trip_is_deterministic_and_processor_restart_reads_it(tmp_path):
@@ -66,6 +74,89 @@ def test_extraction_run_trace_survives_job_repository_round_trip(tmp_path):
     restored = BatchJobRepository(tmp_path / "jobs.sqlite")["trace-job"]
     assert restored.document_bundle is not None
     assert restored.document_bundle.extraction_run_traces == [trace]
+
+
+def test_schema_extraction_result_survives_job_repository_round_trip(tmp_path):
+    """Value-plus-coverage artifacts persist with the authoritative job."""
+
+    extraction = SchemaExtractionResult(
+        schema_version="schema_extraction_result.v2",
+        run_id="run-schema-persisted",
+        document_id="doc-schema-persisted",
+        input_artifact_ids=["artifact-schema-persisted"],
+        extractor_profile_version="candidate-r3-v1",
+        status=ExtractionRunStatus.BLOCKED,
+        coverage=ExtractionCoverageReport(
+            status=ExtractionRunStatus.BLOCKED,
+            line_state=InvoiceLineExtractionState.BLOCKED,
+            material_field_missing=["invoice.total_amount"],
+        ),
+        requested_keys=["invoice.total_amount"],
+        not_found_keys=["invoice.total_amount"],
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        role=DocumentRole.PRIMARY_GOODS_INVOICE,
+    )
+    repo = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repo.save(
+        BatchJob(
+            job_id="schema-extraction-job",
+            document_bundle=DocumentBundle(
+                schema_extraction_results=[extraction],
+            ),
+        )
+    )
+
+    restored = BatchJobRepository(tmp_path / "jobs.sqlite")["schema-extraction-job"]
+    assert restored.document_bundle is not None
+    assert restored.document_bundle.schema_extraction_results == [extraction]
+    assert restored.document_bundle.schema_extraction_results[0].content_sha256 == extraction.content_sha256
+
+
+def test_authoritative_layout_row_identity_survives_job_repository_round_trip(tmp_path):
+    """Joined schema/invoice row identities persist after segment metadata rebuild."""
+
+    artifact = canonicalize_layout_artifact(
+        OcrLayoutArtifact.model_validate(invoice_layout_payload()),
+        source_content=b"authoritative-layout-job",
+        run_id="run-authoritative-layout-job",
+    )
+    reconciler = DocumentReconciler()
+    bundle = reconciler.reconcile_layout_artifact(
+        artifact,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+    document = DocumentInput(
+        filename="invoice.pdf",
+        text=artifact.normalized_text,
+        source_file_id=81,
+        segment_id="packet-81-pages-3",
+        page_range=[3],
+        confirmed_document_type=DocumentType.COMMERCIAL_INVOICE,
+        confirmed_role=DocumentRole.PRIMARY_GOODS_INVOICE,
+        reviewer_confirmed=True,
+        layout_artifacts=[artifact],
+    )
+    reconciler._apply_document_input_metadata(bundle, document)
+
+    repo = BatchJobRepository(tmp_path / "jobs.sqlite")
+    repo.save(BatchJob(job_id="authoritative-layout-job", document_bundle=bundle))
+    restored = BatchJobRepository(tmp_path / "jobs.sqlite")["authoritative-layout-job"]
+
+    assert restored.document_bundle is not None
+    restored_bundle = restored.document_bundle
+    invoice_extraction = restored_bundle.invoice_line_extraction
+    schema_extraction = restored_bundle.schema_extraction_results[0]
+    candidate_id = invoice_extraction.candidates[0].candidate_id
+    observation_ids = invoice_extraction.candidates[0].observation_ids
+    assert invoice_extraction.document_id == document.segment_id
+    assert invoice_extraction.segment_id == document.segment_id
+    assert schema_extraction.line_items[0].candidate_id == candidate_id
+    assert restored_bundle.goods_candidates[0].candidate_id == candidate_id
+    assert restored_bundle.merged_goods_candidates[0].candidate_id == candidate_id
+    assert schema_extraction.line_items[0].observation_ids == observation_ids
+    assert restored_bundle.goods_candidates[0].observation_ids == observation_ids
+    assert artifact.artifact_id in invoice_extraction.input_artifact_ids
 
 
 def test_processor_restart_automatically_relaunches_persisted_input(tmp_path):

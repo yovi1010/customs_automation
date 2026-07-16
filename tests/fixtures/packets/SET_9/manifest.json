@@ -17,7 +17,7 @@
       "pages": [
         {
           "page_number": 1,
-          "text": "Commercial Invoice\nInvoice Number: INV-SET9\nInvoice Date: 2026-04-01\nSeller: Synthetic Exporter TR\nBuyer: Synthetic Importer BG\nIncoterm FCA Istanbul\nCountry of origin Turkey\nDispatch country Turkey\nDestination country Bulgaria\nCurrency EUR\nDescription of goods Quantity Unit price Amount\nExpanded Perlite 21 KG 1.00 315.00 EUR\nInvoice total 315.00 EUR"
+          "text": "Commercial Invoice\nInvoice Number: INV-SET9\nInvoice Date: 2026-04-01\nSeller: Synthetic Exporter TR\nBuyer: Synthetic Importer BG\nIncoterm FCA Istanbul\nCountry of origin Turkey\nDispatch country Turkey\nDestination country Bulgaria\nCurrency EUR\nDescription of goods Quantity Unit price Amount\nExpanded Perlite 21 KG 15.00 315.00 EUR\nInvoice total 315.00 EUR"
         },
         {
           "page_number": 2,

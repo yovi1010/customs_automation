@@ -1,13 +1,21 @@
 """Typed document-reconciliation models for batch ingestion."""
 
 import hashlib
+import json
 import re
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from customs_assistant.batch.document_intelligence.entity_graph import (
     ChargeAllocationResult,
@@ -27,7 +35,13 @@ from customs_assistant.core.models import (
     ReviewSeverity,
     ShipmentRouteLeg,
 )
-from customs_assistant.core.observations import ExactCustomsNumber
+from customs_assistant.core.observations import (
+    ExactCustomsNumber,
+    ExtractionSourceRowIdentity,
+    build_extraction_candidate_id,
+    build_extraction_observation_id,
+    build_extraction_source_row_id,
+)
 
 
 class DocumentType(StrEnum):
@@ -358,9 +372,7 @@ class PriorCustomsOutputComparison(BaseModel):
         """Return the first retained value for one typed comparison field."""
 
         resolved = (
-            field_key
-            if isinstance(field_key, PriorCustomsOutputField)
-            else PriorCustomsOutputField(str(field_key))
+            field_key if isinstance(field_key, PriorCustomsOutputField) else PriorCustomsOutputField(str(field_key))
         )
         return next((item for item in self.fields if item.field_key == resolved), None)
 
@@ -1723,6 +1735,7 @@ class GoodsLineCandidate(BaseModel):
         strategy_reason: Reviewer/debug reason for accepting the candidate.
     """
 
+    candidate_id: str = ""
     description: str
     value: float | None = None
     exact_value: ExactCustomsNumber | None = None
@@ -1760,12 +1773,25 @@ class GoodsLineCandidate(BaseModel):
             ("unit_price", "exact_unit_price"),
         ):
             legacy = migrated.get(legacy_key)
-            if isinstance(legacy, float) and migrated.get(exact_key) is None:
-                migrated[exact_key] = ExactCustomsNumber.from_legacy_float(
-                    legacy,
-                    currency=currency if legacy_key != "quantity" else None,
-                    emit_warning=False,
-                )
+            if legacy is None or isinstance(legacy, bool) or migrated.get(exact_key) is not None:
+                continue
+            target_currency = currency if legacy_key != "quantity" else None
+            try:
+                if isinstance(legacy, float):
+                    migrated[exact_key] = ExactCustomsNumber.from_legacy_float(
+                        legacy,
+                        currency=target_currency,
+                        emit_warning=False,
+                    )
+                elif isinstance(legacy, (str, int, Decimal)):
+                    canonical = format(Decimal(str(legacy)), "f")
+                    migrated[exact_key] = ExactCustomsNumber.parse(
+                        canonical,
+                        locale="en",
+                        currency=target_currency,
+                    )
+            except (ArithmeticError, ValueError):
+                continue
         return migrated
 
 
@@ -2047,6 +2073,10 @@ class SchemaLineItem(BaseModel):
         confidence: Extraction confidence.
     """
 
+    candidate_id: str = ""
+    observation_ids: list[str] = Field(default_factory=list)
+    not_found_keys: list[str] = Field(default_factory=list)
+    unresolved_keys: list[str] = Field(default_factory=list)
     description: str = ""
     quantity: float | None = None
     exact_quantity: ExactCustomsNumber | None = None
@@ -2107,12 +2137,20 @@ class SchemaLineItem(BaseModel):
             if raw is None or migrated.get(exact_key) is not None:
                 continue
             try:
-                canonical = format(Decimal(str(raw)), "f")
-                migrated[exact_key] = ExactCustomsNumber.parse(
-                    canonical,
-                    locale="en",
-                    currency=currency if legacy_key != "quantity" else None,
-                )
+                target_currency = currency if legacy_key != "quantity" else None
+                if isinstance(raw, float):
+                    migrated[exact_key] = ExactCustomsNumber.from_legacy_float(
+                        raw,
+                        currency=target_currency,
+                        emit_warning=False,
+                    )
+                else:
+                    canonical = format(Decimal(str(raw)), "f")
+                    migrated[exact_key] = ExactCustomsNumber.parse(
+                        canonical,
+                        locale="en",
+                        currency=target_currency,
+                    )
             except (ArithmeticError, ValueError):
                 continue
         return migrated
@@ -2194,6 +2232,299 @@ class ExtractionRunStatus(StrEnum):
     NEEDS_REVIEW = "needs_review"
     BLOCKED = "blocked"
     FAILED = "failed"
+
+
+class InvoiceLineExtractionState(StrEnum):
+    """Conservative completeness state for invoice-row extraction."""
+
+    COMPLETE = "complete"
+    PARTIAL_NEEDS_RECOVERY = "partial_needs_recovery"
+    AMBIGUOUS_NEEDS_REVIEW = "ambiguous_needs_review"
+    BLOCKED = "blocked"
+
+
+class ExtractionRowInventoryItem(BaseModel):
+    """One source row and its candidate/observation disposition."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_row_id: str = Field(min_length=1)
+    source_sequence: int = Field(ge=1)
+    candidate_ids: tuple[str, ...] = ()
+    source_observation_ids: tuple[str, ...] = Field(min_length=1)
+    disposition: Literal[
+        "accepted",
+        "duplicate",
+        "excluded",
+        "unresolved",
+    ]
+    reason_codes: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_inventory_identity(self) -> "ExtractionRowInventoryItem":
+        if len(self.candidate_ids) != len(set(self.candidate_ids)):
+            raise ValueError("row candidate_ids must be unique")
+        if len(self.source_observation_ids) != len(set(self.source_observation_ids)):
+            raise ValueError("row source_observation_ids must be unique")
+        if self.disposition in {"accepted", "duplicate"} and not self.candidate_ids:
+            raise ValueError("accepted or duplicate rows require a candidate_id")
+        if any(not _EXTRACTION_TRACE_CODE_RE.fullmatch(code) for code in self.reason_codes):
+            raise ValueError("row reason_codes must be stable machine codes")
+        return self
+
+
+class ExtractionCoverageReport(BaseModel):
+    """Versioned coverage decision serialized beside extracted values."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: str = "extraction_coverage.v1"
+    status: ExtractionRunStatus = ExtractionRunStatus.NOT_CHECKED
+    line_state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
+    invoice_signal_count: int = Field(default=0, ge=0)
+    source_table_count: int = Field(default=0, ge=0)
+    source_row_signal_count: int = Field(default=0, ge=0)
+    candidate_row_count: int = Field(default=0, ge=0)
+    accepted_row_count: int = Field(default=0, ge=0)
+    duplicate_candidate_count: int = Field(default=0, ge=0)
+    header_required_missing: tuple[str, ...] = ()
+    material_field_missing: tuple[str, ...] = ()
+    unresolved_gap_codes: tuple[str, ...] = ()
+    quantity_price_checks_passed: bool | None = None
+    line_total_check_passed: bool | None = None
+    currency_check_passed: bool | None = None
+    source_anchor_check_passed: bool = False
+    candidate_row_ids: tuple[str, ...] = ()
+    accepted_candidate_ids: tuple[str, ...] = ()
+    duplicate_candidate_ids: tuple[str, ...] = ()
+    input_observation_ids: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_coverage_contract(self) -> "ExtractionCoverageReport":
+        semantic_lists = (
+            self.header_required_missing,
+            self.material_field_missing,
+            self.unresolved_gap_codes,
+            self.candidate_row_ids,
+            self.accepted_candidate_ids,
+            self.duplicate_candidate_ids,
+            self.input_observation_ids,
+        )
+        if any(len(values) != len(set(values)) for values in semantic_lists):
+            raise ValueError("coverage identity and gap lists must be unique")
+        known_candidates = set(self.candidate_row_ids)
+        unknown_accepted = set(self.accepted_candidate_ids) - known_candidates
+        unknown_duplicates = set(self.duplicate_candidate_ids) - known_candidates
+        if unknown_accepted or unknown_duplicates:
+            raise ValueError("coverage references an unknown candidate_id")
+        if set(self.accepted_candidate_ids) & set(self.duplicate_candidate_ids):
+            raise ValueError("accepted and duplicate candidate IDs must be disjoint")
+        if self.candidate_row_count != len(self.candidate_row_ids):
+            raise ValueError("candidate_row_count must match candidate_row_ids")
+        if self.accepted_row_count != len(self.accepted_candidate_ids):
+            raise ValueError("accepted_row_count must match accepted_candidate_ids")
+        if self.duplicate_candidate_count != len(self.duplicate_candidate_ids):
+            raise ValueError("duplicate_candidate_count must match duplicate_candidate_ids")
+        if self.status == ExtractionRunStatus.COMPLETE:
+            if self.line_state != InvoiceLineExtractionState.COMPLETE:
+                raise ValueError("complete coverage requires complete line state")
+            if self.header_required_missing or self.material_field_missing or self.unresolved_gap_codes:
+                raise ValueError("complete coverage cannot retain unresolved gaps")
+            if not self.source_anchor_check_passed:
+                raise ValueError("complete coverage requires source anchors")
+            if any(
+                check is False
+                for check in (
+                    self.quantity_price_checks_passed,
+                    self.line_total_check_passed,
+                    self.currency_check_passed,
+                )
+            ):
+                raise ValueError("complete coverage cannot retain failed checks")
+            if (set(self.accepted_candidate_ids) | set(self.duplicate_candidate_ids)) != known_candidates:
+                raise ValueError("complete coverage must account for every candidate disposition")
+        elif self.status == ExtractionRunStatus.NEEDS_REVIEW and self.line_state not in {
+            InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY,
+            InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW,
+        }:
+            raise ValueError("needs-review coverage requires a review line state")
+        elif (
+            self.status
+            in {
+                ExtractionRunStatus.BLOCKED,
+                ExtractionRunStatus.FAILED,
+            }
+            and self.line_state != InvoiceLineExtractionState.BLOCKED
+        ):
+            raise ValueError("blocked or failed coverage requires blocked line state")
+        elif self.status == ExtractionRunStatus.NOT_CHECKED and self.line_state != InvoiceLineExtractionState.BLOCKED:
+            raise ValueError("not-checked coverage requires blocked line state")
+        return self
+
+
+def stamp_goods_candidate_source_identity(
+    candidate: GoodsLineCandidate,
+    *,
+    document_id: str,
+    segment_id: str | None,
+    source_sequence: int,
+    force_recompute: bool = False,
+) -> ExtractionRowInventoryItem | None:
+    """Stamp a goods candidate from stable source coordinates, never its value.
+
+    Existing IDs are retained only when they are valid derivations of the
+    current source row. Forced recomputation is used after authoritative source
+    metadata changes and replaces both candidate and observation identities.
+    """
+
+    identity = _source_row_identity_from_provenance(
+        candidate.provenance,
+        document_id=document_id,
+        segment_id=segment_id,
+    )
+    if identity is None:
+        return None
+    canonical_candidate_id = build_extraction_candidate_id(
+        identity,
+        candidate_kind="source_row",
+    )
+    valid_candidate_ids = {
+        canonical_candidate_id,
+        build_extraction_candidate_id(identity, candidate_kind="goods_line"),
+        build_extraction_candidate_id(identity, candidate_kind="schema_line"),
+    }
+    candidate_id_is_valid = candidate.candidate_id in valid_candidate_ids
+    expected_observation_id = build_extraction_observation_id(identity)
+    existing_observation_ids = list(
+        dict.fromkeys(
+            [
+                *candidate.observation_ids,
+                *(
+                    observation_id
+                    for provenance in candidate.provenance
+                    for observation_id in provenance.observation_ids
+                ),
+            ]
+        )
+    )
+    preserve_existing = (
+        not force_recompute
+        and candidate_id_is_valid
+        and expected_observation_id in existing_observation_ids
+    )
+    if preserve_existing:
+        observation_ids = existing_observation_ids
+    else:
+        candidate.candidate_id = canonical_candidate_id
+        observation_ids = _source_observation_ids(
+            candidate.provenance,
+            identity=identity,
+            force_recompute=True,
+        )
+    if not candidate.candidate_id:
+        candidate.candidate_id = canonical_candidate_id
+    candidate.observation_ids = observation_ids
+    return ExtractionRowInventoryItem(
+        source_row_id=build_extraction_source_row_id(identity),
+        source_sequence=source_sequence,
+        candidate_ids=[candidate.candidate_id],
+        source_observation_ids=observation_ids,
+        disposition="accepted",
+        reason_codes=["source_row_candidate"],
+    )
+
+
+def stamp_schema_line_source_identity(
+    item: SchemaLineItem,
+    *,
+    document_id: str,
+    segment_id: str | None,
+    source_sequence: int,
+) -> ExtractionRowInventoryItem | None:
+    """Stamp a schema line from stable source coordinates, never its value."""
+
+    identity = _source_row_identity_from_provenance(
+        item.source_provenance,
+        document_id=document_id,
+        segment_id=segment_id,
+        fallback_line_number=item.source_line_index,
+    )
+    if identity is None:
+        return None
+    observation_ids = _source_observation_ids(
+        item.source_provenance,
+        identity=identity,
+    )
+    item.candidate_id = build_extraction_candidate_id(
+        identity,
+        candidate_kind="source_row",
+    )
+    item.observation_ids = observation_ids
+    return ExtractionRowInventoryItem(
+        source_row_id=build_extraction_source_row_id(identity),
+        source_sequence=source_sequence,
+        candidate_ids=[item.candidate_id],
+        source_observation_ids=observation_ids,
+        disposition="accepted",
+        reason_codes=["source_row_candidate"],
+    )
+
+
+def _source_row_identity_from_provenance(
+    provenance_items: list[EvidenceProvenance],
+    *,
+    document_id: str,
+    segment_id: str | None,
+    fallback_line_number: int | None = None,
+) -> ExtractionSourceRowIdentity | None:
+    """Return the first provenance item carrying a stable row position."""
+
+    for provenance in provenance_items or [EvidenceProvenance()]:
+        row_number = provenance.row_number
+        line_number = provenance.line_number or fallback_line_number
+        if row_number is None and line_number is None:
+            continue
+        applied_document_id = provenance.source_document_id or document_id
+        if not applied_document_id:
+            continue
+        page_number = provenance.page_number if provenance.page_number and provenance.page_number > 0 else None
+        return ExtractionSourceRowIdentity(
+            document_id=applied_document_id,
+            segment_id=provenance.source_segment_id or segment_id,
+            page_id=f"page-{page_number}" if page_number is not None else None,
+            page_number=page_number,
+            table_id=provenance.table_id,
+            row_number=row_number if row_number and row_number > 0 else None,
+            line_number=line_number if line_number and line_number > 0 else None,
+        )
+    return None
+
+
+def _source_observation_ids(
+    provenance_items: list[EvidenceProvenance],
+    *,
+    identity: ExtractionSourceRowIdentity,
+    force_recompute: bool = False,
+) -> list[str]:
+    """Return cited observation IDs or one deterministic row observation ID."""
+
+    if force_recompute:
+        for provenance in provenance_items:
+            provenance.observation_ids = []
+    existing = list(
+        dict.fromkeys(
+            observation_id
+            for provenance in provenance_items
+            for observation_id in provenance.observation_ids
+            if observation_id
+        )
+    )
+    if existing and not force_recompute:
+        return existing
+    generated = build_extraction_observation_id(identity)
+    if provenance_items:
+        provenance_items[0].observation_ids = [generated]
+    return [generated]
 
 
 class ExtractionStage(StrEnum):
@@ -2293,11 +2624,7 @@ class ExtractionStageEvent(BaseModel):
     @field_validator("reason_codes")
     @classmethod
     def _validate_reason_codes(cls, value: list[str]) -> list[str]:
-        if any(
-            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
-            or code not in _EXTRACTION_TRACE_CODES
-            for code in value
-        ):
+        if any(not _EXTRACTION_TRACE_CODE_RE.fullmatch(code) or code not in _EXTRACTION_TRACE_CODES for code in value):
             raise ValueError("reason_codes must contain stable machine codes")
         if len(value) != len(set(value)):
             raise ValueError("reason_codes must not contain duplicates")
@@ -2315,10 +2642,7 @@ class ExtractionStageEvent(BaseModel):
     def _validate_candidate_counts(cls, value: dict[str, int]) -> dict[str, int]:
         unknown = set(value) - _EXTRACTION_CANDIDATE_COUNT_KEYS
         if unknown:
-            raise ValueError(
-                "candidate_counts contains unsupported keys: "
-                + ", ".join(sorted(unknown))
-            )
+            raise ValueError("candidate_counts contains unsupported keys: " + ", ".join(sorted(unknown)))
         if any(isinstance(count, bool) or count < 0 for count in value.values()):
             raise ValueError("candidate_counts values must be non-negative integers")
         return value
@@ -2408,11 +2732,7 @@ class ExtractionRunTrace(BaseModel):
     @field_validator("issue_codes")
     @classmethod
     def _validate_issue_codes(cls, value: list[str]) -> list[str]:
-        if any(
-            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
-            or code not in _EXTRACTION_TRACE_CODES
-            for code in value
-        ):
+        if any(not _EXTRACTION_TRACE_CODE_RE.fullmatch(code) or code not in _EXTRACTION_TRACE_CODES for code in value):
             raise ValueError("issue_codes must contain stable machine codes")
         if len(value) != len(set(value)):
             raise ValueError("issue_codes must not contain duplicates")
@@ -2431,11 +2751,7 @@ class ExtractionRunTrace(BaseModel):
         if sequences != list(range(1, len(sequences) + 1)):
             raise ValueError("events must have consecutive sequence numbers starting at one")
         expected_first_failure = next(
-            (
-                event.stage
-                for event in self.events
-                if event.status != ExtractionRunStatus.COMPLETE
-            ),
+            (event.stage for event in self.events if event.status != ExtractionRunStatus.COMPLETE),
             None,
         )
         if self.events and self.first_failing_stage != expected_first_failure:
@@ -2481,6 +2797,23 @@ class SchemaExtractionResult(BaseModel):
         confidence: Overall extraction confidence.
     """
 
+    schema_version: Literal[
+        "schema_extraction_result.v1",
+        "schema_extraction_result.v2",
+    ] = "schema_extraction_result.v1"
+    run_id: str | None = None
+    document_id: str = ""
+    segment_id: str | None = None
+    input_artifact_ids: list[str] = Field(default_factory=list)
+    input_observation_ids: list[str] = Field(default_factory=list)
+    extractor_profile_version: str = ""
+    status: ExtractionRunStatus = ExtractionRunStatus.NOT_CHECKED
+    coverage: ExtractionCoverageReport = Field(default_factory=ExtractionCoverageReport)
+    requested_keys: list[str] = Field(default_factory=list)
+    not_found_keys: list[str] = Field(default_factory=list)
+    unresolved_keys: list[str] = Field(default_factory=list)
+    row_inventory: list[ExtractionRowInventoryItem] = Field(default_factory=list)
+    migration_issue_codes: list[str] = Field(default_factory=list)
     document_type: DocumentType = DocumentType.UNKNOWN
     role: DocumentRole = DocumentRole.UNKNOWN
     fields: list[SchemaFieldValue] = Field(default_factory=list)
@@ -2497,6 +2830,162 @@ class SchemaExtractionResult(BaseModel):
     prompt_sha: str = Field(default="", description="SHA-256[:12] of the extraction system prompt")
     taric_version: str = Field(default="", description="TARIC dataset version date")
     decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of extraction decision")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_coverage(cls, value: object) -> object:
+        """Keep legacy values but prevent uncomputed coverage from claiming success."""
+
+        if not isinstance(value, dict):
+            return value
+        migrated = dict(value)
+        version = migrated.get("schema_version")
+        if version == "schema_extraction_result.v2":
+            if "coverage" not in migrated or "status" not in migrated:
+                raise ValueError("current schema extraction requires status and coverage")
+            if "legacy_schema_coverage_not_recomputed" in set(migrated.get("migration_issue_codes") or []):
+                raise ValueError("legacy schema migration marker is reserved")
+            return migrated
+        if version not in {None, "schema_extraction_result.v1"}:
+            raise ValueError("unsupported schema extraction schema_version")
+        migrated["schema_version"] = "schema_extraction_result.v1"
+        migrated["status"] = ExtractionRunStatus.NOT_CHECKED
+        migrated["coverage"] = ExtractionCoverageReport().model_dump(mode="json")
+        issues = list(migrated.get("migration_issue_codes") or [])
+        if "legacy_schema_coverage_not_recomputed" not in issues:
+            issues.append("legacy_schema_coverage_not_recomputed")
+        migrated["migration_issue_codes"] = issues
+        migrated["input_observation_ids"] = []
+        migrated["requested_keys"] = []
+        migrated["not_found_keys"] = []
+        migrated["unresolved_keys"] = []
+        migrated["row_inventory"] = []
+        legacy_rows = migrated.get("line_items")
+        if isinstance(legacy_rows, list):
+            migrated["line_items"] = [
+                {
+                    **(row.model_dump(mode="python") if isinstance(row, SchemaLineItem) else row),
+                    "candidate_id": "",
+                    "observation_ids": [],
+                    "not_found_keys": [],
+                    "unresolved_keys": [],
+                }
+                for row in legacy_rows
+                if isinstance(row, (dict, SchemaLineItem))
+            ]
+        return migrated
+
+    @model_validator(mode="after")
+    def _validate_current_coverage(self) -> "SchemaExtractionResult":
+        """Validate exhaustive keys and candidate/observation references."""
+
+        _require_unique_contract_values(
+            requested_keys=self.requested_keys,
+            not_found_keys=self.not_found_keys,
+            unresolved_keys=self.unresolved_keys,
+            input_artifact_ids=self.input_artifact_ids,
+            input_observation_ids=self.input_observation_ids,
+            migration_issue_codes=self.migration_issue_codes,
+        )
+        if self.status != self.coverage.status:
+            raise ValueError("schema extraction status must match coverage status")
+        if self.schema_version == "schema_extraction_result.v1":
+            if "legacy_schema_coverage_not_recomputed" not in self.migration_issue_codes:
+                raise ValueError("legacy schema extraction requires migration issue")
+            if self.status != ExtractionRunStatus.NOT_CHECKED:
+                raise ValueError("legacy schema extraction must remain not_checked")
+            return self
+        if self.migration_issue_codes and any(
+            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
+            for code in self.migration_issue_codes
+        ):
+            raise ValueError("migration_issue_codes must be stable machine codes")
+
+        candidate_ids = [item.candidate_id for item in self.line_items]
+        if (
+            not candidate_ids or any(not candidate_id for candidate_id in candidate_ids)
+        ) and self.coverage.candidate_row_count:
+            raise ValueError("current row candidates require stable candidate_ids")
+        if len(candidate_ids) != len(set(candidate_ids)):
+            raise ValueError("schema line candidate_ids must be unique")
+        if set(candidate_ids) != set(self.coverage.candidate_row_ids):
+            raise ValueError("coverage candidate inventory must match schema line items")
+        known_observations = set(self.coverage.input_observation_ids)
+        if set(self.input_observation_ids) != known_observations:
+            raise ValueError("result and coverage observation inventories must match")
+        for item in self.line_items:
+            if not item.observation_ids:
+                raise ValueError("current schema rows require source observation_ids")
+            if set(item.observation_ids) - known_observations:
+                raise ValueError("schema row references an unknown observation_id")
+            _require_unique_contract_values(
+                row_not_found_keys=item.not_found_keys,
+                row_unresolved_keys=item.unresolved_keys,
+            )
+            if set(item.not_found_keys) & set(item.unresolved_keys):
+                raise ValueError("schema row dispositions cannot overlap")
+        _validate_row_inventory(
+            self.row_inventory,
+            candidate_ids=set(candidate_ids),
+            observation_ids=known_observations,
+        )
+        _validate_inventory_coverage_dispositions(self.row_inventory, self.coverage)
+        _validate_canonical_row_source_identities(
+            rows=[
+                (
+                    item.candidate_id,
+                    item.observation_ids,
+                    item.source_provenance,
+                    item.source_line_index,
+                )
+                for item in self.line_items
+            ],
+            inventory=self.row_inventory,
+            document_id=self.document_id,
+            segment_id=self.segment_id,
+        )
+        selected_key_items = [
+            item.key for item in [*self.fields, *self.totals] if _extraction_value_present(item.value)
+        ]
+        if len(selected_key_items) != len(set(selected_key_items)):
+            raise ValueError("selected schema field keys must be unique")
+        alternative_key_items = [item.key for item in self.alternatives if _extraction_value_present(item.value)]
+        if len(alternative_key_items) != len(set(alternative_key_items)):
+            raise ValueError("alternative schema field keys must be unique")
+        selected_keys = _selected_schema_result_keys(self)
+        alternative_keys = set(alternative_key_items)
+        if selected_keys & alternative_keys:
+            raise ValueError("selected and alternative schema keys must be disjoint")
+        not_found = set(self.not_found_keys)
+        unresolved = set(self.unresolved_keys)
+        requested = set(self.requested_keys)
+        if (not_found | unresolved) - requested:
+            raise ValueError("not-found and unresolved keys must be requested")
+        if not_found & (selected_keys | alternative_keys | unresolved):
+            raise ValueError("not-found keys cannot overlap another disposition")
+        if unresolved & (selected_keys | alternative_keys):
+            raise ValueError("unresolved keys cannot overlap selected or alternative keys")
+        for item in self.line_items:
+            row_prefix = f"line_items[{item.candidate_id}]."
+            row_not_found = {f"{row_prefix}{key}" for key in item.not_found_keys}
+            row_unresolved = {f"{row_prefix}{key}" for key in item.unresolved_keys}
+            if not row_not_found <= not_found:
+                raise ValueError("schema row not-found dispositions must match result coverage")
+            if not row_unresolved <= unresolved:
+                raise ValueError("schema row unresolved dispositions must match result coverage")
+            if (row_not_found | row_unresolved) & selected_keys:
+                raise ValueError("schema row dispositions cannot overlap selected values")
+        unaccounted = requested - (selected_keys | alternative_keys | not_found | unresolved)
+        if unaccounted:
+            raise ValueError("requested extraction key is unaccounted: " + sorted(unaccounted)[0])
+        return self
+
+    @computed_field
+    @property
+    def content_sha256(self) -> str:
+        """Return deterministic value-plus-coverage content identity."""
+
+        return _extraction_result_sha256(self)
 
 
 class OcrTableRow(BaseModel):
@@ -2573,15 +3062,6 @@ class InvoiceLineMergeDiagnostic(BaseModel):
     reason: str = ""
 
 
-class InvoiceLineExtractionState(StrEnum):
-    """Conservative completeness state for invoice-row extraction."""
-
-    COMPLETE = "complete"
-    PARTIAL_NEEDS_RECOVERY = "partial_needs_recovery"
-    AMBIGUOUS_NEEDS_REVIEW = "ambiguous_needs_review"
-    BLOCKED = "blocked"
-
-
 class InvoiceLineExtractionResult(BaseModel):
     """Deterministic invoice-line extraction result.
 
@@ -2593,6 +3073,23 @@ class InvoiceLineExtractionResult(BaseModel):
         merge_diagnostics: Candidate merge and de-duplication diagnostics.
     """
 
+    schema_version: Literal[
+        "invoice_line_extraction_result.v1",
+        "invoice_line_extraction_result.v2",
+    ] = "invoice_line_extraction_result.v1"
+    run_id: str | None = None
+    document_id: str = ""
+    segment_id: str | None = None
+    input_artifact_ids: list[str] = Field(default_factory=list)
+    input_observation_ids: list[str] = Field(default_factory=list)
+    extractor_profile_version: str = ""
+    status: ExtractionRunStatus = ExtractionRunStatus.NOT_CHECKED
+    coverage: ExtractionCoverageReport = Field(default_factory=ExtractionCoverageReport)
+    requested_keys: list[str] = Field(default_factory=list)
+    not_found_keys: list[str] = Field(default_factory=list)
+    unresolved_keys: list[str] = Field(default_factory=list)
+    row_inventory: list[ExtractionRowInventoryItem] = Field(default_factory=list)
+    migration_issue_codes: list[str] = Field(default_factory=list)
     candidates: list[GoodsLineCandidate] = Field(default_factory=list)
     tables: list[OcrTable] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -2601,6 +3098,449 @@ class InvoiceLineExtractionResult(BaseModel):
     state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
     coverage_invariants_passed: bool = False
     unresolved_gaps: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_coverage(cls, value: object) -> object:
+        """Preserve legacy rows but invalidate legacy completeness claims."""
+
+        if not isinstance(value, dict):
+            return value
+        migrated = dict(value)
+        version = migrated.get("schema_version")
+        if version == "invoice_line_extraction_result.v2":
+            if "coverage" not in migrated or "status" not in migrated:
+                raise ValueError("current invoice extraction requires status and coverage")
+            if "legacy_invoice_coverage_not_recomputed" in set(migrated.get("migration_issue_codes") or []):
+                raise ValueError("legacy invoice migration marker is reserved")
+            return migrated
+        if version not in {None, "invoice_line_extraction_result.v1"}:
+            raise ValueError("unsupported invoice extraction schema_version")
+        migrated["schema_version"] = "invoice_line_extraction_result.v1"
+        migrated["status"] = ExtractionRunStatus.NOT_CHECKED
+        migrated["coverage"] = ExtractionCoverageReport().model_dump(mode="json")
+        migrated["state"] = InvoiceLineExtractionState.BLOCKED
+        migrated["coverage_invariants_passed"] = False
+        issues = list(migrated.get("migration_issue_codes") or [])
+        if "legacy_invoice_coverage_not_recomputed" not in issues:
+            issues.append("legacy_invoice_coverage_not_recomputed")
+        migrated["migration_issue_codes"] = issues
+        migrated["input_observation_ids"] = []
+        migrated["requested_keys"] = []
+        migrated["not_found_keys"] = []
+        migrated["unresolved_keys"] = []
+        migrated["row_inventory"] = []
+        legacy_candidates = migrated.get("candidates")
+        if isinstance(legacy_candidates, list):
+            migrated["candidates"] = [
+                {
+                    **(candidate.model_dump(mode="python") if isinstance(candidate, GoodsLineCandidate) else candidate),
+                    "candidate_id": "",
+                    "observation_ids": [],
+                }
+                for candidate in legacy_candidates
+                if isinstance(candidate, (dict, GoodsLineCandidate))
+            ]
+        return migrated
+
+    @model_validator(mode="after")
+    def _validate_current_coverage(self) -> "InvoiceLineExtractionResult":
+        """Validate current row identities, observations, and coverage status."""
+
+        _require_unique_contract_values(
+            requested_keys=self.requested_keys,
+            not_found_keys=self.not_found_keys,
+            unresolved_keys=self.unresolved_keys,
+            input_artifact_ids=self.input_artifact_ids,
+            input_observation_ids=self.input_observation_ids,
+            migration_issue_codes=self.migration_issue_codes,
+        )
+        if self.status != self.coverage.status:
+            raise ValueError("invoice extraction status must match coverage status")
+        if self.schema_version == "invoice_line_extraction_result.v1":
+            if "legacy_invoice_coverage_not_recomputed" not in self.migration_issue_codes:
+                raise ValueError("legacy invoice extraction requires migration issue")
+            if self.status != ExtractionRunStatus.NOT_CHECKED:
+                raise ValueError("legacy invoice extraction must remain not_checked")
+            return self
+        if self.migration_issue_codes and any(
+            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
+            for code in self.migration_issue_codes
+        ):
+            raise ValueError("migration_issue_codes must be stable machine codes")
+        expected_status = (
+            self.status
+            if self.status in {ExtractionRunStatus.FAILED, ExtractionRunStatus.NOT_CHECKED}
+            and self.state == InvoiceLineExtractionState.BLOCKED
+            else {
+                InvoiceLineExtractionState.COMPLETE: ExtractionRunStatus.COMPLETE,
+                InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY: (ExtractionRunStatus.NEEDS_REVIEW),
+                InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW: (ExtractionRunStatus.NEEDS_REVIEW),
+                InvoiceLineExtractionState.BLOCKED: ExtractionRunStatus.BLOCKED,
+            }[self.state]
+        )
+        if self.status != expected_status:
+            raise ValueError("invoice line state and extraction status disagree")
+        candidate_ids = [candidate.candidate_id for candidate in self.candidates]
+        if any(not candidate_id for candidate_id in candidate_ids):
+            raise ValueError("current invoice candidates require stable candidate_ids")
+        if len(candidate_ids) != len(set(candidate_ids)):
+            raise ValueError("invoice candidate_ids must be unique")
+        if set(candidate_ids) != set(self.coverage.candidate_row_ids):
+            raise ValueError("coverage candidate inventory must match invoice candidates")
+        known_observations = set(self.coverage.input_observation_ids)
+        if set(self.input_observation_ids) != known_observations:
+            raise ValueError("result and coverage observation inventories must match")
+        for candidate in self.candidates:
+            if not candidate.observation_ids:
+                raise ValueError("current invoice rows require source observation_ids")
+            if set(candidate.observation_ids) - known_observations:
+                raise ValueError("invoice row references an unknown observation_id")
+        _validate_row_inventory(
+            self.row_inventory,
+            candidate_ids=set(candidate_ids),
+            observation_ids=known_observations,
+        )
+        _validate_inventory_coverage_dispositions(self.row_inventory, self.coverage)
+        _validate_canonical_row_source_identities(
+            rows=[
+                (
+                    candidate.candidate_id,
+                    candidate.observation_ids,
+                    candidate.provenance,
+                    None,
+                )
+                for candidate in self.candidates
+            ],
+            inventory=self.row_inventory,
+            document_id=self.document_id,
+            segment_id=self.segment_id,
+        )
+        selected = _selected_invoice_result_keys(self)
+        requested = set(self.requested_keys)
+        not_found = set(self.not_found_keys)
+        unresolved = set(self.unresolved_keys)
+        if (not_found | unresolved) - requested:
+            raise ValueError("invoice not-found and unresolved keys must be requested")
+        if not_found & (selected | unresolved):
+            raise ValueError("invoice not-found keys cannot overlap another disposition")
+        if unresolved & selected:
+            raise ValueError("invoice unresolved keys cannot overlap selected values")
+        unaccounted = requested - (selected | not_found | unresolved)
+        if unaccounted:
+            raise ValueError("requested invoice extraction key is unaccounted: " + sorted(unaccounted)[0])
+        if self.status != ExtractionRunStatus.COMPLETE and self.coverage_invariants_passed:
+            raise ValueError("non-complete invoice extraction cannot pass coverage invariants")
+        return self
+
+    @computed_field
+    @property
+    def content_sha256(self) -> str:
+        """Return deterministic invoice-row value-plus-coverage identity."""
+
+        return _extraction_result_sha256(self)
+
+
+def _require_unique_contract_values(**collections: list[str]) -> None:
+    """Reject duplicate values in set-like extraction contract lists."""
+
+    for field_name, values in collections.items():
+        if len(values) != len(set(values)):
+            raise ValueError(f"{field_name} must contain unique values")
+
+
+def _validate_row_inventory(
+    inventory: list[ExtractionRowInventoryItem],
+    *,
+    candidate_ids: set[str],
+    observation_ids: set[str],
+) -> None:
+    """Reject duplicate source rows and references outside result inventories."""
+
+    row_ids = [item.source_row_id for item in inventory]
+    sequences = [item.source_sequence for item in inventory]
+    if len(row_ids) != len(set(row_ids)) or len(sequences) != len(set(sequences)):
+        raise ValueError("row inventory source IDs and sequences must be unique")
+    referenced_candidates: set[str] = set()
+    candidate_owners: dict[str, str] = {}
+    for item in inventory:
+        if set(item.candidate_ids) - candidate_ids:
+            raise ValueError("row inventory references an unknown candidate_id")
+        if set(item.source_observation_ids) - observation_ids:
+            raise ValueError("row inventory references an unknown observation_id")
+        for candidate_id in item.candidate_ids:
+            if candidate_id in candidate_owners:
+                raise ValueError("candidate_id must belong to exactly one source inventory row")
+            candidate_owners[candidate_id] = item.source_row_id
+            referenced_candidates.add(candidate_id)
+    if referenced_candidates != candidate_ids:
+        raise ValueError("row inventory must reference every candidate_id")
+
+
+def _validate_inventory_coverage_dispositions(
+    inventory: list[ExtractionRowInventoryItem],
+    coverage: ExtractionCoverageReport,
+) -> None:
+    """Cross-check source-row dispositions against coverage candidate sets."""
+
+    inventory_accepted = {
+        candidate_id for item in inventory if item.disposition == "accepted" for candidate_id in item.candidate_ids
+    }
+    inventory_duplicates = {
+        candidate_id for item in inventory if item.disposition == "duplicate" for candidate_id in item.candidate_ids
+    }
+    if inventory_accepted != set(coverage.accepted_candidate_ids):
+        raise ValueError("row inventory accepted dispositions disagree with coverage")
+    if inventory_duplicates != set(coverage.duplicate_candidate_ids):
+        raise ValueError("row inventory duplicate dispositions disagree with coverage")
+
+
+def _validate_canonical_row_source_identities(
+    *,
+    rows: list[
+        tuple[
+            str,
+            list[str],
+            list[EvidenceProvenance],
+            int | None,
+        ]
+    ],
+    inventory: list[ExtractionRowInventoryItem],
+    document_id: str,
+    segment_id: str | None,
+) -> None:
+    """Reject row IDs that are not derived from their source coordinates."""
+
+    inventory_by_candidate = {
+        candidate_id: item
+        for item in inventory
+        for candidate_id in item.candidate_ids
+    }
+    for candidate_id, observation_ids, provenance_items, fallback_line_number in rows:
+        identities = _canonical_source_identities(
+            provenance_items,
+            document_id=document_id,
+            segment_id=segment_id,
+            fallback_line_number=fallback_line_number,
+        )
+        if not identities:
+            raise ValueError("current row identity requires positioned source provenance")
+        primary_identity = identities[0]
+        valid_candidate_ids = {
+            build_extraction_candidate_id(
+                primary_identity,
+                candidate_kind=candidate_kind,
+            )
+            for candidate_kind in (
+                "source_row",
+                "schema_line",
+                "goods_line",
+            )
+        }
+        if candidate_id not in valid_candidate_ids:
+            raise ValueError("candidate_id is not derived from current source provenance")
+
+        canonical_observation_ids = {
+            build_extraction_observation_id(identity) for identity in identities
+        }
+        actual_observation_ids = set(observation_ids)
+        primary_observation_id = build_extraction_observation_id(primary_identity)
+        if (
+            primary_observation_id not in actual_observation_ids
+            or not actual_observation_ids <= canonical_observation_ids
+        ):
+            raise ValueError(
+                "observation_ids are not derived from current source provenance"
+            )
+        provenance_observation_ids = {
+            observation_id
+            for provenance in provenance_items
+            for observation_id in provenance.observation_ids
+            if observation_id
+        }
+        if provenance_observation_ids != actual_observation_ids:
+            raise ValueError(
+                "row observation_ids must match positioned source provenance"
+            )
+
+        inventory_item = inventory_by_candidate[candidate_id]
+        if inventory_item.source_row_id != build_extraction_source_row_id(
+            primary_identity
+        ):
+            raise ValueError(
+                "source_row_id is not derived from current source provenance"
+            )
+        if set(inventory_item.source_observation_ids) != actual_observation_ids:
+            raise ValueError(
+                "row inventory observation_ids must match the value-bearing row"
+            )
+
+
+def _canonical_source_identities(
+    provenance_items: list[EvidenceProvenance],
+    *,
+    document_id: str,
+    segment_id: str | None,
+    fallback_line_number: int | None,
+) -> list[ExtractionSourceRowIdentity]:
+    """Return unique positioned identities represented by row provenance."""
+
+    identities: list[ExtractionSourceRowIdentity] = []
+    seen: set[str] = set()
+    for provenance in provenance_items:
+        identity = _source_row_identity_from_provenance(
+            [provenance],
+            document_id=document_id,
+            segment_id=segment_id,
+            fallback_line_number=fallback_line_number,
+        )
+        if identity is None:
+            continue
+        identity_key = json.dumps(
+            identity.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if identity_key in seen:
+            continue
+        seen.add(identity_key)
+        identities.append(identity)
+    return identities
+
+
+def _selected_schema_result_keys(result: SchemaExtractionResult) -> set[str]:
+    """Return selected document and row-scoped keys from a schema result."""
+
+    selected = {item.key for item in [*result.fields, *result.totals] if _extraction_value_present(item.value)}
+    excluded = {
+        "candidate_id",
+        "observation_ids",
+        "not_found_keys",
+        "unresolved_keys",
+        "source_excerpt",
+        "confidence",
+        "source_provenance",
+        "unit_price_origin",
+        "line_value_origin",
+        "verification_status",
+        "requires_confirmation",
+        "source_line_index",
+    }
+    for item in result.line_items:
+        for key, value in item.model_dump(exclude=excluded).items():
+            if key.startswith("exact_") or not _extraction_value_present(value):
+                continue
+            selected.add(f"line_items[{item.candidate_id}].{key}")
+    return selected
+
+
+def _selected_invoice_result_keys(result: InvoiceLineExtractionResult) -> set[str]:
+    """Return selected row-scoped business keys from an invoice result."""
+
+    selected: set[str] = set()
+    for candidate in result.candidates:
+        prefix = f"line_items[{candidate.candidate_id}]"
+        values = {
+            "description": candidate.description,
+            "quantity": (
+                candidate.exact_quantity.value if candidate.exact_quantity is not None else candidate.quantity
+            ),
+            "unit": candidate.unit,
+            "unit_price": (
+                candidate.exact_unit_price.value if candidate.exact_unit_price is not None else candidate.unit_price
+            ),
+            "line_value": (candidate.exact_value.value if candidate.exact_value is not None else candidate.value),
+            "currency": candidate.currency,
+            "origin_country": candidate.origin_country,
+        }
+        selected.update(f"{prefix}.{key}" for key, value in values.items() if _extraction_value_present(value))
+    return selected
+
+
+def _extraction_value_present(value: object) -> bool:
+    """Return whether a value is present without treating zero/false as absent."""
+
+    return value is not None and value != "" and value != []
+
+
+def _extraction_result_sha256(
+    result: SchemaExtractionResult | InvoiceLineExtractionResult,
+) -> str:
+    """Return canonical content identity excluding volatile execution metadata."""
+
+    payload = result.model_dump(
+        mode="json",
+        exclude={
+            "content_sha256",
+            "decided_at",
+            "run_id",
+            "model_provider",
+            "model_id",
+        },
+    )
+    for key in ("fields", "totals", "alternatives"):
+        values = payload.get(key)
+        if isinstance(values, list):
+            payload[key] = sorted(
+                values,
+                key=lambda item: json.dumps(
+                    item,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                ),
+            )
+    canonical = _canonical_extraction_value(payload)
+    serialized = json.dumps(
+        canonical,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+_EXTRACTION_SET_LIST_KEYS = frozenset(
+    {
+        "accepted_candidate_ids",
+        "candidate_ids",
+        "candidate_row_ids",
+        "duplicate_candidate_ids",
+        "header_required_missing",
+        "input_artifact_ids",
+        "input_observation_ids",
+        "material_field_missing",
+        "migration_issue_codes",
+        "not_found_keys",
+        "observation_ids",
+        "reason_codes",
+        "requested_keys",
+        "source_observation_ids",
+        "unresolved_gap_codes",
+        "unresolved_keys",
+    }
+)
+
+
+def _canonical_extraction_value(value: object, *, parent_key: str = "") -> object:
+    """Canonicalize semantic sets while preserving source-row list order."""
+
+    if isinstance(value, dict):
+        return {key: _canonical_extraction_value(item, parent_key=key) for key, item in sorted(value.items())}
+    if isinstance(value, list):
+        normalized = [_canonical_extraction_value(item, parent_key=parent_key) for item in value]
+        if parent_key in _EXTRACTION_SET_LIST_KEYS:
+            return sorted(
+                normalized,
+                key=lambda item: json.dumps(
+                    item,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                ),
+            )
+        return normalized
+    return value
 
 
 class DeclarationFactCategory(StrEnum):
@@ -3377,6 +4317,7 @@ class DocumentBundle(BaseModel):
         confirmation_requests: Material facts requiring user confirmation.
         field_verifications: Material field verifier batches retained for audit.
         extraction_run_traces: Append-only PII-safe schema extraction attempts.
+        schema_extraction_results: Versioned value-plus-coverage artifacts.
     """
 
     bundle_id: str = ""
@@ -3401,12 +4342,24 @@ class DocumentBundle(BaseModel):
     confirmation_requests: list[ConfirmationRequest] = Field(default_factory=list)
     field_verifications: list[FieldVerificationBatch] = Field(default_factory=list)
     extraction_run_traces: list[ExtractionRunTrace] = Field(default_factory=list)
+    schema_extraction_results: list[SchemaExtractionResult] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_unique_extraction_run_ids(self) -> "DocumentBundle":
         run_ids = [trace.run_id for trace in self.extraction_run_traces]
         if len(run_ids) != len(set(run_ids)):
             raise ValueError("extraction_run_traces must have unique run_id values")
+        result_ids = [
+            (
+                result.run_id or result.content_sha256,
+                result.document_id,
+                result.segment_id,
+                result.extractor_profile_version,
+            )
+            for result in self.schema_extraction_results
+        ]
+        if len(result_ids) != len(set(result_ids)):
+            raise ValueError("schema_extraction_results must have unique identities")
         return self
 
     def approved_entity_links(self) -> list[EntityGraphLink]:

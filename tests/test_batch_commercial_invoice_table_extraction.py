@@ -309,6 +309,35 @@ def test_flattened_live_ocr_invoice_row_extracts_goods_not_header() -> None:
     assert bundle.declaration_facts.invoice.invoice_date.value["raw_date"] == "09.02.2024"
 
 
+def test_flattened_invoice_row_preserves_four_decimal_unit_price() -> None:
+    """Plain OCR rows should retain precise unit prices and reconcile totals."""
+
+    ocr_text = """
+    COMMERCIAL INVOICE
+    Description Quantity Unit Price Amount
+    EPS grade A 10000 KG 1.0048 10,048.00 USD
+    Invoice total 10,048.00 USD
+    """
+
+    result = DocumentReconciler()._extract_invoice_line_candidates(
+        ocr_text,
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        filename="commercial_invoice.pdf",
+        source_type="synthetic_ocr",
+        raw_text=ocr_text,
+    )
+
+    assert len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.description == "EPS grade A"
+    assert candidate.unit_price == pytest.approx(1.0048)
+    assert candidate.exact_unit_price is not None
+    assert candidate.exact_unit_price.raw_token == "1.0048"
+    assert candidate.exact_unit_price.canonical == "1.0048"
+    assert result.coverage.quantity_price_checks_passed is True
+    assert result.coverage_invariants_passed is True
+
+
 def test_split_form_line_invoice_row_extracts_goods_values() -> None:
     """Mistral OCR can split invoice form headers and row cells onto separate lines."""
 

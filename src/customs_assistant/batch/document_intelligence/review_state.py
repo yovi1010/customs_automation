@@ -72,18 +72,38 @@ def initialize_packet_review_state(
         line_set_snapshot=line_set_snapshot_from_reviewed_rows(rows),
         reviewed_links=tuple(bundle.entity_graph.links),
         issues=issues,
-        schema_versions={
-            "document_bundle": "document_bundle.v1",
-            "entity_graph": bundle.entity_graph.schema_version,
-            "review_command": "packet_review_command.v1",
-            "line_set_snapshot": "line_set_snapshot.v1",
-            "extraction_run_trace": "extraction_run_trace.v1",
-        },
+        schema_versions=_packet_schema_versions(bundle),
         actor_id=actor_id,
         created_at=timestamp,
     )
     ledger = PacketSnapshotLedger.empty(packet_id=packet_id, owner_id=owner_id).add_snapshot(snapshot)
     return ledger, PacketReviewCommandLog(base_artifact_sha256=base_log_hash)
+
+
+def _packet_schema_versions(bundle: DocumentBundle) -> dict[str, str]:
+    """Return versions of packet contracts that are actually present."""
+
+    versions = {
+        "document_bundle": "document_bundle.v1",
+        "entity_graph": bundle.entity_graph.schema_version,
+        "review_command": "packet_review_command.v1",
+        "line_set_snapshot": "line_set_snapshot.v1",
+        "extraction_run_trace": "extraction_run_trace.v1",
+        "invoice_line_extraction_result": (
+            bundle.invoice_line_extraction.schema_version
+        ),
+        "extraction_coverage": bundle.invoice_line_extraction.coverage.schema_version,
+    }
+    schema_result_versions = sorted(
+        {result.schema_version for result in bundle.schema_extraction_results}
+    )
+    if len(schema_result_versions) == 1:
+        versions["schema_extraction_result"] = schema_result_versions[0]
+    elif schema_result_versions:
+        versions["schema_extraction_result"] = (
+            "mixed:" + ",".join(schema_result_versions)
+        )
+    return versions
 
 
 def _base_artifact_hashes(bundle: DocumentBundle) -> dict[str, str]:
@@ -97,7 +117,11 @@ def _base_artifact_hashes(bundle: DocumentBundle) -> dict[str, str]:
         return dict(sorted(hashes.items()))
     digest = hashlib.sha256(
         bundle.model_dump_json(
-            exclude={"document_links", "extraction_run_traces"}
+            exclude={
+                "document_links",
+                "extraction_run_traces",
+                "schema_extraction_results",
+            }
         ).encode("utf-8")
     ).hexdigest()
     return {"reconciled_bundle": digest}

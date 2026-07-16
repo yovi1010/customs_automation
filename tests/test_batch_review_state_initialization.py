@@ -9,7 +9,16 @@ from app.components.batch_review_surface import render_packet_review_surface
 from app.routes.batch_review_surface import append_packet_review_command, build_packet_review_surface
 from customs_assistant.batch.decision_pipeline import _approved_domain_dossiers
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
-from customs_assistant.batch.document_intelligence import DocumentReconciler
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentReconciler,
+    DocumentRole,
+    DocumentType,
+    ExtractionCoverageReport,
+    ExtractionRunStatus,
+    InvoiceLineExtractionState,
+    SchemaExtractionResult,
+)
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
@@ -46,6 +55,48 @@ def test_real_bundle_initializes_revision_zero_and_surface() -> None:
     assert log.revision == 0
     assert snapshot.reviewed_values
     assert snapshot.reviewed_rows
+
+
+def test_review_snapshot_reports_only_actual_extraction_contract_versions() -> None:
+    """Legacy and absent artifacts must not be presented as current v2 data."""
+
+    legacy_bundle = DocumentBundle()
+    legacy_ledger, _ = initialize_packet_review_state(
+        packet_id="legacy-packet",
+        owner_id="owner-1",
+        bundle=legacy_bundle,
+    )
+    legacy_versions = legacy_ledger.current_snapshot.schema_versions
+    assert legacy_versions["invoice_line_extraction_result"] == (
+        legacy_bundle.invoice_line_extraction.schema_version
+    )
+    assert "schema_extraction_result" not in legacy_versions
+
+    current_result = SchemaExtractionResult(
+        schema_version="schema_extraction_result.v2",
+        run_id="run-review-version",
+        document_id="doc-review-version",
+        extractor_profile_version="candidate_r3.contract.v1",
+        status=ExtractionRunStatus.BLOCKED,
+        coverage=ExtractionCoverageReport(
+            status=ExtractionRunStatus.BLOCKED,
+            line_state=InvoiceLineExtractionState.BLOCKED,
+            material_field_missing=["invoice.total_amount"],
+        ),
+        requested_keys=["invoice.total_amount"],
+        not_found_keys=["invoice.total_amount"],
+        document_type=DocumentType.COMMERCIAL_INVOICE,
+        role=DocumentRole.PRIMARY_GOODS_INVOICE,
+    )
+    current_bundle = DocumentBundle(schema_extraction_results=[current_result])
+    current_ledger, _ = initialize_packet_review_state(
+        packet_id="current-packet",
+        owner_id="owner-1",
+        bundle=current_bundle,
+    )
+    assert current_ledger.current_snapshot.schema_versions[
+        "schema_extraction_result"
+    ] == current_result.schema_version
 
 
 def test_real_reviewed_row_routes_to_normalized_line_dossier() -> None:

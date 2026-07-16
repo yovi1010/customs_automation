@@ -913,6 +913,8 @@ def _goods_line_measure_signature(line: DeclarationGoodsLine) -> tuple[object, .
 def _extraction_candidate_id(candidate: GoodsLineCandidate, *, sequence: int) -> str:
     """Return a stable row/representation-aware identity for an unmatched row."""
 
+    if candidate.candidate_id:
+        return candidate.candidate_id
     provenance_payload = [
         {
             "document": provenance.source_document,

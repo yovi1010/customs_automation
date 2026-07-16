@@ -36,6 +36,28 @@ Invoice total 240.00 EUR
 Synthetic widgets | 2 EA | 120.00 EUR | 240.00 EUR
 """
 
+_EXPLICIT_HEADER_NOT_FOUND = [
+    "incoterm.code",
+    "incoterm.named_place",
+    "country.origin_country",
+    "invoice.tax_amount",
+    "invoice.discount_amount",
+    "valuation.freight_amount",
+    "valuation.insurance_amount",
+]
+_EXPLICIT_ROW_NOT_FOUND = [
+    "document_hs_code",
+    "trade_name",
+    "material_family",
+    "polymer_type",
+    "product_form",
+    "grade_or_application",
+    "package_form",
+    "article_dimensions_present",
+    "finished_article_indicators",
+    "primary_form_indicators",
+]
+
 
 def _payload(*, include_line: bool = True) -> str:
     """Return a source-cited synthetic commercial-invoice response."""
@@ -49,6 +71,7 @@ def _payload(*, include_line: bool = True) -> str:
                 "unit_price": "120.00",
                 "line_value": "240.00",
                 "currency": "EUR",
+                "not_found_keys": _EXPLICIT_ROW_NOT_FOUND,
                 "source_excerpt": "Synthetic widgets | 2 EA | 120.00 EUR | 240.00 EUR",
                 "confidence": 0.91,
             }
@@ -108,6 +131,7 @@ def _payload(*, include_line: bool = True) -> str:
             ],
             "line_items": line_items,
             "alternatives": [],
+            "not_found_keys": _EXPLICIT_HEADER_NOT_FOUND,
             "source_notes": [],
             "confidence": 0.92,
         }
@@ -339,6 +363,18 @@ async def test_successful_enrichment_persists_ordered_terminal_trace() -> None:
     assert trace.model_id == "fake-schema-model"
     assert trace.prompt_version
     assert trace.extractor_version
+    assert len(bundle.schema_extraction_results) == 1
+    result = bundle.schema_extraction_results[0]
+    assert result.run_id == trace.run_id
+    assert result.status == ExtractionRunStatus.COMPLETE
+    assert set(_EXPLICIT_HEADER_NOT_FOUND) <= set(result.not_found_keys)
+    row = result.line_items[0]
+    assert row.not_found_keys == _EXPLICIT_ROW_NOT_FOUND
+    assert {
+        f"line_items[{row.candidate_id}].{key}"
+        for key in _EXPLICIT_ROW_NOT_FOUND
+    } <= set(result.not_found_keys)
+    assert not set(result.not_found_keys) & set(result.unresolved_keys)
     assert [event.sequence for event in trace.events] == list(
         range(1, len(trace.events) + 1)
     )
@@ -371,7 +407,7 @@ async def test_provider_success_with_zero_rows_names_validation_failure() -> Non
     )
 
     trace = bundle.extraction_run_traces[0]
-    assert trace.terminal_status == ExtractionRunStatus.NEEDS_REVIEW
+    assert trace.terminal_status == ExtractionRunStatus.BLOCKED
     assert trace.first_failing_stage == ExtractionStage.VALIDATION
     assert "all_candidates_rejected" in trace.issue_codes
     assert any(
@@ -576,6 +612,12 @@ async def test_unexpected_validation_and_fusion_errors_have_failed_stage_events(
     assert fusion_trace.first_failing_stage == ExtractionStage.FUSION
     assert fusion_trace.events[-1].status == ExtractionRunStatus.FAILED
     assert fusion_trace.events[-1].reason_codes == ["candidate_fusion_failed"]
+    assert len(fusion_bundle.schema_extraction_results) == 1
+    failed_result = fusion_bundle.schema_extraction_results[0]
+    assert failed_result.run_id == fusion_trace.run_id
+    assert failed_result.status == ExtractionRunStatus.FAILED
+    assert failed_result.coverage.status == ExtractionRunStatus.FAILED
+    assert "candidate_fusion_failed" in failed_result.coverage.unresolved_gap_codes
 
 
 @pytest.mark.asyncio

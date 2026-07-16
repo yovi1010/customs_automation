@@ -29,6 +29,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentReviewSchema,
     DocumentRole,
     DocumentType,
+    ExtractionCoverageReport,
+    ExtractionRowInventoryItem,
     ExtractionRunStatus,
     ExtractionRunTrace,
     ExtractionStage,
@@ -38,6 +40,7 @@ from customs_assistant.batch.document_intelligence.models import (
     FieldVerificationResult,
     FieldVerificationVerdict,
     GoodsLineCandidate,
+    InvoiceLineExtractionState,
     ReviewFieldSpec,
     ReviewFieldType,
     ReviewTotalsMode,
@@ -47,6 +50,7 @@ from customs_assistant.batch.document_intelligence.models import (
     SchemaValidationIssue,
     StructuredDocumentExtraction,
     TechnicalAnalysisRow,
+    stamp_schema_line_source_identity,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.table_columns import (
@@ -92,12 +96,15 @@ logger = logging.getLogger(__name__)
 DOCUMENT_OBJECT_EXTRACTION_SYSTEM = """
 You extract schema-specific customs-document review fields from OCR markdown.
 Return only JSON. Do not classify goods into tariff codes.
-Use only values visible in the OCR text. If a field is absent or ambiguous, use null.
+Use only values visible in the OCR text. Do not emit a selected value with null.
+List a required or material schema key in not_found_keys only when the OCR was
+checked and the value is genuinely absent. Omit ambiguous keys so the system can
+route them as unresolved, or return a source-backed alternative.
 Every selected material field and line item must include a short source_excerpt copied
 from the OCR. Prefer net goods/transaction values when both tax-exclusive and
 tax-inclusive amounts are present.
 """
-DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION = "document-object-extraction.v1"
+DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION = "document-object-extraction.v2"
 DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION = "document-object-agent.v1"
 
 _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
@@ -114,6 +121,36 @@ _TECHNICAL_ANALYSIS_DOCUMENT_TYPES = {
     DocumentType.CERTIFICATE_OF_QUALITY,
     DocumentType.INSPECTION_CERTIFICATE,
 }
+_MODEL_AUTHORED_SCHEMA_KEYS = frozenset(
+    {
+        "document_type",
+        "role",
+        "fields",
+        "line_items",
+        "totals",
+        "alternatives",
+        "not_found_keys",
+        "source_notes",
+        "confidence",
+    }
+)
+_SYSTEM_OWNED_SCHEMA_FIELD_KEYS = frozenset({"source_provenance", "value_origin", "verification_status"})
+_SYSTEM_OWNED_SCHEMA_LINE_KEYS = frozenset(
+    {
+        "candidate_id",
+        "observation_ids",
+        "unresolved_keys",
+        "exact_quantity",
+        "exact_unit_price",
+        "exact_line_value",
+        "source_provenance",
+        "unit_price_origin",
+        "line_value_origin",
+        "verification_status",
+        "requires_confirmation",
+        "source_line_index",
+    }
+)
 _CURRENCY_EVIDENCE_WINDOW = 48
 _CURRENCY_CODES = frozenset(
     {
@@ -134,9 +171,7 @@ _CURRENCY_CODES = frozenset(
     }
 )
 _CURRENCY_CODE_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z])(?P<code>"
-    + "|".join(sorted(_CURRENCY_CODES))
-    + r")(?![A-Za-z])",
+    r"(?<![A-Za-z])(?P<code>" + "|".join(sorted(_CURRENCY_CODES)) + r")(?![A-Za-z])",
     flags=re.IGNORECASE,
 )
 _CURRENCY_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
@@ -156,11 +191,7 @@ _INCOTERM_RE = re.compile(
     r"^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DAT|DDP)$",
     flags=re.IGNORECASE,
 )
-_INCOTERM_PLACE_ALPHA_CLASS = (
-    "A-Za-z"
-    "\u00c7\u011e\u0130\u00d6\u015e\u00dc"
-    "\u00e7\u011f\u0131\u00f6\u015f\u00fc"
-)
+_INCOTERM_PLACE_ALPHA_CLASS = "A-Za-z\u00c7\u011e\u0130\u00d6\u015e\u00dc\u00e7\u011f\u0131\u00f6\u015f\u00fc"
 _COUNTRY_HINT_RE = re.compile(r"^[\w\s.,'()/&-]{2,80}$", flags=re.UNICODE)
 _AMOUNT_TOKEN_RE = re.compile(r"-?\d[\d\s.,]*")
 _MONEY_EVIDENCE_RE = re.compile(
@@ -371,6 +402,8 @@ def _line_item_example_value(key: str, field_type: str) -> object:
     if field_type == ReviewFieldType.CURRENCY.value:
         return "ISO code or null"
     return "string or null"
+
+
 _TOTAL_AMOUNT_LABEL_RE = re.compile(
     r"\b(?:"
     r"total|invoice\s+total|grand\s+total|amount\s+due|balance\s+due|"
@@ -523,9 +556,7 @@ class _ExtractionTraceBuilder:
 
         completed_at = datetime.now(UTC)
         duration_ms = max(0, int((perf_counter() - started[1]) * 1000))
-        controlled_error_class = (
-            self._safe_label(error_class) if error_class else None
-        )
+        controlled_error_class = self._safe_label(error_class) if error_class else None
         event = ExtractionStageEvent(
             sequence=len(self.events) + 1,
             stage=stage,
@@ -580,10 +611,7 @@ def _currency_source_text(text: str) -> str:
     return re.sub(
         r"\s+",
         " ",
-        (text or "")
-        .replace("\u00a0", " ")
-        .replace("\u202f", " ")
-        .replace("%20", " "),
+        (text or "").replace("\u00a0", " ").replace("\u202f", " ").replace("%20", " "),
     ).strip()
 
 
@@ -610,8 +638,7 @@ def _currency_evidence_is_artifact(text: str, start: int, end: int) -> bool:
     ) and not _CURRENCY_EXPLICIT_LABEL_CONTEXT_RE.search(window):
         return True
     return bool(
-        _DATE_LABEL_CONTEXT_RE.search(context_without_token)
-        and not _CURRENCY_EXPLICIT_LABEL_CONTEXT_RE.search(window)
+        _DATE_LABEL_CONTEXT_RE.search(context_without_token) and not _CURRENCY_EXPLICIT_LABEL_CONTEXT_RE.search(window)
     )
 
 
@@ -831,9 +858,7 @@ class SourceAnchorMatcher:
         amount = self._parse_decimal(str(value.value))
         if amount is None:
             return SourceAnchorMatch(False, "source_anchor_missing")
-        currency = self._currency_from_text(str(value.value)) or self._currency_from_text(
-            value.source_excerpt
-        )
+        currency = self._currency_from_text(str(value.value)) or self._currency_from_text(value.source_excerpt)
         for index, row in enumerate(self.rows):
             if not self._row_has_amount(row, amount):
                 continue
@@ -938,11 +963,7 @@ class SourceAnchorMatcher:
     def _paired_row(headers: list[str], cells: list[str]) -> str:
         """Return a stable header/value row reconstructed from table cells."""
 
-        return " | ".join(
-            f"{header}: {cell}"
-            for header, cell in zip(headers, cells, strict=True)
-            if header and cell
-        )
+        return " | ".join(f"{header}: {cell}" for header, cell in zip(headers, cells, strict=True) if header and cell)
 
     @staticmethod
     def _normalize_for_match(text: str) -> str:
@@ -1026,15 +1047,9 @@ class DocumentObjectExtractionAgent:
 
         config = get_config()
         self.enabled = config.schema_extraction_enabled if enabled is None else enabled
-        self.repair_enabled = (
-            config.schema_agent_repair_enabled
-            if repair_enabled is None
-            else repair_enabled
-        )
+        self.repair_enabled = config.schema_agent_repair_enabled if repair_enabled is None else repair_enabled
         configured_repair_max_attempts = (
-            config.schema_agent_repair_max_attempts
-            if repair_max_attempts is None
-            else repair_max_attempts
+            config.schema_agent_repair_max_attempts if repair_max_attempts is None else repair_max_attempts
         )
         self.repair_max_attempts = self._repair_attempt_limit(
             configured_repair_max_attempts,
@@ -1042,9 +1057,7 @@ class DocumentObjectExtractionAgent:
         )
         self.max_chars = config.schema_agent_max_chars
         self.verify_material_fields = (
-            config.schema_agent_verify_material_fields
-            if verify_material_fields is None
-            else verify_material_fields
+            config.schema_agent_verify_material_fields if verify_material_fields is None else verify_material_fields
         )
         self.always_verify_high_impact_fields = (
             config.schema_agent_always_verify_high_impact_fields
@@ -1118,7 +1131,16 @@ class DocumentObjectExtractionAgent:
             ),
         )
         extraction.validation_issues = self._line_total_issues(extraction, review_schema)
-        return extraction
+        return self._finalize_schema_extraction_contract(
+            extraction,
+            schema=review_schema,
+            filename=filename,
+            ocr_text=artifact.normalized_text,
+            document_id=artifact.document_id or None,
+            input_artifact_ids=[artifact.artifact_id] if artifact.artifact_id else [],
+            source_table_count=sum(len(page.tables) for page in artifact.pages),
+            source_row_signal_count=len(line_items),
+        )
 
     def _layout_line_items(
         self,
@@ -1166,8 +1188,7 @@ class DocumentObjectExtractionAgent:
         if not rows:
             return []
         sorted_rows = {
-            index: sorted(cells, key=lambda cell: cell.column_index)
-            for index, cells in sorted(rows.items())
+            index: sorted(cells, key=lambda cell: cell.column_index) for index, cells in sorted(rows.items())
         }
         header_index, roles = self._layout_table_roles(table, sorted_rows)
         if header_index is None:
@@ -1182,6 +1203,7 @@ class DocumentObjectExtractionAgent:
                 roles=roles,
                 page_number=page.page_number,
                 table_id=table.table_id,
+                row_number=row_index + 1,
                 filename=filename,
                 source_type=source_type,
             )
@@ -1227,14 +1249,14 @@ class DocumentObjectExtractionAgent:
         roles: dict[str, list[int]],
         page_number: int,
         table_id: str,
+        row_number: int,
         filename: str,
         source_type: str,
     ) -> SchemaLineItem | None:
         """Build one schema line item from semantically mapped cells."""
 
         by_column = {
-            int(getattr(cell, "column_index", 0)): str(getattr(cell, "text", "") or "").strip()
-            for cell in cells
+            int(getattr(cell, "column_index", 0)): str(getattr(cell, "text", "") or "").strip() for cell in cells
         }
         description = self._layout_description_from_cells(by_column, roles)
         if self._layout_description_is_non_goods(description):
@@ -1255,9 +1277,7 @@ class DocumentObjectExtractionAgent:
             return None
         currency = self._currency_from_layout_text(f"{unit_price_text} {line_value_text}")
         document_hs_code = self._layout_document_hs_code(by_column, roles)
-        origin_country = self._layout_origin_country(
-            self._layout_first_cell_text(by_column, roles, "origin")
-        )
+        origin_country = self._layout_origin_country(self._layout_first_cell_text(by_column, roles, "origin"))
         excerpt = self._layout_row_excerpt(
             description=description,
             quantity_text=quantity_text,
@@ -1288,6 +1308,8 @@ class DocumentObjectExtractionAgent:
                     excerpt=excerpt,
                     page_number=page_number,
                     table_id=table_id,
+                    row_number=row_number,
+                    line_number=row_number,
                     confidence=confidence,
                 )
             ],
@@ -1314,11 +1336,7 @@ class DocumentObjectExtractionAgent:
     ) -> list[str]:
         """Return non-empty cell texts for one semantic role."""
 
-        return [
-            by_column[index].strip()
-            for index in roles.get(role, [])
-            if by_column.get(index, "").strip()
-        ]
+        return [by_column[index].strip() for index in roles.get(role, []) if by_column.get(index, "").strip()]
 
     def _layout_first_cell_text(
         self,
@@ -1364,7 +1382,10 @@ class DocumentObjectExtractionAgent:
             return []
 
         items: list[SchemaLineItem] = []
-        for row_tokens in token_rows[header_index + 1 :]:
+        for row_number, row_tokens in enumerate(
+            token_rows[header_index + 1 :],
+            start=header_index + 2,
+        ):
             row_text = self._tokens_text(row_tokens)
             if self._layout_description_is_non_goods(row_text):
                 continue
@@ -1372,6 +1393,7 @@ class DocumentObjectExtractionAgent:
                 row_tokens,
                 starts=starts,
                 page_number=page.page_number,
+                line_number=row_number,
                 filename=filename,
                 source_type=source_type,
             )
@@ -1385,6 +1407,7 @@ class DocumentObjectExtractionAgent:
         *,
         starts: dict[str, float],
         page_number: int,
+        line_number: int,
         filename: str,
         source_type: str,
     ) -> SchemaLineItem | None:
@@ -1395,11 +1418,7 @@ class DocumentObjectExtractionAgent:
         boundaries: list[tuple[str, float, float]] = []
         for index, role in enumerate(ordered_roles):
             left = starts[role]
-            right = (
-                starts[ordered_roles[index + 1]]
-                if index + 1 < len(ordered_roles)
-                else float("inf")
-            )
+            right = starts[ordered_roles[index + 1]] if index + 1 < len(ordered_roles) else float("inf")
             boundaries.append((role, left, right))
         for token in row_tokens:
             if token.bbox is None:
@@ -1443,6 +1462,7 @@ class DocumentObjectExtractionAgent:
                     field_path="goods.line_items",
                     excerpt=excerpt,
                     page_number=page_number,
+                    line_number=line_number,
                     confidence=confidence,
                 )
             ],
@@ -1616,8 +1636,7 @@ class DocumentObjectExtractionAgent:
                 ),
             )
             if total_amount is not None or (
-                goods_value is None
-                and re.search(r"\binvoice\s+total\b|\bgrand\s+total\b", line, flags=re.IGNORECASE)
+                goods_value is None and re.search(r"\binvoice\s+total\b|\bgrand\s+total\b", line, flags=re.IGNORECASE)
             ):
                 append_field("invoice.total_amount", self._money_text_from_layout(line), line, 0.9)
 
@@ -1959,10 +1978,7 @@ class DocumentObjectExtractionAgent:
                     _trace_builder=trace_builder,
                 )
             except Exception as exc:
-                if not any(
-                    event.status == ExtractionRunStatus.FAILED
-                    for event in trace_builder.events
-                ):
+                if not any(event.status == ExtractionRunStatus.FAILED for event in trace_builder.events):
                     failure_started = trace_builder.start_event()
                     trace_builder.add_event(
                         stage=ExtractionStage.VALIDATION,
@@ -1999,15 +2015,13 @@ class DocumentObjectExtractionAgent:
             before_rows = len(schema_base.goods_candidates)
             fusion_started = trace_builder.start_event()
             try:
-                enriched_bundle, accepted_rows = (
-                    self._apply_extraction_with_metrics(
-                        base_bundle=schema_base,
-                        extraction=extraction,
-                        filename=filename,
-                        source_type=source_type,
-                        schema=schema,
-                        ocr_text=ocr_text,
-                    )
+                enriched_bundle, accepted_rows = self._apply_extraction_with_metrics(
+                    base_bundle=schema_base,
+                    extraction=extraction,
+                    filename=filename,
+                    source_type=source_type,
+                    schema=schema,
+                    ocr_text=ocr_text,
                 )
             except Exception as exc:
                 trace_builder.add_event(
@@ -2026,8 +2040,14 @@ class DocumentObjectExtractionAgent:
                         "error_type": type(exc).__name__,
                     },
                 )
-                failed_bundle = self._with_extraction_review_message(
-                    schema_base
+                failed_bundle = self._with_extraction_review_message(schema_base)
+                failed_extraction = self._schema_extraction_with_terminal_failure(
+                    extraction,
+                    issue_code="candidate_fusion_failed",
+                )
+                self._append_schema_extraction_result(
+                    failed_bundle,
+                    failed_extraction,
                 )
                 return self._finalize_trace_bundle(
                     failed_bundle,
@@ -2057,14 +2077,28 @@ class DocumentObjectExtractionAgent:
                 promotion_issues = ["all_candidates_rejected"]
             elif schema.line_item_columns and accepted_rows < generated_rows:
                 promotion_status = ExtractionRunStatus.NEEDS_REVIEW
-                promotion_reasons = [
-                    "no_candidates_promoted"
-                    if accepted_rows == 0
-                    else "partial_candidate_promotion"
-                ]
+                promotion_reasons = ["no_candidates_promoted" if accepted_rows == 0 else "partial_candidate_promotion"]
                 promotion_issues = list(promotion_reasons)
             elif extraction.validation_issues:
                 promotion_status = ExtractionRunStatus.NEEDS_REVIEW
+                promotion_reasons = ["coverage_failed"]
+                promotion_issues = ["coverage_failed"]
+            coverage_status = (
+                ExtractionRunStatus.NEEDS_REVIEW
+                if extraction.status == ExtractionRunStatus.NOT_CHECKED
+                else extraction.status
+            )
+            status_priority = {
+                ExtractionRunStatus.COMPLETE: 0,
+                ExtractionRunStatus.NEEDS_REVIEW: 1,
+                ExtractionRunStatus.BLOCKED: 2,
+                ExtractionRunStatus.FAILED: 3,
+            }
+            if status_priority.get(coverage_status, 1) > status_priority.get(
+                promotion_status,
+                1,
+            ):
+                promotion_status = coverage_status
                 promotion_reasons = ["coverage_failed"]
                 promotion_issues = ["coverage_failed"]
             trace_builder.add_event(
@@ -2124,11 +2158,7 @@ class DocumentObjectExtractionAgent:
         """Return a trace builder bound to opaque document and artifact IDs."""
 
         record = next(
-            (
-                item
-                for item in bundle.documents
-                if item.filename == filename or item.parent_filename == filename
-            ),
+            (item for item in bundle.documents if item.filename == filename or item.parent_filename == filename),
             bundle.documents[0] if bundle.documents else None,
         )
         document_identity = filename
@@ -2136,12 +2166,7 @@ class DocumentObjectExtractionAgent:
         artifact_ids: list[str] = []
         page_range: list[int] = []
         if record is not None:
-            document_identity = (
-                record.document_id
-                or record.segment_id
-                or record.filename
-                or filename
-            )
+            document_identity = record.document_id or record.segment_id or record.filename or filename
             if record.segment_id:
                 segment_id = self._opaque_trace_id(
                     "segment",
@@ -2169,16 +2194,11 @@ class DocumentObjectExtractionAgent:
                 if trace.document_id == document_id
                 and trace.segment_id == segment_id
                 and trace.schema_document_type == schema.document_type
-                and trace.extractor_version
-                == DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION
+                and trace.extractor_version == DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION
             ),
             None,
         )
-        input_page_count = (
-            len(page_range)
-            if page_range
-            else (ocr_text.count("\f") + 1 if ocr_text else 0)
-        )
+        input_page_count = len(page_range) if page_range else (ocr_text.count("\f") + 1 if ocr_text else 0)
         return _ExtractionTraceBuilder(
             prior_run_id=prior_run_id,
             document_id=document_id,
@@ -2212,10 +2232,7 @@ class DocumentObjectExtractionAgent:
         """
 
         output = bundle.model_copy(deep=True)
-        covered = {
-            (trace.document_id, trace.segment_id)
-            for trace in output.extraction_run_traces
-        }
+        covered = {(trace.document_id, trace.segment_id) for trace in output.extraction_run_traces}
         for document in output.documents:
             schema = get_review_schema(document.document_type)
             builder = self._new_trace_builder(
@@ -2266,6 +2283,402 @@ class DocumentObjectExtractionAgent:
         emit_extraction_run_completed(trace)
         return output
 
+    @staticmethod
+    def _schema_extraction_with_terminal_failure(
+        extraction: SchemaExtractionResult,
+        *,
+        issue_code: str,
+    ) -> SchemaExtractionResult:
+        """Return a value-preserving result marked with a terminal run failure."""
+
+        coverage_payload = extraction.coverage.model_dump(mode="python")
+        coverage_payload.update(
+            {
+                "status": ExtractionRunStatus.FAILED,
+                "line_state": InvoiceLineExtractionState.BLOCKED,
+                "unresolved_gap_codes": list(
+                    dict.fromkeys(
+                        [*extraction.coverage.unresolved_gap_codes, issue_code]
+                    )
+                ),
+            }
+        )
+        payload = extraction.model_dump(
+            mode="python",
+            exclude={"content_sha256"},
+        )
+        payload.update(
+            {
+                "status": ExtractionRunStatus.FAILED,
+                "coverage": coverage_payload,
+            }
+        )
+        return SchemaExtractionResult.model_validate(payload)
+
+    @staticmethod
+    def _append_schema_extraction_result(
+        bundle: DocumentBundle,
+        extraction: SchemaExtractionResult,
+    ) -> None:
+        """Append one value-plus-coverage artifact unless its run is present."""
+
+        extraction_identity = (
+            extraction.run_id or extraction.content_sha256,
+            extraction.document_id,
+            extraction.segment_id,
+            extraction.extractor_profile_version,
+        )
+        existing_identities = {
+            (
+                result.run_id or result.content_sha256,
+                result.document_id,
+                result.segment_id,
+                result.extractor_profile_version,
+            )
+            for result in bundle.schema_extraction_results
+        }
+        if extraction_identity not in existing_identities:
+            bundle.schema_extraction_results.append(extraction.model_copy(deep=True))
+
+    def _finalize_schema_extraction_contract(
+        self,
+        extraction: SchemaExtractionResult,
+        *,
+        schema: DocumentReviewSchema,
+        filename: str,
+        ocr_text: str,
+        trace_builder: _ExtractionTraceBuilder | None = None,
+        document_id: str | None = None,
+        segment_id: str | None = None,
+        input_artifact_ids: list[str] | None = None,
+        source_table_count: int = 0,
+        source_row_signal_count: int | None = None,
+    ) -> SchemaExtractionResult:
+        """Return a current value-plus-coverage result authored by the system."""
+
+        applied_document_id = document_id or (
+            trace_builder.document_id
+            if trace_builder is not None
+            else extraction.document_id
+            or "doc-" + hashlib.sha256(f"{filename}\x1f{ocr_text}".encode()).hexdigest()[:24]
+        )
+        applied_segment_id = segment_id or (
+            trace_builder.segment_id if trace_builder is not None else extraction.segment_id
+        )
+        applied_artifact_ids = list(
+            dict.fromkeys(
+                input_artifact_ids
+                if input_artifact_ids is not None
+                else trace_builder.input_artifact_ids
+                if trace_builder is not None
+                else extraction.input_artifact_ids
+            )
+        )
+        explicit_not_found = set(extraction.not_found_keys)
+        requested_keys: list[str] = []
+        not_found_keys: list[str] = []
+        unresolved_keys: list[str] = []
+        selected_header_keys = {
+            value.key
+            for value in [*extraction.fields, *extraction.totals]
+            if self._candidate_value_present(value.value)
+        }
+        alternative_header_keys = {
+            value.key for value in extraction.alternatives if self._candidate_value_present(value.value)
+        }
+        required_header_missing: list[str] = []
+        material_missing: list[str] = []
+
+        for field in schema.fields:
+            if not field.agent_fill_allowed or not (field.required or field.material):
+                continue
+            requested_keys.append(field.key)
+            selected_or_alternative = field.key in selected_header_keys or field.key in alternative_header_keys
+            if not selected_or_alternative:
+                if field.key in explicit_not_found:
+                    not_found_keys.append(field.key)
+                else:
+                    unresolved_keys.append(field.key)
+            if field.required and not selected_or_alternative:
+                required_header_missing.append(field.key)
+            elif field.material and field.key in unresolved_keys:
+                material_missing.append(field.key)
+
+        row_inventory: list[ExtractionRowInventoryItem] = []
+        identity_missing = False
+        requested_columns = [
+            column
+            for column in schema.line_item_columns
+            if column.agent_fill_allowed and (column.required or column.material)
+        ]
+        for sequence, item in enumerate(extraction.line_items, start=1):
+            if any(
+                provenance.source_type == "llm_extraction_sequence_fallback" for provenance in item.source_provenance
+            ):
+                identity_missing = True
+            inventory_item = stamp_schema_line_source_identity(
+                item,
+                document_id=applied_document_id,
+                segment_id=applied_segment_id,
+                source_sequence=sequence,
+            )
+            if inventory_item is None:
+                identity_missing = True
+                item.source_line_index = item.source_line_index or sequence
+                if not item.source_provenance:
+                    item.source_provenance = [
+                        EvidenceProvenance(
+                            source_document=filename,
+                            source_document_id=applied_document_id,
+                            source_type="unresolved_row_position",
+                            field_path=f"line_items[{sequence}]",
+                            excerpt=(item.source_excerpt or item.description)[:500],
+                            line_number=item.source_line_index,
+                            confidence=item.confidence,
+                        )
+                    ]
+                inventory_item = stamp_schema_line_source_identity(
+                    item,
+                    document_id=applied_document_id,
+                    segment_id=applied_segment_id,
+                    source_sequence=sequence,
+                )
+            if inventory_item is None:  # pragma: no cover - defensive contract boundary
+                raise ValueError("schema line source identity could not be established")
+            row_inventory.append(inventory_item)
+            row_not_found: list[str] = []
+            row_unresolved: list[str] = []
+            for column in requested_columns:
+                scoped_key = f"line_items[{item.candidate_id}].{column.key}"
+                requested_keys.append(scoped_key)
+                value = getattr(item, column.key, None)
+                if self._candidate_value_present(value):
+                    continue
+                if (
+                    column.key in item.not_found_keys
+                    or column.key in explicit_not_found
+                    or scoped_key in explicit_not_found
+                ):
+                    row_not_found.append(column.key)
+                    not_found_keys.append(scoped_key)
+                else:
+                    row_unresolved.append(column.key)
+                    unresolved_keys.append(scoped_key)
+                    if column.material:
+                        material_missing.append(scoped_key)
+            item.not_found_keys = row_not_found
+            item.unresolved_keys = row_unresolved
+
+        if requested_columns and not extraction.line_items:
+            for column in requested_columns:
+                scoped_key = f"line_items[*].{column.key}"
+                requested_keys.append(scoped_key)
+                if column.key in explicit_not_found or scoped_key in explicit_not_found:
+                    not_found_keys.append(scoped_key)
+                else:
+                    unresolved_keys.append(scoped_key)
+                    if column.material:
+                        material_missing.append(scoped_key)
+
+        candidate_ids = [item.candidate_id for item in extraction.line_items]
+        observation_ids = list(
+            dict.fromkeys(observation_id for item in extraction.line_items for observation_id in item.observation_ids)
+        )
+        unresolved_gap_codes: list[str] = []
+        if unresolved_keys:
+            unresolved_gap_codes.append("requested_key_unresolved")
+        if requested_columns and not extraction.line_items:
+            unresolved_gap_codes.append("invoice_rows_missing")
+        if identity_missing:
+            unresolved_gap_codes.append("candidate_source_identity_missing")
+        if extraction.validation_issues:
+            unresolved_gap_codes.append("schema_validation_issue")
+        source_anchor_check = self._schema_source_anchors_complete(extraction)
+        if not source_anchor_check:
+            unresolved_gap_codes.append("source_anchor_missing")
+        quantity_price_check = self._schema_quantity_price_check(extraction.line_items)
+        line_total_check = self._schema_line_total_check(extraction)
+        currency_check = self._schema_currency_check(extraction)
+        exact_number_review_required = any(
+            exact_number is not None
+            and (exact_number.ambiguous or exact_number.requires_review or exact_number.migrated_from_float)
+            for item in extraction.line_items
+            for exact_number in (
+                item.exact_quantity,
+                item.exact_unit_price,
+                item.exact_line_value,
+            )
+        )
+        if exact_number_review_required:
+            unresolved_gap_codes.append("exact_number_source_precision_unverified")
+        for gap_code, check in (
+            ("quantity_price_check_failed", quantity_price_check),
+            ("line_total_check_failed", line_total_check),
+            ("currency_check_failed", currency_check),
+        ):
+            if check is False:
+                unresolved_gap_codes.append(gap_code)
+
+        status = ExtractionRunStatus.COMPLETE
+        if requested_columns and not extraction.line_items:
+            status = ExtractionRunStatus.BLOCKED
+        elif (
+            required_header_missing
+            or unresolved_keys
+            or extraction.validation_issues
+            or not source_anchor_check
+            or identity_missing
+            or exact_number_review_required
+            or any(
+                check is False
+                for check in (
+                    quantity_price_check,
+                    line_total_check,
+                    currency_check,
+                )
+            )
+        ):
+            status = ExtractionRunStatus.NEEDS_REVIEW
+        line_state = (
+            InvoiceLineExtractionState.COMPLETE
+            if status == ExtractionRunStatus.COMPLETE
+            else InvoiceLineExtractionState.BLOCKED
+            if status == ExtractionRunStatus.BLOCKED
+            else InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+        )
+        coverage = ExtractionCoverageReport(
+            status=status,
+            line_state=line_state,
+            invoice_signal_count=len(selected_header_keys),
+            source_table_count=source_table_count,
+            source_row_signal_count=(
+                source_row_signal_count if source_row_signal_count is not None else len(extraction.line_items)
+            ),
+            candidate_row_count=len(candidate_ids),
+            accepted_row_count=len(candidate_ids),
+            duplicate_candidate_count=0,
+            header_required_missing=list(dict.fromkeys(required_header_missing)),
+            material_field_missing=list(dict.fromkeys(material_missing)),
+            unresolved_gap_codes=list(dict.fromkeys(unresolved_gap_codes)),
+            quantity_price_checks_passed=quantity_price_check,
+            line_total_check_passed=line_total_check,
+            currency_check_passed=currency_check,
+            source_anchor_check_passed=source_anchor_check,
+            candidate_row_ids=candidate_ids,
+            accepted_candidate_ids=candidate_ids,
+            duplicate_candidate_ids=[],
+            input_observation_ids=observation_ids,
+        )
+        payload = extraction.model_dump(
+            mode="python",
+            exclude={"content_sha256"},
+        )
+        payload.update(
+            {
+                "schema_version": "schema_extraction_result.v2",
+                "run_id": (trace_builder.run_id if trace_builder is not None else extraction.run_id),
+                "document_id": applied_document_id,
+                "segment_id": applied_segment_id,
+                "input_artifact_ids": applied_artifact_ids,
+                "input_observation_ids": observation_ids,
+                "extractor_profile_version": (extraction.extractor_profile_version or "candidate_r3.contract.v1"),
+                "status": status,
+                "coverage": coverage,
+                "requested_keys": list(dict.fromkeys(requested_keys)),
+                "not_found_keys": list(dict.fromkeys(not_found_keys)),
+                "unresolved_keys": list(dict.fromkeys(unresolved_keys)),
+                "row_inventory": row_inventory,
+                "migration_issue_codes": [],
+            }
+        )
+        return SchemaExtractionResult.model_validate(payload)
+
+    @staticmethod
+    def _schema_source_anchors_complete(extraction: SchemaExtractionResult) -> bool:
+        """Return whether every selected value and row has source provenance."""
+
+        selected = [
+            value
+            for value in [*extraction.fields, *extraction.totals]
+            if DocumentObjectExtractionAgent._candidate_value_present(value.value)
+        ]
+        selected.extend(
+            item
+            for item in extraction.line_items
+            if DocumentObjectExtractionAgent._candidate_value_present(item.description)
+        )
+        if not selected:
+            return False
+        return all(
+            item.source_provenance and any(provenance.excerpt.strip() for provenance in item.source_provenance)
+            for item in selected
+        )
+
+    @staticmethod
+    def _schema_quantity_price_check(
+        line_items: list[SchemaLineItem],
+    ) -> bool | None:
+        """Check applicable quantity x unit-price equations for coverage."""
+
+        applicable = [
+            item
+            for item in line_items
+            if item.quantity is not None and item.unit_price is not None and item.line_value is not None
+        ]
+        if not applicable:
+            return None
+
+        def exact_or_legacy(
+            exact: ExactCustomsNumber | None,
+            legacy: float,
+        ) -> Decimal:
+            if exact is not None and exact.value is not None:
+                return exact.value
+            return Decimal(str(legacy))
+
+        return all(
+            abs(
+                exact_or_legacy(item.exact_quantity, item.quantity)
+                * exact_or_legacy(item.exact_unit_price, item.unit_price)
+                - exact_or_legacy(item.exact_line_value, item.line_value)
+            )
+            <= Decimal("0.01")
+            for item in applicable
+        )
+
+    @staticmethod
+    def _schema_line_total_check(
+        extraction: SchemaExtractionResult,
+    ) -> bool | None:
+        """Return the existing line-total validation result when applicable."""
+
+        if not extraction.line_items:
+            return None
+        failed = any(
+            issue.field_key in {"invoice.total_amount", "invoice.goods_value", "line_value"}
+            for issue in extraction.validation_issues
+        )
+        return not failed
+
+    @staticmethod
+    def _schema_currency_check(
+        extraction: SchemaExtractionResult,
+    ) -> bool | None:
+        """Return whether rows and selected transaction currency agree when present."""
+
+        transaction_currency = next(
+            (
+                str(value.value).upper()
+                for value in [*extraction.fields, *extraction.totals]
+                if value.key == "currency.transaction_currency" and value.value
+            ),
+            None,
+        )
+        row_currencies = {str(item.currency).upper() for item in extraction.line_items if item.currency}
+        if transaction_currency is None and not row_currencies:
+            return None
+        return bool(transaction_currency) and row_currencies <= {transaction_currency}
+
     async def _verify_material_fields_if_needed(
         self,
         *,
@@ -2293,11 +2706,7 @@ class DocumentObjectExtractionAgent:
             llm_provider=self._llm_provider,
         )
         document_id = next(
-            (
-                document.document_id
-                for document in candidate_bundle.documents
-                if document.document_id
-            ),
+            (document.document_id for document in candidate_bundle.documents if document.document_id),
             "",
         )
         try:
@@ -2385,9 +2794,7 @@ class DocumentObjectExtractionAgent:
                     field_keys=(fact.key,),
                     low_confidence=fact.confidence < self.verification_confidence_threshold,
                     needs_review=bool(
-                        fact.requires_confirmation
-                        or fact.contradictions
-                        or fact.missing_source_warnings
+                        fact.requires_confirmation or fact.contradictions or fact.missing_source_warnings
                     ),
                 )
             )
@@ -2396,18 +2803,10 @@ class DocumentObjectExtractionAgent:
             spec = field_specs.get(evidence_fact.key)
             if spec is None or not self._candidate_value_present(evidence_fact.value):
                 continue
-            provenance = [
-                item
-                for item in evidence_fact.provenance
-                if not self._is_llm_source_type(item.source_type)
-            ]
+            provenance = [item for item in evidence_fact.provenance if not self._is_llm_source_type(item.source_type)]
             if evidence_fact.provenance and not provenance:
                 continue
-            source_excerpt = (
-                provenance[0].excerpt
-                if provenance
-                else self._bounded_candidate_text(evidence_fact.value)
-            )
+            source_excerpt = provenance[0].excerpt if provenance else self._bounded_candidate_text(evidence_fact.value)
             candidates.append(
                 MaterialVerificationCandidate(
                     value=SchemaFieldValue(
@@ -2418,8 +2817,7 @@ class DocumentObjectExtractionAgent:
                         source_provenance=provenance,
                     ),
                     field_keys=(evidence_fact.key,),
-                    low_confidence=evidence_fact.confidence
-                    < self.verification_confidence_threshold,
+                    low_confidence=evidence_fact.confidence < self.verification_confidence_threshold,
                     needs_review=evidence_fact.requires_confirmation,
                 )
             )
@@ -2452,12 +2850,8 @@ class DocumentObjectExtractionAgent:
                 MaterialVerificationCandidate(
                     value=item,
                     field_keys=tuple(field_keys),
-                    low_confidence=goods_candidate.confidence
-                    < self.verification_confidence_threshold,
-                    needs_review=bool(
-                        goods_candidate.requires_confirmation
-                        or goods_candidate.missing_information
-                    ),
+                    low_confidence=goods_candidate.confidence < self.verification_confidence_threshold,
+                    needs_review=bool(goods_candidate.requires_confirmation or goods_candidate.missing_information),
                     line_index=line_index,
                 )
             )
@@ -2488,11 +2882,7 @@ class DocumentObjectExtractionAgent:
                 if isinstance(candidate.value, SchemaFieldValue)
                 and candidate.value.key in schema.totals_policy.compare_field_keys
             ],
-            line_items=[
-                candidate.value
-                for candidate in candidates
-                if isinstance(candidate.value, SchemaLineItem)
-            ],
+            line_items=[candidate.value for candidate in candidates if isinstance(candidate.value, SchemaLineItem)],
             confidence=min(
                 [self._candidate_confidence(candidate.value) for candidate in candidates],
                 default=0.0,
@@ -2516,18 +2906,10 @@ class DocumentObjectExtractionAgent:
     ) -> SchemaLineItem | None:
         """Convert a deterministic goods candidate into a schema line item."""
 
-        provenance = [
-            item
-            for item in candidate.provenance
-            if not self._is_llm_source_type(item.source_type)
-        ]
+        provenance = [item for item in candidate.provenance if not self._is_llm_source_type(item.source_type)]
         if candidate.provenance and not provenance:
             return None
-        source_excerpt = (
-            provenance[0].excerpt
-            if provenance
-            else candidate.description
-        )
+        source_excerpt = provenance[0].excerpt if provenance else candidate.description
         return SchemaLineItem(
             description=candidate.description,
             quantity=candidate.quantity,
@@ -2562,11 +2944,7 @@ class DocumentObjectExtractionAgent:
                 self._schema_is_high_impact_commercial_invoice(schema)
                 and column.key in _HIGH_IMPACT_VERIFICATION_LINE_COLUMNS
             )
-            if not (
-                high_impact
-                or column.material
-                or (column.required and column.key != "description")
-            ):
+            if not (high_impact or column.material or (column.required and column.key != "description")):
                 continue
             value = getattr(item, column.key, None)
             if self._candidate_value_present(value):
@@ -2594,8 +2972,7 @@ class DocumentObjectExtractionAgent:
             self.always_verify_high_impact_fields
             and self._schema_is_high_impact_commercial_invoice(schema)
             and any(
-                field_key in _HIGH_IMPACT_VERIFICATION_FIELDS
-                or field_key in _HIGH_IMPACT_VERIFICATION_LINE_FIELDS
+                field_key in _HIGH_IMPACT_VERIFICATION_FIELDS or field_key in _HIGH_IMPACT_VERIFICATION_LINE_FIELDS
                 for field_key in candidate.field_keys
             )
         )
@@ -2637,10 +3014,7 @@ class DocumentObjectExtractionAgent:
                 continue
             if document.quality_warnings:
                 return True
-            if (
-                document.quality_score is not None
-                and document.quality_score < self.verification_confidence_threshold
-            ):
+            if document.quality_score is not None and document.quality_score < self.verification_confidence_threshold:
                 return True
         return False
 
@@ -2676,21 +3050,17 @@ class DocumentObjectExtractionAgent:
             if message not in bundle.missing_information:
                 bundle.missing_information.append(message)
             confirmation_id = (
-                f"field-verification-{result.field_key.replace('.', '-')}-"
-                f"{len(bundle.confirmation_requests) + 1}"
+                f"field-verification-{result.field_key.replace('.', '-')}-{len(bundle.confirmation_requests) + 1}"
             )
             bundle.confirmation_requests.append(
                 ConfirmationRequest(
                     confirmation_id=confirmation_id,
                     field_key=result.field_key,
                     proposed_value=(
-                        result.verifier_value
-                        if result.verifier_value is not None
-                        else result.deterministic_value
+                        result.verifier_value if result.verifier_value is not None else result.deterministic_value
                     ),
                     question=message,
-                    reason=result.reason
-                    or "Material field verification requires reviewer confirmation.",
+                    reason=result.reason or "Material field verification requires reviewer confirmation.",
                     required=False,
                 )
             )
@@ -2700,8 +3070,7 @@ class DocumentObjectExtractionAgent:
                 continue
             candidate = primary_candidates[line_index - 1]
             if batch.document_id and not any(
-                provenance.source_document_id == batch.document_id
-                for provenance in candidate.provenance
+                provenance.source_document_id == batch.document_id for provenance in candidate.provenance
             ):
                 continue
             candidate.verification_status = verdict
@@ -2730,11 +3099,7 @@ class DocumentObjectExtractionAgent:
         direct_fact = getattr(line, key, None) if key is not None else None
         matching_facts = [direct_fact] if direct_fact is not None else []
         if not matching_facts:
-            matching_facts = [
-                fact
-                for fact in line.supporting_facts
-                if fact.key == result.field_key
-            ]
+            matching_facts = [fact for fact in line.supporting_facts if fact.key == result.field_key]
         for fact in matching_facts:
             if not self._verification_fact_matches_document(fact, batch, result):
                 continue
@@ -2749,16 +3114,12 @@ class DocumentObjectExtractionAgent:
         """Match verifier evidence without using a mutable display filename as a join."""
 
         provenance_ids = {
-            provenance.source_document_id
-            for provenance in result.source_provenance
-            if provenance.source_document_id
+            provenance.source_document_id for provenance in result.source_provenance if provenance.source_document_id
         }
         expected_ids = provenance_ids or ({batch.document_id} if batch.document_id else set())
         if expected_ids:
             return any(
-                anchor.source_document_id in expected_ids
-                for anchor in fact.anchors
-                if anchor.source_document_id
+                anchor.source_document_id in expected_ids for anchor in fact.anchors if anchor.source_document_id
             )
         for anchor in fact.anchors:
             for provenance in result.source_provenance:
@@ -2840,10 +3201,7 @@ class DocumentObjectExtractionAgent:
             if fact.material
             and not (
                 fact.provenance
-                and all(
-                    DocumentObjectExtractionAgent._is_llm_source_type(item.source_type)
-                    for item in fact.provenance
-                )
+                and all(DocumentObjectExtractionAgent._is_llm_source_type(item.source_type) for item in fact.provenance)
             )
         ]
 
@@ -2917,9 +3275,7 @@ class DocumentObjectExtractionAgent:
         provider = self._llm_provider or get_llm_provider()
         if _trace_builder is not None:
             _trace_builder.set_provider(provider)
-        evidence_started = (
-            _trace_builder.start_event() if _trace_builder is not None else None
-        )
+        evidence_started = _trace_builder.start_event() if _trace_builder is not None else None
         try:
             prompt = self._prompt(
                 filename=filename,
@@ -2941,15 +3297,9 @@ class DocumentObjectExtractionAgent:
             raise
         if _trace_builder is not None and evidence_started is not None:
             evidence_status = (
-                ExtractionRunStatus.NEEDS_REVIEW
-                if _trace_builder.truncated
-                else ExtractionRunStatus.COMPLETE
+                ExtractionRunStatus.NEEDS_REVIEW if _trace_builder.truncated else ExtractionRunStatus.COMPLETE
             )
-            evidence_reason = (
-                "input_truncated"
-                if _trace_builder.truncated
-                else "evidence_pack_built"
-            )
+            evidence_reason = "input_truncated" if _trace_builder.truncated else "evidence_pack_built"
             _trace_builder.add_event(
                 stage=ExtractionStage.EVIDENCE_PACK,
                 status=evidence_status,
@@ -2957,20 +3307,14 @@ class DocumentObjectExtractionAgent:
                 started=evidence_started,
                 candidate_counts={
                     "deterministic_fields": len(
-                        self._existing_fact_context(base_bundle)
-                        if base_bundle is not None
-                        else []
+                        self._existing_fact_context(base_bundle) if base_bundle is not None else []
                     ),
-                    "deterministic_rows": len(base_bundle.goods_candidates)
-                    if base_bundle is not None
-                    else 0,
+                    "deterministic_rows": len(base_bundle.goods_candidates) if base_bundle is not None else 0,
                 },
                 issue_codes=["input_truncated"] if _trace_builder.truncated else [],
             )
         language_instruction = prompt_response_instruction(language)
-        generation_started = (
-            _trace_builder.start_event() if _trace_builder is not None else None
-        )
+        generation_started = _trace_builder.start_event() if _trace_builder is not None else None
         try:
             raw = await provider.generate(
                 prompt=prompt,
@@ -2997,9 +3341,7 @@ class DocumentObjectExtractionAgent:
                 reason_codes=["provider_completed"],
                 started=generation_started,
             )
-        parse_started = (
-            _trace_builder.start_event() if _trace_builder is not None else None
-        )
+        parse_started = _trace_builder.start_event() if _trace_builder is not None else None
         extraction = self._parse_response(raw, schema=review_schema)
         if extraction is None:
             if _trace_builder is not None and parse_started is not None:
@@ -3025,9 +3367,7 @@ class DocumentObjectExtractionAgent:
                 },
             )
 
-        validation_started = (
-            _trace_builder.start_event() if _trace_builder is not None else None
-        )
+        validation_started = _trace_builder.start_event() if _trace_builder is not None else None
         extraction, issues = self._validated_extraction(
             extraction,
             schema=review_schema,
@@ -3073,9 +3413,7 @@ class DocumentObjectExtractionAgent:
         for attempt in range(1, self.repair_max_attempts + 1):
             if not issues:
                 break
-            repair_started = (
-                _trace_builder.start_event() if _trace_builder is not None else None
-            )
+            repair_started = _trace_builder.start_event() if _trace_builder is not None else None
             if _trace_builder is not None:
                 _trace_builder.repair_attempt_count = attempt
             try:
@@ -3131,10 +3469,7 @@ class DocumentObjectExtractionAgent:
                 issues,
                 schema=review_schema,
             )
-            if (
-                source_anchor_repair_signature
-                and source_anchor_repair_signature == next_source_anchor_signature
-            ):
+            if source_anchor_repair_signature and source_anchor_repair_signature == next_source_anchor_signature:
                 if _trace_builder is not None and repair_started is not None:
                     _trace_builder.add_event(
                         stage=ExtractionStage.REPAIR,
@@ -3149,11 +3484,7 @@ class DocumentObjectExtractionAgent:
                     )
                 break
             if _trace_builder is not None and repair_started is not None:
-                repair_status = (
-                    ExtractionRunStatus.COMPLETE
-                    if not issues
-                    else ExtractionRunStatus.NEEDS_REVIEW
-                )
+                repair_status = ExtractionRunStatus.COMPLETE if not issues else ExtractionRunStatus.NEEDS_REVIEW
                 repair_reason = "repair_succeeded" if not issues else "repair_unresolved"
                 _trace_builder.add_event(
                     stage=ExtractionStage.REPAIR,
@@ -3166,9 +3497,7 @@ class DocumentObjectExtractionAgent:
                         "accepted_rows": len(extraction.line_items),
                         "validation_issues": len(issues),
                     },
-                    issue_codes=["repair_exhausted"]
-                    if issues and attempt == self.repair_max_attempts
-                    else [],
+                    issue_codes=["repair_exhausted"] if issues and attempt == self.repair_max_attempts else [],
                 )
             source_anchor_repair_signature = next_source_anchor_signature
         extraction.validation_issues = issues
@@ -3184,7 +3513,13 @@ class DocumentObjectExtractionAgent:
             schema=review_schema,
             provider=provider,
         )
-        return extraction
+        return self._finalize_schema_extraction_contract(
+            extraction,
+            schema=review_schema,
+            filename=filename,
+            ocr_text=ocr_text,
+            trace_builder=_trace_builder,
+        )
 
     def apply_extraction(
         self,
@@ -3235,9 +3570,7 @@ class DocumentObjectExtractionAgent:
     ) -> tuple[DocumentBundle, int]:
         """Merge extraction and return the number of rows fused or promoted."""
 
-        review_schema = schema or get_review_schema(
-            self._bundle_document_type(base_bundle)
-        )
+        review_schema = schema or get_review_schema(self._bundle_document_type(base_bundle))
         schema_extraction = (
             self._legacy_to_schema_extraction(extraction, review_schema)
             if isinstance(extraction, StructuredDocumentExtraction)
@@ -3253,7 +3586,21 @@ class DocumentObjectExtractionAgent:
                 schema_document_type=review_schema.document_type.value,
             )
             schema_extraction.validation_issues = [*existing_issues, *issues]
+        schema_extraction = self._finalize_schema_extraction_contract(
+            schema_extraction,
+            schema=review_schema,
+            filename=filename,
+            ocr_text=ocr_text,
+            document_id=schema_extraction.document_id or None,
+            segment_id=schema_extraction.segment_id,
+            input_artifact_ids=list(schema_extraction.input_artifact_ids),
+            source_table_count=schema_extraction.coverage.source_table_count,
+            source_row_signal_count=(
+                schema_extraction.coverage.source_row_signal_count or len(schema_extraction.line_items)
+            ),
+        )
         bundle = base_bundle.model_copy(deep=True)
+        self._append_schema_extraction_result(bundle, schema_extraction)
         self._apply_document_record(bundle, schema_extraction, review_schema)
         self._apply_field_values(bundle, schema_extraction, review_schema, filename, source_type)
         accepted_rows = self._apply_line_items(
@@ -3302,10 +3649,10 @@ class DocumentObjectExtractionAgent:
             if column.agent_fill_allowed
         ]
         line_item_example = {
-            str(column["key"]): _line_item_example_value(str(column["key"]), str(column["type"]))
-            for column in columns
+            str(column["key"]): _line_item_example_value(str(column["key"]), str(column["type"])) for column in columns
         }
         if line_item_example:
+            line_item_example["not_found_keys"] = ["missing material column key"]
             line_item_example["source_excerpt"] = "short exact OCR row"
             line_item_example["confidence"] = 0.0
         line_item_examples_json = json.dumps(
@@ -3317,14 +3664,19 @@ class DocumentObjectExtractionAgent:
 Extract this document using only the provided schema.
 
 Document schema:
-{json.dumps({
-    "document_type": schema.document_type.value,
-    "role": schema.role.value,
-    "title": schema.title,
-    "fields": field_specs,
-    "line_item_columns": columns,
-    "totals_policy": schema.totals_policy.model_dump(mode="json"),
-}, ensure_ascii=False)}
+{
+            json.dumps(
+                {
+                    "document_type": schema.document_type.value,
+                    "role": schema.role.value,
+                    "title": schema.title,
+                    "fields": field_specs,
+                    "line_item_columns": columns,
+                    "totals_policy": schema.totals_policy.model_dump(mode="json"),
+                },
+                ensure_ascii=False,
+            )
+        }
 
 Existing deterministic values that must not be contradicted or overwritten:
 {json.dumps(existing, ensure_ascii=False)}
@@ -3334,7 +3686,7 @@ Return JSON with exactly these top-level keys:
   "document_type": "{schema.document_type.value}",
   "role": "{schema.role.value}",
   "fields": [
-    {{"key": "schema field key", "value": "visible OCR value or null", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
+    {{"key": "schema field key", "value": "visible OCR value", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
   ],
   "line_items": {line_item_examples_json},
   "totals": [
@@ -3343,15 +3695,20 @@ Return JSON with exactly these top-level keys:
   "alternatives": [
     {{"key": "schema field key", "value": "ambiguous value", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
   ],
+  "not_found_keys": ["required or material schema field key checked but absent"],
   "source_notes": ["short ambiguity notes"],
   "confidence": 0.0
 }}
 
 Rules:
 - Do not invent fields outside the schema field keys.
-- For line_items, populate only keys listed in schema line_item_columns plus source_excerpt and confidence.
+- For line_items, populate only schema line_item_columns plus not_found_keys,
+  source_excerpt, and confidence. Each row's not_found_keys contains only required
+  or material column keys checked for that physical row and not located.
 - Do not classify goods into tariff codes.
-- Use null when a field is absent or ambiguous.
+- Do not return null-valued selected fields. Put a checked-but-absent required or
+  material document field in the top-level not_found_keys. Omit ambiguous fields
+  from not_found_keys and return a source-backed alternative when one exists.
 - Every selected material field must have source_excerpt copied from OCR.
 - For invoice.tax_amount, use only explicit tax/VAT/KDV/IVA/TVA/MwSt/USt lines;
   never use postal codes, address numbers, VAT IDs, or tax-inclusive total lines.
@@ -3404,16 +3761,53 @@ OCR text:
                     confidence=value.confidence,
                 )
             ]
+        used_source_line_numbers: set[int] = set()
+        source_line_count = len(ocr_text.splitlines())
         for index, item in enumerate(extraction.line_items, start=1):
+            source_line_number = self._source_excerpt_line_number(
+                ocr_text,
+                item.source_excerpt or item.description,
+                excluded_line_numbers=used_source_line_numbers,
+            )
+            if source_line_number is not None:
+                used_source_line_numbers.add(source_line_number)
+            applied_line_number = source_line_number or source_line_count + index
+            item.source_line_index = applied_line_number
             item.source_provenance = [
                 EvidenceProvenance(
                     source_document=filename,
-                    source_type="llm_extraction",
+                    source_type=(
+                        "llm_extraction" if source_line_number is not None else "llm_extraction_sequence_fallback"
+                    ),
                     field_path=f"line_items[{index}]",
                     excerpt=(item.source_excerpt or item.description)[:500],
+                    line_number=applied_line_number,
                     confidence=item.confidence,
                 )
             ]
+
+    @staticmethod
+    def _source_excerpt_line_number(
+        source_text: str,
+        excerpt: str,
+        *,
+        excluded_line_numbers: set[int] | None = None,
+    ) -> int | None:
+        """Return the one-based source line containing an exact normalized excerpt."""
+
+        needle = " ".join(excerpt.split()).casefold()
+        if not needle:
+            return None
+        excluded = excluded_line_numbers or set()
+        for line_number, line in enumerate(source_text.splitlines(), start=1):
+            if line_number in excluded:
+                continue
+            normalized_line = " ".join(line.split()).casefold()
+            if normalized_line and (
+                needle in normalized_line or (len(normalized_line) >= 8 and normalized_line in needle)
+            ):
+                return line_number
+        return None
 
     def _stamp_extraction_lineage(
         self,
@@ -3444,9 +3838,7 @@ OCR text:
         app_config = get_config()
         extraction.model_provider = provider.__class__.__name__
         extraction.model_id = str(
-            getattr(provider, "model", "")
-            or getattr(provider, "model_name", "")
-            or model_config.model
+            getattr(provider, "model", "") or getattr(provider, "model_name", "") or model_config.model
         )
         extraction.prompt_sha = hashlib.sha256(DOCUMENT_OBJECT_EXTRACTION_SYSTEM.encode("utf-8")).hexdigest()[:12]
         extraction.taric_version = app_config.taric_version
@@ -3548,8 +3940,14 @@ OCR text:
         """Run one bounded repair pass for validation failures."""
 
         language_instruction = prompt_response_instruction(language)
-        previous_extraction_json = extraction.model_dump_json(
-            exclude={"validation_issues"}
+        previous_extraction_json = json.dumps(
+            self._model_authored_schema_payload(
+                extraction.model_dump(
+                    mode="json",
+                    exclude={"validation_issues", "content_sha256"},
+                )
+            ),
+            ensure_ascii=False,
         )
         prompt = f"""
 Repair the schema extraction JSON. Use only OCR text values and fix only the listed issues.
@@ -3687,14 +4085,87 @@ OCR text:
     ) -> SchemaExtractionResult:
         """Return schema extraction after a bounded payload-shape repair."""
 
+        authored_payload = self._model_authored_schema_payload(payload)
         try:
-            return SchemaExtractionResult.model_validate(payload)
+            draft = SchemaExtractionResult.model_validate(authored_payload)
+            return self._restore_model_authored_not_found_draft(
+                draft,
+                authored_payload,
+            )
         except ValueError as direct_error:
-            coerced_payload = self._coerced_schema_payload(payload)
+            coerced_payload = self._coerced_schema_payload(authored_payload)
             try:
-                return SchemaExtractionResult.model_validate(coerced_payload)
+                draft = SchemaExtractionResult.model_validate(coerced_payload)
+                return self._restore_model_authored_not_found_draft(
+                    draft,
+                    coerced_payload,
+                )
             except ValueError as coerced_error:
                 raise coerced_error from direct_error
+
+    def _restore_model_authored_not_found_draft(
+        self,
+        draft: SchemaExtractionResult,
+        authored_payload: dict[str, object],
+    ) -> SchemaExtractionResult:
+        """Carry sanitized model dispositions only to system v2 finalization.
+
+        Provider responses intentionally enter through the legacy-shaped value
+        DTO. Persisted legacy payload validation still clears uncomputed
+        coverage and not-found claims; this transient draft restores only the
+        model-authored lists that the deterministic finalizer checks against the
+        active review schema.
+        """
+
+        top_level = list(
+            dict.fromkeys(
+                self._coerced_string_list(
+                    authored_payload.get("not_found_keys"),
+                )
+            )
+        )
+        line_payloads = authored_payload.get("line_items")
+        raw_line_items = line_payloads if isinstance(line_payloads, list) else []
+        line_items = [item.model_copy(deep=True) for item in draft.line_items]
+        for item, raw_item in zip(line_items, raw_line_items, strict=False):
+            if not isinstance(raw_item, dict):
+                continue
+            item.not_found_keys = list(
+                dict.fromkeys(
+                    self._coerced_string_list(raw_item.get("not_found_keys"))
+                )
+            )
+        return draft.model_copy(
+            update={
+                "not_found_keys": top_level,
+                "line_items": line_items,
+            },
+            deep=True,
+        )
+
+    @staticmethod
+    def _model_authored_schema_payload(
+        payload: dict[str, object],
+    ) -> dict[str, object]:
+        """Discard system-owned coverage, identity, provenance, and audit fields."""
+
+        authored = {key: value for key, value in payload.items() if key in _MODEL_AUTHORED_SCHEMA_KEYS}
+        for collection_key in ("fields", "totals", "alternatives"):
+            values = authored.get(collection_key)
+            if isinstance(values, list):
+                authored[collection_key] = [
+                    {str(key): value for key, value in item.items() if str(key) not in _SYSTEM_OWNED_SCHEMA_FIELD_KEYS}
+                    for item in values
+                    if isinstance(item, dict)
+                ]
+        line_items = authored.get("line_items")
+        if isinstance(line_items, list):
+            authored["line_items"] = [
+                {str(key): value for key, value in item.items() if str(key) not in _SYSTEM_OWNED_SCHEMA_LINE_KEYS}
+                for item in line_items
+                if isinstance(item, dict)
+            ]
+        return authored
 
     def _coerced_schema_payload(
         self,
@@ -3705,13 +4176,11 @@ OCR text:
         coerced = dict(payload)
         for collection_key in ("fields", "totals", "alternatives"):
             if collection_key in coerced:
-                coerced[collection_key] = self._coerced_field_collection(
-                    coerced[collection_key]
-                )
+                coerced[collection_key] = self._coerced_field_collection(coerced[collection_key])
         if "line_items" in coerced:
-            coerced["line_items"] = self._coerced_line_item_collection(
-                coerced["line_items"]
-            )
+            coerced["line_items"] = self._coerced_line_item_collection(coerced["line_items"])
+        if "not_found_keys" in coerced:
+            coerced["not_found_keys"] = self._coerced_string_list(coerced["not_found_keys"])
         if "confidence" in coerced:
             coerced["confidence"] = self._coerced_confidence(coerced["confidence"])
         return coerced
@@ -3759,7 +4228,7 @@ OCR text:
 
         if not item.get("key"):
             return None
-        field = {str(key): value for key, value in item.items()}
+        field = {str(key): value for key, value in item.items() if str(key) not in _SYSTEM_OWNED_SCHEMA_FIELD_KEYS}
         field["key"] = str(field["key"])
         if "source_excerpt" in field:
             field["source_excerpt"] = str(field["source_excerpt"] or "")
@@ -3783,10 +4252,7 @@ OCR text:
             ]
         if not isinstance(value, dict):
             return []
-        if any(
-            key in value
-            for key in ("description", "line_value", "quantity", "source_excerpt")
-        ):
+        if any(key in value for key in ("description", "line_value", "quantity", "source_excerpt")):
             line_item = self._coerced_line_item(value)
             return [line_item] if line_item is not None else []
 
@@ -3806,6 +4272,8 @@ OCR text:
         """Return one schema line item with normalized scalar fields."""
 
         line_item = {str(key): value for key, value in item.items()}
+        for key in _SYSTEM_OWNED_SCHEMA_LINE_KEYS:
+            line_item.pop(key, None)
         if "description" in line_item:
             line_item["description"] = str(line_item["description"] or "")
         if "source_excerpt" in line_item:
@@ -3825,12 +4293,12 @@ OCR text:
         if "currency" in line_item:
             line_item["currency"] = self._coerced_currency(line_item["currency"])
         if "article_dimensions_present" in line_item:
-            line_item["article_dimensions_present"] = self._coerced_bool(
-                line_item["article_dimensions_present"]
-            )
+            line_item["article_dimensions_present"] = self._coerced_bool(line_item["article_dimensions_present"])
         for key in ("finished_article_indicators", "primary_form_indicators"):
             if key in line_item:
                 line_item[key] = self._coerced_string_list(line_item[key])
+        if "not_found_keys" in line_item:
+            line_item["not_found_keys"] = self._coerced_string_list(line_item["not_found_keys"])
         if "confidence" in line_item:
             line_item["confidence"] = self._coerced_confidence(line_item["confidence"])
         return line_item
@@ -4113,9 +4581,7 @@ OCR text:
             }
             payload.update(safe_content_metadata(raw_value, prefix="raw_value"))
             payload.update(safe_content_metadata(issue.field_key, prefix="field_key"))
-            payload.update(
-                safe_content_metadata(normalized_value, prefix="normalized_value")
-            )
+            payload.update(safe_content_metadata(normalized_value, prefix="normalized_value"))
             log_trusted_safe_payload(
                 logger,
                 logging.WARNING,
@@ -4130,8 +4596,7 @@ OCR text:
         """Return field and line-item values keyed for validation log lookup."""
 
         values: dict[str, SchemaFieldValue | SchemaLineItem] = {
-            value.key: value
-            for value in [*extraction.fields, *extraction.totals, *extraction.alternatives]
+            value.key: value for value in [*extraction.fields, *extraction.totals, *extraction.alternatives]
         }
         for index, item in enumerate(extraction.line_items, 1):
             values.setdefault("goods.line_items", item)
@@ -4199,11 +4664,7 @@ OCR text:
             return value.source_excerpt or value.description
         if field_key == "invoice.total_reconciliation":
             return {
-                "line_items": [
-                    item.line_value
-                    for item in extraction.line_items
-                    if item.line_value is not None
-                ],
+                "line_items": [item.line_value for item in extraction.line_items if item.line_value is not None],
                 "totals": [
                     total.value
                     for total in extraction.totals
@@ -4371,17 +4832,11 @@ OCR text:
                 continue
             if value.value in (None, ""):
                 continue
-            if (
-                spec.key in _MARKUP_SENSITIVE_CERTIFICATE_FIELDS
-                and self._contains_raw_table_markup(value.value)
-            ):
+            if spec.key in _MARKUP_SENSITIVE_CERTIFICATE_FIELDS and self._contains_raw_table_markup(value.value):
                 issues.append(
                     SchemaValidationIssue(
                         field_key=value.key,
-                        message=(
-                            "Raw table markup cannot populate certificate authority "
-                            "or stamp fields."
-                        ),
+                        message=("Raw table markup cannot populate certificate authority or stamp fields."),
                         severity="review_required",
                         source_excerpt=value.source_excerpt,
                     )
@@ -4440,8 +4895,7 @@ OCR text:
             return SchemaValidationIssue(
                 field_key=value.key,
                 message=(
-                    "Currency must be visible as a valid currency in a currency label, "
-                    "amount row, or table header."
+                    "Currency must be visible as a valid currency in a currency label, amount row, or table header."
                 ),
                 severity="review_required",
                 source_excerpt=value.source_excerpt,
@@ -4555,10 +5009,7 @@ OCR text:
         if (
             parsed_amount is not None
             and parsed_amount != Decimal("0")
-            and (
-                _TAX_EXEMPT_CONTEXT_RE.search(source_excerpt)
-                or _ZERO_TAX_RATE_CONTEXT_RE.search(source_excerpt)
-            )
+            and (_TAX_EXEMPT_CONTEXT_RE.search(source_excerpt) or _ZERO_TAX_RATE_CONTEXT_RE.search(source_excerpt))
         ):
             return SchemaValidationIssue(
                 field_key=value.key,
@@ -4597,8 +5048,7 @@ OCR text:
         if _CERTIFICATE_INSTRUCTION_CONTEXT_RE.search(combined):
             return True
         return bool(
-            _SHORT_FORM_CURRENCY_MARKER_RE.fullmatch(value_text)
-            and not _MONEY_BUSINESS_CONTEXT_RE.search(source_text)
+            _SHORT_FORM_CURRENCY_MARKER_RE.fullmatch(value_text) and not _MONEY_BUSINESS_CONTEXT_RE.search(source_text)
         )
 
     def _looks_like_address_amount(
@@ -4645,10 +5095,7 @@ OCR text:
         valid: list[SchemaLineItem] = []
         issues: list[SchemaValidationIssue] = []
         for index, item in enumerate(line_items, 1):
-            if (
-                schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES
-                and not str(item.analyte or "").strip()
-            ):
+            if schema.document_type in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES and not str(item.analyte or "").strip():
                 issues.append(
                     SchemaValidationIssue(
                         field_key="technical.analyte",
@@ -4671,10 +5118,7 @@ OCR text:
                     )
                 )
                 continue
-            if (
-                schema.document_type not in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES
-                and not item.description.strip()
-            ):
+            if schema.document_type not in _TECHNICAL_ANALYSIS_DOCUMENT_TYPES and not item.description.strip():
                 issues.append(
                     SchemaValidationIssue(
                         field_key="goods.description",
@@ -4904,10 +5348,7 @@ OCR text:
             ):
                 return SchemaValidationIssue(
                     field_key=field_key,
-                    message=(
-                        f"Line item {label} appears to be a quantity or weight, "
-                        "not a monetary amount."
-                    ),
+                    message=(f"Line item {label} appears to be a quantity or weight, not a monetary amount."),
                     severity="review_required",
                     source_excerpt=item.source_excerpt,
                     line_index=line_index,
@@ -4915,10 +5356,7 @@ OCR text:
         if self._line_currency_looks_like_weight(item):
             return SchemaValidationIssue(
                 field_key="goods.currency",
-                message=(
-                    "Line item currency token KGS appears to describe kilograms, "
-                    "not Kyrgyzstani Som."
-                ),
+                message=("Line item currency token KGS appears to describe kilograms, not Kyrgyzstani Som."),
                 severity="review_required",
                 source_excerpt=item.source_excerpt,
                 line_index=line_index,
@@ -4946,10 +5384,7 @@ OCR text:
             for occurrence in occurrences
         ):
             return False
-        if any(
-            self._line_amount_occurrence_is_weight_or_quantity(occurrence)
-            for occurrence in occurrences
-        ):
+        if any(self._line_amount_occurrence_is_weight_or_quantity(occurrence) for occurrence in occurrences):
             return True
         return (
             field_key == "goods.line_value"
@@ -4989,11 +5424,7 @@ OCR text:
 
         left_candidates = [text.rfind("|", 0, start), text.rfind("\n", 0, start)]
         left = max(left_candidates)
-        right_candidates = [
-            index
-            for index in (text.find("|", end), text.find("\n", end))
-            if index != -1
-        ]
+        right_candidates = [index for index in (text.find("|", end), text.find("\n", end)) if index != -1]
         right = min(right_candidates) if right_candidates else len(text)
         return text[left + 1 : right].strip()
 
@@ -5007,9 +5438,7 @@ OCR text:
         """Return whether an amount occurrence has monetary row context."""
 
         role = self._line_amount_segment_role(occurrence.segment)
-        has_weight_context = self._line_amount_occurrence_is_weight_or_quantity(
-            occurrence
-        )
+        has_weight_context = self._line_amount_occurrence_is_weight_or_quantity(occurrence)
         if (
             role in {"line_value", "gross_line_value"}
             and field_key == "goods.line_value"
@@ -5112,9 +5541,7 @@ OCR text:
         if self._line_selected_amount_has_kgs_money_context(item):
             return False
         for match in re.finditer(r"\bKGS\b", source_excerpt, flags=re.IGNORECASE):
-            window = source_excerpt[
-                max(0, match.start() - 32) : min(len(source_excerpt), match.end() + 32)
-            ]
+            window = source_excerpt[max(0, match.start() - 32) : min(len(source_excerpt), match.end() + 32)]
             if not self._context_uses_kgs_as_weight(window):
                 return False
         return True
@@ -5229,9 +5656,7 @@ OCR text:
         by_key = {field.key: field for field in selected}
         currency_field = by_key.get("currency.transaction_currency")
         default_currency = (
-            str(currency_field.value).strip().upper()
-            if currency_field is not None and currency_field.value
-            else None
+            str(currency_field.value).strip().upper() if currency_field is not None and currency_field.value else None
         )
         total_field = by_key.get("invoice.total_amount")
         total = (
@@ -5338,8 +5763,7 @@ OCR text:
             Decimal("0"),
         )
         totals_by_key = {
-            field.key: self._parse_decimal(str(field.value))
-            for field in [*extraction.fields, *extraction.totals]
+            field.key: self._parse_decimal(str(field.value)) for field in [*extraction.fields, *extraction.totals]
         }
         goods_value = totals_by_key.get("invoice.goods_value")
         invoice_total = totals_by_key.get("invoice.total_amount")
@@ -5607,9 +6031,7 @@ OCR text:
                     source_type=source_type,
                     line_index=index,
                 )
-                if str(item.analyte or "").strip() and str(
-                    item.analysis_result or ""
-                ).strip():
+                if str(item.analyte or "").strip() and str(item.analysis_result or "").strip():
                     accepted_rows += 1
                 continue
             if schema.document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
@@ -5648,9 +6070,6 @@ OCR text:
             if candidate is not None and not bundle.goods_candidates:
                 bundle.goods_candidates.append(candidate)
                 bundle.merged_goods_candidates.append(candidate)
-                bundle.invoice_line_extraction.candidates.append(
-                    candidate.model_copy(deep=True)
-                )
                 promoted_candidate = True
             supporting_line = self._supporting_goods_line_from_item(
                 item,
@@ -5786,11 +6205,7 @@ OCR text:
                         "source_document": provenance.source_document or filename,
                         "source_type": provenance.source_type or source_type,
                         "field_path": provenance.field_path or field_path,
-                        "excerpt": (
-                            provenance.excerpt
-                            or item.source_excerpt
-                            or item.description
-                        )[:500],
+                        "excerpt": (provenance.excerpt or item.source_excerpt or item.description)[:500],
                         "confidence": min(provenance.confidence, item.confidence),
                     }
                 )
@@ -5820,9 +6235,7 @@ OCR text:
             if message and message not in bundle.missing_information:
                 bundle.missing_information.append(message)
             if issue.severity in {"review_required", "blocked"}:
-                confirmation_id = issue.rule_id or (
-                    f"schema-{issue.field_key}-{len(bundle.confirmation_requests) + 1}"
-                )
+                confirmation_id = issue.rule_id or (f"schema-{issue.field_key}-{len(bundle.confirmation_requests) + 1}")
                 bundle.confirmation_requests.append(
                     ConfirmationRequest(
                         confirmation_id=confirmation_id,
@@ -5920,7 +6333,7 @@ OCR text:
         currency: str,
         filename: str,
         source_type: str,
-        ) -> GoodsLineCandidate | None:
+    ) -> GoodsLineCandidate | None:
         """Convert an agent line item into a review candidate."""
 
         description = " ".join(item.description.split()).strip()
@@ -5950,6 +6363,7 @@ OCR text:
                 )
             ]
         return GoodsLineCandidate(
+            candidate_id=item.candidate_id,
             description=description,
             value=item.line_value,
             exact_value=item.exact_line_value,
@@ -5963,15 +6377,13 @@ OCR text:
             source_document_type=document_type,
             confidence=calibrated_confidence,
             provenance=provenance,
+            observation_ids=list(item.observation_ids),
             supporting_facts=self._supporting_facts_from_item(
                 item,
                 filename=filename,
                 source_type=source_type,
             ),
-            requires_confirmation=(
-                item.requires_confirmation
-                or source_type in {"llm_inferred", "llm_extraction"}
-            ),
+            requires_confirmation=(item.requires_confirmation or source_type in {"llm_inferred", "llm_extraction"}),
             unit_price_origin=item.unit_price_origin,
             verification_status=item.verification_status,
             strategy_name="schema_line_item",
@@ -6034,15 +6446,9 @@ OCR text:
                         field_path=field_key,
                     ),
                     material=True,
-                    requires_confirmation=(
-                        item.requires_confirmation
-                        if field_key == "goods.unit_price"
-                        else False
-                    ),
+                    requires_confirmation=(item.requires_confirmation if field_key == "goods.unit_price" else False),
                     value_origin=(
-                        item.unit_price_origin
-                        if field_key == "goods.unit_price"
-                        else FieldValueOrigin.PRINTED
+                        item.unit_price_origin if field_key == "goods.unit_price" else FieldValueOrigin.PRINTED
                     ),
                     verification_status=item.verification_status,
                     notes="Persisted from schema-aware line-item extraction.",
@@ -6109,7 +6515,9 @@ OCR text:
         if not item_description:
             return None
         for goods_line in goods_lines:
-            goods_description = " ".join(str(goods_line.description.value or "").split()).strip() if goods_line.description else ""
+            goods_description = (
+                " ".join(str(goods_line.description.value or "").split()).strip() if goods_line.description else ""
+            )
             if not goods_description:
                 continue
             if self._goods_descriptions_match(item_description, goods_description):
@@ -6142,11 +6550,7 @@ OCR text:
 
         normalized = re.sub(r"([A-Za-z])(\d)", r"\1 \2", value)
         normalized = re.sub(r"(\d)([A-Za-z])", r"\1 \2", normalized)
-        return [
-            token
-            for token in re.split(r"\W+", normalized.casefold())
-            if len(token) >= 3 or token.isdigit()
-        ]
+        return [token for token in re.split(r"\W+", normalized.casefold()) if len(token) >= 3 or token.isdigit()]
 
     def _merge_supporting_facts(
         self,
@@ -6587,10 +6991,7 @@ OCR text:
                     and bool(text)
                     and text[0].isalnum()
                     and any(character.isalnum() for character in text)
-                    and all(
-                        character.isalnum() or character in " ._:/-"
-                        for character in text
-                    )
+                    and all(character.isalnum() or character in " ._:/-" for character in text)
                 )
             case ReviewFieldType.PACKAGE_COUNT:
                 return bool(re.fullmatch(r"\+?\d+", text))
@@ -6598,10 +6999,7 @@ OCR text:
                 return bool(
                     len(text) <= 80
                     and any(character.isalpha() for character in text)
-                    and all(
-                        character.isalpha() or character in " -/"
-                        for character in text
-                    )
+                    and all(character.isalpha() or character in " -/" for character in text)
                 )
             case _:
                 return bool(text)

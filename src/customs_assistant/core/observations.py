@@ -261,6 +261,78 @@ class ObservationCandidate(_ImmutableContract):
     confidence: Decimal = Field(ge=0, le=1)
 
 
+class ExtractionSourceRowIdentity(_ImmutableContract):
+    """Stable source coordinates used to identify one extracted document row."""
+
+    document_id: str = Field(min_length=1)
+    segment_id: str | None = None
+    page_id: str | None = None
+    page_number: int | None = Field(default=None, ge=1)
+    table_id: str | None = None
+    row_number: int | None = Field(default=None, ge=1)
+    line_number: int | None = Field(default=None, ge=1)
+    cell_ids: tuple[str, ...] = ()
+    token_ids: tuple[str, ...] = ()
+    character_span: tuple[int, int] | None = None
+
+    @model_validator(mode="after")
+    def validate_source_position(self) -> Self:
+        """Require a row-, line-, cell-, token-, or character-level anchor."""
+
+        if not any(
+            (
+                self.row_number is not None,
+                self.line_number is not None,
+                bool(self.cell_ids),
+                bool(self.token_ids),
+                self.character_span is not None,
+            )
+        ):
+            raise ValueError("source row identity requires a stable row position")
+        if self.character_span is not None:
+            start, end = self.character_span
+            if start < 0 or end <= start:
+                raise ValueError("character_span must be ordered and non-negative")
+        return self
+
+
+def build_extraction_source_row_id(identity: ExtractionSourceRowIdentity) -> str:
+    """Return a stable ID derived only from source document row coordinates."""
+
+    return f"source-row-{_source_row_digest(identity)[:24]}"
+
+
+def build_extraction_observation_id(identity: ExtractionSourceRowIdentity) -> str:
+    """Return a stable observation reference for a source row identity."""
+
+    return f"obs-{_source_row_digest(identity)[:24]}"
+
+
+def build_extraction_candidate_id(
+    identity: ExtractionSourceRowIdentity,
+    *,
+    candidate_kind: str,
+) -> str:
+    """Return a stable candidate ID without hashing descriptions or values."""
+
+    payload = {
+        "candidate_kind": candidate_kind,
+        "source_row": identity.model_dump(mode="json"),
+    }
+    return f"candidate-{_stable_sha256(payload)[:24]}"
+
+
+def _source_row_digest(identity: ExtractionSourceRowIdentity) -> str:
+    """Return the canonical digest for one source row identity."""
+
+    return _stable_sha256(
+        {
+            "schema_version": "extraction_source_row.v1",
+            "source_row": identity.model_dump(mode="json"),
+        }
+    )
+
+
 class ReviewedObservationFact(_ImmutableContract):
     """Reviewed fact whose citations are validated at promotion time."""
 

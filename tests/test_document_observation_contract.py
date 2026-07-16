@@ -8,9 +8,13 @@ import pytest
 from pydantic import ValidationError
 
 from customs_assistant.core.observations import (
+    ExtractionSourceRowIdentity,
     Observation,
     ObservationDerivation,
     ObservationSource,
+    build_extraction_candidate_id,
+    build_extraction_observation_id,
+    build_extraction_source_row_id,
 )
 
 
@@ -90,3 +94,52 @@ def test_derivation_and_supersession_are_explicit() -> None:
 
     assert observation.derivation == derivation
     assert observation.superseded_by == "obs-reviewed-correction"
+
+
+def _extraction_row_identity(**overrides: object) -> ExtractionSourceRowIdentity:
+    values: dict[str, object] = {
+        "document_id": "doc-1",
+        "segment_id": "seg-1",
+        "page_id": "page-2",
+        "page_number": 2,
+        "table_id": "table-1",
+        "row_number": 7,
+        "line_number": 19,
+    }
+    values.update(overrides)
+    return ExtractionSourceRowIdentity.model_validate(values)
+
+
+def test_extraction_row_ids_are_deterministic_source_identities() -> None:
+    first = _extraction_row_identity()
+    repeated = _extraction_row_identity()
+
+    assert build_extraction_source_row_id(first) == build_extraction_source_row_id(repeated)
+    assert build_extraction_observation_id(first) == build_extraction_observation_id(repeated)
+    assert build_extraction_candidate_id(
+        first,
+        candidate_kind="goods_line",
+    ) == build_extraction_candidate_id(
+        repeated,
+        candidate_kind="goods_line",
+    )
+
+
+def test_extraction_row_ids_change_with_physical_row_identity() -> None:
+    first = _extraction_row_identity(row_number=7, line_number=19)
+    next_row = _extraction_row_identity(row_number=8, line_number=20)
+
+    assert build_extraction_source_row_id(first) != build_extraction_source_row_id(next_row)
+    assert build_extraction_observation_id(first) != build_extraction_observation_id(next_row)
+    assert build_extraction_candidate_id(
+        first,
+        candidate_kind="goods_line",
+    ) != build_extraction_candidate_id(
+        next_row,
+        candidate_kind="goods_line",
+    )
+
+
+def test_extraction_row_identity_rejects_unknown_source_position() -> None:
+    with pytest.raises(ValidationError, match="stable row position"):
+        ExtractionSourceRowIdentity(document_id="doc-1")

@@ -28,6 +28,9 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRecord,
     DocumentRole,
     DocumentType,
+    ExtractionCoverageReport,
+    ExtractionRowInventoryItem,
+    ExtractionRunStatus,
     GoodsLineCandidate,
     InvoiceLineExtractionResult,
     InvoiceLineExtractionState,
@@ -37,6 +40,7 @@ from customs_assistant.batch.document_intelligence.models import (
     OcrTableRow,
     TransportEvidence,
     ValuationEvidence,
+    stamp_goods_candidate_source_identity,
 )
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     PartyRoleName,
@@ -49,6 +53,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     party_aliases,
 )
 from customs_assistant.core.log_safety import log_safe_event
+from customs_assistant.core.observations import ExactCustomsNumber
 from customs_assistant.batch.document_intelligence.table_columns import (
     resolve_table_column_role,
 )
@@ -205,7 +210,7 @@ class _OcrHtmlTableParser(HTMLParser):
                         source_format="html",
                         rows=list(self._current_rows),
                     )
-            )
+                )
             self._current_rows = None
 
     def _append_rowspan_carryover_cells(self) -> None:
@@ -291,6 +296,7 @@ class GoodsExtractorMixin:
         "fallback_single_line_invoice",
         "reviewer_rescue_candidates",
     )
+
     def _extract_goods_candidates(
         self,
         normalized_text: str,
@@ -321,11 +327,22 @@ class GoodsExtractorMixin:
         source_type: str,
         language_codes: list[str] | None = None,
         raw_text: str | None = None,
+        document_id: str | None = None,
+        segment_id: str | None = None,
     ) -> InvoiceLineExtractionResult:
         """Extract invoice line candidates through an ordered strategy registry."""
 
+        applied_document_id = document_id or self._invoice_extraction_document_id(
+            normalized_text,
+            filename=filename,
+        )
         if document_type in self._NON_DECLARATION_GOODS_CANDIDATE_DOCUMENT_TYPES:
-            return InvoiceLineExtractionResult(
+            return self._build_current_invoice_line_extraction_result(
+                normalized_text=normalized_text,
+                document_id=applied_document_id,
+                segment_id=segment_id,
+                candidates=[],
+                tables=[],
                 strategy_attempts=[
                     InvoiceLineStrategyAttempt(
                         strategy_name="document_type_gate",
@@ -334,9 +351,16 @@ class GoodsExtractorMixin:
                     )
                 ],
                 warnings=["invoice_line_extraction_skipped_document_type"],
+                unresolved_gaps=["document_type_not_eligible"],
+                status_override=ExtractionRunStatus.NOT_CHECKED,
             )
         if self._is_notification_letter_document(normalized_text, filename=filename):
-            return InvoiceLineExtractionResult(
+            return self._build_current_invoice_line_extraction_result(
+                normalized_text=normalized_text,
+                document_id=applied_document_id,
+                segment_id=segment_id,
+                candidates=[],
+                tables=[],
                 strategy_attempts=[
                     InvoiceLineStrategyAttempt(
                         strategy_name="document_type_gate",
@@ -345,6 +369,8 @@ class GoodsExtractorMixin:
                     )
                 ],
                 warnings=["invoice_line_extraction_skipped_notification_letter"],
+                unresolved_gaps=["notification_letter_not_eligible"],
+                status_override=ExtractionRunStatus.NOT_CHECKED,
             )
 
         currency = self._first_currency(normalized_text)
@@ -411,13 +437,7 @@ class GoodsExtractorMixin:
                 merge_diagnostics=merge_diagnostics,
             )
             rejected_count = len(strategy_candidates) - accepted_count
-            status = (
-                "accepted"
-                if accepted_count
-                else "rejected"
-                if strategy_candidates
-                else "no_candidates"
-            )
+            status = "accepted" if accepted_count else "rejected" if strategy_candidates else "no_candidates"
             attempts.append(
                 InvoiceLineStrategyAttempt(
                     strategy_name=strategy_name,
@@ -444,7 +464,10 @@ class GoodsExtractorMixin:
             if unresolved_gaps
             else InvoiceLineExtractionState.COMPLETE
         )
-        return InvoiceLineExtractionResult(
+        return self._build_current_invoice_line_extraction_result(
+            normalized_text=normalized_text,
+            document_id=applied_document_id,
+            segment_id=segment_id,
             candidates=candidates,
             tables=tables,
             warnings=warnings,
@@ -454,6 +477,322 @@ class GoodsExtractorMixin:
             coverage_invariants_passed=state == InvoiceLineExtractionState.COMPLETE,
             unresolved_gaps=unresolved_gaps,
         )
+
+    def _build_current_invoice_line_extraction_result(
+        self,
+        *,
+        normalized_text: str,
+        document_id: str,
+        segment_id: str | None,
+        candidates: list[GoodsLineCandidate],
+        tables: list[OcrTable],
+        warnings: list[str],
+        strategy_attempts: list[InvoiceLineStrategyAttempt],
+        merge_diagnostics: list[InvoiceLineMergeDiagnostic] | None = None,
+        state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED,
+        coverage_invariants_passed: bool = False,
+        unresolved_gaps: list[str] | None = None,
+        input_artifact_ids: Sequence[str] | None = None,
+        force_recompute_identity: bool = False,
+        status_override: ExtractionRunStatus | None = None,
+        prior_quantity_price_checks_passed: bool | None = None,
+        prior_line_total_check_passed: bool | None = None,
+        prior_currency_check_passed: bool | None = None,
+    ) -> InvoiceLineExtractionResult:
+        """Build a current, source-anchored invoice extraction contract."""
+
+        applied_gaps = list(dict.fromkeys(unresolved_gaps or []))
+        row_inventory: list[ExtractionRowInventoryItem] = []
+        inferred_anchor_sequences: set[int] = set()
+        for source_sequence, candidate in enumerate(candidates, 1):
+            if not candidate.provenance:
+                candidate.provenance = [
+                    EvidenceProvenance(
+                        source_document_id=document_id,
+                        source_segment_id=segment_id or "",
+                        source_type="deterministic_row_sequence",
+                        field_path="goods.description",
+                        line_number=source_sequence,
+                        source_region="extracted-row-sequence",
+                        confidence=candidate.confidence,
+                    )
+                ]
+                inferred_anchor_sequences.add(source_sequence)
+            elif not any(
+                provenance.row_number is not None or provenance.line_number is not None
+                for provenance in candidate.provenance
+            ):
+                candidate.provenance[0].line_number = source_sequence
+                candidate.provenance[0].source_region = "extracted-row-sequence"
+                inferred_anchor_sequences.add(source_sequence)
+            for provenance in candidate.provenance:
+                if not provenance.source_document_id:
+                    provenance.source_document_id = document_id
+                if segment_id and not provenance.source_segment_id:
+                    provenance.source_segment_id = segment_id
+            inventory_item = stamp_goods_candidate_source_identity(
+                candidate,
+                document_id=document_id,
+                segment_id=segment_id,
+                source_sequence=source_sequence,
+                force_recompute=force_recompute_identity,
+            )
+            if inventory_item is not None:
+                if source_sequence in inferred_anchor_sequences:
+                    inventory_item = inventory_item.model_copy(
+                        update={
+                            "disposition": "accepted",
+                            "reason_codes": ("source_row_anchor_inferred",),
+                        }
+                    )
+                row_inventory.append(inventory_item)
+
+        source_anchors_complete = (
+            bool(candidates) and len(row_inventory) == len(candidates) and not inferred_anchor_sequences
+        )
+        if candidates and not source_anchors_complete:
+            applied_gaps.append("source_row_anchor_missing")
+            state = InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW
+            coverage_invariants_passed = False
+
+        quantity_price_check = self._conservative_invoice_check(
+            self._invoice_quantity_price_check(candidates),
+            prior_quantity_price_checks_passed,
+        )
+        currency_check = self._conservative_invoice_check(
+            self._invoice_currency_check(candidates),
+            prior_currency_check_passed,
+        )
+        line_total_check = self._conservative_invoice_check(
+            self._invoice_line_total_check(
+                normalized_text,
+                candidates,
+            ),
+            prior_line_total_check_passed,
+        )
+        exact_number_review_required = any(
+            exact_number is not None
+            and (exact_number.ambiguous or exact_number.requires_review or exact_number.migrated_from_float)
+            for candidate in candidates
+            for exact_number in (
+                candidate.exact_quantity,
+                candidate.exact_unit_price,
+                candidate.exact_value,
+            )
+        )
+        if quantity_price_check is False:
+            applied_gaps.append("quantity_price_reconciliation_failed")
+        if currency_check is False:
+            applied_gaps.append("currency_reconciliation_failed")
+        if line_total_check is False:
+            applied_gaps.append("invoice_total_unreconciled")
+        if exact_number_review_required:
+            applied_gaps.append("exact_number_source_precision_unverified")
+        applied_gaps = list(dict.fromkeys(applied_gaps))
+        if candidates and applied_gaps and state == InvoiceLineExtractionState.COMPLETE:
+            state = InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY
+            coverage_invariants_passed = False
+
+        status = status_override or {
+            InvoiceLineExtractionState.COMPLETE: ExtractionRunStatus.COMPLETE,
+            InvoiceLineExtractionState.PARTIAL_NEEDS_RECOVERY: (ExtractionRunStatus.NEEDS_REVIEW),
+            InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW: (ExtractionRunStatus.NEEDS_REVIEW),
+            InvoiceLineExtractionState.BLOCKED: ExtractionRunStatus.BLOCKED,
+        }[state]
+        candidate_ids = [candidate.candidate_id for candidate in candidates]
+        input_observation_ids = list(
+            dict.fromkeys(observation_id for candidate in candidates for observation_id in candidate.observation_ids)
+        )
+        requested_keys, not_found_keys = self._invoice_candidate_field_accounting(candidates)
+        unresolved_keys: list[str] = []
+        if not candidates and status == ExtractionRunStatus.NOT_CHECKED:
+            requested_keys = []
+            not_found_keys = []
+        elif not candidates:
+            requested_keys = ["line_items[*].description"]
+            unresolved_keys = ["line_items[*].description"]
+        elif not source_anchors_complete:
+            unresolved_keys = [
+                f"line_items[{candidate.candidate_id}].source_anchor"
+                for source_sequence, candidate in enumerate(candidates, 1)
+                if not candidate.observation_ids or source_sequence in inferred_anchor_sequences
+            ]
+            requested_keys.extend(unresolved_keys)
+
+        material_field_missing = (
+            ["line_items"]
+            if not candidates and status != ExtractionRunStatus.NOT_CHECKED
+            else []
+        )
+        coverage = ExtractionCoverageReport(
+            status=status,
+            line_state=state,
+            invoice_signal_count=self._invoice_signal_count(normalized_text),
+            source_table_count=len(tables),
+            source_row_signal_count=len(row_inventory),
+            candidate_row_count=len(candidate_ids),
+            accepted_row_count=len(candidate_ids),
+            duplicate_candidate_count=0,
+            material_field_missing=material_field_missing,
+            unresolved_gap_codes=applied_gaps,
+            quantity_price_checks_passed=quantity_price_check,
+            line_total_check_passed=line_total_check,
+            currency_check_passed=currency_check,
+            source_anchor_check_passed=source_anchors_complete,
+            candidate_row_ids=candidate_ids,
+            accepted_candidate_ids=candidate_ids,
+            input_observation_ids=input_observation_ids,
+        )
+        return InvoiceLineExtractionResult(
+            schema_version="invoice_line_extraction_result.v2",
+            document_id=document_id,
+            segment_id=segment_id,
+            input_artifact_ids=list(dict.fromkeys(input_artifact_ids or [])),
+            input_observation_ids=input_observation_ids,
+            extractor_profile_version="candidate_r3.contract.v1",
+            status=status,
+            coverage=coverage,
+            requested_keys=list(dict.fromkeys(requested_keys)),
+            not_found_keys=list(dict.fromkeys(not_found_keys)),
+            unresolved_keys=list(dict.fromkeys(unresolved_keys)),
+            row_inventory=row_inventory,
+            candidates=candidates,
+            tables=tables,
+            warnings=warnings,
+            strategy_attempts=strategy_attempts,
+            merge_diagnostics=merge_diagnostics or [],
+            state=state,
+            coverage_invariants_passed=(
+                coverage_invariants_passed and status == ExtractionRunStatus.COMPLETE and source_anchors_complete
+            ),
+            unresolved_gaps=applied_gaps,
+        )
+
+    @staticmethod
+    def _conservative_invoice_check(
+        recomputed: bool | None,
+        prior: bool | None,
+    ) -> bool | None:
+        """Combine coverage checks without allowing a prior failure to disappear."""
+
+        if prior is False:
+            return False
+        if recomputed is None and prior is True:
+            return True
+        return recomputed
+
+    def _invoice_extraction_document_id(
+        self,
+        normalized_text: str,
+        *,
+        filename: str,
+    ) -> str:
+        """Return an opaque content identity when intake supplied no document ID."""
+
+        identity_input = normalized_text.strip() or filename.strip()
+        digest = hashlib.sha256(identity_input.encode("utf-8")).hexdigest()[:24]
+        return f"document-{digest}"
+
+    def _invoice_candidate_field_accounting(
+        self,
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> tuple[list[str], list[str]]:
+        """Return requested and explicit-not-found keys for accepted rows."""
+
+        requested: list[str] = []
+        not_found: list[str] = []
+        for candidate in candidates:
+            prefix = f"line_items[{candidate.candidate_id}]"
+            values = (
+                ("description", candidate.description),
+                (
+                    "quantity",
+                    candidate.exact_quantity.value if candidate.exact_quantity is not None else candidate.quantity,
+                ),
+                ("unit", candidate.unit),
+                (
+                    "unit_price",
+                    candidate.exact_unit_price.value
+                    if candidate.exact_unit_price is not None
+                    else candidate.unit_price,
+                ),
+                (
+                    "line_value",
+                    candidate.exact_value.value if candidate.exact_value is not None else candidate.value,
+                ),
+                ("currency", candidate.currency),
+                ("origin_country", candidate.origin_country),
+            )
+            for field_name, value in values:
+                key = f"{prefix}.{field_name}"
+                requested.append(key)
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    not_found.append(key)
+        return requested, not_found
+
+    def _invoice_signal_count(self, normalized_text: str) -> int:
+        """Count source lines carrying deterministic invoice structure signals."""
+
+        signal_pattern = re.compile(
+            r"\b(?:commercial\s+invoice|invoice\s+(?:no|number|date|total)|"
+            r"description\s+of\s+goods|unit[-\s]*price|goods\s+value|grand\s+total)\b",
+            re.IGNORECASE,
+        )
+        return sum(1 for line in normalized_text.splitlines() if signal_pattern.search(line))
+
+    def _invoice_quantity_price_check(
+        self,
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> bool | None:
+        """Check quantity times unit price only when all three values are present."""
+
+        checked = False
+        for candidate in candidates:
+            quantity = candidate.exact_quantity.value if candidate.exact_quantity is not None else candidate.quantity
+            unit_price = (
+                candidate.exact_unit_price.value if candidate.exact_unit_price is not None else candidate.unit_price
+            )
+            value = candidate.exact_value.value if candidate.exact_value is not None else candidate.value
+            if quantity is None or unit_price is None or value is None:
+                continue
+            checked = True
+            quantity_decimal = Decimal(str(quantity))
+            unit_price_decimal = Decimal(str(unit_price))
+            value_decimal = Decimal(str(value))
+            if abs((quantity_decimal * unit_price_decimal) - value_decimal) > Decimal("0.01"):
+                return False
+        return True if checked else None
+
+    def _invoice_currency_check(
+        self,
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> bool | None:
+        """Check currency consistency when row currencies are explicit."""
+
+        currencies = {candidate.currency.strip().upper() for candidate in candidates if candidate.currency.strip()}
+        if not currencies:
+            return None
+        return len(currencies) == 1
+
+    def _invoice_line_total_check(
+        self,
+        normalized_text: str,
+        candidates: Sequence[GoodsLineCandidate],
+    ) -> bool | None:
+        """Check extracted row values against an explicit invoice total."""
+
+        total_lines = [
+            line
+            for line in normalized_text.splitlines()
+            if re.search(r"\b(?:invoice|grand|goods)\s+total\b", line, re.IGNORECASE)
+        ]
+        if not total_lines or not candidates:
+            return None
+        expected_float = self._numeric_amount_from_text(total_lines[-1])
+        values = [candidate.value for candidate in candidates]
+        if expected_float is None or any(value is None for value in values):
+            return None
+        return not self._invoice_total_is_unreconciled(normalized_text, candidates)
 
     def _invoice_total_is_unreconciled(
         self,
@@ -493,8 +832,7 @@ class GoodsExtractorMixin:
         if strategy_name == "plain_row":
             return "Structured candidates exist; overlapping plain-row fallback is not applicable."
         if strategy_name == "fallback_single_line_invoice" and (
-            not has_plain_table
-            or not self._invoice_total_is_unreconciled(normalized_text, candidates)
+            not has_plain_table or not self._invoice_total_is_unreconciled(normalized_text, candidates)
         ):
             return "Completeness evidence does not require flattened-row recovery."
         if strategy_name == "reviewer_rescue_candidates":
@@ -517,11 +855,7 @@ class GoodsExtractorMixin:
 
         match strategy_name:
             case "html_ocr_table":
-                html_tables = [
-                    table
-                    for table in tables
-                    if table.source_format in {"html", "markdown"}
-                ]
+                html_tables = [table for table in tables if table.source_format in {"html", "markdown"}]
                 if not html_tables:
                     return [], [], "No HTML or markdown OCR tables were found."
                 candidates, warnings = self._invoice_line_candidates_from_tables(
@@ -552,9 +886,7 @@ class GoodsExtractorMixin:
                         [],
                         "Accepted goods rows from Turkish e-Fatura grid lines.",
                     )
-                plain_tables = [
-                    table for table in tables if table.source_format == "plain"
-                ]
+                plain_tables = [table for table in tables if table.source_format == "plain"]
                 if not plain_tables:
                     return [], [], "No plain OCR grid/table rows were found."
                 candidates, warnings = self._invoice_line_candidates_from_tables(
@@ -717,8 +1049,7 @@ class GoodsExtractorMixin:
         """Return whether identity de-dupe should apply across strategies only."""
 
         return any(
-            self._goods_candidate_identity_key(existing) == identity
-            and existing.strategy_name != strategy_name
+            self._goods_candidate_identity_key(existing) == identity and existing.strategy_name != strategy_name
             for existing in accepted
         )
 
@@ -985,10 +1316,7 @@ class GoodsExtractorMixin:
                     break
                 description_parts.append(continuation)
                 value_start_index = next_index + 1
-            description = (
-                self._clean_product_description(" ".join(description_parts))
-                or description
-            )
+            description = self._clean_product_description(" ".join(description_parts)) or description
             parsed = self._split_form_values_after(lines, value_start_index)
             if parsed is None:
                 index += 1
@@ -1154,10 +1482,7 @@ class GoodsExtractorMixin:
             lowered = line.casefold()
             if re.match(r"^(?:credit\s+note|payment|bank|vat|tax)\b", lowered):
                 break
-            if (
-                self._standalone_invoice_description(line) is not None
-                and (quantity is not None or money_rows)
-            ):
+            if self._standalone_invoice_description(line) is not None and (quantity is not None or money_rows):
                 break
 
             row_quantity, row_unit = self._quantity_unit_from_text(line)
@@ -1216,9 +1541,7 @@ class GoodsExtractorMixin:
         window_lines = list(lines[start_index : start_index + 8])
         window = " ".join(line for _line_number, line in window_lines)
         lowered = window.casefold()
-        has_description = bool(
-            re.search(r"\bdescription\s+of\s+goods\b|\bgoods\s+description\b", lowered)
-        )
+        has_description = bool(re.search(r"\bdescription\s+of\s+goods\b|\bgoods\s+description\b", lowered))
         has_quantity = bool(re.search(r"\bquantity\b|\bqty\b", lowered))
         has_unit_price = bool(re.search(r"\bunit[-\s]*price\b|\bunit\s+price\b", lowered))
         has_amount = bool(re.search(r"\bamount\b|\bline\s+value\b|\btotal\b", lowered))
@@ -1355,9 +1678,7 @@ class GoodsExtractorMixin:
                 raw_text,
                 flags=re.IGNORECASE | re.DOTALL,
             )
-            plain_source = "\n".join(
-                line for line in plain_source.splitlines() if "|" not in line
-            )
+            plain_source = "\n".join(line for line in plain_source.splitlines() if "|" not in line)
             plain_source = normalize_ocr_text(plain_source).normalized_text
         tables.extend(
             self._plain_ocr_tables(
@@ -1514,9 +1835,7 @@ class GoodsExtractorMixin:
         }
         for header_name in ("quantity", "unit_price", "total_price"):
             value_terms.update(alias.casefold() for alias in line_item_aliases(language_codes, header_name))
-        return any(term in lowered for term in description_terms) and any(
-            term in lowered for term in value_terms
-        )
+        return any(term in lowered for term in description_terms) and any(term in lowered for term in value_terms)
 
     def _plain_table_block_boundary(self, row_text: str) -> bool:
         """Return whether a row is a likely footer within a plain OCR table block."""
@@ -1643,6 +1962,7 @@ class GoodsExtractorMixin:
 
         row_currency = self._currency_from_text(" ".join(row.cells)) or currency
         value = self._value_from_structured_cells(row, roles, header_cells=header_cells)
+        unit_price = self._unit_price_from_structured_cells(row, roles)
         quantity, unit = self._quantity_unit_from_structured_cells(
             row,
             roles,
@@ -1663,6 +1983,7 @@ class GoodsExtractorMixin:
             value=value,
             quantity=quantity,
             unit=unit,
+            unit_price=unit_price,
             currency=row_currency,
             document_type=document_type,
             filename=filename,
@@ -1715,6 +2036,21 @@ class GoodsExtractorMixin:
                         )
                         return value * quantity if quantity is not None else value
                     return value
+        return None
+
+    def _unit_price_from_structured_cells(
+        self,
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+    ) -> float | None:
+        """Return the explicit unit price from a semantically labelled cell."""
+
+        for index in reversed(roles.get("unit_price", [])):
+            if index >= len(row.cells):
+                continue
+            value = self._numeric_amount_from_text(row.cells[index])
+            if value is not None:
+                return value
         return None
 
     def _quantity_unit_from_structured_cells(
@@ -1881,9 +2217,10 @@ class GoodsExtractorMixin:
         header = table.rows[0].excerpt
         unit_price_column_count = self._plain_unit_price_column_count(header, language_codes)
         has_unit_price = unit_price_column_count > 0
-        has_quantity = "quantity" in header.casefold() or "qty" in header.casefold() or any(
-            alias.casefold() in header.casefold()
-            for alias in line_item_aliases(language_codes, "quantity")
+        has_quantity = (
+            "quantity" in header.casefold()
+            or "qty" in header.casefold()
+            or any(alias.casefold() in header.casefold() for alias in line_item_aliases(language_codes, "quantity"))
         )
         candidates: list[GoodsLineCandidate] = []
         pending_rows: list[OcrTableRow] = []
@@ -2017,20 +2354,23 @@ class GoodsExtractorMixin:
             return None
         value = self._numeric_amount_from_text(amount_match.group(0))
         row_currency = self._currency_from_text(working) or currency
-        working = f"{working[:amount_match.start()]} {working[amount_match.end():]}".strip()
+        working = f"{working[: amount_match.start()]} {working[amount_match.end() :]}".strip()
+        unit_price: float | None = None
         if has_unit_price:
             for _index in range(max(1, unit_price_column_count)):
                 working = self._remove_rightmost_percent_token(working)
-                unit_price_match = self._rightmost_amount_match(working)
+                unit_price_match = self._rightmost_precise_amount_match(working)
                 if unit_price_match is None:
                     break
-                working = f"{working[:unit_price_match.start()]} {working[unit_price_match.end():]}".strip()
+                if unit_price is None:
+                    unit_price = self._parse_decimal_amount(unit_price_match.group("amount"))
+                working = f"{working[: unit_price_match.start()]} {working[unit_price_match.end() :]}".strip()
         working = self._remove_rightmost_percent_token(working)
         quantity, unit = self._quantity_unit_from_text(working)
         if quantity is not None:
             quantity_match = self._rightmost_quantity_unit_match(working)
             if quantity_match is not None:
-                working = f"{working[:quantity_match.start()]} {working[quantity_match.end():]}".strip()
+                working = f"{working[: quantity_match.start()]} {working[quantity_match.end() :]}".strip()
         else:
             unit_quantity_match = self._rightmost_unit_quantity_match(working)
             if unit_quantity_match is not None and any(
@@ -2038,15 +2378,12 @@ class GoodsExtractorMixin:
             ):
                 unit = unit_quantity_match.group("unit")
                 quantity = self._parse_quantity_amount(unit_quantity_match.group("qty"), unit)
-                working = (
-                    f"{working[:unit_quantity_match.start()]} "
-                    f"{working[unit_quantity_match.end():]}"
-                ).strip()
+                working = (f"{working[: unit_quantity_match.start()]} {working[unit_quantity_match.end() :]}").strip()
         if quantity is None and has_quantity:
             quantity_match = self._rightmost_amount_match(working)
             if quantity_match is not None and any(char.isalpha() for char in working[: quantity_match.start()]):
                 quantity = self._numeric_amount_from_text(quantity_match.group(0))
-                working = f"{working[:quantity_match.start()]} {working[quantity_match.end():]}".strip()
+                working = f"{working[: quantity_match.start()]} {working[quantity_match.end() :]}".strip()
         description = self._clean_product_description(working)
         if description is None or self._non_goods_description(description):
             return None
@@ -2055,6 +2392,7 @@ class GoodsExtractorMixin:
             value=value,
             quantity=quantity,
             unit=unit,
+            unit_price=unit_price,
             currency=row_currency,
             document_type=document_type,
             filename=filename,
@@ -2112,7 +2450,7 @@ class GoodsExtractorMixin:
             unit_price_column_count=1,
             has_quantity=True,
             header="description quantity unit price amount",
-        table_id="flattened-invoice-lines",
+            table_id="flattened-invoice-lines",
         )
 
     def _extract_turkish_efatura_multiline_candidates(
@@ -2138,11 +2476,7 @@ class GoodsExtractorMixin:
             if line.strip()
         ]
         header_index = next(
-            (
-                index
-                for index, (_line_number, line) in enumerate(lines)
-                if "malzeme / hizmet" in line.casefold()
-            ),
+            (index for index, (_line_number, line) in enumerate(lines) if "malzeme / hizmet" in line.casefold()),
             None,
         )
         if header_index is None:
@@ -2317,7 +2651,7 @@ class GoodsExtractorMixin:
         if not matches:
             return text
         match = matches[-1]
-        return f"{text[:match.start()]} {text[match.end():]}".strip()
+        return f"{text[: match.start()]} {text[match.end() :]}".strip()
 
     def _candidate_from_bulgarian_plain_invoice_row(
         self,
@@ -2334,10 +2668,7 @@ class GoodsExtractorMixin:
         """Build a candidate from a flattened Bulgarian invoice table row."""
 
         header_text = re.sub(r"\s+", " ", header.casefold())
-        if not all(
-            token in header_text
-            for token in ("наименование", "кол", "цена", "стойност")
-        ):
+        if not all(token in header_text for token in ("наименование", "кол", "цена", "стойност")):
             return None
 
         amount = r"\d+(?:[.,]\d+)?"
@@ -2381,9 +2712,9 @@ class GoodsExtractorMixin:
         if description is None or self._non_goods_description(description):
             return None
         quantity = self._parse_decimal_amount(match.group("quantity"))
+        unit_price = self._parse_decimal_amount(match.group("unit_price"))
         value = self._parse_decimal_amount(match.group("line_value"))
         if value is None and quantity is not None:
-            unit_price = self._parse_decimal_amount(match.group("unit_price"))
             value = unit_price * quantity if unit_price is not None else None
         if value is None:
             return None
@@ -2393,6 +2724,7 @@ class GoodsExtractorMixin:
             value=value,
             quantity=quantity,
             unit=match.group("unit"),
+            unit_price=unit_price,
             currency=self._currency_from_text(text) or currency,
             document_type=document_type,
             filename=filename,
@@ -2456,6 +2788,7 @@ class GoodsExtractorMixin:
         value: float | None,
         quantity: float | None,
         unit: str | None,
+        unit_price: float | None = None,
         currency: str,
         document_type: DocumentType,
         filename: str,
@@ -2487,12 +2820,34 @@ class GoodsExtractorMixin:
             if document_type == DocumentType.FREIGHT_INVOICE
             else 0.72
         )
+        applied_unit_price = (
+            unit_price
+            if unit_price is not None
+            else self._unit_price_from_per_unit_source(excerpt, unit=unit)
+        )
         return GoodsLineCandidate(
             description=description,
             value=value,
+            exact_value=self._exact_number_from_source_row(
+                excerpt,
+                value,
+                currency=currency or None,
+            ),
             currency=currency,
             quantity=quantity,
+            exact_quantity=self._exact_number_from_source_row(
+                excerpt,
+                quantity,
+                unit=unit,
+                quantity=True,
+            ),
             unit=unit,
+            unit_price=applied_unit_price,
+            exact_unit_price=self._exact_number_from_source_row(
+                excerpt,
+                applied_unit_price,
+                currency=currency or None,
+            ),
             source_document_type=document_type,
             confidence=calibrated_confidence,
             provenance=[
@@ -2508,13 +2863,208 @@ class GoodsExtractorMixin:
                     confidence=calibrated_confidence,
                 )
             ],
-            supporting_facts=[
-                fact.model_copy(deep=True)
-                for fact in (supporting_facts or [])
-            ],
+            supporting_facts=[fact.model_copy(deep=True) for fact in (supporting_facts or [])],
             missing_information=missing,
             requires_confirmation=requires_confirmation,
         )
+
+    def _unit_price_from_per_unit_source(
+        self,
+        source_row: str,
+        *,
+        unit: str | None,
+    ) -> float | None:
+        """Return a visible per-unit rate such as ``EUR 1,100.00/MT``."""
+
+        number = (
+            r"(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d+)?|"
+            r"\d+(?:[.,]\d+)?)"
+        )
+        matches = list(
+            re.finditer(
+                rf"(?P<amount>{number})\s*(?:/|\bper\s+)"
+                r"(?P<unit>[A-Za-z]{1,12})\b",
+                source_row,
+                flags=re.IGNORECASE,
+            )
+        )
+        expected_unit = self._normalized_unit_price_unit(unit)
+        for match in reversed(matches):
+            matched_unit = self._normalized_unit_price_unit(match.group("unit"))
+            if expected_unit and matched_unit != expected_unit:
+                continue
+            value = self._parse_decimal_amount(match.group("amount"))
+            if value is not None:
+                return value
+        return None
+
+    @staticmethod
+    def _normalized_unit_price_unit(unit: str | None) -> str:
+        """Return a compact unit token for cautious per-unit matching."""
+
+        normalized = re.sub(r"[^A-Za-z]", "", unit or "").casefold()
+        aliases = {
+            "t": "mt",
+            "ton": "mt",
+            "tons": "mt",
+            "tonne": "mt",
+            "tonnes": "mt",
+            "kgs": "kg",
+            "kilogram": "kg",
+            "kilograms": "kg",
+            "pc": "pcs",
+            "pce": "pcs",
+            "piece": "pcs",
+            "pieces": "pcs",
+            "unit": "pcs",
+            "units": "pcs",
+        }
+        return aliases.get(normalized, normalized)
+
+    def _exact_number_from_source_row(
+        self,
+        source_row: str,
+        parsed_value: float | None,
+        *,
+        currency: str | None = None,
+        unit: str | None = None,
+        quantity: bool = False,
+    ) -> ExactCustomsNumber | None:
+        """Recover the visible numeric token matching a parsed row value."""
+
+        if parsed_value is None:
+            return None
+        matches: list[tuple[str, float]] = []
+        for match in re.finditer(
+            r"(?<![A-Za-z0-9-])(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?![A-Za-z0-9-])",
+            source_row,
+        ):
+            raw_token = match.group(0)
+            candidate_value = (
+                self._parse_quantity_amount(raw_token, unit or "")
+                if quantity and unit
+                else self._parse_decimal_amount(raw_token)
+            )
+            if candidate_value is None:
+                continue
+            tolerance = max(abs(parsed_value), 1.0) * 1e-9
+            if abs(candidate_value - parsed_value) <= tolerance:
+                matches.append((raw_token, candidate_value))
+        if not matches:
+            return None
+        raw_token, _matched_value = matches[0] if quantity else matches[-1]
+        scale = self._source_number_scale(
+            raw_token,
+            unit=unit,
+            quantity=quantity,
+        )
+        decimal_value = self._source_number_decimal(
+            raw_token,
+            unit=unit,
+            quantity=quantity,
+        )
+        if decimal_value is None:
+            return None
+        canonical = (
+            f"{decimal_value:.{scale}f}"
+            if scale > 0
+            else format(decimal_value, "f")
+        )
+        return ExactCustomsNumber(
+            raw_token=raw_token,
+            canonical=canonical,
+            value=Decimal(canonical),
+            currency=currency,
+            scale=scale,
+            locale="deterministic-ocr",
+        )
+
+    @staticmethod
+    def _source_number_decimal(
+        raw_token: str,
+        *,
+        unit: str | None,
+        quantity: bool,
+    ) -> Decimal | None:
+        """Parse an accepted OCR token directly, without a binary-float hop."""
+
+        normalized = raw_token.strip().replace(" ", "").strip(".,")
+        metric_ton = (unit or "").strip().casefold() in {
+            "mt",
+            "t",
+            "ton",
+            "tons",
+            "tonne",
+            "tonnes",
+        }
+        if "," in normalized and "." in normalized:
+            if normalized.rfind(",") > normalized.rfind("."):
+                normalized = normalized.replace(".", "").replace(",", ".")
+            else:
+                normalized = normalized.replace(",", "")
+        elif "," in normalized:
+            digits = len(normalized.rsplit(",", 1)[-1])
+            if digits == 2 or (quantity and metric_ton and digits == 3):
+                normalized = normalized.replace(",", ".")
+            else:
+                normalized = normalized.replace(",", "")
+        elif normalized.count(".") > 1:
+            normalized = normalized.replace(".", "")
+        elif "." in normalized:
+            integer, decimal = normalized.rsplit(".", 1)
+            if (
+                not (quantity and metric_ton and len(decimal) == 3)
+                and len(decimal) == 3
+                and 1 <= len(integer.lstrip("+-")) <= 3
+            ):
+                normalized = normalized.replace(".", "")
+        try:
+            return Decimal(normalized)
+        except ArithmeticError:
+            return None
+
+    @staticmethod
+    def _source_number_scale(
+        raw_token: str,
+        *,
+        unit: str | None,
+        quantity: bool,
+    ) -> int:
+        """Return source decimal scale using the deterministic parser's rules."""
+
+        compact = raw_token.strip().replace(" ", "").strip(".,")
+        if "," in compact and "." in compact:
+            separator = "," if compact.rfind(",") > compact.rfind(".") else "."
+            return len(compact.rsplit(separator, 1)[-1])
+        if "," in compact:
+            digits = len(compact.rsplit(",", 1)[-1])
+            metric_ton = (unit or "").strip().casefold() in {
+                "mt",
+                "t",
+                "ton",
+                "tons",
+                "tonne",
+                "tonnes",
+            }
+            return digits if digits == 2 or (quantity and metric_ton and digits == 3) else 0
+        if "." not in compact:
+            return 0
+        if compact.count(".") > 1:
+            return 0
+        integer, decimal = compact.rsplit(".", 1)
+        if len(decimal) == 3 and 1 <= len(integer.lstrip("+-")) <= 3:
+            metric_ton = (unit or "").strip().casefold() in {
+                "mt",
+                "t",
+                "ton",
+                "tons",
+                "tonne",
+                "tonnes",
+            }
+            if quantity and metric_ton:
+                return 3
+            return 0
+        return len(decimal)
 
     def _goods_candidate_key(self, candidate: GoodsLineCandidate) -> str:
         """Return a stable de-duplication key for extracted goods."""
@@ -2586,10 +3136,47 @@ class GoodsExtractorMixin:
         bare_matches = [
             match
             for match in bare_matches
+            if not self._amount_match_is_percent(text, match) and not self._amount_match_is_slash_ratio(text, match)
+        ]
+        return bare_matches[-1] if bare_matches else None
+
+    def _rightmost_precise_amount_match(self, text: str) -> re.Match[str] | None:
+        """Return a precise unit-price token, including its currency marker."""
+
+        number = (
+            r"(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{1,6})?|"
+            r"\d+(?:[.,]\d{1,6})?)"
+        )
+        currency_matches = list(
+            re.finditer(
+                rf"(?P<currency>{self._CURRENCY_TOKEN_PATTERN})\s*"
+                rf"(?P<amount>{number})(?![A-Za-z0-9-])",
+                text,
+            )
+        )
+        currency_matches.extend(
+            re.finditer(
+                rf"(?<![A-Za-z0-9-])(?P<amount>{number})[\s.]*"
+                rf"(?P<currency>{self._CURRENCY_TOKEN_PATTERN})",
+                text,
+            )
+        )
+        if currency_matches:
+            return sorted(currency_matches, key=lambda match: match.start())[-1]
+
+        matches = list(
+            re.finditer(
+                rf"(?<![A-Za-z0-9-])(?P<amount>{number})(?![A-Za-z0-9-])",
+                text,
+            )
+        )
+        matches = [
+            match
+            for match in matches
             if not self._amount_match_is_percent(text, match)
             and not self._amount_match_is_slash_ratio(text, match)
         ]
-        return bare_matches[-1] if bare_matches else None
+        return matches[-1] if matches else None
 
     def _numeric_amount_from_text(self, text: str) -> float | None:
         """Parse a numeric amount from a cell or row fragment."""
@@ -2612,8 +3199,7 @@ class GoodsExtractorMixin:
         matches = [
             match
             for match in matches
-            if not self._amount_match_is_percent(text, match)
-            and not self._amount_match_is_slash_ratio(text, match)
+            if not self._amount_match_is_percent(text, match) and not self._amount_match_is_slash_ratio(text, match)
         ]
         if not matches:
             return None
@@ -2631,11 +3217,7 @@ class GoodsExtractorMixin:
 
         before = text[max(0, match.start() - 16) : match.start()]
         after = text[match.end() : min(len(text), match.end() + 16)]
-        return bool(
-            re.search(r"\d\s*/\s*$", before)
-            or re.search(r"/\s*$", before)
-            or re.search(r"^\s*/\s*\d", after)
-        )
+        return bool(re.search(r"\d\s*/\s*$", before) or re.search(r"/\s*$", before) or re.search(r"^\s*/\s*\d", after))
 
     def _quantity_unit_from_text(self, text: str) -> tuple[float | None, str | None]:
         """Extract the rightmost quantity and unit from text."""
@@ -2826,9 +3408,7 @@ class GoodsExtractorMixin:
         combined = f"{filename}\n{normalized_text}"
         if not self._NOTIFICATION_LETTER_RE.search(combined):
             return False
-        heading_text = "\n".join(
-            [filename, *[line for line in normalized_text.splitlines() if line.strip()][:8]]
-        )
+        heading_text = "\n".join([filename, *[line for line in normalized_text.splitlines() if line.strip()][:8]])
         return (
             not self._NOTIFICATION_COMMERCIAL_INVOICE_RE.search(combined)
             or self._NOTIFICATION_LETTER_RE.search(heading_text) is not None
@@ -3022,9 +3602,7 @@ class GoodsExtractorMixin:
         if not match:
             return None, None
         quantity = self._parse_quantity_amount(match.group("qty"), match.group("unit"))
-        return (
-            f"{quantity:g}" if quantity is not None else match.group("qty").replace(",", ".")
-        ), match.group("unit")
+        return (f"{quantity:g}" if quantity is not None else match.group("qty").replace(",", ".")), match.group("unit")
 
     def _amount_from_candidate(self, candidate: GoodsLineCandidate) -> str | None:
         """Extract a goods amount from candidate metadata or source excerpt."""

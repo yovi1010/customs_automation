@@ -17,7 +17,7 @@
       "pages": [
         {
           "page_number": 1,
-          "text": "Commercial Invoice\nInvoice Number: INV-SET7\nInvoice Date: 2026-02-15\nSeller: Synthetic Exporter MX\nBuyer: Synthetic Importer BG\nIncoterm CIF Sofia\nCountry of origin Mexico\nDispatch country Mexico\nDestination country Bulgaria\nCurrency USD\nDescription of goods Quantity Unit price Amount\nEPS grade A 10000 KG 1.00 10,048.00 USD\nEPS grade B 10000 KG 1.00 10,048.00 USD\nEPS grade C 10000 KG 1.00 10,048.00 USD\nEPS grade D 10000 KG 1.00 10,048.00 USD\nEPS grade E 10000 KG 1.00 10,048.00 USD\nInvoice total 50,240.00 USD"
+          "text": "Commercial Invoice\nInvoice Number: INV-SET7\nInvoice Date: 2026-02-15\nSeller: Synthetic Exporter MX\nBuyer: Synthetic Importer BG\nIncoterm CIF Sofia\nCountry of origin Mexico\nDispatch country Mexico\nDestination country Bulgaria\nCurrency USD\nDescription of goods Quantity Unit price Amount\nEPS grade A 10000 KG 1.0048 10,048.00 USD\nEPS grade B 10000 KG 1.0048 10,048.00 USD\nEPS grade C 10000 KG 1.0048 10,048.00 USD\nEPS grade D 10000 KG 1.0048 10,048.00 USD\nEPS grade E 10000 KG 1.0048 10,048.00 USD\nInvoice total 50,240.00 USD"
         }
       ],
       "triage_groups": [

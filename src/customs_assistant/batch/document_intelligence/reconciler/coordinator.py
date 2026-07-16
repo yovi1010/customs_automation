@@ -22,6 +22,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentReviewSchema,
     DocumentRole,
     DocumentType,
+    ExtractionRunStatus,
     GoodsLineCandidate,
     InvoiceLineMergeDiagnostic,
     InvoiceLineExtractionResult,
@@ -821,6 +822,7 @@ class DocumentReconciler(
                 schema=schema,
                 filename=filename,
                 source_type=source_type,
+                normalized_text=artifact.normalized_text,
                 extraction_agent=extraction_agent,
             )
         self._clear_layout_replaced_invoice_facts(bundle, extraction)
@@ -851,6 +853,7 @@ class DocumentReconciler(
         schema: DocumentReviewSchema,
         filename: str,
         source_type: str,
+        normalized_text: str,
         extraction_agent: DocumentObjectExtractionAgent,
     ) -> None:
         """Safely merge layout-derived goods lines with text-derived lines.
@@ -984,33 +987,33 @@ class DocumentReconciler(
             merged_candidates=merged_candidates,
             layout_count=layout_count,
             existing_count=existing_count,
+            normalized_text=normalized_text,
+            input_artifact_ids=extraction.input_artifact_ids,
         )
         bundle.declaration_facts.goods.lines = self._goods_declaration_lines_from_candidates(bundle.goods_candidates)
 
-    @staticmethod
     def _refresh_layout_invoice_line_extraction(
+        self,
         bundle: DocumentBundle,
         *,
         merged_candidates: Sequence[GoodsLineCandidate],
         layout_count: int,
         existing_count: int,
+        normalized_text: str,
+        input_artifact_ids: Sequence[str],
     ) -> None:
         """Refresh invoice-line diagnostics after layout rows replace candidates."""
 
         extraction = bundle.invoice_line_extraction
-        extraction.candidates = [candidate.model_copy(deep=True) for candidate in merged_candidates]
-        if extraction.candidates:
-            extraction.warnings = [
-                warning for warning in extraction.warnings if warning != "no_invoice_lines_extracted"
-            ]
-            extraction.state = InvoiceLineExtractionState.COMPLETE
-            extraction.coverage_invariants_passed = True
-            extraction.unresolved_gaps = []
+        candidate_copies = [candidate.model_copy(deep=True) for candidate in merged_candidates]
+        warnings = list(extraction.warnings)
+        if candidate_copies:
+            warnings = [warning for warning in warnings if warning != "no_invoice_lines_extracted"]
         strategy_name = "layout_schema_line_items"
-        extraction.strategy_attempts = [
+        strategy_attempts = [
             attempt for attempt in extraction.strategy_attempts if attempt.strategy_name != strategy_name
         ]
-        extraction.strategy_attempts.append(
+        strategy_attempts.append(
             InvoiceLineStrategyAttempt(
                 strategy_name=strategy_name,
                 status="accepted",
@@ -1020,7 +1023,8 @@ class DocumentReconciler(
                 reason="Accepted line-item rows from layout schema extraction.",
             )
         )
-        extraction.merge_diagnostics.append(
+        merge_diagnostics = [diagnostic.model_copy(deep=True) for diagnostic in extraction.merge_diagnostics]
+        merge_diagnostics.append(
             InvoiceLineMergeDiagnostic(
                 action="replaced",
                 strategy_name=strategy_name,
@@ -1030,6 +1034,59 @@ class DocumentReconciler(
                 ),
                 reason=("Layout artifact line items superseded or enriched the text-derived invoice-line candidates."),
             )
+        )
+        candidate_source_text = "\n".join(
+            provenance.excerpt
+            for candidate in candidate_copies
+            for provenance in candidate.provenance
+            if provenance.excerpt
+        )
+        source_text = normalized_text or candidate_source_text
+        source_filename = next(
+            (
+                provenance.source_document
+                for candidate in candidate_copies
+                for provenance in candidate.provenance
+                if provenance.source_document
+            ),
+            "layout-artifact",
+        )
+        document_id = extraction.document_id or self._invoice_extraction_document_id(
+            source_text,
+            filename=source_filename,
+        )
+        prior_gaps = list(
+            dict.fromkeys(
+                [
+                    *extraction.unresolved_gaps,
+                    *extraction.coverage.unresolved_gap_codes,
+                ]
+            )
+        )
+        applied_input_artifact_ids = list(
+            dict.fromkeys(
+                [
+                    *extraction.input_artifact_ids,
+                    *input_artifact_ids,
+                ]
+            )
+        )
+        bundle.invoice_line_extraction = self._build_current_invoice_line_extraction_result(
+            normalized_text=source_text,
+            document_id=document_id,
+            segment_id=extraction.segment_id,
+            candidates=candidate_copies,
+            tables=[table.model_copy(deep=True) for table in extraction.tables],
+            warnings=warnings,
+            strategy_attempts=strategy_attempts,
+            merge_diagnostics=merge_diagnostics,
+            state=(InvoiceLineExtractionState.COMPLETE if candidate_copies else InvoiceLineExtractionState.BLOCKED),
+            coverage_invariants_passed=bool(candidate_copies),
+            unresolved_gaps=prior_gaps,
+            input_artifact_ids=applied_input_artifact_ids,
+            prior_quantity_price_checks_passed=extraction.coverage.quantity_price_checks_passed,
+            prior_line_total_check_passed=extraction.coverage.line_total_check_passed,
+            prior_currency_check_passed=extraction.coverage.currency_check_passed,
         )
 
     @staticmethod
@@ -1529,9 +1586,7 @@ class DocumentReconciler(
             transport_evidence=transport_evidence,
             supporting_evidence_store=supporting_evidence_store,
             prior_customs_outputs=[
-                comparison
-                for child_bundle in child_bundles
-                for comparison in child_bundle.prior_customs_outputs
+                comparison for child_bundle in child_bundles for comparison in child_bundle.prior_customs_outputs
             ],
             declaration_facts=declaration_facts,
             missing_information=missing_information,
@@ -1540,14 +1595,37 @@ class DocumentReconciler(
                 confirmation for bundle in child_bundles for confirmation in bundle.confirmation_requests
             ],
             extraction_run_traces=[
-                trace
-                for child_bundle in child_bundles
-                for trace in child_bundle.extraction_run_traces
+                trace for child_bundle in child_bundles for trace in child_bundle.extraction_run_traces
             ],
+            schema_extraction_results=self._merge_schema_extraction_results(
+                child_bundles,
+            ),
         )
 
     @staticmethod
+    def _merge_schema_extraction_results(
+        child_bundles: Sequence[DocumentBundle],
+    ) -> list[SchemaExtractionResult]:
+        """Return child value-plus-coverage artifacts once, in source order."""
+
+        merged: list[SchemaExtractionResult] = []
+        seen: set[tuple[str, str | None, str | None, str]] = set()
+        for child_bundle in child_bundles:
+            for result in child_bundle.schema_extraction_results:
+                identity = (
+                    result.run_id or result.content_sha256,
+                    result.document_id,
+                    result.segment_id,
+                    result.extractor_profile_version,
+                )
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                merged.append(result.model_copy(deep=True))
+        return merged
+
     def _merge_invoice_line_extraction_results(
+        self,
         child_bundles: Sequence[DocumentBundle],
         *,
         candidates: Sequence[GoodsLineCandidate],
@@ -1555,25 +1633,20 @@ class DocumentReconciler(
     ) -> InvoiceLineExtractionResult:
         """Return diagnostics scoped to the reviewed primary-invoice segments."""
 
-        included_documents = {
-            segment.filename
-            for segment in primary_invoice_scope.included_segments
-        } if primary_invoice_scope is not None else set()
+        included_documents = (
+            {segment.filename for segment in primary_invoice_scope.included_segments}
+            if primary_invoice_scope is not None
+            else set()
+        )
         routed_bundles = [
             bundle
             for bundle in child_bundles
-            if any(
-                document.filename in included_documents
-                for document in bundle.documents
-            )
+            if any(document.filename in included_documents for document in bundle.documents)
         ]
         scoped_candidates = [
             candidate
             for candidate in candidates
-            if any(
-                provenance.source_document in included_documents
-                for provenance in candidate.provenance
-            )
+            if any(provenance.source_document in included_documents for provenance in candidate.provenance)
         ]
         child_states = [bundle.invoice_line_extraction.state for bundle in routed_bundles]
         unresolved_gaps = [gap for bundle in routed_bundles for gap in bundle.invoice_line_extraction.unresolved_gaps]
@@ -1593,8 +1666,53 @@ class DocumentReconciler(
             if InvoiceLineExtractionState.AMBIGUOUS_NEEDS_REVIEW in child_states
             else InvoiceLineExtractionState.COMPLETE
         )
-        return InvoiceLineExtractionResult(
-            candidates=[candidate.model_copy(deep=True) for candidate in scoped_candidates],
+        candidate_copies = [candidate.model_copy(deep=True) for candidate in scoped_candidates]
+        for candidate in candidate_copies:
+            for provenance in candidate.provenance:
+                if provenance.source_document_id:
+                    continue
+                source_identity = provenance.source_document or "primary-invoice-scope"
+                provenance.source_document_id = "doc-" + hashlib.sha256(source_identity.encode()).hexdigest()[:24]
+        source_text = "\n".join(
+            provenance.excerpt
+            for candidate in candidate_copies
+            for provenance in candidate.provenance
+            if provenance.excerpt
+        )
+        child_document_ids = sorted(
+            {
+                bundle.invoice_line_extraction.document_id
+                for bundle in routed_bundles
+                if bundle.invoice_line_extraction.document_id
+            }
+        )
+        document_id = (
+            "packet-" + hashlib.sha256("\x1f".join(child_document_ids).encode()).hexdigest()[:24]
+            if child_document_ids
+            else self._invoice_extraction_document_id(
+                source_text,
+                filename="primary-invoice-scope",
+            )
+        )
+        input_artifact_ids = list(
+            dict.fromkeys(
+                artifact_id
+                for bundle in routed_bundles
+                for artifact_id in [
+                    *bundle.invoice_line_extraction.input_artifact_ids,
+                    *(
+                        artifact_id
+                        for result in bundle.schema_extraction_results
+                        for artifact_id in result.input_artifact_ids
+                    ),
+                ]
+            )
+        )
+        return self._build_current_invoice_line_extraction_result(
+            normalized_text=source_text,
+            document_id=document_id,
+            segment_id=None,
+            candidates=candidate_copies,
             tables=[
                 table.model_copy(deep=True)
                 for bundle in routed_bundles
@@ -1612,8 +1730,9 @@ class DocumentReconciler(
                 for diagnostic in bundle.invoice_line_extraction.merge_diagnostics
             ],
             state=state,
-            coverage_invariants_passed=state == InvoiceLineExtractionState.COMPLETE,
+            coverage_invariants_passed=(state == InvoiceLineExtractionState.COMPLETE),
             unresolved_gaps=unresolved_gaps,
+            input_artifact_ids=input_artifact_ids,
         )
 
     def _demote_auto_primary_documents_after_explicit_selection(
@@ -1794,9 +1913,7 @@ class DocumentReconciler(
                     *bundle.invoice_line_extraction.candidates,
                 ]
             )
-            provenance_groups.extend(
-                fact.provenance for fact in self._bundle_evidence_facts(bundle)
-            )
+            provenance_groups.extend(fact.provenance for fact in self._bundle_evidence_facts(bundle))
             provenance_groups.extend(
                 row.source_provenance
                 for row in [
@@ -1827,6 +1944,12 @@ class DocumentReconciler(
                 document.page_range[0],
                 segment_id=document.segment_id,
             )
+        if record.document_id:
+            self._rebuild_current_extraction_after_input_metadata(
+                bundle,
+                document=document,
+                record=record,
+            )
         self._apply_prior_output_source_metadata(bundle, document)
         if hard_negative_reason is not None:
             self._downgrade_legal_evidence_hard_negative_bundle(
@@ -1847,6 +1970,196 @@ class DocumentReconciler(
             self._suppress_prior_customs_output_bundle(bundle, record)
         elif self._has_unconfirmed_material_triage_disagreement(document):
             self._downgrade_unconfirmed_material_triage_bundle(bundle, record)
+
+    def _rebuild_current_extraction_after_input_metadata(
+        self,
+        bundle: DocumentBundle,
+        *,
+        document: DocumentInput,
+        record: DocumentRecord,
+    ) -> None:
+        """Atomically restamp current extraction rows from authoritative metadata."""
+
+        artifact_ids = list(
+            dict.fromkeys(
+                [
+                    *record.source_artifact_ids,
+                    *(
+                        artifact.artifact_id
+                        for artifact in document.layout_artifacts
+                        if artifact.artifact_id
+                    ),
+                    *bundle.invoice_line_extraction.input_artifact_ids,
+                    *(
+                        artifact_id
+                        for result in bundle.schema_extraction_results
+                        for artifact_id in result.input_artifact_ids
+                    ),
+                ]
+            )
+        )
+        rebuilt_schema_results = self._rebuild_schema_extraction_results_after_input_metadata(
+            bundle.schema_extraction_results,
+            document=document,
+            record=record,
+            input_artifact_ids=artifact_ids,
+        )
+        extraction = bundle.invoice_line_extraction
+        if extraction.schema_version != "invoice_line_extraction_result.v2":
+            bundle.schema_extraction_results = rebuilt_schema_results
+            return
+
+        candidate_source = bundle.goods_candidates or extraction.candidates
+        candidate_copies = [candidate.model_copy(deep=True) for candidate in candidate_source]
+        for candidate in candidate_copies:
+            self._apply_authoritative_extraction_provenance(
+                candidate.provenance,
+                document=document,
+                record=record,
+            )
+        prior_gaps = list(
+            dict.fromkeys(
+                [
+                    *extraction.unresolved_gaps,
+                    *extraction.coverage.unresolved_gap_codes,
+                ]
+            )
+        )
+        status_override = (
+            extraction.status
+            if extraction.status
+            in {
+                ExtractionRunStatus.FAILED,
+                ExtractionRunStatus.NOT_CHECKED,
+            }
+            else None
+        )
+        rebuilt_invoice_extraction = self._build_current_invoice_line_extraction_result(
+            normalized_text=document.text,
+            document_id=record.document_id,
+            segment_id=document.segment_id or None,
+            candidates=candidate_copies,
+            tables=[table.model_copy(deep=True) for table in extraction.tables],
+            warnings=list(extraction.warnings),
+            strategy_attempts=[
+                attempt.model_copy(deep=True)
+                for attempt in extraction.strategy_attempts
+            ],
+            merge_diagnostics=[
+                diagnostic.model_copy(deep=True)
+                for diagnostic in extraction.merge_diagnostics
+            ],
+            state=extraction.state,
+            coverage_invariants_passed=extraction.coverage_invariants_passed,
+            unresolved_gaps=prior_gaps,
+            input_artifact_ids=artifact_ids,
+            force_recompute_identity=True,
+            status_override=status_override,
+            prior_quantity_price_checks_passed=(
+                extraction.coverage.quantity_price_checks_passed
+            ),
+            prior_line_total_check_passed=(
+                extraction.coverage.line_total_check_passed
+            ),
+            prior_currency_check_passed=extraction.coverage.currency_check_passed,
+        )
+        synchronized_candidates = [
+            candidate.model_copy(deep=True)
+            for candidate in rebuilt_invoice_extraction.candidates
+        ]
+        bundle.schema_extraction_results = rebuilt_schema_results
+        bundle.invoice_line_extraction = rebuilt_invoice_extraction
+        bundle.goods_candidates = [
+            candidate.model_copy(deep=True)
+            for candidate in synchronized_candidates
+        ]
+        bundle.merged_goods_candidates = [
+            candidate.model_copy(deep=True)
+            for candidate in synchronized_candidates
+        ]
+
+    def _rebuild_schema_extraction_results_after_input_metadata(
+        self,
+        results: Sequence[SchemaExtractionResult],
+        *,
+        document: DocumentInput,
+        record: DocumentRecord,
+        input_artifact_ids: Sequence[str],
+    ) -> list[SchemaExtractionResult]:
+        """Return current schema results restamped to authoritative coordinates."""
+
+        extraction_agent = DocumentObjectExtractionAgent(
+            enabled=False,
+            repair_enabled=False,
+        )
+        rebuilt: list[SchemaExtractionResult] = []
+        for result in results:
+            if result.schema_version != "schema_extraction_result.v2":
+                rebuilt.append(result.model_copy(deep=True))
+                continue
+            result_copy = result.model_copy(deep=True)
+            provenance_groups = [
+                result_copy.source_provenance,
+                *(
+                    value.source_provenance
+                    for value in [
+                        *result_copy.fields,
+                        *result_copy.totals,
+                        *result_copy.alternatives,
+                    ]
+                ),
+                *(item.source_provenance for item in result_copy.line_items),
+            ]
+            for provenance_group in provenance_groups:
+                self._apply_authoritative_extraction_provenance(
+                    provenance_group,
+                    document=document,
+                    record=record,
+                )
+            for item in result_copy.line_items:
+                item.candidate_id = ""
+                item.observation_ids = []
+                for provenance in item.source_provenance:
+                    provenance.observation_ids = []
+            rebuilt.append(
+                extraction_agent._finalize_schema_extraction_contract(
+                    result_copy,
+                    schema=get_review_schema(result_copy.document_type),
+                    filename=record.filename,
+                    ocr_text=document.text,
+                    document_id=record.document_id,
+                    segment_id=document.segment_id or None,
+                    input_artifact_ids=list(input_artifact_ids),
+                    source_table_count=result_copy.coverage.source_table_count,
+                    source_row_signal_count=(
+                        result_copy.coverage.source_row_signal_count
+                    ),
+                )
+            )
+        return rebuilt
+
+    def _apply_authoritative_extraction_provenance(
+        self,
+        provenance_items: Sequence[EvidenceProvenance],
+        *,
+        document: DocumentInput,
+        record: DocumentRecord,
+    ) -> None:
+        """Apply one document input's immutable document, segment, and page IDs."""
+
+        page_number = document.page_range[0] if document.page_range else None
+        for provenance in provenance_items:
+            provenance.source_document_id = record.document_id
+            provenance.source_segment_id = document.segment_id
+            if page_number is not None:
+                provenance.page_number = page_number
+            if not provenance.source_region:
+                provenance.source_region = self._source_region(
+                    page_number=provenance.page_number,
+                    table_id=provenance.table_id,
+                    row_number=provenance.row_number,
+                    line_number=provenance.line_number,
+                )
 
     @staticmethod
     def _has_unconfirmed_material_triage_disagreement(document: DocumentInput) -> bool:
@@ -1945,9 +2258,13 @@ class DocumentReconciler(
         bundle.goods_candidates = []
         bundle.merged_goods_candidates = []
         bundle.invoice_line_extraction = InvoiceLineExtractionResult()
-        bundle.declaration_facts = DeclarationFactBundle(
-            parties=parties,
-        ) if preserve_review_parties else DeclarationFactBundle()
+        bundle.declaration_facts = (
+            DeclarationFactBundle(
+                parties=parties,
+            )
+            if preserve_review_parties
+            else DeclarationFactBundle()
+        )
         bundle.valuation_evidence = ValuationEvidence()
         bundle.origin_evidence = DocumentOriginEvidence()
         bundle.transport_evidence = TransportEvidence()

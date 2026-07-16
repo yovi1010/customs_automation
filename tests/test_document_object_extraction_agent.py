@@ -17,6 +17,7 @@ from customs_assistant.batch.document_intelligence import (
     GoodsLineCandidate,
 )
 from customs_assistant.batch.document_intelligence.models import (
+    ExtractionRunStatus,
     SchemaExtractionResult,
     SchemaFieldValue,
     SchemaLineItem,
@@ -535,6 +536,110 @@ async def test_document_object_agent_enriches_sparse_invoice_bundle() -> None:
     assert bundle.goods_candidates[0].description == "Fresh oranges"
     assert bundle.goods_candidates[0].value == 1200.0
     assert bundle.goods_candidates[0].provenance[0].source_type == "llm_inferred"
+
+
+@pytest.mark.asyncio
+async def test_schema_trace_uses_conservative_finalized_result_status() -> None:
+    """A promoted value payload cannot leave a falsely complete run trace."""
+
+    base = DocumentReconciler().reconcile_text(
+        "Invoice\nUnstructured goods table follows",
+        filename="invoice.pdf",
+        source_type="mistral_ocr",
+    )
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=SchemaInvoiceProvider(),
+        enabled=True,
+        repair_enabled=False,
+    ).enrich_bundle(
+        ocr_text=INVOICE_OCR,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert len(bundle.schema_extraction_results) == 1
+    assert len(bundle.extraction_run_traces) == 1
+    result = bundle.schema_extraction_results[0]
+    trace = bundle.extraction_run_traces[0]
+    assert result.status == ExtractionRunStatus.NEEDS_REVIEW
+    assert trace.terminal_status == result.status
+    assert trace.run_id == result.run_id
+    assert result.unresolved_keys
+
+
+@pytest.mark.asyncio
+async def test_enriched_schema_bundle_survives_json_round_trip() -> None:
+    """Persisted value, coverage, row identity, and trace contracts reload together."""
+
+    base = DocumentReconciler().reconcile_text(
+        "Invoice\nUnstructured goods table follows",
+        filename="invoice.pdf",
+        source_type="mistral_ocr",
+    )
+    bundle = await DocumentObjectExtractionAgent(
+        llm_provider=SchemaInvoiceProvider(),
+        enabled=True,
+        repair_enabled=False,
+    ).enrich_bundle(
+        ocr_text=INVOICE_OCR,
+        base_bundle=base,
+        filename="invoice.pdf",
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    restored = DocumentBundle.model_validate_json(bundle.model_dump_json())
+
+    assert restored == bundle
+    assert restored.schema_extraction_results[0].content_sha256 == (
+        bundle.schema_extraction_results[0].content_sha256
+    )
+    assert restored.schema_extraction_results[0].coverage.candidate_row_ids == (
+        bundle.schema_extraction_results[0].coverage.candidate_row_ids
+    )
+
+
+def test_schema_line_provenance_allocates_blank_and_repeated_rows_uniquely() -> None:
+    """Blank fallbacks and repeated visible rows receive distinct source identities."""
+
+    ocr_text = "\nHeader\nRepeated goods 1 10\nRepeated goods 1 10"
+    extraction = SchemaExtractionResult(
+        line_items=[
+            SchemaLineItem(),
+            SchemaLineItem(
+                description="Repeated goods",
+                source_excerpt="Repeated goods 1 10",
+            ),
+            SchemaLineItem(
+                description="Repeated goods",
+                source_excerpt="Repeated goods 1 10",
+            ),
+        ]
+    )
+    agent = DocumentObjectExtractionAgent(enabled=False)
+    agent._attach_extraction_provenance(
+        extraction,
+        filename="invoice.pdf",
+        ocr_text=ocr_text,
+    )
+
+    assert [item.source_line_index for item in extraction.line_items] == [5, 3, 4]
+    assert extraction.line_items[0].source_provenance[0].source_type == (
+        "llm_extraction_sequence_fallback"
+    )
+    finalized = agent._finalize_schema_extraction_contract(
+        extraction,
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        filename="invoice.pdf",
+        ocr_text=ocr_text,
+        document_id="doc-source-allocation",
+    )
+
+    candidate_ids = [item.candidate_id for item in finalized.line_items]
+    source_row_ids = [item.source_row_id for item in finalized.row_inventory]
+    assert len(candidate_ids) == len(set(candidate_ids)) == 3
+    assert len(source_row_ids) == len(set(source_row_ids)) == 3
+    assert "candidate_source_identity_missing" in finalized.coverage.unresolved_gap_codes
 
 
 @pytest.mark.asyncio
