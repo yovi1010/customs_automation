@@ -5786,6 +5786,90 @@ def _present_facts(*facts: DeclarationFact | None) -> list[DeclarationFact]:
     return [fact for fact in facts if fact is not None]
 
 
+class InsuranceAmountSemanticLevel(StrEnum):
+    """Economic meaning of an amount printed on an insurance document."""
+
+    INSURED_VALUE = "insured_value"
+    PREMIUM_OR_COST = "premium_or_cost"
+
+
+class InsuranceInclusionDecision(StrEnum):
+    """Human-reviewed treatment of an insurance premium in valuation."""
+
+    PENDING = "pending"
+    INCLUDE = "include"
+    EXCLUDE = "exclude"
+    ALREADY_INCLUDED = "already_included"
+
+
+class InsuranceMonetaryFact(BaseModel):
+    """One insurance amount with explicit semantics and review state.
+
+    Args:
+        amount: Source-backed monetary fact.
+        currency: Normalized source currency.
+        semantic_level: Whether the amount is insured value or premium/cost.
+        inclusion_decision: Explicit reviewer treatment; insured values can
+            never be marked for inclusion.
+        reviewer_command_id: Audit command authorizing a non-pending decision.
+    """
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    amount: EvidenceFact
+    currency: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
+    semantic_level: InsuranceAmountSemanticLevel
+    inclusion_decision: InsuranceInclusionDecision = InsuranceInclusionDecision.PENDING
+    reviewer_command_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_inclusion_boundary(self) -> "InsuranceMonetaryFact":
+        """Reject unaudited or semantically invalid inclusion decisions."""
+
+        if self.inclusion_decision is not InsuranceInclusionDecision.PENDING and not self.reviewer_command_id:
+            raise ValueError("reviewed insurance inclusion decision requires reviewer_command_id")
+        if (
+            self.semantic_level is InsuranceAmountSemanticLevel.INSURED_VALUE
+            and self.inclusion_decision is InsuranceInclusionDecision.INCLUDE
+        ):
+            raise ValueError("insured value cannot be included as insurance premium or cost")
+        if not self.amount.provenance:
+            raise ValueError("insurance monetary fact requires source provenance")
+        return self
+
+
+class InsuranceEvidence(BaseModel):
+    """Typed facts extracted from one insurance certificate or policy."""
+
+    insured_value: InsuranceMonetaryFact | None = None
+    premium_or_cost: InsuranceMonetaryFact | None = None
+    coverage_start: EvidenceFact | None = None
+    invoice_reference: EvidenceFact | None = None
+    shipment_reference: EvidenceFact | None = None
+    insured_party: EvidenceFact | None = None
+    goods_description: EvidenceFact | None = None
+    route_from: EvidenceFact | None = None
+    route_to: EvidenceFact | None = None
+
+    def facts(self) -> list[EvidenceFact]:
+        """Return all source facts carried by this insurance record."""
+
+        facts = [
+            self.coverage_start,
+            self.invoice_reference,
+            self.shipment_reference,
+            self.insured_party,
+            self.goods_description,
+            self.route_from,
+            self.route_to,
+        ]
+        if self.insured_value is not None:
+            facts.append(self.insured_value.amount)
+        if self.premium_or_cost is not None:
+            facts.append(self.premium_or_cost.amount)
+        return [fact for fact in facts if fact is not None]
+
+
 class ValuationEvidence(BaseModel):
     """Valuation-related facts extracted from shipment documents."""
 
@@ -5794,6 +5878,7 @@ class ValuationEvidence(BaseModel):
     named_place: EvidenceFact | None = None
     freight_amounts: list[EvidenceFact] = Field(default_factory=list)
     insurance_amounts: list[EvidenceFact] = Field(default_factory=list)
+    insurance_documents: list[InsuranceEvidence] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)
 
 

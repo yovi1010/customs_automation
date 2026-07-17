@@ -579,6 +579,91 @@ _TRANSPORT_FIELDS = [
 ]
 
 
+_INSURANCE_FIELDS = [
+    _field(
+        "insurance.insured_value",
+        "Insured value (coverage limit)",
+        ReviewFieldType.MONEY,
+        material=True,
+        section=ReviewUiSection.TOTALS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insured_value",
+    ),
+    _field(
+        "insurance.premium_or_cost",
+        "Insurance premium / cost",
+        ReviewFieldType.MONEY,
+        material=True,
+        section=ReviewUiSection.TOTALS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_premium_or_cost",
+    ),
+    _field(
+        "currency.insurance_currency",
+        "Insurance currency",
+        ReviewFieldType.CURRENCY,
+        material=True,
+        section=ReviewUiSection.TOTALS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_currency",
+    ),
+    _field(
+        "insurance.coverage_start",
+        "Coverage start",
+        ReviewFieldType.DATE,
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_coverage_start",
+    ),
+    _field(
+        "insurance.invoice_reference",
+        "Invoice reference",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_invoice_reference",
+    ),
+    _field(
+        "insurance.shipment_reference",
+        "Shipment reference",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_shipment_reference",
+    ),
+    _field(
+        "insurance.insured_party",
+        "Insured party",
+        section=ReviewUiSection.PARTIES,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insured_party",
+    ),
+    _field(
+        "insurance.goods_description",
+        "Insured goods",
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insured_goods",
+    ),
+    _field(
+        "insurance.route_from",
+        "Coverage route from",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_route_from",
+    ),
+    _field(
+        "insurance.route_to",
+        "Coverage route to",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_route_to",
+    ),
+]
+
+
 _PACKING_FIELDS = [
     _field(
         "reference.invoice_number",
@@ -1052,7 +1137,7 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.INSURANCE_CERTIFICATE,
         role=DocumentRole.SUPPORTING_VALUATION,
         title="Insurance certificate",
-        fields=_TRANSPORT_FIELDS,
+        fields=_INSURANCE_FIELDS,
     ),
     DocumentType.PACKING_LIST: DocumentReviewSchema(
         document_type=DocumentType.PACKING_LIST,

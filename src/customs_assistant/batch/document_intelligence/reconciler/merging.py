@@ -46,6 +46,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    InsuranceAmountSemanticLevel,
+    InsuranceInclusionDecision,
     PackageContainerRow,
     PrimaryInvoiceScope,
     PrimaryInvoiceScopeSegment,
@@ -886,6 +888,9 @@ class ReconcilerMergingMixin:
                     source_types_by_document,
                     source_roles_by_document,
                 )
+            )
+            evidence.insurance_documents.extend(
+                item.model_copy(deep=True) for item in bundle.valuation_evidence.insurance_documents
             )
             for missing in bundle.valuation_evidence.missing_fields:
                 if missing not in missing_seen:
@@ -2407,6 +2412,10 @@ class ReconcilerMergingMixin:
                 )
                 charge_links.append(charge_link)
                 document_link = links_by_source_id.get(evidence.source_document_id)
+                inclusion_reviewed = (
+                    record.document_type is not DocumentType.INSURANCE_CERTIFICATE
+                    or self._insurance_inclusion_reviewed(bundle, evidence)
+                )
                 transaction_targets = (
                     transaction_ids
                     if document_link is not None
@@ -2414,6 +2423,7 @@ class ReconcilerMergingMixin:
                     and document_link.scope == DocumentLinkScope.SHIPMENT.value
                     and DocumentEvidenceUse.VALUATION.value in document_link.usable_for
                     and len(transaction_ids) == 1
+                    and inclusion_reviewed
                     else []
                 )
                 allocations.append(
@@ -2426,6 +2436,33 @@ class ReconcilerMergingMixin:
                     )
                 )
         return charge_entities, charge_links, allocations
+
+    def _insurance_inclusion_reviewed(
+        self,
+        bundle: DocumentBundle | None,
+        evidence: _ReconciledChargeEvidence,
+    ) -> bool:
+        """Return whether a typed premium has an auditable inclusion decision."""
+
+        if bundle is None:
+            return False
+        for insurance_document in bundle.valuation_evidence.insurance_documents:
+            premium = insurance_document.premium_or_cost
+            if (
+                premium is None
+                or premium.semantic_level is not InsuranceAmountSemanticLevel.PREMIUM_OR_COST
+                or premium.inclusion_decision is InsuranceInclusionDecision.PENDING
+                or not premium.reviewer_command_id
+            ):
+                continue
+            amount = self._exact_charge_amount(premium.amount.value)
+            if (
+                amount is not None
+                and amount.value == evidence.amount.value
+                and amount.currency == evidence.amount.currency
+            ):
+                return True
+        return False
 
     def _charge_evidence_for_record(
         self,

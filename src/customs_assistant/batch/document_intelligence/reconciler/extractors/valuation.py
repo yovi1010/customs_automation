@@ -27,6 +27,9 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    InsuranceAmountSemanticLevel,
+    InsuranceEvidence,
+    InsuranceMonetaryFact,
     TransportEvidence,
     ValuationEvidence,
 )
@@ -115,6 +118,230 @@ class ValuationExtractorMixin:
         r"euro|gbp|pounds?|bgn|leva?)\s*%?\s*20\b",
         flags=re.IGNORECASE,
     )
+
+    _INSURED_VALUE_LABEL_RE = re.compile(
+        r"\b(?:insured\s+(?:value|amount|sum)|sum\s+insured|amount\s+insured)\b",
+        flags=re.IGNORECASE,
+    )
+    _INSURANCE_PREMIUM_LABEL_RE = re.compile(
+        r"\b(?:insurance\s+(?:premium|cost)|premium|cost\s+of\s+insurance)\b",
+        flags=re.IGNORECASE,
+    )
+    _INSURANCE_REFERENCE_PATTERNS = {
+        "invoice_reference": re.compile(
+            r"\b(?:invoice\s*(?:no\.?|number|reference|ref\.?)|inv\.?\s*no\.?)\s*[:#-]?\s*"
+            r"(?P<value>[A-Z0-9][A-Z0-9./_-]{2,})",
+            flags=re.IGNORECASE,
+        ),
+        "shipment_reference": re.compile(
+            r"\b(?:shipment\s*(?:reference|ref\.?)|b/?l\s*(?:no\.?|number|reference|ref\.?)|"
+            r"bill\s+of\s+lading\s*(?:no\.?|number|reference))\s*[:#-]?\s*"
+            r"(?P<value>[A-Z0-9][A-Z0-9./_-]{2,})",
+            flags=re.IGNORECASE,
+        ),
+    }
+
+    def _extract_insurance_evidence(
+        self,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        document_type: DocumentType,
+    ) -> InsuranceEvidence | None:
+        """Extract semantically separated facts from an insurance document."""
+
+        if document_type is not DocumentType.INSURANCE_CERTIFICATE:
+            return None
+        evidence = InsuranceEvidence()
+        for line_number, raw_line in enumerate(normalized_text.splitlines(), 1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            amount_text = self._amount_text_from_line(line)
+            if amount_text and self._INSURED_VALUE_LABEL_RE.search(line):
+                evidence.insured_value = self._insurance_monetary_fact(
+                    key="insurance.insured_value",
+                    label="Insured value",
+                    amount_text=amount_text,
+                    line=line,
+                    line_number=line_number,
+                    filename=filename,
+                    source_type=source_type,
+                    semantic_level=InsuranceAmountSemanticLevel.INSURED_VALUE,
+                )
+                continue
+            if amount_text and self._INSURANCE_PREMIUM_LABEL_RE.search(line):
+                evidence.premium_or_cost = self._insurance_monetary_fact(
+                    key="insurance.premium_or_cost",
+                    label="Insurance premium or cost",
+                    amount_text=amount_text,
+                    line=line,
+                    line_number=line_number,
+                    filename=filename,
+                    source_type=source_type,
+                    semantic_level=InsuranceAmountSemanticLevel.PREMIUM_OR_COST,
+                )
+                continue
+            for field_name, pattern in self._INSURANCE_REFERENCE_PATTERNS.items():
+                if match := pattern.search(line):
+                    setattr(
+                        evidence,
+                        field_name,
+                        self._insurance_evidence_fact(
+                            key=f"insurance.{field_name}",
+                            label=field_name.replace("_", " ").title(),
+                            value=match.group("value").strip(" .,:;"),
+                            line=line,
+                            line_number=line_number,
+                            filename=filename,
+                            source_type=source_type,
+                            confidence_key="insurance_reference",
+                        ),
+                    )
+                    break
+            else:
+                if match := re.search(
+                    r"\bcoverage\s+(?:start|from|effective\s+date)\s*[:#-]?\s*"
+                    r"(?P<value>\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{4})",
+                    line,
+                    flags=re.IGNORECASE,
+                ):
+                    evidence.coverage_start = self._insurance_evidence_fact(
+                        key="insurance.coverage_start",
+                        label="Coverage start",
+                        value=match.group("value"),
+                        line=line,
+                        line_number=line_number,
+                        filename=filename,
+                        source_type=source_type,
+                        confidence_key="insurance_reference",
+                    )
+                elif match := re.search(
+                    r"\binsured\s+party\s*[:#-]?\s*(?P<value>.+)$",
+                    line,
+                    flags=re.IGNORECASE,
+                ):
+                    evidence.insured_party = self._insurance_evidence_fact(
+                        key="insurance.insured_party",
+                        label="Insured party",
+                        value=match.group("value").strip(),
+                        line=line,
+                        line_number=line_number,
+                        filename=filename,
+                        source_type=source_type,
+                        confidence_key="insurance_context",
+                    )
+                elif match := re.search(
+                    r"\bgoods(?:\s+description)?\s*[:#-]?\s*(?P<value>.+)$",
+                    line,
+                    flags=re.IGNORECASE,
+                ):
+                    evidence.goods_description = self._insurance_evidence_fact(
+                        key="insurance.goods_description",
+                        label="Insured goods",
+                        value=match.group("value").strip(),
+                        line=line,
+                        line_number=line_number,
+                        filename=filename,
+                        source_type=source_type,
+                        confidence_key="insurance_context",
+                    )
+                elif match := re.search(
+                    r"\broute\s*[:#-]?\s*(?P<from>[^|;,]+?)\s+to\s+(?P<to>[^|;,]+)$",
+                    line,
+                    flags=re.IGNORECASE,
+                ):
+                    evidence.route_from = self._insurance_evidence_fact(
+                        key="insurance.route_from",
+                        label="Insurance route from",
+                        value=match.group("from").strip(),
+                        line=line,
+                        line_number=line_number,
+                        filename=filename,
+                        source_type=source_type,
+                        confidence_key="insurance_context",
+                    )
+                    evidence.route_to = self._insurance_evidence_fact(
+                        key="insurance.route_to",
+                        label="Insurance route to",
+                        value=match.group("to").strip(),
+                        line=line,
+                        line_number=line_number,
+                        filename=filename,
+                        source_type=source_type,
+                        confidence_key="insurance_context",
+                    )
+        return evidence if evidence.facts() else None
+
+    def _insurance_monetary_fact(
+        self,
+        *,
+        key: str,
+        label: str,
+        amount_text: str,
+        line: str,
+        line_number: int,
+        filename: str,
+        source_type: str,
+        semantic_level: InsuranceAmountSemanticLevel,
+    ) -> InsuranceMonetaryFact:
+        """Build one typed insurance amount from a labeled source line."""
+
+        currency = self._currency_from_text(amount_text) or ""
+        fact = self._insurance_evidence_fact(
+            key=key,
+            label=label,
+            value=amount_text,
+            line=line,
+            line_number=line_number,
+            filename=filename,
+            source_type=source_type,
+            confidence_key="insurance_amount",
+            material=True,
+            requires_confirmation=True,
+        )
+        return InsuranceMonetaryFact(
+            amount=fact,
+            currency=currency,
+            semantic_level=semantic_level,
+        )
+
+    @staticmethod
+    def _insurance_evidence_fact(
+        *,
+        key: str,
+        label: str,
+        value: str,
+        line: str,
+        line_number: int,
+        filename: str,
+        source_type: str,
+        confidence_key: str,
+        material: bool = False,
+        requires_confirmation: bool = False,
+    ) -> EvidenceFact:
+        """Build a source-anchored insurance evidence fact."""
+
+        confidence = reconciler_confidence(confidence_key)
+        return EvidenceFact(
+            key=key,
+            value=value,
+            label=label,
+            confidence=confidence,
+            provenance=[
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path=key,
+                    excerpt=line[:240],
+                    line_number=line_number,
+                    confidence=confidence,
+                )
+            ],
+            material=material,
+            requires_confirmation=requires_confirmation,
+        )
 
     def _extract_freight_amounts(
         self,

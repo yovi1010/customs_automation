@@ -8,13 +8,15 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationGoodsLine,
     DocumentBundle,
     DocumentType,
+    InsuranceInclusionDecision,
+    InsuranceMonetaryFact,
     SupportingDocumentEvidenceItem,
     SupportingEvidenceBucket,
 )
@@ -301,7 +303,14 @@ class _FreightMapping:
 @dataclass(frozen=True)
 class _InsuranceMapping:
     insurance_cost: Decimal | None = None
-    status: str = "missing"
+    status: Literal[
+        "confirmed_zero",
+        "premium_observed",
+        "included_in_price",
+        "excluded",
+        "missing",
+        "needs_review",
+    ] = "missing"
     notes: tuple[str, ...] = ()
 
 
@@ -862,6 +871,7 @@ def _valuation_charge_decisions_from_bundle(
         None,
     )
     for index, insurance in enumerate(insurance_candidates):
+        typed_insurance = _typed_insurance_amount_for_candidate(bundle, insurance)
         decisions.append(
             _insurance_charge_decision(
                 insurance,
@@ -871,6 +881,11 @@ def _valuation_charge_decisions_from_bundle(
                 multiple=len(insurance_candidates) > 1,
                 consumed=index == first_linked_insurance_index,
                 route_legs=route_legs,
+                inclusion_decision=(
+                    typed_insurance.inclusion_decision
+                    if typed_insurance is not None
+                    else InsuranceInclusionDecision.PENDING
+                ),
             )
         )
 
@@ -1492,6 +1507,7 @@ def _insurance_charge_decision(
     multiple: bool,
     consumed: bool,
     route_legs: list[ShipmentRouteLeg],
+    inclusion_decision: InsuranceInclusionDecision = InsuranceInclusionDecision.PENDING,
 ) -> DeclarationValuationChargeDecision:
     """Build one source-backed insurance treatment decision."""
 
@@ -1538,6 +1554,11 @@ def _insurance_charge_decision(
     insured_value = _insurance_fact_is_insured_amount(insurance)
     currency_conflict = bool(currency and insurance.currency and insurance.currency != currency)
     unconsumed = not border_insurance_included and not price_includes_insurance and not consumed
+    inclusion_pending = inclusion_decision is InsuranceInclusionDecision.PENDING
+    inclusion_excluded = inclusion_decision is InsuranceInclusionDecision.EXCLUDE
+    explicitly_included = inclusion_decision is InsuranceInclusionDecision.INCLUDE
+    explicitly_already_included = inclusion_decision is InsuranceInclusionDecision.ALREADY_INCLUDED
+    evidence_confirmation_pending = insurance.requires_confirmation and inclusion_pending
     reason = _charge_evidence_reason(
         (
             "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
@@ -1549,6 +1570,8 @@ def _insurance_charge_decision(
             if incoterm_scope_review and not insured_value
             else "Confirm that the source amount is an insurance premium rather than the insured goods value."
             if insured_value
+            else "Confirm whether this insurance premium should be included, excluded, or treated as already included."
+            if inclusion_pending
             else "Insurance to the EU border is an Article 71 addition when not included in price."
         ),
         insurance,
@@ -1574,15 +1597,22 @@ def _insurance_charge_decision(
         decision=(
             "review_required"
             if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            else "exclude"
+            if inclusion_excluded
             else "already_included"
-            if border_insurance_included
+            if border_insurance_included or explicitly_already_included
+            else "review_required"
+            if inclusion_pending
             else "include"
+            if explicitly_included
+            else "review_required"
         ),
         reason=reason,
         legal_category="UCC Article 71(1)(e)(i)",
         review_required=(
             insured_value
-            or insurance.requires_confirmation
+            or inclusion_pending
+            or evidence_confirmation_pending
             or currency_conflict
             or unconsumed
             or incoterm_scope_review
@@ -1596,27 +1626,52 @@ def _insurance_charge_decision(
         border_scope=(route_context.border_scope if route_context.route_leg_id else "eu_border"),
         first_destination_scope=route_context.first_destination_scope,
         evidence_refs=list(insurance.evidence_refs),
+        amount_semantic_level="insured_value" if insured_value else "premium_or_cost",
+        inclusion_decision=(
+            "pending"
+            if insured_value
+            else "exclude"
+            if inclusion_excluded
+            else "already_included"
+            if border_insurance_included or explicitly_already_included
+            else "pending"
+            if inclusion_pending
+            else "include"
+        ),
         customs_value_decision=(
             "review_required"
             if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            else "exclude"
+            if inclusion_excluded
             else "already_included"
-            if border_insurance_included
+            if border_insurance_included or explicitly_already_included
+            else "review_required"
+            if inclusion_pending
             else "include"
+            if explicitly_included
+            else "review_required"
         ),
         import_vat_decision=(
             "review_required"
             if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            else "exclude"
+            if inclusion_excluded
+            else "already_included"
+            if border_insurance_included or explicitly_already_included
+            else "review_required"
+            if inclusion_pending
             else "already_included"
         ),
         customs_value_reason=reason,
         import_vat_reason=(
             "Confirm the source is an insurance premium and verify its import-VAT treatment."
-            if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            if insured_value or inclusion_pending or currency_conflict or unconsumed or incoterm_scope_review
             else "The insurance is already represented in customs value and must not be added twice to import VAT."
         ),
         customs_value_review_required=(
             insured_value
-            or insurance.requires_confirmation
+            or inclusion_pending
+            or evidence_confirmation_pending
             or currency_conflict
             or unconsumed
             or incoterm_scope_review
@@ -1624,7 +1679,8 @@ def _insurance_charge_decision(
         ),
         import_vat_review_required=(
             insured_value
-            or insurance.requires_confirmation
+            or inclusion_pending
+            or evidence_confirmation_pending
             or currency_conflict
             or unconsumed
             or incoterm_scope_review
@@ -2180,7 +2236,13 @@ def _insurance_mapping_from_bundle(
             notes=("insurance_confirmed_zero=explicit_not_insured_evidence",),
         )
     if insurance is None:
+        if insurance_candidates:
+            return _InsuranceMapping(
+                status="needs_review",
+                notes=("insurance_transaction_scope_review_required",),
+            )
         return _InsuranceMapping()
+    typed_insurance = _typed_insurance_amount_for_candidate(bundle, insurance)
     if _insurance_fact_is_insured_amount(insurance):
         return _InsuranceMapping(
             status="needs_review",
@@ -2204,6 +2266,31 @@ def _insurance_mapping_from_bundle(
                 (f"insurance_premium_observed={_format_decimal(insurance.amount)} {insurance.currency}"),
             ),
         )
+    if typed_insurance is None:
+        return _InsuranceMapping(
+            status="needs_review",
+            notes=("insurance_semantic_level_and_inclusion_decision_required",),
+        )
+    if not insurance.currency or not insurance.source_document or not insurance.evidence_refs:
+        return _InsuranceMapping(
+            status="needs_review",
+            notes=("insurance_currency_scope_source_and_semantic_level_required",),
+        )
+    if typed_insurance.inclusion_decision is InsuranceInclusionDecision.PENDING:
+        return _InsuranceMapping(
+            status="needs_review",
+            notes=("insurance_inclusion_decision_required",),
+        )
+    if typed_insurance.inclusion_decision is InsuranceInclusionDecision.EXCLUDE:
+        return _InsuranceMapping(
+            status="excluded",
+            notes=("insurance_excluded_by_reviewed_inclusion_decision",),
+        )
+    if typed_insurance.inclusion_decision is InsuranceInclusionDecision.ALREADY_INCLUDED:
+        return _InsuranceMapping(
+            status="included_in_price",
+            notes=("insurance_already_included_by_reviewed_inclusion_decision",),
+        )
     if currency and insurance.currency and insurance.currency != currency:
         return _InsuranceMapping(
             status="needs_review",
@@ -2214,6 +2301,32 @@ def _insurance_mapping_from_bundle(
         status="premium_observed",
         notes=(f"insurance_premium_mapped={_format_decimal(insurance.amount)} {insurance.currency}",),
     )
+
+
+def _typed_insurance_amount_for_candidate(
+    bundle: DocumentBundle,
+    candidate: _MoneyCandidate,
+) -> InsuranceMonetaryFact | None:
+    """Return the typed premium contract corresponding to one money candidate."""
+
+    candidate_identity = _money_candidate_source_identity(candidate)
+    for insurance_document in bundle.valuation_evidence.insurance_documents:
+        typed_amount = insurance_document.premium_or_cost
+        if typed_amount is None:
+            continue
+        typed_candidate = _money_candidate_from_evidence_fact(
+            typed_amount.amount,
+            fallback_currency=typed_amount.currency,
+        )
+        if typed_candidate is None:
+            continue
+        if (
+            typed_candidate.amount == candidate.amount
+            and typed_candidate.currency == candidate.currency
+            and _money_candidate_source_identity(typed_candidate) == candidate_identity
+        ):
+            return typed_amount
+    return None
 
 
 def _explicit_zero_insurance_candidate(

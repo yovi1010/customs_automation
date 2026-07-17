@@ -370,7 +370,7 @@ def test_manual_sku_text_cannot_impersonate_a_typed_shipment_reference() -> None
 
 
 def test_reconcile_documents_builds_exact_service_and_insurance_charges() -> None:
-    """Linked exact valuation documents create transaction charge allocations."""
+    """Insurance needs inclusion review after exact transaction linkage."""
 
     bundle = DocumentReconciler(parallel_enabled=False).reconcile_documents(
         [
@@ -422,11 +422,19 @@ def test_reconcile_documents_builds_exact_service_and_insurance_charges() -> Non
         entity.entity_id for entity in bundle.entity_graph.entities if entity.entity_type is GraphEntityType.TRANSACTION
     )
     assert len(bundle.entity_graph.charge_allocations) == 2
+    allocations = {
+        result.field_key: result
+        for result in bundle.entity_graph.charge_allocations
+    }
+    service = allocations["valuation.service_amount"]
+    assert service.decision is AllocationDecision.APPROVED
+    assert service.allocations[0].target_entity_id == transaction_id
+    insurance = allocations["valuation.insurance_amount"]
+    assert insurance.decision is AllocationDecision.NEEDS_REVIEW
+    assert insurance.allocations == ()
+    assert insurance.source_amount is not None
     assert all(
-        result.decision is AllocationDecision.APPROVED
-        and result.allocations[0].target_entity_id == transaction_id
-        and result.source_amount is not None
-        and result.source_amount.currency == "EUR"
+        result.source_amount is not None and result.source_amount.currency == "EUR"
         for result in bundle.entity_graph.charge_allocations
     )
     assert {

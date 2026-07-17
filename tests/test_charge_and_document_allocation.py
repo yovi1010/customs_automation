@@ -13,6 +13,12 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
     PacketEntityGraph,
     allocate_charge,
 )
+from customs_assistant.batch.document_intelligence.models import (
+    InsuranceAmountSemanticLevel,
+    InsuranceInclusionDecision,
+    InsuranceMonetaryFact,
+)
+from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 from customs_assistant.core.observations import ExactCustomsNumber
 
 
@@ -64,6 +70,46 @@ def test_ambiguous_multi_target_allocation_requires_review() -> None:
     assert result.allocations == ()
     assert result.review_reason == "allocation_basis_missing"
     assert result.source_amount == _amount("50.00")
+
+
+def test_insurance_amount_semantics_remain_separate_from_charge_allocation() -> None:
+    """Allocation authority cannot turn insured value into an includable cost."""
+
+    insured_value = EvidenceFact(
+        key="insurance.insured_value",
+        value="46,044.90 USD",
+        provenance=[
+            EvidenceProvenance(
+                source_document="insurance-certificate.pdf",
+                source_type="synthetic",
+                field_path="insurance.insured_value",
+                excerpt="Insured Value: USD 46,044.90",
+            )
+        ],
+    )
+    with pytest.raises(ValidationError, match="insured value cannot be included"):
+        InsuranceMonetaryFact(
+            amount=insured_value,
+            currency="USD",
+            semantic_level=InsuranceAmountSemanticLevel.INSURED_VALUE,
+            inclusion_decision=InsuranceInclusionDecision.INCLUDE,
+            reviewer_command_id="review-command-set8-005",
+        )
+
+    premium = insured_value.model_copy(
+        update={
+            "key": "insurance.premium_or_cost",
+            "value": "125.00 USD",
+        },
+        deep=True,
+    )
+    with pytest.raises(ValidationError, match="requires reviewer_command_id"):
+        InsuranceMonetaryFact(
+            amount=premium,
+            currency="USD",
+            semantic_level=InsuranceAmountSemanticLevel.PREMIUM_OR_COST,
+            inclusion_decision=InsuranceInclusionDecision.INCLUDE,
+        )
 
 
 def test_deterministic_allocation_without_source_authority_requires_review() -> None:

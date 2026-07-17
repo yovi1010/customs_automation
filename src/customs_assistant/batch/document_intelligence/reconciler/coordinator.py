@@ -637,6 +637,12 @@ class DocumentReconciler(
             language_codes=language_codes,
             document_type=document_record.document_type,
         )
+        insurance_evidence = self._extract_insurance_evidence(
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            document_type=document_record.document_type,
+        )
         if self._is_instruction_only_certificate_page(document_record, normalized_text):
             invoice_line_extraction = InvoiceLineExtractionResult(
                 warnings=["invoice_line_extraction_skipped_instruction_page"]
@@ -667,7 +673,15 @@ class DocumentReconciler(
             language_codes=language_codes,
         )
 
-        valuation_evidence = ValuationEvidence(freight_amounts=freight_facts)
+        valuation_evidence = ValuationEvidence(
+            freight_amounts=freight_facts,
+            insurance_amounts=(
+                [insurance_evidence.premium_or_cost.amount]
+                if insurance_evidence is not None and insurance_evidence.premium_or_cost is not None
+                else []
+            ),
+            insurance_documents=[insurance_evidence] if insurance_evidence is not None else [],
+        )
         declaration_facts = self._extract_declaration_facts(
             normalized_text,
             filename=filename,
@@ -694,6 +708,51 @@ class DocumentReconciler(
             )
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
+
+        if insurance_evidence is not None and insurance_evidence.insured_value is not None:
+            if insurance_evidence.premium_or_cost is None:
+                missing_information.append("insurance.premium_or_cost")
+                confirmations.append(
+                    ConfirmationRequest(
+                        confirmation_id=self._insurance_confirmation_id(
+                            "premium_or_cost_missing",
+                            filename,
+                        ),
+                        field_key="insurance.premium_or_cost",
+                        proposed_value="",
+                        question=(
+                            "Provide the insurance premium or cost, or explicitly confirm that no separate "
+                            "insurance amount should enter customs valuation."
+                        ),
+                        reason=(
+                            "The source states an insured value, which is a coverage limit and not the "
+                            "insurance premium or includable valuation adjustment."
+                        ),
+                        evidence=[insurance_evidence.insured_value.amount],
+                        required=True,
+                    )
+                )
+        if insurance_evidence is not None and insurance_evidence.premium_or_cost is not None:
+            confirmations.append(
+                ConfirmationRequest(
+                    confirmation_id=self._insurance_confirmation_id(
+                        "premium_inclusion",
+                        filename,
+                    ),
+                    field_key="insurance.inclusion_decision",
+                    proposed_value=insurance_evidence.premium_or_cost.amount.value,
+                    question=(
+                        "Confirm whether this source-backed insurance premium or cost should be included, "
+                        "excluded, or treated as already included in the transaction price."
+                    ),
+                    reason=(
+                        "Insurance amounts require reviewed transaction scope and price-inclusion treatment "
+                        "before valuation arithmetic."
+                    ),
+                    evidence=[insurance_evidence.premium_or_cost.amount],
+                    required=True,
+                )
+            )
 
         if excluded_tax is not None:
             retained_tax, exclusion_reason = excluded_tax
@@ -784,6 +843,13 @@ class DocumentReconciler(
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
         }
+
+    @staticmethod
+    def _insurance_confirmation_id(kind: str, filename: str) -> str:
+        """Return a stable, source-specific insurance review request ID."""
+
+        digest = hashlib.sha256(f"{kind}\x1f{filename}".encode()).hexdigest()[:12]
+        return f"confirm_insurance_{kind}_{digest}"
 
     def reconcile_layout_artifact(
         self,
@@ -3580,6 +3646,8 @@ class DocumentReconciler(
                 facts.append(fact)
         facts.extend(bundle.valuation_evidence.freight_amounts)
         facts.extend(bundle.valuation_evidence.insurance_amounts)
+        for insurance in bundle.valuation_evidence.insurance_documents:
+            facts.extend(insurance.facts())
         facts.extend(bundle.origin_evidence.origin_needs_review)
         facts.extend(bundle.origin_evidence.invalid_country_codes)
         facts.extend(bundle.origin_evidence.bom_facts)

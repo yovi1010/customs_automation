@@ -3947,6 +3947,8 @@ class DocumentObjectExtractionAgent:
         facts: list[EvidenceFact] = []
         facts.extend(bundle.valuation_evidence.freight_amounts)
         facts.extend(bundle.valuation_evidence.insurance_amounts)
+        for insurance in bundle.valuation_evidence.insurance_documents:
+            facts.extend(insurance.facts())
         for fact in (
             bundle.valuation_evidence.goods_value,
             bundle.valuation_evidence.incoterm,
