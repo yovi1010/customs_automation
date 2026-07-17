@@ -7,6 +7,7 @@ from customs_assistant.testing.document_ai_eval import (
     LiveEvalMetadata,
     MetricResult,
     PromotionPolicy,
+    ProtectedPopulationEvidence,
     detect_drift,
     evaluate_promotion,
     evaluate_report_thresholds,
@@ -81,6 +82,14 @@ def _report(
         redacted_failure_ids=[],
         total_cost_usd="1.25",
         latency_p95_ms=900,
+        evaluator_versions=("evaluator-v1",),
+        population_evidence=ProtectedPopulationEvidence(
+            document_family_counts={"commercial_invoice": samples},
+            held_out_document_family_counts={"commercial_invoice": samples},
+            commercial_invoice_count=samples,
+            invoice_row_count=samples,
+            auto_accept_decision_count=samples,
+        ),
     )
 
 
@@ -152,3 +161,13 @@ def test_per_family_regression_blocks_global_promotion() -> None:
     alert = detect_drift(_report(invoice_recall=0.80), _report(invoice_recall=0.98))[0]
     assert alert.disposition == "needs_review"
     assert alert.quarantined is True
+
+
+def test_missing_candidate_family_cannot_hide_behind_global_average() -> None:
+    candidate = _report().model_copy(update={"cohorts": []})
+
+    decision = evaluate_promotion(candidate, _report(), PromotionPolicy())
+
+    assert decision.status == "insufficient_evidence"
+    assert "family_metrics:commercial_invoice" in decision.blockers
+    assert "missing_candidate_cohort:commercial_invoice/digital" in decision.blockers

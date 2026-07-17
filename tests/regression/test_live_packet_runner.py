@@ -52,6 +52,15 @@ from tests.regression.packet_runner import (
     run_packet_regression,
     run_packet_regression_report,
 )
+from tools.run_set8_desktop_regression import (
+    DesktopProviderIdentity,
+    DesktopRegressionReport,
+    _assert_protected_live,
+    _cleanup_retained_reports,
+    _primary_invoice_id,
+    _provider_identities,
+    _safe_directories,
+)
 
 
 def _manifest(packet_id: str = "SYNTHETIC-LIVE") -> PacketRegressionManifest:
@@ -841,6 +850,144 @@ def test_cli_modes_are_explicit_and_live_alias_is_unambiguous() -> None:
         _resolved_cli_mode(
             argparse.Namespace(**{**base, "mode": "shadow-live", "live": True})
         )
+
+
+def test_desktop_runner_selects_primary_only_through_unambiguous_invoice_label() -> None:
+    assert _primary_invoice_id(
+        [(1, "SET8 Commercial Invoice.pdf"), (2, "SET8 Freight Invoice.pdf")]
+    ) == 1
+    with pytest.raises(ValueError, match="exactly one"):
+        _primary_invoice_id([(1, "invoice-a.pdf"), (2, "invoice-b.pdf")])
+
+
+def test_desktop_live_gate_rejects_any_mocked_required_stage() -> None:
+    identities = {
+        stage: DesktopProviderIdentity(
+            provider="runtime-provider",
+            model="runtime-model",
+        )
+        for stage in packet_runner.REQUIRED_LIVE_STAGES
+    }
+    identities["extraction"] = DesktopProviderIdentity(
+        provider="mock-provider",
+        model="fixture-model",
+    )
+
+    with pytest.raises(RuntimeError, match="extraction"):
+        _assert_protected_live(identities)
+
+
+def test_desktop_report_preserves_content_free_provider_versions() -> None:
+    identities = _provider_identities(
+        {
+            "provider_report": [
+                {
+                    "stage": "extraction",
+                    "provider": "runtime-provider",
+                    "model": "runtime-model",
+                    "prompt_versions": ["prompt-v3"],
+                    "extractor_versions": ["extractor-v3"],
+                    "terminal_status": "complete",
+                }
+            ]
+        }
+    )
+
+    assert identities["extraction"] == DesktopProviderIdentity(
+        provider="runtime-provider",
+        model="runtime-model",
+        prompt_versions=("prompt-v3",),
+        extractor_versions=("extractor-v3",),
+        terminal_status="complete",
+    )
+
+
+def test_desktop_report_directory_is_separate_and_retention_is_content_safe(
+    tmp_path: Path,
+) -> None:
+    packet_dir = tmp_path / "packet"
+    output_dir = tmp_path / "reports"
+    packet_dir.mkdir()
+    raw = packet_dir / "customer-invoice.pdf"
+    raw.write_bytes(b"raw private bytes")
+    packet, output = _safe_directories(packet_dir, output_dir)
+    with pytest.raises(ValueError, match="separate"):
+        _safe_directories(packet, packet / "reports")
+
+    expired_report = output / "expired.desktop-regression.json"
+    expired_screenshot = output / "expired.png"
+    unrelated = output / "raw-customer-copy.pdf"
+    for path in (expired_report, expired_screenshot, unrelated):
+        path.write_text("synthetic", encoding="utf-8")
+        os.utime(path, (1, 1))
+    _cleanup_retained_reports(output, retention_days=30)
+
+    assert not expired_report.exists()
+    assert not expired_screenshot.exists()
+    assert unrelated.exists()
+    assert raw.read_bytes() == b"raw private bytes"
+
+
+def test_desktop_report_serializes_only_redacted_metadata() -> None:
+    report = DesktopRegressionReport(
+        run_id="opaque-run-id",
+        mode="protected_replay",
+        created_at="2026-07-17T00:00:00Z",
+        retention_days=30,
+        document_count=9,
+        job_status="complete",
+        stages={"upload": "complete"},
+        provider_identities={
+            "ocr": DesktopProviderIdentity(provider="provider", model="model")
+        },
+        screenshot_names=("opaque-run-id-primary-selected.png",),
+    )
+
+    payload = report.model_dump_json()
+    assert "customer" not in payload.casefold()
+    assert "packet-dir" not in payload
+    assert ".pdf" not in payload
+
+
+def test_desktop_evaluation_metadata_route_is_owner_scoped_and_content_free() -> None:
+    from starlette.testclient import TestClient
+
+    from app.main import app, batch_processor
+    from tests.batch_session_scope import bind_job_to_client
+
+    batch_processor.clear_jobs()
+    job = BatchJob(
+        job_id="desktop-evaluation",
+        status=JobStatus.COMPLETE,
+        provider_report=[
+            ProviderStageIdentity(
+                stage="extraction",
+                provider="runtime-provider",
+                model="runtime-model",
+                prompt_versions=["prompt-v3"],
+                extractor_versions=["extractor-v3"],
+            )
+        ],
+    )
+    with TestClient(app) as client:
+        batch_processor.jobs[job.job_id] = bind_job_to_client(client, job)
+        response = client.get(f"/batch/evaluation-metadata/{job.job_id}")
+        missing = client.get("/batch/evaluation-metadata/not-owned")
+
+    assert response.status_code == 200
+    assert response.json()["provider_report"] == [
+        {
+            "stage": "extraction",
+            "provider": "runtime-provider",
+            "model": "runtime-model",
+            "prompt_versions": ["prompt-v3"],
+            "extractor_versions": ["extractor-v3"],
+            "terminal_status": None,
+        }
+    ]
+    assert "description" not in response.text
+    assert "document" not in response.text
+    assert missing.status_code == 404
 
 
 @pytest.mark.integration

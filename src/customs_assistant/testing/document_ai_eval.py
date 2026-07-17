@@ -8,12 +8,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from decimal import Decimal
+from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from customs_assistant.batch.document_intelligence.models import (
+    ExtractionRunStatus,
+    ExtractionRunTrace,
+    ExtractionStage,
+)
 from customs_assistant.testing.packet_corpus import (
     CorpusManifest,
     CorpusPrediction,
@@ -37,6 +44,23 @@ EvaluationPopulation = Literal[
 ]
 PredictionSource = Literal["runtime_workflow", "saved_runtime_output", "evaluator_contract"]
 OpaqueFailureId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")]
+TIER_1_DOCUMENT_FAMILIES = (
+    "commercial_invoice",
+    "packing_list",
+    "bill_of_lading_transport_document",
+    "certificate_of_origin",
+    "insurance_evidence",
+    "freight_service_terminal_invoice",
+    "payment_order",
+    "health_quality_analysis_certificate",
+    "notice_of_arrival",
+    "dispatch_instruction",
+)
+REQUIRED_PROMOTION_APPROVAL_ROLES = (
+    "product_owner",
+    "customs_compliance_reviewer",
+    "engineering_owner",
+)
 
 
 class _StrictModel(BaseModel):
@@ -205,6 +229,45 @@ class EvaluationCohort(_StrictModel):
     metrics: dict[str, MetricResult]
 
 
+class ProtectedPopulationEvidence(_StrictModel):
+    """Protected-corpus denominators that cannot be borrowed across families."""
+
+    document_family_counts: dict[str, int] = Field(default_factory=dict)
+    held_out_document_family_counts: dict[str, int] = Field(default_factory=dict)
+    commercial_invoice_count: int = Field(ge=0)
+    invoice_row_count: int = Field(ge=0)
+    auto_accept_decision_count: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_family_populations(self) -> ProtectedPopulationEvidence:
+        """Require explicit, safe active-family counts for both corpus splits."""
+
+        if not self.document_family_counts:
+            raise ValueError("at least one active document family is required")
+        if any(not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", family) for family in self.document_family_counts):
+            raise ValueError("document family names must be safe technical labels")
+        unexpected = set(self.held_out_document_family_counts) - set(self.document_family_counts)
+        if unexpected:
+            raise ValueError("held-out counts must belong to active document families")
+        if any(count < 0 for count in self.document_family_counts.values()):
+            raise ValueError("document family counts cannot be negative")
+        if any(count < 0 for count in self.held_out_document_family_counts.values()):
+            raise ValueError("held-out document family counts cannot be negative")
+        return self
+
+
+class PromotionApproval(_StrictModel):
+    """One attributable role approval for a redacted promotion report."""
+
+    role: Literal[
+        "product_owner",
+        "customs_compliance_reviewer",
+        "engineering_owner",
+    ]
+    actor_id: str = Field(min_length=1, max_length=128)
+    report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class EvaluationReport(_StrictModel):
     """Reproducible, redacted candidate or baseline evaluation report."""
 
@@ -221,6 +284,33 @@ class EvaluationReport(_StrictModel):
     )
     total_cost_usd: Decimal | None = Field(default=None, ge=0)
     latency_p95_ms: int | None = Field(default=None, ge=0)
+    evaluator_versions: tuple[str, ...] = ()
+    population_evidence: ProtectedPopulationEvidence | None = None
+    promotion_approvals: list[PromotionApproval] = Field(default_factory=list)
+
+    def approval_payload_sha256(self) -> str:
+        """Hash the canonical redacted report payload excluding its approvals."""
+
+        payload = self.model_dump(mode="json", exclude={"promotion_approvals"})
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @model_validator(mode="after")
+    def validate_promotion_approvals(self) -> EvaluationReport:
+        """Reject duplicate roles or actors before evaluating promotion."""
+
+        roles = [approval.role for approval in self.promotion_approvals]
+        actors = [approval.actor_id for approval in self.promotion_approvals]
+        report_hashes = [approval.report_sha256 for approval in self.promotion_approvals]
+        if len(roles) != len(set(roles)):
+            raise ValueError("promotion approval roles must be unique")
+        if len(actors) != len(set(actors)):
+            raise ValueError("promotion approvers must be distinct people")
+        if report_hashes and len(set(report_hashes)) != 1:
+            raise ValueError("promotion approvals must reference one report hash")
+        if report_hashes and report_hashes[0] != self.approval_payload_sha256():
+            raise ValueError("promotion approvals must match the redacted report hash")
+        return self
 
 
 class PromotionPolicy(_StrictModel):
@@ -240,7 +330,13 @@ class PromotionPolicy(_StrictModel):
     maximum_metrics: dict[str, float] = Field(default_factory=lambda: {"silent_loss_rate": 0.0})
     enforce_lower_confidence_bounds: bool = True
     maximum_cost_increase_ratio: float = Field(default=0.25, ge=0)
-    maximum_latency_increase_ratio: float = Field(default=0.25, ge=0)
+    maximum_latency_increase_ratio: float = Field(default=0.20, ge=0)
+    maximum_latency_p95_ms: int = Field(default=15_000, ge=1)
+    minimum_documents_per_family: int = Field(default=50, ge=1)
+    minimum_commercial_invoices: int = Field(default=200, ge=1)
+    minimum_invoice_rows: int = Field(default=500, ge=1)
+    minimum_auto_accept_decisions: int = Field(default=500, ge=1)
+    require_three_role_approval: bool = True
 
 
 def minimum_perfect_sample_count(threshold: float) -> int:
@@ -298,6 +394,32 @@ def evaluate_report_thresholds(
         "approved_anonymized_golden",
     }:
         evidence_blockers.append("population_not_approved")
+
+    population = report.population_evidence
+    if population is None:
+        evidence_blockers.append("population_denominators")
+    else:
+        for family, count in sorted(population.document_family_counts.items()):
+            if count < policy.minimum_documents_per_family:
+                evidence_blockers.append(f"family_minimum:{family}")
+            if population.held_out_document_family_counts.get(family, 0) < policy.minimum_documents_per_family:
+                evidence_blockers.append(f"held_out_family_minimum:{family}")
+        if population.commercial_invoice_count < policy.minimum_commercial_invoices:
+            evidence_blockers.append("minimum_commercial_invoices")
+        if population.invoice_row_count < policy.minimum_invoice_rows:
+            evidence_blockers.append("minimum_invoice_rows")
+        if population.auto_accept_decision_count < policy.minimum_auto_accept_decisions:
+            evidence_blockers.append("minimum_auto_accept_decisions")
+        cohort_families = {cohort.document_family for cohort in report.cohorts}
+        for family in sorted(population.document_family_counts):
+            if family not in cohort_families:
+                evidence_blockers.append(f"family_metrics:{family}")
+
+    if evidence.evaluation_kind == "live" and policy.require_three_role_approval:
+        approved_roles = {approval.role for approval in report.promotion_approvals}
+        for role in REQUIRED_PROMOTION_APPROVAL_ROLES:
+            if role not in approved_roles:
+                evidence_blockers.append(f"missing_approval:{role}")
 
     for name, floor in sorted(policy.minimum_metrics.items()):
         metric = report.metrics.get(name)
@@ -363,6 +485,9 @@ def evaluate_promotion(
             blockers.append(f"regression:{name}")
             has_rejection = True
     baseline_cohorts = {(cohort.document_family, cohort.template_cohort): cohort for cohort in baseline.cohorts}
+    candidate_cohorts = {(cohort.document_family, cohort.template_cohort): cohort for cohort in candidate.cohorts}
+    for key in sorted(set(baseline_cohorts) - set(candidate_cohorts)):
+        blockers.append(f"missing_candidate_cohort:{'/'.join(key)}")
     for cohort in sorted(candidate.cohorts, key=lambda item: (item.document_family, item.template_cohort)):
         key = (cohort.document_family, cohort.template_cohort)
         reference = baseline_cohorts.get(key)
@@ -385,7 +510,10 @@ def evaluate_promotion(
             blockers.append("cost_regression")
             has_rejection = True
     if baseline.latency_p95_ms is not None and candidate.latency_p95_ms is not None and baseline.latency_p95_ms > 0:
-        allowed_latency = baseline.latency_p95_ms * (1 + policy.maximum_latency_increase_ratio)
+        allowed_latency = max(
+            policy.maximum_latency_p95_ms,
+            baseline.latency_p95_ms * (1 + policy.maximum_latency_increase_ratio),
+        )
         if candidate.latency_p95_ms > allowed_latency:
             blockers.append("latency_regression")
             has_rejection = True
@@ -395,7 +523,7 @@ def evaluate_promotion(
             "rejected"
             if has_rejection
             else "insufficient_evidence"
-            if threshold_decision.status == "insufficient_evidence"
+            if threshold_decision.status == "insufficient_evidence" or unique_blockers
             else "approved"
         ),
         blockers=unique_blockers,
@@ -438,7 +566,6 @@ def evaluate_evaluation_suite(
     if any(getattr(golden.metadata, field) != getattr(live.metadata, field) for field in candidate_fields):
         blockers.append("candidate_metadata_mismatch")
         structural_rejection = True
-
     golden_decision = evaluate_report_thresholds(golden, policy)
     live_decision = evaluate_report_thresholds(live, policy)
     blockers.extend(f"golden:{blocker}" for blocker in golden_decision.blockers)
@@ -455,6 +582,107 @@ def evaluate_evaluation_suite(
         blockers=sorted(set(blockers)),
         golden_status=golden_decision.status,
         live_status=live_decision.status,
+    )
+
+
+class ExtractionStageMetric(_StrictModel):
+    """Aggregated PII-safe outcome for one extraction stage."""
+
+    stage: ExtractionStage
+    status: Literal["ready", "not_checked"]
+    sample_count: int = Field(ge=0)
+    success: MetricResult
+    needs_review_count: int = Field(ge=0)
+    blocked_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    provider_failure_count: int = Field(ge=0)
+    latency_total_ms: int | None = Field(default=None, ge=0)
+    latency_p95_ms: int | None = Field(default=None, ge=0)
+    candidate_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ExtractionStageMetricsReport(_StrictModel):
+    """Versioned stage report for generation through reviewer promotion."""
+
+    schema_version: Literal["extraction_stage_metrics.v1"] = "extraction_stage_metrics.v1"
+    sample_count: int = Field(ge=0)
+    providers: tuple[str, ...]
+    models: tuple[str, ...]
+    prompt_versions: tuple[str, ...]
+    parser_versions: tuple[str, ...]
+    extractor_versions: tuple[str, ...]
+    evaluator_versions: tuple[str, ...]
+    stages: tuple[ExtractionStageMetric, ...]
+    cost_estimate_usd: Decimal | None = Field(default=None, ge=0)
+    redacted_failure_ids: tuple[OpaqueFailureId, ...] = ()
+
+
+def build_extraction_stage_metrics(
+    traces: list[ExtractionRunTrace],
+    *,
+    parser_versions: tuple[str, ...] = (),
+    evaluator_versions: tuple[str, ...] = (),
+    cost_estimate_usd: Decimal | None = None,
+) -> ExtractionStageMetricsReport:
+    """Aggregate immutable run events without retaining prompts or document text."""
+
+    stage_metrics: list[ExtractionStageMetric] = []
+    for stage in ExtractionStage:
+        events = [event for trace in traces for event in trace.events if event.stage is stage]
+        if not events:
+            stage_metrics.append(
+                ExtractionStageMetric(
+                    stage=stage,
+                    status="not_checked",
+                    sample_count=0,
+                    success=MetricResult.not_checked(),
+                    needs_review_count=0,
+                    blocked_count=0,
+                    failed_count=0,
+                    provider_failure_count=0,
+                )
+            )
+            continue
+        durations = sorted(event.duration_ms for event in events)
+        candidate_counts: dict[str, int] = {}
+        for event in events:
+            for name, count in event.candidate_counts.items():
+                candidate_counts[name] = candidate_counts.get(name, 0) + count
+        completed = sum(event.status is ExtractionRunStatus.COMPLETE for event in events)
+        stage_metrics.append(
+            ExtractionStageMetric(
+                stage=stage,
+                status="ready",
+                sample_count=len(events),
+                success=MetricResult.from_counts(completed, len(events)),
+                needs_review_count=sum(event.status is ExtractionRunStatus.NEEDS_REVIEW for event in events),
+                blocked_count=sum(event.status is ExtractionRunStatus.BLOCKED for event in events),
+                failed_count=sum(event.status is ExtractionRunStatus.FAILED for event in events),
+                provider_failure_count=sum(
+                    max(
+                        event.candidate_counts.get("provider_failures", 0),
+                        int(any("provider_failed" in code for code in event.reason_codes)),
+                    )
+                    for event in events
+                ),
+                latency_total_ms=sum(durations),
+                latency_p95_ms=durations[ceil(len(durations) * 0.95) - 1],
+                candidate_counts=dict(sorted(candidate_counts.items())),
+            )
+        )
+    return ExtractionStageMetricsReport(
+        sample_count=len(traces),
+        providers=tuple(sorted({trace.provider for trace in traces if trace.provider})),
+        models=tuple(sorted({trace.model_id for trace in traces if trace.model_id})),
+        prompt_versions=tuple(sorted({trace.prompt_version for trace in traces})),
+        parser_versions=tuple(sorted(set(parser_versions))),
+        extractor_versions=tuple(sorted({trace.extractor_version for trace in traces})),
+        evaluator_versions=tuple(sorted(set(evaluator_versions))),
+        stages=tuple(stage_metrics),
+        cost_estimate_usd=cost_estimate_usd,
+        redacted_failure_ids=tuple(
+            sorted(trace.run_id for trace in traces if trace.terminal_status is not ExtractionRunStatus.COMPLETE)
+        ),
     )
 
 
@@ -486,6 +714,8 @@ def build_evaluation_report_from_corpus(
     redacted_failure_ids: list[OpaqueFailureId] | None = None,
     total_cost_usd: Decimal | None = None,
     latency_p95_ms: int | None = None,
+    evaluator_versions: tuple[str, ...] = (),
+    population_evidence: ProtectedPopulationEvidence | None = None,
 ) -> EvaluationReport:
     """Build a release report from a deterministic packet-corpus result."""
 
@@ -515,6 +745,8 @@ def build_evaluation_report_from_corpus(
         redacted_failure_ids=redacted_failure_ids or [],
         total_cost_usd=total_cost_usd,
         latency_p95_ms=latency_p95_ms,
+        evaluator_versions=evaluator_versions,
+        population_evidence=population_evidence,
     )
 
 
@@ -539,6 +771,8 @@ async def execute_live_corpus_evaluation(
     cohorts: list[EvaluationCohort] | None = None,
     total_cost_usd: Decimal | None = None,
     latency_p95_ms: int | None = None,
+    evaluator_versions: tuple[str, ...] = (),
+    population_evidence: ProtectedPopulationEvidence | None = None,
 ) -> LiveCorpusEvaluationResult:
     """Run an async provider adapter only after explicit live authorization."""
 
@@ -564,6 +798,8 @@ async def execute_live_corpus_evaluation(
             cohorts=cohorts,
             total_cost_usd=total_cost_usd,
             latency_p95_ms=latency_p95_ms,
+            evaluator_versions=evaluator_versions,
+            population_evidence=population_evidence,
         )
     except Exception:
         return LiveCorpusEvaluationResult(
@@ -745,7 +981,10 @@ class CorrectionRegressionIntake:
     """Create deduplicated, metadata-only regression candidates for review."""
 
     def __init__(self, quarantine_directory: str | Path) -> None:
-        self._directory = Path(quarantine_directory)
+        self._directory = Path(quarantine_directory).expanduser().resolve()
+        repository_root = Path(__file__).resolve().parents[3]
+        if self._directory == repository_root or repository_root in self._directory.parents:
+            raise ValueError("correction quarantine must remain outside the Git worktree")
         self._directory.mkdir(parents=True, exist_ok=True)
 
     def create_candidate(
@@ -759,27 +998,58 @@ class CorrectionRegressionIntake:
         """Hash the source and persist no raw payload or customer content."""
 
         del raw_payload
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", document_family):
+            raise ValueError("document_family must be a safe technical label")
+        if any(not re.fullmatch(r"[a-z][a-z0-9_.\[\]-]{0,127}", key) for key in expected_labels):
+            raise ValueError("expected label keys must be safe field identifiers")
         digest = hashlib.sha256(source_bytes).hexdigest()
-        candidate_id = f"candidate-{digest[:16]}"
+        label_hashes = {
+            key: hashlib.sha256(value.encode("utf-8")).hexdigest()
+            for key, value in sorted(expected_labels.items())
+        }
+        candidate_digest = hashlib.sha256(
+            json.dumps(
+                {
+                    "document_family": document_family,
+                    "expected_label_hashes": label_hashes,
+                    "source_hash": digest,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+        candidate_id = f"candidate-{candidate_digest[:16]}"
         path = self._directory / f"{candidate_id}.json"
-        if not path.exists():
-            payload = {
-                "candidate_id": candidate_id,
-                "document_family": document_family,
-                "expected_labels": dict(sorted(expected_labels.items())),
-                "source_hash": f"sha256:{digest}",
-                "status": "quarantined",
-            }
-            path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        payload = {
+            "candidate_id": candidate_id,
+            "document_family": document_family,
+            "expected_field_keys": sorted(expected_labels),
+            "expected_label_hashes": label_hashes,
+            "source_hash": f"sha256:{digest}",
+            "status": "quarantined",
+            "reproduction_candidate": {
+                "privacy_classification": "synthetic_or_redacted_required",
+                "raw_source_copied": False,
+                "raw_text_copied": False,
+            },
+        }
+        try:
+            with path.open("x", encoding="utf-8") as stream:
+                stream.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        except FileExistsError:
+            pass
         status = json.loads(path.read_text(encoding="utf-8"))["status"]
         return IntakeCandidate(candidate_id=candidate_id, path=path, status=status)
 
     def promote(self, candidate_id: str, *, approved_by: str | None) -> IntakeCandidate:
         """Promote only after an identified human explicitly approves."""
 
+        if not re.fullmatch(r"candidate-[0-9a-f]{16}", candidate_id):
+            raise ValueError("candidate_id is invalid")
         path = self._directory / f"{candidate_id}.json"
         payload = json.loads(path.read_text(encoding="utf-8"))
         if approved_by:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}", approved_by):
+                raise ValueError("approved_by must be a safe actor identifier")
             payload["status"] = "approved"
             payload["approved_by"] = approved_by
             path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")

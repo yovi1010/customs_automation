@@ -405,6 +405,7 @@ class CorpusPrediction(_StrictModel):
     fact_values: dict[str, str] = Field(default_factory=dict)
     row_ids: list[str]
     row_money: dict[str, tuple[str | None, str | None]] = Field(default_factory=dict)
+    source_refs: dict[str, list[SourceReference]] = Field(default_factory=dict)
     link_ids: list[str]
     issue_ids: list[str]
     readiness: Readiness
@@ -425,6 +426,11 @@ class CorpusPrediction(_StrictModel):
             fact_values={item.fact_id: item.value for item in packet.expected_facts},
             row_ids=[item.row_id for item in packet.expected_rows],
             row_money={item.row_id: (item.amount, item.currency) for item in packet.expected_rows},
+            source_refs={
+                **{item.fact_id: item.source_refs for item in packet.expected_facts},
+                **{item.row_id: item.source_refs for item in packet.expected_rows},
+                **{item.issue_id: item.source_refs for item in packet.expected_issues},
+            },
             link_ids=[item.link_id for item in packet.expected_links],
             issue_ids=[item.issue_id for item in packet.expected_issues],
             readiness=packet.expected_readiness,
@@ -548,6 +554,7 @@ def evaluate_corpus(
     packets: list[PacketEvaluation] = []
     document_correct = document_total = role_correct = 0
     boundary_correct = fact_correct = fact_total = money_correct = money_total = 0
+    source_anchor_correct = source_anchor_total = 0
     link_correct = link_total = blocker_correct = blocker_total = readiness_correct = 0
     row_counts = BinaryCounts()
     field_counts = BinaryCounts()
@@ -602,6 +609,17 @@ def evaluate_corpus(
                 money_correct += 1
             else:
                 failures.append(f"row_money:{row.row_id}")
+        expected_source_refs = {
+            **{item.fact_id: item.source_refs for item in packet.expected_facts},
+            **{item.row_id: item.source_refs for item in packet.expected_rows},
+            **{item.issue_id: item.source_refs for item in packet.expected_issues},
+        }
+        for expected_id, refs in expected_source_refs.items():
+            source_anchor_total += 1
+            if prediction.source_refs.get(expected_id) == refs:
+                source_anchor_correct += 1
+            else:
+                failures.append(f"source_anchor:{expected_id}")
         expected_links = {item.link_id for item in packet.expected_links}
         link_total += len(expected_links)
         link_correct += len(expected_links & set(prediction.link_ids))
@@ -703,9 +721,11 @@ def evaluate_corpus(
             "line_item_precision": row_counts.precision(),
             "line_item_recall": row_counts.recall(),
             "exact_money_currency_match": _ratio(money_correct, money_total),
+            "source_anchor_validity": _ratio(source_anchor_correct, source_anchor_total),
             "cross_document_link_recall": _ratio(link_correct, link_total),
             "blocking_issue_recall": _ratio(blocker_correct, blocker_total),
             "group_consistency": _ratio(group_correct, group_total),
+            "coverage_state_accuracy": _ratio(readiness_correct, len(packets)),
             "readiness_accuracy": _ratio(readiness_correct, len(packets)),
             "observation_precision": observation_counts.precision(),
             "observation_recall": observation_counts.recall(),

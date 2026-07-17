@@ -6783,6 +6783,37 @@ def get(job_id: str, session=None):
     return UploadProgressContainer(job_id, progress=0, status_text="Initializing...")
 
 
+@rt("/batch/evaluation-metadata/{job_id}")
+def get(job_id: str, session=None):
+    """Return owner-scoped, content-free telemetry for protected evaluation."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+    return JSONResponse(
+        {
+            "schema_version": "batch_evaluation_metadata.v1",
+            "status": job.status.value,
+            "packet_finalization_status": job.packet_finalization.status.value,
+            "provider_report": [
+                {
+                    "stage": identity.stage,
+                    "provider": identity.provider,
+                    "model": identity.model,
+                    "prompt_versions": identity.prompt_versions,
+                    "extractor_versions": identity.extractor_versions,
+                    "terminal_status": (
+                        identity.terminal_status.value
+                        if identity.terminal_status is not None
+                        else None
+                    ),
+                }
+                for identity in job.provider_report
+            ],
+        }
+    )
+
+
 @rt("/batch/review/{job_id}")
 def get(job_id: str, session=None):
     """Return the ReviewTable fragment for the job - now with progressive loading."""
