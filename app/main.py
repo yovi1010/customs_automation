@@ -1167,6 +1167,7 @@ hdrs = (
     Link(rel="stylesheet", href="/assets/custom.css?v=3.2"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
+    Script(src="/assets/pdf-review.js?v=1.1"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
     # Global tab-switcher for the OCR verify screen.  Defined here (in <head>) so
     # it is ALWAYS available when an onclick fires, regardless of which HTMX swap
@@ -1407,15 +1408,11 @@ window.switchVerifyTab = function(fileId, idx, total) {
     
     window.updateBatchOcrConfirmButton(idx, total);
     requestAnimationFrame(function() {
-        var viewer = window.__pdfViewers && window.__pdfViewers[fileId];
-        if (viewer && typeof viewer.resizeToContainer === 'function') viewer.resizeToContainer(false);
-        if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
-            window.__pdfLazyInits[fileId]();
-            delete window.__pdfLazyInits[fileId];
-        } else if (window.__pdfViewers && window.__pdfViewers[fileId] && typeof window.__pdfViewers[fileId].init === 'function') {
-            window.__pdfViewers[fileId].init();
-        }
-        if (window.__prefetchBatchPdfViewers) window.__prefetchBatchPdfViewers(fileId);
+        window.__pendingPdfActivations = window.__pendingPdfActivations || {};
+        window.__pendingPdfActivations[String(fileId)] = true;
+        document.dispatchEvent(new CustomEvent('batch:pdf-activate', {
+            detail: { fileId: String(fileId) }
+        }));
     });
 };
 

@@ -19,6 +19,7 @@ from fasthtml.common import (
     Label,
     Li,
     P,
+    Script,
     Section,
     Small,
     Span,
@@ -238,6 +239,7 @@ def render_packet_review_surface(
         notices.append(Div(error, cls="alert alert-danger", role="alert"))
 
     return Div(
+        _source_navigation_script(),
         *notices,
         Section(
             Div(
@@ -493,6 +495,10 @@ def _fact_card(fact: ReviewFact):
             data_table_id=source.table_id or "",
             data_row_number=str(source.row_number or ""),
             data_line_number=str(source.line_number or ""),
+            data_source_navigation="true",
+            data_source_excerpt=source.excerpt,
+            data_source_focus_target=f"source-{_fragment(source.document_id)}-page-{source.page_number or 1}",
+            onclick="return window.focusPacketReviewSource ? window.focusPacketReviewSource(this) : true",
         )
         for source in fact.sources
     )
@@ -803,11 +809,52 @@ def _document_card(document: ReviewDocument):
                     tabindex="-1",
                     cls="border-top py-2",
                     data_source_page=str(page),
+                    data_source_document_id=document.document_id,
                 )
                 for page in pages
             ),
         ),
         cls="border rounded p-2 mb-2",
+    )
+
+
+def _source_navigation_script() -> object:
+    """Focus the exact source page and matching text excerpt when available."""
+
+    return Script(
+        """
+window.focusPacketReviewSource = window.focusPacketReviewSource || function(link) {
+    if (!link) return true;
+    var targetId = link.getAttribute('data-source-focus-target') || '';
+    var target = targetId ? document.getElementById(targetId) : null;
+    if (!target) return true;
+    document.querySelectorAll('[data-source-page].source-reference-focus').forEach(function(page) {
+        page.classList.remove('source-reference-focus');
+        page.removeAttribute('data-active-polygon');
+    });
+    target.classList.add('source-reference-focus');
+    var polygon = link.getAttribute('data-polygon') || '';
+    if (polygon) target.setAttribute('data-active-polygon', polygon);
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    var excerpt = link.getAttribute('data-source-excerpt') || '';
+    if (excerpt) {
+        var walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        var node = null;
+        while ((node = walker.nextNode())) {
+            var start = String(node.nodeValue || '').indexOf(excerpt);
+            if (start < 0) continue;
+            var range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, start + excerpt.length);
+            var selection = window.getSelection();
+            if (selection) { selection.removeAllRanges(); selection.addRange(range); }
+            break;
+        }
+    }
+    return false;
+};
+"""
     )
 
 

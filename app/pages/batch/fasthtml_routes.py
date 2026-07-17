@@ -14213,6 +14213,27 @@ def OcrVerificationPanel(
                 ),
                 Div(
                     Div(
+                        I(cls="bi bi-file-earmark-pdf pdf-preview-status-icon", aria_hidden="true"),
+                        Span(
+                            t("batch.pdf_preview_loading"),
+                            id=f"pdf-preview-message-{fid}",
+                            cls="pdf-preview-status-message",
+                        ),
+                        Button(
+                            t("batch.pdf_preview_retry"),
+                            type="button",
+                            cls="btn btn-sm btn-outline-primary pdf-preview-retry",
+                            data_file_id=str(fid),
+                            data_action="retry-pdf",
+                            hidden="hidden",
+                        ),
+                        id=f"pdf-preview-status-{fid}",
+                        cls="pdf-preview-status",
+                        role="status",
+                        aria_live="polite",
+                        data_pdf_preview_state="loading",
+                    ),
+                    Div(
                         Canvas(id=f"pdf-canvas-{fid}"),
                         id=f"pdf-canvas-inner-{fid}",
                         cls="pdf-canvas-inner",
@@ -14223,16 +14244,25 @@ def OcrVerificationPanel(
                 ),
                 Script(f"""
 // Global viewer registry — survives HTMX swaps, one entry per file_id
+if (!window.ensureBatchPdfViewer) {{
 window.__pdfViewers = window.__pdfViewers || {{}};
 
 (function() {{
     var fid = {fid};
-    var pdfUrl = '{pdf_url}';
+    var pane = document.getElementById('verify-pdf-pane-' + fid);
+    var pdfUrl = pane ? pane.getAttribute('data-pdf-url') : '';
+    var previewMessages = {{
+        loading: {json.dumps(t("batch.pdf_preview_loading"), ensure_ascii=False)},
+        notFound: {json.dumps(t("batch.pdf_preview_not_found"), ensure_ascii=False)},
+        unauthorized: {json.dumps(t("batch.pdf_preview_unauthorized"), ensure_ascii=False)},
+        corrupt: {json.dumps(t("batch.pdf_preview_corrupt"), ensure_ascii=False)},
+        runtime: {json.dumps(t("batch.pdf_preview_runtime_error"), ensure_ascii=False)},
+        render: {json.dumps(t("batch.pdf_preview_render_error"), ensure_ascii=False)}
+    }};
     var currentPage = 1;
     var pdfDoc = null;
     var loadPromise = null;
     var rendering = false;
-    var initStarted = false;
     var dpr = window.devicePixelRatio || 1;
     // fitScale: scale that fits page width in the viewer at 100% zoom
     var fitScale = 1.0;
@@ -14240,6 +14270,28 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     var zoomFactor = 1.0;
 
     function getScale() {{ return fitScale * zoomFactor; }}
+
+    function setPreviewState(state, message) {{
+        var status = document.getElementById('pdf-preview-status-' + fid);
+        var messageEl = document.getElementById('pdf-preview-message-' + fid);
+        var retry = status && status.querySelector('[data-action="retry-pdf"]');
+        var canvasInner = document.getElementById('pdf-canvas-inner-' + fid);
+        if (!status) return;
+        status.setAttribute('data-pdf-preview-state', state);
+        status.hidden = state === 'ready';
+        if (messageEl && message) messageEl.textContent = message;
+        if (retry) retry.hidden = state !== 'error';
+        if (canvasInner) canvasInner.hidden = state !== 'ready';
+    }}
+
+    function previewErrorMessage(err) {{
+        var status = err && Number(err.status);
+        var name = String((err && err.name) || '');
+        if (status === 404) return previewMessages.notFound;
+        if (status === 401 || status === 403) return previewMessages.unauthorized;
+        if (name === 'InvalidPDFException' || name === 'FormatError') return previewMessages.corrupt;
+        return previewMessages.render;
+    }}
 
     function viewerSize() {{
         var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
@@ -14296,7 +14348,7 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             // CSS size = visual size (without dpr factor)
             canvas.style.width  = Math.round(viewport.width  / dpr) + 'px';
             canvas.style.height = Math.round(viewport.height / dpr) + 'px';
-            page.render({{ canvasContext: ctx, viewport: viewport }}).promise.then(function() {{
+            return page.render({{ canvasContext: ctx, viewport: viewport }}).promise.then(function() {{
                 rendering = false;
                 var inputEl = document.getElementById('pdf-page-input-' + fid);
                 if (inputEl) {{
@@ -14307,19 +14359,34 @@ window.__pdfViewers = window.__pdfViewers || {{}};
                     window.syncBatchDetectedSegmentForPage(fid, num);
                 }}
                 updateZoomLabel();
-            }}).catch(function() {{ rendering = false; }});
-        }}).catch(function() {{ rendering = false; }});
+                setPreviewState('ready');
+            }});
+        }}).catch(function(err) {{
+            rendering = false;
+            setPreviewState('error', previewErrorMessage(err));
+        }});
     }}
 
     function ensurePdfLoaded() {{
         if (pdfDoc) return Promise.resolve(pdfDoc);
         if (loadPromise) return loadPromise;
-        if (typeof pdfjsLib === 'undefined') {{
-            return new Promise(function(resolve) {{
-                setTimeout(function() {{ resolve(ensurePdfLoaded()); }}, 100);
-            }});
+        setPreviewState('loading', previewMessages.loading);
+        if (
+            !pane ||
+            String(pane.getAttribute('data-pdf-file-id') || '') !== String(fid) ||
+            pane.getAttribute('data-pdf-url') !== pdfUrl
+        ) {{
+            var identityError = new Error(previewMessages.runtime);
+            identityError.name = 'PdfIdentityError';
+            setPreviewState('error', previewMessages.runtime);
+            return Promise.reject(identityError);
         }}
-        initStarted = true;
+        if (typeof pdfjsLib === 'undefined') {{
+            var runtimeError = new Error(previewMessages.runtime);
+            runtimeError.name = 'PdfJsRuntimeError';
+            setPreviewState('error', previewMessages.runtime);
+            return Promise.reject(runtimeError);
+        }}
         pdfjsLib.GlobalWorkerOptions.workerSrc =
             'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
         loadPromise = pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {{
@@ -14331,27 +14398,40 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             return pdf;
         }}).catch(function(err) {{
             loadPromise = null;
-            initStarted = false;
-            console.error('PDF.js error:', err);
+            setPreviewState('error', previewErrorMessage(err));
             throw err;
         }});
         return loadPromise;
     }}
 
-    function preloadViewer() {{
-        return ensurePdfLoaded().catch(function() {{}});
+    function initViewer() {{
+        return ensurePdfLoaded().then(function() {{
+            return resizeToContainer(false).then(function() {{ renderPage(currentPage); }});
+        }}).catch(function(err) {{
+            setPreviewState('error', previewErrorMessage(err));
+            return null;
+        }});
     }}
 
-    function initViewer() {{
-        ensurePdfLoaded().then(function() {{
-            resizeToContainer(false).then(function() {{ renderPage(currentPage); }});
-        }}).catch(function() {{}});
+    function retryViewer() {{
+        if (pdfDoc && typeof pdfDoc.destroy === 'function') pdfDoc.destroy();
+        pdfDoc = null;
+        loadPromise = null;
+        rendering = false;
+        setPreviewState('loading', previewMessages.loading);
+        return initViewer();
+    }}
+
+    function activateViewer() {{
+        window.__pendingPdfActivations = window.__pendingPdfActivations || {{}};
+        delete window.__pendingPdfActivations[String(fid)];
+        requestAnimationFrame(function() {{ initViewer(); }});
     }}
 
     // Register this viewer instance
     window.__pdfViewers[fid] = {{
         init:     function() {{ initViewer(); }},
-        preload:  function() {{ return preloadViewer(); }},
+        retry:    function() {{ return retryViewer(); }},
         resizeToContainer: function(renderAfter) {{ resizeToContainer(Boolean(renderAfter)); }},
         zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.10).toFixed(2), 5.0); updateZoomLabel(); resizeToContainer(true); }},
         zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.10).toFixed(2), 0.10); updateZoomLabel(); resizeToContainer(true); }},
@@ -14366,17 +14446,22 @@ window.__pdfViewers = window.__pdfViewers || {{}};
         }}
     }};
 
-    // Pane activation is coordinated by switchVerifyTab after inactive panes are
-    // hidden, so PDF.js never measures against a compressed thumbnail layout.
-    window.__pdfLazyInits = window.__pdfLazyInits || {{}};
-    window.__pdfLazyInits[{fid}] = function() {{ initViewer(); }};
+    document.addEventListener('batch:pdf-activate', function(event) {{
+        var activeFileId = event && event.detail ? event.detail.fileId : '';
+        if (String(activeFileId) === String(fid)) activateViewer();
+    }});
+    if (window.__pendingPdfActivations && window.__pendingPdfActivations[String(fid)]) {{
+        activateViewer();
+    }} else if (pane && pane.classList.contains('is-active') && pane.getAttribute('aria-hidden') === 'false') {{
+        activateViewer();
+    }}
 }})();
 
 // Single persistent delegation handler — registered once globally.
 if (!window.__pdfClickHandlerRegistered) {{
     window.__pdfClickHandlerRegistered = true;
     document.addEventListener('click', function(e) {{
-        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"]');
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"],[data-action="retry-pdf"]');
         if (!btn) return;
         var fid = parseInt(btn.getAttribute('data-file-id'));
         var viewer = window.__pdfViewers && window.__pdfViewers[fid];
@@ -14387,6 +14472,7 @@ if (!window.__pdfClickHandlerRegistered) {{
         else if (action === 'prev-page') viewer.prevPage();
         else if (action === 'next-page') viewer.nextPage();
         else if (action === 'jump-page') viewer.jumpToPage(btn.getAttribute('data-page'));
+        else if (action === 'retry-pdf') viewer.retry();
     }}, false);
 }}
 
@@ -14413,33 +14499,6 @@ if (!window.__pdfPageInputHandlerRegistered) {{
         var viewer = window.__pdfViewers && window.__pdfViewers[fid];
         if (viewer) viewer.jumpToPage(input.value);
     }}, false);
-}}
-
-if (!window.__pdfPrefetchRegistered) {{
-    window.__pdfPrefetchRegistered = true;
-    window.__prefetchBatchPdfViewers = function(activeFileId) {{
-        var viewers = window.__pdfViewers || {{}};
-        var ids = Object.keys(viewers).filter(function(id) {{ return String(id) !== String(activeFileId); }});
-        var schedule = window.requestIdleCallback || function(cb) {{ return setTimeout(cb, 120); }};
-        if (window.__pdfPrefetchRunning) return;
-        window.__pdfPrefetchRunning = true;
-        function preloadNext(index) {{
-            if (index >= Math.min(ids.length, 3)) {{
-                window.__pdfPrefetchRunning = false;
-                return;
-            }}
-            schedule(function() {{
-                var viewer = viewers[ids[index]];
-                var result = viewer && typeof viewer.preload === 'function'
-                    ? viewer.preload()
-                    : Promise.resolve();
-                Promise.resolve(result).finally(function() {{
-                    setTimeout(function() {{ preloadNext(index + 1); }}, 250);
-                }});
-            }}, {{ timeout: 800 + index * 250 }});
-        }}
-        preloadNext(0);
-    }};
 }}
 
 if (!window.__pdfResizeHandlerRegistered) {{
@@ -14493,12 +14552,21 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         document.addEventListener('mouseleave', function() {{ isDragging = false; }}, false);
     }})();
 }}
+}}
 """),
                 cls=f"pdf-viewer-wrapper {pane_cls}",
                 id=f"verify-pdf-pane-{fid}",
                 hidden=None if is_active_pane else "hidden",
                 aria_hidden="false" if is_active_pane else "true",
                 data_pdf_pane="true",
+                data_pdf_file_id=str(fid),
+                data_pdf_url=pdf_url,
+                data_pdf_message_loading=t("batch.pdf_preview_loading"),
+                data_pdf_message_not_found=t("batch.pdf_preview_not_found"),
+                data_pdf_message_unauthorized=t("batch.pdf_preview_unauthorized"),
+                data_pdf_message_corrupt=t("batch.pdf_preview_corrupt"),
+                data_pdf_message_runtime=t("batch.pdf_preview_runtime_error"),
+                data_pdf_message_render=t("batch.pdf_preview_render_error"),
             )
         else:
             pane = Div(

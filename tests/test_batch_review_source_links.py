@@ -57,6 +57,9 @@ def test_every_displayed_promoted_value_preserves_exact_source_navigation() -> N
     assert html.count('data-character-span="10:20"') == 2
     assert "((0.1, 0.2), (0.3, 0.2), (0.3, 0.4))" in html
     assert 'href="#source-document-1-page-2"' in html
+    assert html.count('data-source-navigation="true"') == 2
+    assert html.count('data-source-excerpt="Invoice 42"') == 2
+    assert 'data-source-focus-target="source-document-1-page-2"' in html
 
 
 def test_missing_evidence_is_visibly_distinct() -> None:
