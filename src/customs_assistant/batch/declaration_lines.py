@@ -1851,8 +1851,21 @@ def _normalize_goods_line(
         exact_unit_price=_exact_fact_number(unit_price_fact, currency=line_currency),
         net_mass=_fact_text(fact_bundle.packages.net_weight) or _inline_mass_text(raw_description, "net"),
         gross_mass=_fact_text(fact_bundle.packages.gross_weight) or _inline_mass_text(raw_description, "gross"),
-        package_count=_fact_text(goods_line.package_count) or _fact_text(fact_bundle.packages.package_count),
-        package_type=_fact_text(fact_bundle.packages.package_type),
+        package_count=(
+            _fact_text(goods_line.package_count)
+            or _first_fact_text(
+                goods_line.supporting_facts,
+                ("goods.package_count", "package.package_count"),
+            )
+            or _fact_text(fact_bundle.packages.package_count)
+        ),
+        package_type=(
+            _first_fact_text(
+                goods_line.supporting_facts,
+                ("goods.package_form", "package.package_type", "package.package_form"),
+            )
+            or _fact_text(fact_bundle.packages.package_type)
+        ),
         value=line_value_override or _fact_text(goods_line.value),
         exact_value=_exact_fact_number(
             goods_line.value,

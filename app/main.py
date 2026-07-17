@@ -2034,14 +2034,25 @@ def _reviewed_goods_table(fields: Mapping[str, object]) -> str:
             continue
         quantity = str(fields.get(f"{key}_quantity") or "").strip()
         unit = str(fields.get(f"{key}_unit") or "").strip()
+        unit_price = str(fields.get(f"{key}_unit_price") or "").strip()
+        package_count = str(fields.get(f"{key}_package_count") or "").strip()
+        package_type = str(fields.get(f"{key}_package_type") or "").strip()
+        reviewed_quantity = quantity
+        if package_count:
+            reviewed_quantity = (
+                f"{quantity}{unit}/{package_count} {package_type}".strip()
+            )
         value = str(fields.get(f"{key}_value") or "").strip()
         if value and currency and currency.casefold() not in value.casefold():
             value = f"{value} {currency}"
         row = (
             "<tr>"
             f"<td>{escape(description)}</td>"
-            f"<td>{escape(quantity)}</td>"
+            f"<td>{escape(reviewed_quantity)}</td>"
             f"<td>{escape(unit)}</td>"
+            f"<td>{escape(unit_price)}</td>"
+            f"<td>{escape(package_count)}</td>"
+            f"<td>{escape(package_type)}</td>"
             f"<td>{escape(value)}</td>"
             "</tr>"
         )
@@ -2053,7 +2064,9 @@ def _reviewed_goods_table(fields: Mapping[str, object]) -> str:
     return (
         "REVIEWER CONFIRMED GOODS LINES\n"
         '<table data-source="reviewer-confirmed">'
-        "<tr><th>Description</th><th>Quantity</th><th>Unit</th><th>Amount</th></tr>"
+        "<tr><th>Description</th><th>Quantity</th><th>Unit</th>"
+        "<th>Unit Price</th><th>Package Count</th><th>Package Type</th>"
+        "<th>Amount</th></tr>"
         f"{rendered_rows}</table>"
     )
 
@@ -5710,12 +5723,18 @@ async def _build_review_document_bundle(
 
     artifact = _ocr_layout_artifact_cache.get(file_id)
     reconciler = DocumentReconciler()
+    normalized_text = normalize_ocr_review_text(text_data)
+    reconciliation_text = (
+        text_data
+        if re.search(r"<\s*table\b", text_data, flags=re.IGNORECASE)
+        else normalized_text
+    )
     if artifact is not None:
         base_bundle = reconciler.reconcile_layout_documents(
             [
                 DocumentInput(
                     filename=filename,
-                    text=normalize_ocr_review_text(text_data),
+                    text=reconciliation_text,
                     file_id=file_id,
                     source_type=source_type,
                     layout_artifacts=[artifact],
@@ -5727,7 +5746,7 @@ async def _build_review_document_bundle(
             [
                 DocumentInput(
                     filename=filename,
-                    text=normalize_ocr_review_text(text_data),
+                    text=reconciliation_text,
                     file_id=file_id,
                     source_type=source_type,
                 )

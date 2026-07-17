@@ -8246,6 +8246,9 @@ def OcrTextPanel(
             var quantity = row.querySelector('[data-goods-candidate-input="quantity"]');
             var unit = row.querySelector('[data-goods-candidate-input="unit"]');
             var origin = row.querySelector('[data-goods-candidate-input="origin"]');
+            var unitPrice = row.querySelector('[data-goods-candidate-input="unit-price"]');
+            var packageCount = row.querySelector('[data-goods-candidate-input="package-count"]');
+            var packageType = row.querySelector('[data-goods-candidate-input="package-type"]');
             var decision = row.querySelector('[data-goods-candidate-decision]');
             if (badge) badge.textContent = String(next);
             if (description) description.name = key;
@@ -8253,6 +8256,9 @@ def OcrTextPanel(
             if (quantity) quantity.name = key + '_quantity';
             if (unit) unit.name = key + '_unit';
             if (origin) origin.name = key + '_origin_country';
+            if (unitPrice) unitPrice.name = key + '_unit_price';
+            if (packageCount) packageCount.name = key + '_package_count';
+            if (packageType) packageType.name = key + '_package_type';
             if (decision) decision.name = key + '_decision';
         }});
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
@@ -10229,6 +10235,9 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
     unit = _line_item_cell_value(candidate.unit)
     origin_country = _line_item_cell_value(candidate.origin_country)
     value_label = _line_item_cell_value(_candidate_value_text(candidate))
+    unit_price = _unit_price_from_candidate(candidate)
+    package_count = _candidate_supporting_fact_value(candidate, "goods.package_count")
+    package_type = _candidate_supporting_fact_value(candidate, "goods.package_form")
     review_metadata = _candidate_review_metadata(index, candidate)
     return Div(
         Div(
@@ -10310,6 +10319,24 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                 name=f"{candidate_key}_decision",
                 value="use",
                 data_goods_candidate_decision="true",
+            ),
+            Input(
+                type="hidden",
+                name=f"{candidate_key}_unit_price",
+                value=unit_price,
+                data_goods_candidate_input="unit-price",
+            ),
+            Input(
+                type="hidden",
+                name=f"{candidate_key}_package_count",
+                value=package_count,
+                data_goods_candidate_input="package-count",
+            ),
+            Input(
+                type="hidden",
+                name=f"{candidate_key}_package_type",
+                value=package_type,
+                data_goods_candidate_input="package-type",
             ),
             review_metadata,
             cls="vibe-doc-line-grid-row",
@@ -10495,12 +10522,27 @@ def _unit_price_from_candidate(candidate: GoodsLineCandidate) -> str:
     excerpts = [provenance.excerpt for provenance in candidate.provenance if provenance.excerpt]
     for excerpt in excerpts:
         match = re.search(
-            r"\b[A-Z]{3}\s+\d[\d,]*(?:\.\d+)?\s*/\s*[A-Z]{1,5}\b",
+            r"\b[A-Z]{3}\s*\d[\d,]*(?:\.\d+)?\s*/\s*[A-Z]{1,5}\b",
             excerpt,
         )
         if match:
             return re.sub(r"\s*/\s*", "/", match.group(0))
-    return ""
+    if candidate.unit_price is None:
+        return ""
+    price = format(Decimal(str(candidate.unit_price)), "f")
+    currency = _line_item_cell_value(candidate.currency)
+    unit = _line_item_cell_value(candidate.unit)
+    return f"{currency} {price}/{unit}".strip(" /")
+
+
+def _candidate_supporting_fact_value(
+    candidate: GoodsLineCandidate,
+    key: str,
+) -> str:
+    """Return a row-scoped supporting fact for reviewer confirmation."""
+
+    fact = next((item for item in candidate.supporting_facts if item.key == key), None)
+    return _line_item_cell_value(fact.value if fact is not None else None)
 
 
 def _reference_from_text(text: str, pattern: str) -> str:

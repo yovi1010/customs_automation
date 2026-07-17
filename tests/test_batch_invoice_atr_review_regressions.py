@@ -115,6 +115,16 @@ def test_set8_continuation_header_and_subtotal_are_not_goods_rows() -> None:
     )
 
     assert len(bundle.invoice_line_extraction.candidates) == 2
+    first, second = bundle.invoice_line_extraction.candidates
+    assert first.candidate_id != second.candidate_id
+    assert [candidate.quantity for candidate in (first, second)] == [13.3, 39.6]
+    assert [candidate.unit_price for candidate in (first, second)] == [810.0, 785.0]
+    assert all(
+        candidate.provenance
+        and candidate.provenance[0].source_document == "SET_8_continuation_invoice.pdf"
+        and candidate.provenance[0].row_number is not None
+        for candidate in (first, second)
+    )
     assert sum(
         Decimal(str(candidate.value))
         for candidate in bundle.invoice_line_extraction.candidates

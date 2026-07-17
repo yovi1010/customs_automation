@@ -943,13 +943,14 @@ class DocumentValidationEngine:
             suggested_action = (
                 "Have a reviewer select primary invoice scope and explicitly promote "
                 "a candidate goods line only after confirming it belongs to the primary "
-                "commercial invoice, or re-run OCR for the invoice page."
+                "commercial invoice, manually enter the reviewed row, or re-run OCR "
+                "for the invoice page."
             )
         else:
             message = "Primary commercial invoice did not yield declaration goods lines."
             suggested_action = (
                 "Select primary invoice scope, re-run OCR for unreadable invoice "
-                "pages, or add/promote a goods line before processing."
+                "pages, or manually enter and promote a reviewed goods line before processing."
             )
         return DocumentValidationIssue(
             issue_id="pre_decision_no_normalized_goods_lines",

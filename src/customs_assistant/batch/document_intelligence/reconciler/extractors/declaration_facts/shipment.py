@@ -1886,6 +1886,14 @@ class ShipmentFactExtractorMixin:
                 material=True,
                 confidence=reconciler_confidence("shipment_goods_currency"),
             )
+            package_count = next(
+                (
+                    fact.model_copy(deep=True)
+                    for fact in candidate.supporting_facts
+                    if fact.key in {"goods.package_count", "package.package_count"}
+                ),
+                None,
+            )
             lines.append(
                 DeclarationGoodsLine(
                     line_id=line_id,
@@ -1896,9 +1904,11 @@ class ShipmentFactExtractorMixin:
                     currency=currency,
                     origin_country=origin_country,
                     hs_code=hs_fact,
+                    package_count=package_count,
                     supporting_facts=[
                         fact.model_copy(deep=True)
                         for fact in candidate.supporting_facts
+                        if fact.key not in {"goods.package_count", "package.package_count"}
                     ],
                     source_document_type=candidate.source_document_type,
                     confidence=candidate.confidence,
