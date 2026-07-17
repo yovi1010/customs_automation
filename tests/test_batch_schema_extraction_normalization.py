@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from customs_assistant.batch.document_intelligence import (
-    DocumentReconciler,
     DocumentBundle,
+    DocumentReconciler,
     DocumentRole,
     DocumentType,
     SchemaExtractionResult,
@@ -99,6 +99,46 @@ def test_numeric_transport_reference_is_preserved_as_string_fact() -> None:
     assert bundle.declaration_facts.reference_numbers.transport_reference is not None
     assert bundle.declaration_facts.reference_numbers.transport_reference.value == "609893963"
     assert not bundle.missing_information
+
+
+def test_date_and_ordinal_logistics_identifiers_are_schema_rejected() -> None:
+    """Agent candidates cannot route dates or ordinals into equipment fields."""
+
+    agent = DocumentObjectExtractionAgent(enabled=False, repair_enabled=False)
+    schema = get_review_schema(DocumentType.BILL_OF_LADING)
+    extraction = SchemaExtractionResult(
+        document_type=DocumentType.BILL_OF_LADING,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        fields=[
+            SchemaFieldValue(
+                key="transport.container_number",
+                value="2026-07-14",
+                source_excerpt="Container No: 2026-07-14",
+                confidence=0.88,
+            ),
+            SchemaFieldValue(
+                key="transport.vessel_or_vehicle",
+                value="21ST",
+                source_excerpt="Vessel: 21ST",
+                confidence=0.88,
+            ),
+        ],
+        confidence=0.88,
+    )
+
+    valid, issues = agent._validated_extraction(
+        extraction,
+        schema=schema,
+        ocr_text="BILL OF LADING\nContainer No: 2026-07-14\nVessel: 21ST",
+        filename="bill-of-lading.pdf",
+        emit_warnings=False,
+    )
+
+    assert valid.fields == []
+    assert {issue.rule_id for issue in issues} == {
+        "logistics_semantics:date_like_logistics_identifier",
+        "logistics_semantics:ordinal_like_logistics_identifier",
+    }
 
 
 def test_visible_euro_name_near_amount_normalizes_money_and_currency() -> None:

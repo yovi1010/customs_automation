@@ -284,3 +284,24 @@ def test_packet_graph_validates_conflict_ids_and_entity_references() -> None:
             entities=_entities(),
             conflicts=(known_conflict, known_conflict),
         )
+
+
+def test_conflict_affected_entities_are_sorted_and_must_exist() -> None:
+    """Affected shipment/line scope is deterministic and graph validated."""
+
+    conflict = EntityConflict(
+        conflict_id="conflict:weight:scope",
+        field_key="package.gross_weight",
+        entity_ids=("invoice-1", "transport-1"),
+        values=("54838 KG", "54800 KG"),
+        observation_ids=("obs-packing", "obs-transport"),
+        suggested_reviewer_action="Confirm shipment gross weight.",
+        affected_entity_ids=("line-1", "transaction-1", "line-1"),
+    )
+    assert conflict.affected_entity_ids == ("line-1", "transaction-1")
+
+    with pytest.raises(ValidationError, match="unknown conflict affected entity"):
+        PacketEntityGraph(
+            entities=_entities(),
+            conflicts=(conflict,),
+        )

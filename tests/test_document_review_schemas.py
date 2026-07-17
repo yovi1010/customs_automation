@@ -129,6 +129,7 @@ def test_packing_list_schema_captures_bags_pallets_and_physical_presentation() -
         "package.bags_count",
         "package.net_weight",
         "package.gross_weight",
+        "package.weight_unit",
         "package.package_form",
         "package.physical_presentation",
         "goods.document_hs_code",

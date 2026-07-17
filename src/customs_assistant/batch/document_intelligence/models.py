@@ -5198,6 +5198,22 @@ class DeclarationMissingSourceWarning(BaseModel):
     related_fact_keys: list[str] = Field(default_factory=list)
 
 
+class LogisticsFactRejection(BaseModel):
+    """Rejected logistics candidate with a stable reason and source anchor.
+
+    Args:
+        field_key: Declaration field the candidate was barred from populating.
+        candidate_value: Source value retained for human review.
+        reason_code: Stable machine-readable rejection reason.
+        anchor: Document/page/row evidence for the rejected candidate.
+    """
+
+    field_key: str
+    candidate_value: str
+    reason_code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")
+    anchor: DeclarationSourceAnchor
+
+
 class DeclarationFact(BaseModel):
     """Single typed declaration fact with reviewable source anchors.
 
@@ -5301,6 +5317,7 @@ class PackageContainerRow(BaseModel):
     package_type: DeclarationFact | None = None
     net_weight: DeclarationFact | None = None
     gross_weight: DeclarationFact | None = None
+    weight_unit: DeclarationFact | None = None
     shipping_marks: DeclarationFact | None = None
     complete: bool = True
     notes: str = ""
@@ -5314,6 +5331,7 @@ class PackageContainerRow(BaseModel):
             self.package_type,
             self.net_weight,
             self.gross_weight,
+            self.weight_unit,
             self.shipping_marks,
         )
 
@@ -5379,6 +5397,7 @@ class PackageDeclarationFacts(BaseModel):
     package_type: DeclarationFact | None = None
     gross_weight: DeclarationFact | None = None
     net_weight: DeclarationFact | None = None
+    weight_unit: DeclarationFact | None = None
     rows: list[PackageContainerRow] = Field(default_factory=list)
 
     def facts(self) -> list[DeclarationFact]:
@@ -5393,6 +5412,7 @@ class PackageDeclarationFacts(BaseModel):
             self.package_type,
             self.gross_weight,
             self.net_weight,
+            self.weight_unit,
         )
         for row in self.rows:
             facts.extend(row.facts())
@@ -5408,6 +5428,7 @@ class TransportDeclarationFacts(BaseModel):
     carrier: DeclarationFact | None = None
     vessel_or_vehicle: DeclarationFact | None = None
     container_number: DeclarationFact | None = None
+    container_numbers: list[DeclarationFact] = Field(default_factory=list)
     direct_transport: DeclarationFact | None = None
     route_legs: list[ShipmentRouteLeg] = Field(default_factory=list)
 
@@ -5418,7 +5439,7 @@ class TransportDeclarationFacts(BaseModel):
             Non-empty declaration facts.
         """
 
-        return _present_facts(
+        scalar_facts = _present_facts(
             self.mode,
             self.route_from,
             self.route_to,
@@ -5427,6 +5448,28 @@ class TransportDeclarationFacts(BaseModel):
             self.container_number,
             self.direct_transport,
         )
+        scalar_container_keys = (
+            {
+                (
+                    str(self.container_number.value).strip().upper(),
+                    self.container_number.anchors[0].source_document if self.container_number.anchors else "",
+                )
+            }
+            if self.container_number is not None
+            else set()
+        )
+        return [
+            *scalar_facts,
+            *(
+                fact
+                for fact in self.container_numbers
+                if (
+                    str(fact.value).strip().upper(),
+                    fact.anchors[0].source_document if fact.anchors else "",
+                )
+                not in scalar_container_keys
+            ),
+        ]
 
 
 class InvoiceDeclarationFacts(BaseModel):
@@ -5709,6 +5752,7 @@ class DeclarationFactBundle(BaseModel):
     certificate_goods_rows: list[CertificateOriginGoodsRow] = Field(default_factory=list)
     technical_analysis_rows: list[TechnicalAnalysisRow] = Field(default_factory=list)
     alternatives: list[DeclarationFact] = Field(default_factory=list)
+    logistics_rejections: list[LogisticsFactRejection] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
 

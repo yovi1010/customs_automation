@@ -644,6 +644,14 @@ _PACKING_FIELDS = [
         form_field="field_net_weight",
     ),
     _field(
+        "package.weight_unit",
+        "Weight unit",
+        material=True,
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        form_field="field_weight_unit",
+    ),
+    _field(
         "package.package_form",
         "Package form",
         material=True,

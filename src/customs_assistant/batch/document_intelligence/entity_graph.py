@@ -165,9 +165,21 @@ class EntityConflict(_GraphModel):
     observation_ids: tuple[str, ...]
     suggested_reviewer_action: str
     candidates: tuple[EntityConflictCandidate, ...] = ()
+    affected_entity_ids: tuple[str, ...] = ()
     resolved: bool = False
     selected_value: str | None = None
     reviewer_command_id: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def sort_affected_entity_ids(cls, value: object) -> object:
+        """Canonicalize downstream shipment and line scope."""
+
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        payload["affected_entity_ids"] = sorted(set(payload.get("affected_entity_ids", ())))
+        return payload
 
     @model_validator(mode="after")
     def resolution_is_attributable(self) -> Self:
@@ -360,6 +372,9 @@ class PacketEntityGraph(_GraphModel):
             unknown = set(conflict.entity_ids) - known
             if unknown:
                 raise ValueError(f"unknown conflict entity reference: {sorted(unknown)[0]}")
+            unknown_affected = set(conflict.affected_entity_ids) - known
+            if unknown_affected:
+                raise ValueError("unknown conflict affected entity: " + sorted(unknown_affected)[0])
         charge_ids = [item.charge_entity_id for item in self.charge_allocations]
         if len(charge_ids) != len(set(charge_ids)):
             raise ValueError("charge cannot have multiple allocation results")
@@ -522,18 +537,28 @@ def detect_transaction_scoped_conflicts(
         if len({item.entity_id for item in field_facts}) > 1
         for conflict in detect_entity_conflicts(field_facts)
     )
-    return sorted(
-        {
-            (
-                item.field_key,
-                item.entity_ids,
-                item.values,
-                item.observation_ids,
-            ): item
-            for item in conflicts
-        }.values(),
-        key=lambda item: item.conflict_id,
+    affected_entity_ids = tuple(
+        sorted(
+            entity_id
+            for entity_id in scope.consumable_entity_ids
+            if entity_types.get(entity_id) in {GraphEntityType.TRANSACTION, GraphEntityType.LINE}
+        )
     )
+    return [
+        conflict.model_copy(update={"affected_entity_ids": affected_entity_ids})
+        for conflict in sorted(
+            {
+                (
+                    item.field_key,
+                    item.entity_ids,
+                    item.values,
+                    item.observation_ids,
+                ): item
+                for item in conflicts
+            }.values(),
+            key=lambda item: item.conflict_id,
+        )
+    ]
 
 
 def review_entity_link(

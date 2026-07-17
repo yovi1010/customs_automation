@@ -1166,6 +1166,9 @@ class ReconcilerMergingMixin:
                 merged.alternatives.append(fact.model_copy(deep=True))
                 existing_alternative_keys.add(key)
             merged.conflicts.extend(conflict.model_copy(deep=True) for conflict in declaration.conflicts)
+            for rejection in declaration.logistics_rejections:
+                if rejection not in merged.logistics_rejections:
+                    merged.logistics_rejections.append(rejection.model_copy(deep=True))
 
             for record in declaration.invoice.amount_records:
                 source_document = self._anchor_source_key(record.amount.anchors[0] if record.amount.anchors else None)
@@ -1200,7 +1203,34 @@ class ReconcilerMergingMixin:
                         )
                     )
 
+            for container_fact in declaration.transport.container_numbers:
+                normalized = str(container_fact.value).strip().upper()
+                if not any(
+                    str(existing.value).strip().upper() == normalized
+                    and self._anchor_source_key(existing.anchors[0] if existing.anchors else None)
+                    == self._anchor_source_key(
+                        container_fact.anchors[0] if container_fact.anchors else None
+                    )
+                    for existing in merged.transport.container_numbers
+                ):
+                    merged.transport.container_numbers.append(
+                        container_fact.model_copy(deep=True)
+                    )
+
         merged.transport.route_legs.sort(key=lambda item: (item.sequence, item.leg_id))
+        merged.transport.container_numbers.sort(
+            key=lambda fact: (
+                str(fact.value).strip().upper(),
+                self._anchor_source_key(fact.anchors[0] if fact.anchors else None),
+            )
+        )
+        distinct_container_values = {
+            str(fact.value).strip().upper()
+            for fact in merged.transport.container_numbers
+        }
+        if len(distinct_container_values) != 1:
+            merged.transport.container_number = None
+            merged.reference_numbers.container_number = None
 
         self._resolve_package_totals(merged)
         if (
@@ -1398,6 +1428,15 @@ class ReconcilerMergingMixin:
             declaration_bundle.alternatives.extend(fact.model_copy(deep=True) for fact in result.rejected_alternatives)
             if result.conflict is not None:
                 declaration_bundle.conflicts.append(result.conflict)
+                if field_key.startswith(("package.", "transport.")) and result.selected_fact is not None:
+                    selected_key = self._declaration_fact_dedup_key(result.selected_fact)
+                    if not any(
+                        self._declaration_fact_dedup_key(existing) == selected_key
+                        for existing in declaration_bundle.alternatives
+                    ):
+                        declaration_bundle.alternatives.append(
+                            result.selected_fact.model_copy(deep=True)
+                        )
 
     def _merge_fact_group(self, target: object, source: object) -> None:
         """Copy first available facts from source group into target group."""
@@ -2797,6 +2836,14 @@ class ReconcilerMergingMixin:
         """Project attributable unresolved conflicts into the immutable graph."""
 
         known_entity_ids = {entity.entity_id for entity in graph_entities}
+        affected_logistics_entity_ids = tuple(
+            sorted(
+                entity.entity_id
+                for entity in graph_entities
+                if entity.entity_type
+                in {GraphEntityType.TRANSACTION, GraphEntityType.LINE}
+            )
+        )
         records_by_filename: dict[str, list[DocumentRecord]] = {}
         records_by_stable_id: dict[str, list[DocumentRecord]] = {}
         for record in records:
@@ -2920,6 +2967,11 @@ class ReconcilerMergingMixin:
                 values=tuple(item.value for item in candidates),
                 observation_ids=observation_ids,
                 candidates=candidates,
+                affected_entity_ids=(
+                    affected_logistics_entity_ids
+                    if conflict.field_key.startswith(("package.", "transport."))
+                    else ()
+                ),
                 suggested_reviewer_action=(
                     "Compare every cited source and explicitly select or correct "
                     f"the authoritative {conflict.field_key} value."

@@ -7035,8 +7035,39 @@ OCR text:
             if money_issue is not None:
                 issues.append(money_issue)
                 continue
+            logistics_issue = self._logistics_identifier_context_issue(value, spec)
+            if logistics_issue is not None:
+                issues.append(logistics_issue)
+                continue
             valid.append(value)
         return valid, issues, alternatives
+
+    @staticmethod
+    def _logistics_identifier_context_issue(
+        value: SchemaFieldValue,
+        spec: ReviewFieldSpec,
+    ) -> SchemaValidationIssue | None:
+        """Reject date and ordinal candidates from equipment identity fields."""
+
+        if spec.key not in {
+            "transport.container_number",
+            "transport.vessel_or_vehicle",
+        }:
+            return None
+        candidate = str(value.value or "").strip(" ,.;:#")
+        if re.fullmatch(r"\d{1,4}(?:[-/.]\d{1,2}){1,2}", candidate):
+            reason = "date_like_logistics_identifier"
+        elif re.fullmatch(r"\d+(?:st|nd|rd|th)", candidate, re.IGNORECASE):
+            reason = "ordinal_like_logistics_identifier"
+        else:
+            return None
+        return SchemaValidationIssue(
+            field_key=spec.key,
+            message=f"Logistics identifier rejected: {reason}.",
+            severity="review_required",
+            source_excerpt=value.source_excerpt,
+            rule_id=f"logistics_semantics:{reason}",
+        )
 
     def _currency_context_issue(
         self,
@@ -8188,6 +8219,7 @@ OCR text:
                 facts.reference_numbers.transport_reference = fact
             case "transport.container_number":
                 facts.transport.container_number = fact
+                facts.transport.container_numbers = [fact.model_copy(deep=True)]
                 facts.reference_numbers.container_number = fact
             case "transport.route_from":
                 facts.transport.route_from = fact
@@ -8202,10 +8234,14 @@ OCR text:
                 facts.transport.vessel_or_vehicle = fact
             case "package.package_count":
                 facts.packages.package_count = fact
+            case "package.package_type":
+                facts.packages.package_type = fact
             case "package.gross_weight":
                 facts.packages.gross_weight = fact
             case "package.net_weight":
                 facts.packages.net_weight = fact
+            case "package.weight_unit":
+                facts.packages.weight_unit = fact
             case "origin.proof_type":
                 bundle.origin_evidence.proof_type = fact.to_evidence_fact()
             case _:
@@ -9038,10 +9074,14 @@ OCR text:
                 return facts.transport.vessel_or_vehicle is not None
             case "package.package_count":
                 return facts.packages.package_count is not None
+            case "package.package_type":
+                return facts.packages.package_type is not None
             case "package.gross_weight":
                 return facts.packages.gross_weight is not None
             case "package.net_weight":
                 return facts.packages.net_weight is not None
+            case "package.weight_unit":
+                return facts.packages.weight_unit is not None
             case "origin.proof_type":
                 return bundle.origin_evidence.proof_type is not None
             case _:

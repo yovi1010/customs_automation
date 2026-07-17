@@ -2884,6 +2884,8 @@ class DocumentReconciler(
             for fact in (*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives):
                 for anchor in fact.anchors:
                     anchor.source_document_id = record.document_id
+            for rejection in bundle.declaration_facts.logistics_rejections:
+                rejection.anchor.source_document_id = record.document_id
             provenance_groups = [record.provenance]
             provenance_groups.extend(
                 candidate.provenance
@@ -3498,6 +3500,18 @@ class DocumentReconciler(
                         row_number=anchor.row_number,
                         line_number=anchor.line_number,
                     )
+        for rejection in bundle.declaration_facts.logistics_rejections:
+            anchor = rejection.anchor
+            if anchor.page_number is None:
+                anchor.page_number = page_number
+            anchor.source_segment_id = segment_id
+            if not anchor.source_region:
+                anchor.source_region = self._source_region(
+                    page_number=anchor.page_number,
+                    table_id=anchor.table_id,
+                    row_number=anchor.row_number,
+                    line_number=anchor.line_number,
+                )
         for row in [
             *bundle.declaration_facts.certificate_goods_rows,
             *bundle.declaration_facts.technical_analysis_rows,
