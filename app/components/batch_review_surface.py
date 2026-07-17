@@ -59,6 +59,8 @@ class SourceLink(_SurfaceModel):
     character_span: tuple[int, int] | None = None
     polygon: tuple[tuple[float, float], ...] | None = None
     table_id: str | None = None
+    row_number: int | None = Field(default=None, ge=1)
+    line_number: int | None = Field(default=None, ge=1)
     observation_ids: tuple[str, ...] = ()
 
     @property
@@ -85,6 +87,22 @@ class ReviewRow(_SurfaceModel):
     line_id: str
     values: tuple[ReviewFact, ...]
     warning: str = ""
+
+
+class ReviewCandidateRow(_SurfaceModel):
+    """Machine candidate kept distinct from reviewed declaration rows."""
+
+    candidate_id: str
+    source_row_id: str
+    source_sequence: int | None = Field(default=None, ge=1)
+    source_kind: str
+    strategy_name: str
+    confidence: float = Field(ge=0, le=1)
+    disposition: str
+    values: tuple[ReviewFact, ...]
+    alternatives: tuple[str, ...] = ()
+    coverage_issues: tuple[str, ...] = ()
+    review_state: Literal["candidate", "promoted", "corrected", "rejected"] = "candidate"
 
 
 class ReviewDocument(_SurfaceModel):
@@ -138,6 +156,7 @@ class PacketReviewSurface(_SurfaceModel):
     domain_statuses: tuple[str, ...] = ()
     documents: tuple[ReviewDocument, ...] = ()
     header_facts: tuple[ReviewFact, ...] = ()
+    candidate_rows: tuple[ReviewCandidateRow, ...] = ()
     rows: tuple[ReviewRow, ...] = ()
     invoice_relationships: tuple[ReviewInvoiceRelationship, ...] = ()
     charge_allocations: tuple[ReviewChargeAllocation, ...] = ()
@@ -156,6 +175,7 @@ def render_packet_review_surface(
     *,
     row_page: int = 1,
     document_page: int = 1,
+    candidate_page: int = 1,
     error: str = "",
     stale_expected_revision: int | None = None,
 ):
@@ -163,6 +183,11 @@ def render_packet_review_surface(
 
     row_page, shown_rows, row_pages = _page(surface.rows, row_page, MAX_ROWS_PER_PAGE)
     document_page, shown_documents, document_pages = _page(surface.documents, document_page, MAX_DOCUMENTS_PER_PAGE)
+    candidate_page, shown_candidates, candidate_pages = _page(
+        surface.candidate_rows,
+        candidate_page,
+        MAX_ROWS_PER_PAGE,
+    )
     status_class = {
         "blocked": "text-bg-danger",
         "needs_review": "text-bg-warning",
@@ -245,6 +270,43 @@ def render_packet_review_surface(
                 aria_label="Source documents",
             ),
             cls="row row-cols-1 row-cols-xl-2 g-3 mb-3",
+        ),
+        Section(
+            H3("Candidate invoice rows", cls="h5"),
+            P(
+                "Machine candidates are not reviewed declaration rows. Promote, correct, or reject them against the exact source.",
+                cls="text-body-secondary",
+            ),
+            Div(
+                Table(
+                    Thead(
+                        Tr(
+                            Th("Source row", scope="col"),
+                            Th("Candidate values", scope="col"),
+                            Th("Extraction", scope="col"),
+                            Th("Checks", scope="col"),
+                            Th("Reviewer actions", scope="col"),
+                        )
+                    ),
+                    Tbody(*(_candidate_row(item, surface) for item in shown_candidates)),
+                    cls="table table-sm align-middle",
+                ),
+                cls="table-responsive",
+            )
+            if shown_candidates
+            else _empty(
+                "No extraction candidates are available. This is not confirmation that the invoice contains no goods rows."
+            ),
+            _pager(
+                surface.packet_id,
+                "candidate_page",
+                candidate_page,
+                candidate_pages,
+                row_page,
+            ),
+            _manual_candidate_controls(surface),
+            cls="card card-body mb-3",
+            aria_label="Extraction candidate review grid",
         ),
         Section(
             H3("Invoice lines", cls="h5"),
@@ -373,6 +435,8 @@ def _fact_card(fact: ReviewFact):
             ),
             data_polygon=str(source.polygon or ""),
             data_table_id=source.table_id or "",
+            data_row_number=str(source.row_number or ""),
+            data_line_number=str(source.line_number or ""),
         )
         for source in fact.sources
     )
@@ -404,6 +468,167 @@ def _row(row: ReviewRow, surface: PacketReviewSurface):
             _correction_form(surface, row),
         ),
         id=f"line-{_fragment(row.line_id)}",
+    )
+
+
+def _candidate_row(candidate: ReviewCandidateRow, surface: PacketReviewSurface):
+    state_class = {
+        "candidate": "secondary",
+        "promoted": "success",
+        "corrected": "warning",
+        "rejected": "danger",
+    }[candidate.review_state]
+    return Tr(
+        Td(
+            Strong(candidate.source_row_id),
+            Small(
+                f"Sequence {candidate.source_sequence or 'unknown'}",
+                cls="text-body-secondary d-block",
+            ),
+        ),
+        Td(*(_fact_card(fact) for fact in candidate.values)),
+        Td(
+            Span(candidate.review_state, cls=f"badge text-bg-{state_class} me-1"),
+            Small(candidate.source_kind, cls="d-block"),
+            Small(candidate.strategy_name, cls="text-body-secondary d-block"),
+            Small(f"Confidence {candidate.confidence:.0%}", cls="text-body-secondary d-block"),
+        ),
+        Td(
+            Ul(*(Li(item) for item in candidate.coverage_issues), cls="small mb-1")
+            if candidate.coverage_issues
+            else Small("No candidate-specific coverage issue."),
+            Ul(*(Li(item) for item in candidate.alternatives), cls="small mb-0") if candidate.alternatives else "",
+        ),
+        Td(
+            _candidate_action_form(
+                surface,
+                candidate,
+                ReviewCommandType.PROMOTE_CANDIDATE,
+                "Promote reviewed row",
+                "btn btn-sm btn-primary mb-1",
+            ),
+            _candidate_action_form(
+                surface,
+                candidate,
+                ReviewCommandType.REJECT_CANDIDATE,
+                "Reject candidate",
+                "btn btn-sm btn-outline-danger mb-1",
+            ),
+            Details(
+                Summary("Correct or restructure", cls="btn btn-sm btn-outline-secondary"),
+                *(_candidate_field_action(surface, candidate, fact) for fact in candidate.values),
+                Form(
+                    Hidden(name="expected_revision", value=str(surface.revision)),
+                    Hidden(name="command_type", value=ReviewCommandType.SPLIT_CANDIDATE.value),
+                    Hidden(name="target_id", value=candidate.candidate_id),
+                    Label("First row", Input(name="split_description_1", required=True, cls="form-control")),
+                    Label("Second row", Input(name="split_description_2", required=True, cls="form-control")),
+                    Label("Reason", Input(name="reason", required=True, cls="form-control")),
+                    Button("Split candidate", type="submit", cls="btn btn-sm btn-outline-primary mt-2"),
+                    hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+                    hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+                    hx_swap="outerHTML",
+                    cls="border-top pt-2 mt-2",
+                ),
+            ),
+        ),
+        data_candidate_id=candidate.candidate_id,
+        data_candidate_state=candidate.review_state,
+    )
+
+
+def _candidate_action_form(
+    surface: PacketReviewSurface,
+    candidate: ReviewCandidateRow,
+    command_type: ReviewCommandType,
+    label: str,
+    button_class: str,
+):
+    return Form(
+        Hidden(name="expected_revision", value=str(surface.revision)),
+        Hidden(name="command_type", value=command_type.value),
+        Hidden(name="target_id", value=candidate.candidate_id),
+        Label("Reason", Input(name="reason", required=True, cls="form-control form-control-sm mb-1")),
+        Button(label, type="submit", cls=button_class),
+        hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+        hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+        hx_swap="outerHTML",
+        cls="mb-2",
+    )
+
+
+def _candidate_field_action(
+    surface: PacketReviewSurface,
+    candidate: ReviewCandidateRow,
+    fact: ReviewFact,
+):
+    return Form(
+        Hidden(name="expected_revision", value=str(surface.revision)),
+        Hidden(name="target_id", value=candidate.candidate_id),
+        Hidden(name="field_key", value=fact.field_key),
+        Hidden(name="after_value", value=fact.value),
+        Small(fact.label, cls="d-block mt-2"),
+        Button(
+            "Accept field",
+            type="submit",
+            name="command_type",
+            value=ReviewCommandType.ACCEPT_CANDIDATE_FIELD.value,
+            cls="btn btn-sm btn-outline-primary me-1",
+        ),
+        Button(
+            "Mark not found",
+            type="submit",
+            name="command_type",
+            value=ReviewCommandType.MARK_NOT_FOUND.value,
+            cls="btn btn-sm btn-outline-secondary",
+        ),
+        Label("Override", Input(name="override_value", cls="form-control form-control-sm mt-1")),
+        Label("Reason", Input(name="reason", required=True, cls="form-control form-control-sm mt-1")),
+        Button(
+            "Save field correction",
+            type="submit",
+            name="command_type",
+            value=ReviewCommandType.EDIT_CANDIDATE_FIELD.value,
+            cls="btn btn-sm btn-outline-warning mt-1",
+        ),
+        hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+        hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+        hx_swap="outerHTML",
+        cls="border-top pt-1",
+    )
+
+
+def _manual_candidate_controls(surface: PacketReviewSurface):
+    return Details(
+        Summary("Add or join reviewed rows", cls="btn btn-sm btn-outline-secondary mt-2"),
+        Form(
+            Hidden(name="expected_revision", value=str(surface.revision)),
+            Hidden(name="command_type", value=ReviewCommandType.ADD_GOODS_ROW.value),
+            Hidden(name="manual_entry", value="true"),
+            Label("New row ID", Input(name="target_id", required=True, cls="form-control")),
+            Label("Description", Input(name="description", required=True, cls="form-control")),
+            Label("Reason", Input(name="reason", required=True, cls="form-control")),
+            Button("Add missing reviewed row", type="submit", cls="btn btn-sm btn-outline-primary mt-2"),
+            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+            hx_swap="outerHTML",
+            cls="mt-2",
+        ),
+        Form(
+            Hidden(name="expected_revision", value=str(surface.revision)),
+            Hidden(name="command_type", value=ReviewCommandType.JOIN_ROW_FRAGMENTS.value),
+            Hidden(name="manual_entry", value="true"),
+            Label("First fragment ID", Input(name="target_id", required=True, cls="form-control")),
+            Label("Other fragment IDs", Input(name="related_target_ids", required=True, cls="form-control")),
+            Label("Joined row ID", Input(name="joined_row_id", required=True, cls="form-control")),
+            Label("Description", Input(name="description", required=True, cls="form-control")),
+            Label("Reason", Input(name="reason", required=True, cls="form-control")),
+            Button("Join row fragments", type="submit", cls="btn btn-sm btn-outline-primary mt-2"),
+            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+            hx_swap="outerHTML",
+            cls="border-top pt-2 mt-2",
+        ),
     )
 
 

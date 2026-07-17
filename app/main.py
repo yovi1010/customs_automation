@@ -204,6 +204,7 @@ from customs_assistant.batch.document_intelligence.review_queue import (
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
     ReviewRevisionConflict,
+    ReviewedGoodsRow,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
@@ -6806,7 +6807,13 @@ def get(job_id: str, session=None):
 
 
 @rt("/batch/packet-review/{job_id}/surface")
-def get(job_id: str, row_page: int = 1, document_page: int = 1, session=None):
+def get(
+    job_id: str,
+    row_page: int = 1,
+    document_page: int = 1,
+    candidate_page: int = 1,
+    session=None,
+):
     """Return the owner-scoped source-grounded packet review surface."""
 
     job = _authorized_batch_job(job_id, session)
@@ -6822,6 +6829,7 @@ def get(job_id: str, row_page: int = 1, document_page: int = 1, session=None):
         surface,
         row_page=row_page,
         document_page=document_page,
+        candidate_page=candidate_page,
     )
 
 
@@ -6850,6 +6858,13 @@ async def post(request, job_id: str, session=None):
         ReviewCommandType.APPROVE_ALLOCATION,
         ReviewCommandType.APPROVE_DOMAIN,
         ReviewCommandType.SET_INVOICE_RELATIONSHIP,
+        ReviewCommandType.PROMOTE_CANDIDATE,
+        ReviewCommandType.REJECT_CANDIDATE,
+        ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
+        ReviewCommandType.EDIT_CANDIDATE_FIELD,
+        ReviewCommandType.SPLIT_CANDIDATE,
+        ReviewCommandType.JOIN_ROW_FRAGMENTS,
+        ReviewCommandType.MARK_NOT_FOUND,
     }
     if command_type not in supported_commands:
         return PlainTextResponse("Unsupported review command.", status_code=400)
@@ -6857,6 +6872,41 @@ async def post(request, job_id: str, session=None):
     reason = _form_text(form, "reason") or ""
     if not target_id or not reason:
         return PlainTextResponse("Review target and reason are required.", status_code=400)
+    field_key = _form_text(form, "field_key")
+    after_value = _form_text(form, "after_value")
+    if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD:
+        after_value = _form_text(form, "override_value") or after_value
+    related_target_ids = tuple(
+        dict.fromkeys(
+            item.strip()
+            for item in (_form_text(form, "related_target_ids") or "").split(",")
+            if item.strip()
+        )
+    )
+    goods_rows: tuple[ReviewedGoodsRow, ...] = ()
+    if command_type is ReviewCommandType.SPLIT_CANDIDATE:
+        descriptions = (
+            _form_text(form, "split_description_1") or "",
+            _form_text(form, "split_description_2") or "",
+        )
+        if not all(descriptions):
+            return PlainTextResponse("Both split-row descriptions are required.", status_code=400)
+        goods_rows = tuple(
+            ReviewedGoodsRow(
+                line_id=f"{target_id}:split:{expected_revision + 1}:{index}",
+                description=description,
+            )
+            for index, description in enumerate(descriptions, start=1)
+        )
+    elif command_type is ReviewCommandType.JOIN_ROW_FRAGMENTS:
+        joined_row_id = _form_text(form, "joined_row_id") or ""
+        description = _form_text(form, "description") or ""
+        if not joined_row_id or not description or not related_target_ids:
+            return PlainTextResponse(
+                "Joined row ID, description, and related fragment IDs are required.",
+                status_code=400,
+            )
+        goods_rows = (ReviewedGoodsRow(line_id=joined_row_id, description=description),)
     current_surface = build_packet_review_surface(
         job, artifact_loader=_ocr_layout_artifact_store.load
     )
@@ -6889,9 +6939,13 @@ async def post(request, job_id: str, session=None):
             command_type=command_type,
             target_id=target_id,
             reason=reason,
-            after_value=_form_text(form, "after_value"),
+            after_value=after_value,
             description=_form_text(form, "description"),
             idempotency_key=_form_text(form, "idempotency_key"),
+            field_key=field_key,
+            related_target_ids=related_target_ids,
+            goods_rows=goods_rows,
+            manual_entry=(_form_text(form, "manual_entry") or "").lower() == "true",
         )
         if appended:
             batch_processor.save_reviewed_job(job, expected_revision=expected_revision)
