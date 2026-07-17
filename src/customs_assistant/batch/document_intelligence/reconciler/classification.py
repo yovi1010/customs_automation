@@ -79,6 +79,24 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
     ...,
 ] = (
     (
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "Notice of arrival",
+        ("notice of arrival", "arrival notice", "cargo arrival notice"),
+    ),
+    (
+        DocumentType.DISPATCH_INSTRUCTION,
+        DocumentRole.SUPPORTING_TRANSPORT,
+        "Dispatch instruction",
+        ("dispatch instruction", "dispatch instructions", "shipping instruction"),
+    ),
+    (
+        DocumentType.HEALTH_CERTIFICATE,
+        DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "Health certificate",
+        ("health certificate", "sanitary certificate", "veterinary health certificate"),
+    ),
+    (
         DocumentType.TARIFF_NOTICE,
         DocumentRole.IGNORE,
         "Tariff notice",
@@ -293,6 +311,9 @@ _CUSTOMS_DOCUMENT_MARKERS: tuple[
             "customs broker service",
             "brokerage service",
             "service invoice",
+            "terminal invoice",
+            "terminal handling invoice",
+            "terminal handling charges",
             "услуга митническо представителство",
             "митническо представителство",
         ),

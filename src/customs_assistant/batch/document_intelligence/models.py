@@ -52,6 +52,8 @@ class DocumentType(StrEnum):
     CREDIT_NOTE = "credit_note"
     FREIGHT_INVOICE = "freight_invoice"
     SERVICE_INVOICE = "service_invoice"
+    NOTICE_OF_ARRIVAL = "notice_of_arrival"
+    DISPATCH_INSTRUCTION = "dispatch_instruction"
     TRANSPORT_DOCUMENT = "transport_document"
     BILL_OF_LADING = "bill_of_lading"
     CMR = "cmr"
@@ -73,6 +75,7 @@ class DocumentType(StrEnum):
     CERTIFICATE_OF_ANALYSIS = "certificate_of_analysis"
     CERTIFICATE_OF_QUALITY = "certificate_of_quality"
     INSPECTION_CERTIFICATE = "inspection_certificate"
+    HEALTH_CERTIFICATE = "health_certificate"
     PAYMENT_ORDER = "payment_order"
     CERTIFICATE = "certificate"
     TECHNICAL_SHEET = "technical_sheet"
@@ -458,6 +461,7 @@ _TECHNICAL_GOODS_DETAIL_TYPES = {
     DocumentType.CERTIFICATE_OF_ANALYSIS,
     DocumentType.CERTIFICATE_OF_QUALITY,
     DocumentType.INSPECTION_CERTIFICATE,
+    DocumentType.HEALTH_CERTIFICATE,
     DocumentType.TECHNICAL_SHEET,
 }
 _TECHNICAL_REVIEW_ONLY_FIELD_PREFIXES = (
@@ -671,6 +675,14 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
             ),
         },
     ),
+    DocumentType.NOTICE_OF_ARRIVAL: DocumentEvidencePolicy(
+        legal_function="transport_arrival_notice",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.DISPATCH_INSTRUCTION: DocumentEvidencePolicy(
+        legal_function="transport_dispatch_instruction",
+        usable_for=(DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
     DocumentType.INSURANCE_CERTIFICATE: DocumentEvidencePolicy(
         legal_function="insurance_cost_evidence",
         usable_for=(DocumentEvidenceUse.VALUATION, DocumentEvidenceUse.REVIEW_ONLY),
@@ -793,6 +805,10 @@ _DOCUMENT_EVIDENCE_POLICIES: dict[DocumentType, DocumentEvidencePolicy] = {
     ),
     DocumentType.INSPECTION_CERTIFICATE: DocumentEvidencePolicy(
         legal_function="technical_quality_evidence",
+        usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
+    ),
+    DocumentType.HEALTH_CERTIFICATE: DocumentEvidencePolicy(
+        legal_function="regulatory_health_certificate_evidence",
         usable_for=(DocumentEvidenceUse.CLASSIFICATION, DocumentEvidenceUse.REVIEW_ONLY),
     ),
     DocumentType.TECHNICAL_SHEET: DocumentEvidencePolicy(
@@ -1202,6 +1218,8 @@ def supporting_evidence_bucket_for_field(
             return SupportingEvidenceBucket.QUANTITY_WEIGHT
         if document_type in {
             DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.NOTICE_OF_ARRIVAL,
+            DocumentType.DISPATCH_INSTRUCTION,
             DocumentType.BILL_OF_LADING,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
@@ -1239,6 +1257,7 @@ def supporting_evidence_bucket_for_field(
         DocumentType.CERTIFICATE_OF_ANALYSIS,
         DocumentType.CERTIFICATE_OF_QUALITY,
         DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.HEALTH_CERTIFICATE,
         DocumentType.TECHNICAL_SHEET,
         DocumentType.BILL_OF_MATERIALS,
     }:
@@ -1483,6 +1502,9 @@ class DocumentTriageGroup(BaseModel):
         triage_disagreement_scope: Structured disagreement dimensions carried
             from grouped page-level decisions.
         triage_audits: Page-level two-opinion audit trails included in the group.
+        candidates: Ranked deterministic/LLM family alternatives for review.
+        candidate_margin: Score gap between the top two alternatives.
+        abstained: Whether automatic family acceptance was withheld.
     """
 
     filename: str = ""
@@ -1515,6 +1537,9 @@ class DocumentTriageGroup(BaseModel):
     triage_disagreement_scope: list[str] = Field(default_factory=list)
     triage_audits: list[TriageDecisionAudit] = Field(default_factory=list)
     signal_explanation: TriageSignalExplanation = Field(default_factory=TriageSignalExplanation)
+    candidates: list[DocumentTriageCandidate] = Field(default_factory=list)
+    candidate_margin: float | None = Field(default=None, ge=0.0)
+    abstained: bool = False
 
 
 class DocumentTriageResult(BaseModel):
@@ -1677,6 +1702,9 @@ class DocumentPageSegment(BaseModel):
         evidence_authority: Authoritative downstream-use state for the segment.
         hard_negative_reason: Deterministic reason the segment cannot create
             declaration-domain facts.
+        candidates: Ranked type/role alternatives retained for reviewer override.
+        candidate_margin: Score gap between the top two alternatives.
+        abstained: Whether automatic family acceptance was withheld.
     """
 
     segment_id: str
@@ -1704,6 +1732,9 @@ class DocumentPageSegment(BaseModel):
     layout_artifacts: list[OcrLayoutArtifact] = Field(default_factory=list)
     evidence_authority: SegmentEvidenceAuthority = SegmentEvidenceAuthority.UNKNOWN
     hard_negative_reason: str = ""
+    candidates: list[DocumentTriageCandidate] = Field(default_factory=list)
+    candidate_margin: float | None = Field(default=None, ge=0.0)
+    abstained: bool = False
 
 
 class DocumentFileRoleSummary(BaseModel):
@@ -6145,6 +6176,8 @@ class DocumentBundle(BaseModel):
             DocumentType.CREDIT_NOTE,
             DocumentType.FREIGHT_INVOICE,
             DocumentType.SERVICE_INVOICE,
+            DocumentType.NOTICE_OF_ARRIVAL,
+            DocumentType.DISPATCH_INSTRUCTION,
             DocumentType.CUSTOMS_DECLARATION,
             DocumentType.TEMPORARY_STORAGE_DECLARATION,
             DocumentType.TARIFF_NOTICE,
@@ -6154,6 +6187,7 @@ class DocumentBundle(BaseModel):
             DocumentType.CERTIFICATE_OF_ANALYSIS,
             DocumentType.CERTIFICATE_OF_QUALITY,
             DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.HEALTH_CERTIFICATE,
             DocumentType.TECHNICAL_SHEET,
             DocumentType.CERTIFICATE,
             DocumentType.PAYMENT_ORDER,

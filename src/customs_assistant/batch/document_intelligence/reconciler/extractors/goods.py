@@ -322,7 +322,10 @@ class GoodsExtractorMixin:
     _NON_DECLARATION_GOODS_CANDIDATE_DOCUMENT_TYPES = {
         DocumentType.ATR_MOVEMENT_CERTIFICATE,
         DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.DISPATCH_INSTRUCTION,
+        DocumentType.HEALTH_CERTIFICATE,
         DocumentType.INSTRUCTION_PAGE,
+        DocumentType.NOTICE_OF_ARRIVAL,
         DocumentType.PAYMENT_ORDER,
         DocumentType.RULES_OR_GUIDANCE,
         DocumentType.SERVICE_INVOICE,

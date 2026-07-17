@@ -152,6 +152,14 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "freight_invoice": DocumentType.FREIGHT_INVOICE,
     "service invoice": DocumentType.SERVICE_INVOICE,
     "service_invoice": DocumentType.SERVICE_INVOICE,
+    "terminal invoice": DocumentType.SERVICE_INVOICE,
+    "terminal handling invoice": DocumentType.SERVICE_INVOICE,
+    "notice of arrival": DocumentType.NOTICE_OF_ARRIVAL,
+    "arrival notice": DocumentType.NOTICE_OF_ARRIVAL,
+    "notice_of_arrival": DocumentType.NOTICE_OF_ARRIVAL,
+    "dispatch instruction": DocumentType.DISPATCH_INSTRUCTION,
+    "dispatch instructions": DocumentType.DISPATCH_INSTRUCTION,
+    "dispatch_instruction": DocumentType.DISPATCH_INSTRUCTION,
     "transport document": DocumentType.TRANSPORT_DOCUMENT,
     "transport_document": DocumentType.TRANSPORT_DOCUMENT,
     "bill of lading": DocumentType.BILL_OF_LADING,
@@ -209,6 +217,10 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "inspection certificate": DocumentType.INSPECTION_CERTIFICATE,
     "inspection_certificate": DocumentType.INSPECTION_CERTIFICATE,
     "material certificate": DocumentType.INSPECTION_CERTIFICATE,
+    "health certificate": DocumentType.HEALTH_CERTIFICATE,
+    "sanitary certificate": DocumentType.HEALTH_CERTIFICATE,
+    "veterinary health certificate": DocumentType.HEALTH_CERTIFICATE,
+    "health_certificate": DocumentType.HEALTH_CERTIFICATE,
     "payment order": DocumentType.PAYMENT_ORDER,
     "payment_order": DocumentType.PAYMENT_ORDER,
     "certificate": DocumentType.CERTIFICATE,
@@ -248,6 +260,8 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.CREDIT_NOTE: ExtractionProfile.INVOICE,
     DocumentType.FREIGHT_INVOICE: ExtractionProfile.TRANSPORT,
     DocumentType.SERVICE_INVOICE: ExtractionProfile.VALUATION,
+    DocumentType.NOTICE_OF_ARRIVAL: ExtractionProfile.TRANSPORT,
+    DocumentType.DISPATCH_INSTRUCTION: ExtractionProfile.TRANSPORT,
     DocumentType.TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
     DocumentType.BILL_OF_LADING: ExtractionProfile.TRANSPORT,
     DocumentType.CMR: ExtractionProfile.TRANSPORT,
@@ -269,6 +283,7 @@ _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.CERTIFICATE_OF_ANALYSIS: ExtractionProfile.TECHNICAL,
     DocumentType.CERTIFICATE_OF_QUALITY: ExtractionProfile.TECHNICAL,
     DocumentType.INSPECTION_CERTIFICATE: ExtractionProfile.TECHNICAL,
+    DocumentType.HEALTH_CERTIFICATE: ExtractionProfile.TECHNICAL,
     DocumentType.PAYMENT_ORDER: ExtractionProfile.IGNORE,
     DocumentType.CERTIFICATE: ExtractionProfile.GENERIC,
     DocumentType.TECHNICAL_SHEET: ExtractionProfile.TECHNICAL,
@@ -283,6 +298,8 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.CREDIT_NOTE: DocumentRole.SUPPORTING_VALUATION,
     DocumentType.FREIGHT_INVOICE: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.SERVICE_INVOICE: DocumentRole.SUPPORTING_VALUATION,
+    DocumentType.NOTICE_OF_ARRIVAL: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.DISPATCH_INSTRUCTION: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.BILL_OF_LADING: DocumentRole.SUPPORTING_TRANSPORT,
     DocumentType.CMR: DocumentRole.SUPPORTING_TRANSPORT,
@@ -304,6 +321,7 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
     DocumentType.CERTIFICATE_OF_ANALYSIS: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.CERTIFICATE_OF_QUALITY: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.INSPECTION_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.HEALTH_CERTIFICATE: DocumentRole.SUPPORTING_GOODS_DETAIL,
     DocumentType.PAYMENT_ORDER: DocumentRole.IGNORE,
     DocumentType.CERTIFICATE: DocumentRole.UNKNOWN,
     DocumentType.TECHNICAL_SHEET: DocumentRole.SUPPORTING_GOODS_DETAIL,
@@ -314,6 +332,18 @@ _ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
 }
 
 _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
+    (
+        DocumentType.NOTICE_OF_ARRIVAL,
+        ("notice of arrival", "arrival notice", "cargo arrival notice"),
+    ),
+    (
+        DocumentType.DISPATCH_INSTRUCTION,
+        ("dispatch instruction", "dispatch instructions", "shipping instruction"),
+    ),
+    (
+        DocumentType.HEALTH_CERTIFICATE,
+        ("health certificate", "sanitary certificate", "veterinary health certificate"),
+    ),
     (
         DocumentType.TARIFF_NOTICE,
         (
@@ -436,7 +466,15 @@ _CUSTOMS_TRIAGE_MARKERS: tuple[tuple[DocumentType, tuple[str, ...]], ...] = (
     ),
     (
         DocumentType.SERVICE_INVOICE,
-        ("customs representation", "customs broker service", "service invoice", "митническо представителство"),
+        (
+            "customs representation",
+            "customs broker service",
+            "service invoice",
+            "terminal invoice",
+            "terminal handling invoice",
+            "terminal handling charges",
+            "митническо представителство",
+        ),
     ),
 )
 _ANALYSIS_CERTIFICATE_STRUCTURE_RE = re.compile(
@@ -592,6 +630,7 @@ _LEGAL_MATERIAL_TYPES = {
     DocumentType.CERTIFICATE_OF_ANALYSIS,
     DocumentType.CERTIFICATE_OF_QUALITY,
     DocumentType.INSPECTION_CERTIFICATE,
+    DocumentType.HEALTH_CERTIFICATE,
     DocumentType.RULES_OR_GUIDANCE,
     DocumentType.INSTRUCTION_PAGE,
     DocumentType.PROOF_OF_ORIGIN,
@@ -603,6 +642,8 @@ _LEGAL_MATERIAL_TYPES = {
     DocumentType.PRIOR_CUSTOMS_CALCULATION,
     DocumentType.TRANSIT_DECLARATION,
     DocumentType.TRANSPORT_DOCUMENT,
+    DocumentType.NOTICE_OF_ARRIVAL,
+    DocumentType.DISPATCH_INSTRUCTION,
     DocumentType.BILL_OF_LADING,
     DocumentType.CMR,
 }
@@ -618,6 +659,9 @@ _SAFE_SPECIFIC_TYPE_PRIORITY: dict[DocumentType, int] = {
     DocumentType.INSURANCE_CERTIFICATE: 4,
     DocumentType.FREIGHT_INVOICE: 5,
     DocumentType.SERVICE_INVOICE: 5,
+    DocumentType.NOTICE_OF_ARRIVAL: 5,
+    DocumentType.DISPATCH_INSTRUCTION: 5,
+    DocumentType.HEALTH_CERTIFICATE: 5,
     DocumentType.PAYMENT_ORDER: 5,
     DocumentType.CUSTOMS_DECLARATION: 6,
     DocumentType.TEMPORARY_STORAGE_DECLARATION: 6,
@@ -1259,6 +1303,8 @@ class DocumentTriageClassifier:
             return self._has_quality_certificate_structure(text)
         if document_type == DocumentType.INSPECTION_CERTIFICATE:
             return self._has_analysis_certificate_structure(text) or self._has_quality_certificate_structure(text)
+        if document_type == DocumentType.HEALTH_CERTIFICATE:
+            return re.search(r"\b(?:health|sanitary|veterinary health)\s+certificate\b", text, re.IGNORECASE) is not None
         if document_type == DocumentType.CREDIT_NOTE:
             return self._has_credit_note_structure(text)
         if document_type == DocumentType.INSURANCE_CERTIFICATE:
@@ -1286,6 +1332,10 @@ class DocumentTriageClassifier:
             return self._has_cmr_structure(text, language_codes)
         if document_type == DocumentType.TRANSPORT_DOCUMENT:
             return match_any_signal(text, group_aliases(language_codes, "route_signals")) is not None
+        if document_type == DocumentType.NOTICE_OF_ARRIVAL:
+            return re.search(r"\b(?:notice of arrival|arrival notice)\b", text, re.IGNORECASE) is not None
+        if document_type == DocumentType.DISPATCH_INSTRUCTION:
+            return re.search(r"\b(?:dispatch|shipping) instructions?\b", text, re.IGNORECASE) is not None
         return False
 
     def _helper_customs_context_conflicts_with_origin(
@@ -1931,20 +1981,49 @@ class DocumentTriageClassifier:
             ],
             limit=8,
         )
-        return DocumentTriageDecision(
+        is_arrival_notice = re.search(
+            r"\b(?:notice\s+of\s+arrival|arrival\s+notice|cargo\s+arrival\s+notice)\b",
+            combined,
+            re.IGNORECASE,
+        ) is not None
+        decision = DocumentTriageDecision(
             filename=filename,
-            document_type=DocumentType.OTHER,
-            role=DocumentRole.IGNORE,
+            document_type=(
+                DocumentType.NOTICE_OF_ARRIVAL
+                if is_arrival_notice
+                else DocumentType.OTHER
+            ),
+            role=(
+                DocumentRole.SUPPORTING_TRANSPORT
+                if is_arrival_notice
+                else DocumentRole.IGNORE
+            ),
             confidence=0.92,
             page_range=[page_number] if page_number is not None else [],
             evidence_snippets=self._limit_strings(evidence, limit=5, max_len=240),
             missing_signals=[],
-            recommended_extraction_profile=ExtractionProfile.IGNORE,
+            recommended_extraction_profile=(
+                ExtractionProfile.TRANSPORT
+                if is_arrival_notice
+                else ExtractionProfile.IGNORE
+            ),
             needs_human_review=False,
-            rationale="Notification or forwarding letter routed to ignore.",
+            rationale=(
+                "Arrival notice retained as supporting transport evidence."
+                if is_arrival_notice
+                else "Notification or forwarding letter routed to ignore."
+            ),
             source="deterministic_notification_letter",
-            legal_function=self._legal_function_for_document_type(DocumentType.OTHER),
-            usable_for=[DocumentEvidenceUse.REVIEW_ONLY],
+            legal_function=self._legal_function_for_document_type(
+                DocumentType.NOTICE_OF_ARRIVAL
+                if is_arrival_notice
+                else DocumentType.OTHER
+            ),
+            usable_for=(
+                [DocumentEvidenceUse.TRANSPORT, DocumentEvidenceUse.REVIEW_ONLY]
+                if is_arrival_notice
+                else [DocumentEvidenceUse.REVIEW_ONLY]
+            ),
             source_provenance=[
                 EvidenceProvenance(
                     source_document=filename,
@@ -1960,6 +2039,7 @@ class DocumentTriageClassifier:
             applied_language_packs=["bg", "en"],
             signal_explanation=signal_explanation,
         )
+        return self._apply_candidate_calibration(decision) if is_arrival_notice else decision
 
     def _low_content_ocr_artifact_decision(
         self,
@@ -2701,6 +2781,9 @@ class DocumentTriageClassifier:
                         triage_disagreement_scope=list(decision.triage_disagreement_scope),
                         triage_audits=[decision.triage_audit] if decision.triage_audit else [],
                         signal_explanation=decision.signal_explanation,
+                        candidates=list(decision.candidates),
+                        candidate_margin=decision.candidate_margin,
+                        abstained=decision.abstained,
                     )
                 )
                 continue
@@ -2716,6 +2799,16 @@ class DocumentTriageClassifier:
                 limit=8,
             )
             current.needs_human_review = current.needs_human_review or decision.needs_human_review
+            current.abstained = current.abstained or decision.abstained
+            if (
+                decision.candidate_margin is not None
+                and (
+                    current.candidate_margin is None
+                    or decision.candidate_margin < current.candidate_margin
+                )
+            ):
+                current.candidate_margin = decision.candidate_margin
+                current.candidates = list(decision.candidates)
             if decision.rationale and decision.rationale not in current.rationale:
                 current.rationale = " ".join(part for part in (current.rationale, decision.rationale) if part)[:500]
             if decision.source not in current.source.split("+"):

@@ -9004,6 +9004,9 @@ def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
     labels: list[str] = []
     primary_ineligible_types = {
         DocumentType.SERVICE_INVOICE,
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentType.DISPATCH_INSTRUCTION,
+        DocumentType.HEALTH_CERTIFICATE,
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
         DocumentType.TRANSIT_DECLARATION,
@@ -9018,6 +9021,13 @@ def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
     }:
         labels.append("Supports transport and customs-prior classification evidence")
     if segment.document_type in {
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentType.DISPATCH_INSTRUCTION,
+    }:
+        labels.append("Supports transport evidence")
+    if segment.document_type == DocumentType.HEALTH_CERTIFICATE:
+        labels.append("Supports regulatory certificate review")
+    if segment.document_type in {
         DocumentType.SERVICE_INVOICE,
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
@@ -9029,6 +9039,8 @@ def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
         and segment.role != DocumentRole.PRIMARY_GOODS_INVOICE
     ):
         labels.append("Requires reviewer confirmation before transaction value use")
+    if segment.needs_human_review:
+        labels.append("Needs reviewer confirmation")
     return labels
 
 
@@ -9188,6 +9200,30 @@ def DetectedDocumentsPanel(
             ),
             cls="vibe-segment-classification",
         )
+        abstention_row = (
+            Div(
+                Strong("Automatic type selection withheld"),
+                Span(
+                    "Choose the document type and role from the source-backed alternatives.",
+                    cls="d-block",
+                ),
+                Ul(
+                    *[
+                        Li(
+                            f"{_document_type_label(candidate.document_type)} / "
+                            f"{_document_role_label(candidate.role)} "
+                            f"({candidate.confidence:.0%})"
+                        )
+                        for candidate in segment.candidates[:3]
+                    ],
+                    cls="mb-0",
+                ),
+                cls="alert alert-warning py-2 vibe-segment-abstention",
+                data_triage_abstained="true",
+            )
+            if segment.abstained
+            else None
+        )
         quality_warning_row = _segment_quality_warning_row(segment.quality_warnings)
         eligibility_labels = _segment_eligibility_labels(segment)
         eligibility_row = (
@@ -9266,6 +9302,7 @@ def DetectedDocumentsPanel(
                 header,
                 Div(
                     classification_controls,
+                    abstention_row,
                     quality_warning_row,
                     eligibility_row,
                     footer,

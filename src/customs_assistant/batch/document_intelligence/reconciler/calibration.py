@@ -7,6 +7,8 @@ from customs_assistant.batch.document_intelligence.models import DocumentType
 DOCUMENT_TYPE_CONFIDENCE: dict[DocumentType, float] = {
     DocumentType.CREDIT_NOTE: 0.84,
     DocumentType.SERVICE_INVOICE: 0.78,
+    DocumentType.NOTICE_OF_ARRIVAL: 0.84,
+    DocumentType.DISPATCH_INSTRUCTION: 0.82,
     DocumentType.SUPPLIER_DECLARATION: 0.82,
     DocumentType.PROOF_OF_ORIGIN: 0.82,
     DocumentType.ATR_MOVEMENT_CERTIFICATE: 0.88,
@@ -27,6 +29,7 @@ DOCUMENT_TYPE_CONFIDENCE: dict[DocumentType, float] = {
     DocumentType.CERTIFICATE_OF_ANALYSIS: 0.84,
     DocumentType.CERTIFICATE_OF_QUALITY: 0.84,
     DocumentType.INSPECTION_CERTIFICATE: 0.82,
+    DocumentType.HEALTH_CERTIFICATE: 0.84,
     DocumentType.PAYMENT_ORDER: 0.82,
     DocumentType.TECHNICAL_SHEET: 0.74,
     DocumentType.RULES_OR_GUIDANCE: 0.84,

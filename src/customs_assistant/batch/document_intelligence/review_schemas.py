@@ -1010,6 +1010,18 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         title="Transport document",
         fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
     ),
+    DocumentType.NOTICE_OF_ARRIVAL: DocumentReviewSchema(
+        document_type=DocumentType.NOTICE_OF_ARRIVAL,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Notice of arrival",
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+    ),
+    DocumentType.DISPATCH_INSTRUCTION: DocumentReviewSchema(
+        document_type=DocumentType.DISPATCH_INSTRUCTION,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Dispatch instruction",
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+    ),
     DocumentType.BILL_OF_LADING: DocumentReviewSchema(
         document_type=DocumentType.BILL_OF_LADING,
         role=DocumentRole.SUPPORTING_TRANSPORT,
@@ -1129,6 +1141,12 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         title="Inspection certificate",
         fields=_INSPECTION_TECHNICAL_FIELDS,
         line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
+    ),
+    DocumentType.HEALTH_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.HEALTH_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Health certificate",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
     ),
     DocumentType.PAYMENT_ORDER: DocumentReviewSchema(
         document_type=DocumentType.PAYMENT_ORDER,

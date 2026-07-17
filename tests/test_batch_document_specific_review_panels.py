@@ -9,6 +9,7 @@ from fasthtml.core import to_xml
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import (
+    DetectedDocumentsPanel,
     DocumentEvidencePanel,
     _segment_eligibility_labels,
 )
@@ -21,6 +22,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentReconciler,
     DocumentRecord,
     DocumentRole,
+    DocumentTriageCandidate,
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
@@ -31,6 +33,56 @@ from customs_assistant.core.models import (
     EvidenceFact,
     EvidenceProvenance,
 )
+
+
+def test_abstained_segment_panel_shows_alternatives_and_override_controls() -> None:
+    """Low-margin triage exposes alternatives and independent type/role controls."""
+
+    set_lang("en")
+    group = DocumentTriageGroup(
+        filename="mixed-support.pdf",
+        document_type=DocumentType.DISPATCH_INSTRUCTION,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        confidence=0.82,
+        page_range=[1],
+        evidence_snippets=["DISPATCH INSTRUCTION"],
+        needs_human_review=True,
+        abstained=True,
+        candidate_margin=0.5,
+        candidates=[
+            DocumentTriageCandidate(
+                document_type=DocumentType.DISPATCH_INSTRUCTION,
+                role=DocumentRole.SUPPORTING_TRANSPORT,
+                score=7.0,
+                confidence=0.82,
+            ),
+            DocumentTriageCandidate(
+                document_type=DocumentType.PACKING_LIST,
+                role=DocumentRole.SUPPORTING_PACKING,
+                score=6.5,
+                confidence=0.76,
+            ),
+        ],
+    )
+    panel = DetectedDocumentsPanel(
+        ocr_text="DISPATCH INSTRUCTION\nPACKING LIST",
+        filename="mixed-support.pdf",
+        file_id=91,
+        triage_result=DocumentTriageResult(
+            filename="mixed-support.pdf",
+            groups=[group],
+            needs_human_review=True,
+        ),
+    )
+
+    html = to_xml(panel)
+    assert 'data-triage-abstained="true"' in html
+    assert "Automatic type selection withheld" in html
+    assert "Dispatch Instruction / Supporting transport" in html
+    assert "Packing list / Supporting packing evidence" in html
+    assert 'name="field_segment_1_document_type"' in html
+    assert 'name="field_segment_1_role"' in html
+    assert 'name="field_segment_1_primary" value=""' in html
 
 
 def _provenance(

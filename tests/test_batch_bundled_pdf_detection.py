@@ -500,3 +500,49 @@ async def test_service_invoice_cannot_become_primary_for_single_bundled_pdf() ->
 
     assert bundle.primary_goods_document is None
     assert _shipment_has_confirmed_primary_invoice(bundle) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected_type"),
+    [
+        (
+            "NOTICE OF ARRIVAL\nVessel Aurora\nContainer TEST1234567\nETA 20 July 2026",
+            DocumentType.NOTICE_OF_ARRIVAL,
+        ),
+        (
+            "DISPATCH INSTRUCTION\nPort of loading Alpha\nContainer TEST1234567",
+            DocumentType.DISPATCH_INSTRUCTION,
+        ),
+    ],
+)
+async def test_transport_supporting_record_cannot_become_primary_from_file_flag(
+    text: str,
+    expected_type: DocumentType,
+) -> None:
+    """A parent-file primary flag cannot promote an arrival/dispatch segment."""
+
+    triage = await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages(
+        [text],
+        filename="supporting_bundle.pdf",
+    )
+    assert triage.groups[0].document_type is expected_type
+    assert triage.groups[0].role is DocumentRole.SUPPORTING_TRANSPORT
+    files = [{"id": 89, "filename": "supporting_bundle.pdf", "is_primary": True}]
+    form = {
+        "document_file_id": "89",
+        "document_filename": "supporting_bundle.pdf",
+        "field_segment_1_primary": "true",
+    }
+
+    _context, _active_file_id, bundle = _build_verified_documents_context(
+        files,
+        form,
+        text,
+        {89: text},
+        {89: triage},
+        {89: [text]},
+    )
+
+    assert bundle.primary_goods_document is None
+    assert _shipment_has_confirmed_primary_invoice(bundle) is False

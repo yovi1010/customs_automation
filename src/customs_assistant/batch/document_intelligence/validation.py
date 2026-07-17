@@ -369,6 +369,8 @@ class DocumentValidationEngine:
         DocumentType.CREDIT_NOTE,
         DocumentType.FREIGHT_INVOICE,
         DocumentType.SERVICE_INVOICE,
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentType.DISPATCH_INSTRUCTION,
         DocumentType.INSURANCE_CERTIFICATE,
         DocumentType.PAYMENT_ORDER,
         DocumentType.CUSTOMS_DECLARATION,
@@ -378,6 +380,7 @@ class DocumentValidationEngine:
         DocumentType.CERTIFICATE_OF_ANALYSIS,
         DocumentType.CERTIFICATE_OF_QUALITY,
         DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.HEALTH_CERTIFICATE,
         DocumentType.RULES_OR_GUIDANCE,
         DocumentType.INSTRUCTION_PAGE,
         DocumentType.OTHER,
@@ -392,6 +395,7 @@ class DocumentValidationEngine:
         DocumentType.CERTIFICATE_OF_ANALYSIS,
         DocumentType.CERTIFICATE_OF_QUALITY,
         DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.HEALTH_CERTIFICATE,
     }
 
     def validate(
