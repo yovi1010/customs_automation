@@ -98,6 +98,7 @@ def test_description_change_invalidates_classification_mapping_and_xml() -> None
     assert {item.kind for item in result.stale_artifacts} >= {
         DerivedArtifactKind.DECLARATION_LINES,
         DerivedArtifactKind.CLASSIFICATION,
+        DerivedArtifactKind.TARIC_NTM,
         DerivedArtifactKind.READINESS,
         DerivedArtifactKind.XML,
     }
@@ -117,6 +118,20 @@ def test_valuation_change_invalidates_valuation_duty_and_xml() -> None:
     assert {item.kind for item in result.stale_artifacts} >= {
         DerivedArtifactKind.VALUATION,
         DerivedArtifactKind.DUTY,
+        DerivedArtifactKind.XML,
+    }
+
+
+def test_regulatory_context_change_invalidates_taric_duty_and_readiness() -> None:
+    result = compute_invalidation(
+        {"regulatory.effective_date"},
+        tuple(_artifact(kind) for kind in DerivedArtifactKind),
+    )
+
+    assert {item.kind for item in result.stale_artifacts} == {
+        DerivedArtifactKind.TARIC_NTM,
+        DerivedArtifactKind.DUTY,
+        DerivedArtifactKind.READINESS,
         DerivedArtifactKind.XML,
     }
 

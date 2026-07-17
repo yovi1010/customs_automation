@@ -1,6 +1,11 @@
+from datetime import UTC, datetime
+
 import pytest
 
-from customs_assistant.batch.decision_pipeline import _validate_entity_graph_scope
+from customs_assistant.batch.decision_pipeline import (
+    _approved_entity_graph_for_snapshot,
+    _validate_entity_graph_scope,
+)
 from customs_assistant.batch.declaration_lines import _entity_links_by_source
 from customs_assistant.batch.document_intelligence.entity_graph import LinkDecision
 from customs_assistant.batch.document_intelligence.legacy_link_migration import (
@@ -14,6 +19,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentLink,
     DocumentRecord,
 )
+from customs_assistant.batch.document_intelligence.snapshots import ReviewedPacketSnapshot
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationEngine,
     DocumentValidationStatus,
@@ -97,6 +103,37 @@ def test_graph_preserves_multiple_approved_relationships() -> None:
     )
     assert all(item.decision is LinkDecision.APPROVED for item in graph.links)
     assert {item.source_entity_id for item in graph.links} == {"doc-origin", "doc-origin-2"}
+
+
+def test_downstream_graph_excludes_candidate_links_from_approved_snapshot() -> None:
+    bundle = _bundle("invoice.pdf", "origin.pdf")
+    approved = bundle.entity_graph.links[0]
+    candidate = approved.model_copy(
+        update={
+            "link_id": "candidate-link",
+            "decision": LinkDecision.CANDIDATE,
+            "reviewer_command_id": None,
+            "reviewer_command_ids": (),
+        }
+    )
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snapshot-1",
+        packet_id="packet-1",
+        owner_id="tenant-1",
+        revision=0,
+        base_artifact_hashes={},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_entities=bundle.entity_graph.entities,
+        reviewed_links=(approved, candidate),
+        actor_id="reviewer",
+        created_at=datetime(2026, 7, 17, tzinfo=UTC),
+    )
+
+    projected = _approved_entity_graph_for_snapshot(bundle.entity_graph, snapshot)
+
+    assert [link.link_id for link in projected.links] == [approved.link_id]
+    assert projected.entities == bundle.entity_graph.entities
 
 
 def test_graph_scope_is_packet_and_tenant_bound() -> None:

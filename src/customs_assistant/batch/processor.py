@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from customs_assistant.batch.aggregator import ResultAggregator
+from customs_assistant.batch.approved_snapshot_handoff import ApprovedSnapshotHandoffBlockedError
 from customs_assistant.batch.classification import BatchClassifier
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
 from customs_assistant.batch.decision_trace import build_packet_decision_trace
@@ -1536,9 +1537,10 @@ class BatchProcessor:
                         origin_rule_provider=self.declaration_origin_rule_provider,
                         taric_risk_provider=self.declaration_taric_risk_provider,
                     )
-                except LineSetIntegrityBlockedError as exc:
+                except (LineSetIntegrityBlockedError, ApprovedSnapshotHandoffBlockedError) as exc:
                     with self._lock:
-                        job.line_set_integrity = exc.report
+                        if isinstance(exc, LineSetIntegrityBlockedError):
+                            job.line_set_integrity = exc.report
                         job.status = JobStatus.BLOCKED_BEFORE_DECISION
                         job.error = str(exc)
                         for item in job.items:

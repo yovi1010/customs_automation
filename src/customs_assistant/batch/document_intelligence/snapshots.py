@@ -565,6 +565,14 @@ _DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
     "entity.": frozenset(set(DerivedArtifactKind)),
     "conflict.": frozenset(set(DerivedArtifactKind)),
     "issue.": frozenset({DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}),
+    "regulatory.": frozenset(
+        {
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
 }
 
 

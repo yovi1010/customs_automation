@@ -634,6 +634,11 @@ class NormalizedDeclarationLine(BaseModel):
     classification_evidence: ClassificationEvidenceProfile | None = None
     controls: list[DeclarationLineControl] = Field(default_factory=list)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
+    source_observation_ids: tuple[str, ...] = ()
+    review_command_ids: tuple[str, ...] = ()
+    approved_snapshot_id: str | None = None
+    approved_snapshot_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    approved_line_set_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str | None:

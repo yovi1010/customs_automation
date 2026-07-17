@@ -476,6 +476,15 @@ async def test_pipeline_preserves_five_rows_and_publishes_four_stage_audit() -> 
         bundle=bundle,
         created_at=datetime(2026, 7, 14, tzinfo=UTC),
     )
+    current = ledger.current_snapshot
+    ledger = ledger.approve(
+        snapshot_id=current.snapshot_id,
+        expected_sha256=current.content_sha256,
+        actor_id="reviewer",
+        owner_id="reviewer",
+        reason="Reviewed SET7 rows are complete.",
+        approved_at=datetime(2026, 7, 14, tzinfo=UTC),
+    )
     job = BatchJob(
         job_id=bundle.bundle_id,
         owner_id="reviewer",

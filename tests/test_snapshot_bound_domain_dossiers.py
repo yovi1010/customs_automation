@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 from app.routes.batch_review_surface import append_packet_review_command
+from customs_assistant.batch.approved_snapshot_handoff import ApprovedSnapshotHandoffBlockedError
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline, _approved_domain_dossiers
 from customs_assistant.batch.document_intelligence.entity_graph import (
     EntityConflict,
@@ -829,7 +830,7 @@ def test_graph_conflict_blocks_only_the_affected_domain_and_keeps_candidates() -
 
 
 @pytest.mark.asyncio
-async def test_pipeline_exposes_dossiers_only_for_active_approved_snapshot() -> None:
+async def test_pipeline_blocks_approved_snapshot_without_reviewed_rows() -> None:
     snapshot = _snapshot()
     ledger = PacketSnapshotLedger.empty(packet_id="packet-1", owner_id="owner-1")
     ledger = ledger.add_snapshot(snapshot).approve(
@@ -840,13 +841,12 @@ async def test_pipeline_exposes_dossiers_only_for_active_approved_snapshot() -> 
         reason="review complete",
         approved_at=datetime(2026, 7, 12),
     )
-    result = await BatchDecisionPipeline().run(
-        job=BatchJob(job_id="packet-1", packet_snapshot_ledger=ledger),
-        document_bundle=DocumentBundle(bundle_id="packet-1"),
-    )
-    assert result.domain_dossiers is not None
-    assert result.domain_dossiers.classification.snapshot_sha256 == snapshot.content_sha256
-    assert result.domain_dossiers.classification.status == "ready"
+    with pytest.raises(ApprovedSnapshotHandoffBlockedError) as raised:
+        await BatchDecisionPipeline().run(
+            job=BatchJob(job_id="packet-1", packet_snapshot_ledger=ledger),
+            document_bundle=DocumentBundle(bundle_id="packet-1"),
+        )
+    assert raised.value.handoff.issues[0].issue_id == "approved_handoff.no_approved_rows"
 
     unapproved = await BatchDecisionPipeline().run(
         job=BatchJob(job_id="packet-1"),

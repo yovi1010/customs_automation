@@ -13,6 +13,12 @@ from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.approved_snapshot_handoff import (
+    ApprovedExtractionSnapshotHandoff,
+    ApprovedSnapshotHandoffBlockedError,
+    HandoffDomainStates,
+    build_approved_extraction_snapshot_handoff,
+)
 from customs_assistant.batch.decision_synthesis import (
     BatchDecisionSynthesis,
     build_batch_decision_synthesis,
@@ -55,6 +61,11 @@ from customs_assistant.batch.declaration_valuation import (
     declaration_valuation_shipment_input_from_bundle,
     value_declaration_lines_from_bundle,
 )
+from customs_assistant.batch.document_intelligence.entity_graph import (
+    AllocationDecision,
+    LinkDecision,
+    PacketEntityGraph,
+)
 from customs_assistant.batch.document_intelligence.legacy_link_migration import resolve_authoritative_entity_graph
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
@@ -65,6 +76,11 @@ from customs_assistant.batch.document_intelligence.models import (
     ExtractionRunTrace,
 )
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+from customs_assistant.batch.document_intelligence.snapshots import (
+    DerivedArtifact,
+    DerivedArtifactKind,
+    ReviewedPacketSnapshot,
+)
 from customs_assistant.batch.domain_dossiers import (
     SnapshotBoundDomainDossiers,
     build_snapshot_bound_domain_dossiers,
@@ -97,6 +113,7 @@ from customs_assistant.batch.taric_enrichment import (
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.classification.classifier import TARICClassifier
+from customs_assistant.core.config import get_config
 from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.log_safety import safe_content_metadata
 from customs_assistant.core.models import (
@@ -121,6 +138,9 @@ logger = logging.getLogger(__name__)
 
 _ATR_EVIDENCE_RE = re.compile(r"\bA\s*\.?\s*T\s*\.?\s*R\s*\.?\b", re.IGNORECASE)
 _RESOLVED_DUTY_REVIEW_FIELDS = {"duty_rate_override", "duty_amount_override"}
+_APPROVED_HANDOFF_LINK_USES = frozenset(
+    {"classification", "origin", "valuation", "transport", "movement", "taric_ntm", "duty"}
+)
 
 
 class AsyncRateLimiter(Protocol):
@@ -184,6 +204,8 @@ class BatchDecisionPipelineResult(BaseModel):
     synthesis: BatchDecisionSynthesis
     provider_report: list[ProviderStageIdentity] = Field(default_factory=list)
     domain_dossiers: SnapshotBoundDomainDossiers | None = None
+    approved_snapshot_handoff: ApprovedExtractionSnapshotHandoff | None = None
+    derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
     line_set_integrity: LineSetIntegrityReport
 
 
@@ -301,6 +323,42 @@ def _validate_entity_graph_scope(job: BatchJob, document_bundle: DocumentBundle)
         raise ValueError("packet entity graph does not match the document bundle")
 
 
+def _approved_entity_graph_for_snapshot(
+    source_graph: PacketEntityGraph,
+    snapshot: ReviewedPacketSnapshot,
+) -> PacketEntityGraph:
+    """Project only approved, applicable snapshot relationships for domain use."""
+
+    entities = snapshot.reviewed_entities or source_graph.entities
+    known_entity_ids = {entity.entity_id for entity in entities}
+    return PacketEntityGraph(
+        packet_id=source_graph.packet_id,
+        tenant_id=source_graph.tenant_id,
+        revision=source_graph.revision,
+        entities=entities,
+        links=tuple(
+            link
+            for link in snapshot.reviewed_links
+            if link.decision is LinkDecision.APPROVED
+            and _APPROVED_HANDOFF_LINK_USES.intersection(link.usable_for)
+            and {
+                link.source_entity_id,
+                link.target_entity_id,
+                *link.covered_entity_ids,
+            }
+            <= known_entity_ids
+        ),
+        conflicts=snapshot.reviewed_conflicts,
+        charge_allocations=tuple(
+            item
+            for item in snapshot.reviewed_charge_allocations
+            if item.decision is AllocationDecision.APPROVED
+        ),
+        migration_issues=source_graph.migration_issues,
+        migration_audit=source_graph.migration_audit,
+    )
+
+
 def _primary_invoice_scope_document_ids(
     document_bundle: DocumentBundle,
 ) -> list[str]:
@@ -407,6 +465,25 @@ class BatchDecisionPipeline:
             tenant_id=job.tenant_id or job.owner_id,
         )
         _validate_entity_graph_scope(job, document_bundle)
+        review_document_bundle = document_bundle
+        ledger = job.packet_snapshot_ledger
+        handoff_required = bool(
+            ledger is not None
+            and ledger.snapshots
+            and (
+                ledger.active_approval is not None
+                or "schema_extraction_result" in ledger.current_snapshot.schema_versions
+            )
+        )
+        if handoff_required and ledger is not None:
+            snapshot = ledger.current_snapshot
+            source_graph = document_bundle.entity_graph
+            document_bundle = document_bundle.model_copy(
+                update={
+                    "entity_graph": _approved_entity_graph_for_snapshot(source_graph, snapshot)
+                },
+                deep=True,
+            )
         shipment_id = document_bundle.bundle_id or job.job_id
         source_document_types = {document.filename: document.document_type for document in document_bundle.documents}
         primary_scope_ids = _primary_invoice_scope_document_ids(document_bundle)
@@ -421,23 +498,42 @@ class BatchDecisionPipeline:
             document_records=document_bundle.documents,
         )
         reviewed_rows = ()
-        if job.packet_snapshot_ledger is not None and job.packet_snapshot_ledger.snapshots:
-            reviewed_rows = reviewed_rows_for_normalization(
-                normalization,
-                document_bundle,
-                job.packet_snapshot_ledger.current_snapshot.reviewed_rows,
+        approved_handoff: ApprovedExtractionSnapshotHandoff | None = None
+        if handoff_required and ledger is not None:
+            config = get_config()
+            approved_handoff = build_approved_extraction_snapshot_handoff(
+                ledger=ledger,
+                normalization=normalization,
+                bundle=document_bundle,
+                command_log=job.packet_review_command_log,
+                change_events=job.line_set_change_events,
+                enabled=config.approved_extraction_handoff_enabled,
+                algorithm_version=config.approved_extraction_handoff_version,
             )
-        lines = apply_reviewed_rows_to_normalized_lines(
-            normalization.lines,
-            reviewed_rows,
-            change_events=job.line_set_change_events,
-        )
+            job.approved_extraction_handoff = approved_handoff
+            if approved_handoff.status == "blocked":
+                _mark_snapshot_artifacts_not_checked(job, approved_handoff)
+                raise ApprovedSnapshotHandoffBlockedError(approved_handoff)
+            reviewed_rows = ledger.current_snapshot.reviewed_rows
+            lines = list(approved_handoff.normalized_lines)
+        else:
+            if ledger is not None and ledger.snapshots:
+                reviewed_rows = reviewed_rows_for_normalization(
+                    normalization,
+                    document_bundle,
+                    ledger.current_snapshot.reviewed_rows,
+                )
+            lines = apply_reviewed_rows_to_normalized_lines(
+                normalization.lines,
+                reviewed_rows,
+                change_events=job.line_set_change_events,
+            )
         lines = attach_prior_customs_classification_evidence(
             lines,
             document_bundle.prior_customs_outputs,
         )
         normalization = normalization.model_copy(update={"lines": lines}, deep=True)
-        job.document_bundle = document_bundle
+        job.document_bundle = review_document_bundle
         job.invoice_date = job.invoice_date or _invoice_date_from_bundle(document_bundle)
         regulatory_context = _resolve_job_regulatory_context(
             job,
@@ -576,6 +672,29 @@ class BatchDecisionPipeline:
             groups=line_groups,
             source_line_ids_in_scope=normalization.source_line_ids_in_scope,
         )
+        if approved_handoff is not None:
+            approved_handoff = approved_handoff.model_copy(
+                update={
+                    "domain_states": _completed_handoff_domain_states(
+                        workbenches=workbenches,
+                        origin_preferences=origin_preferences,
+                        valuation_worksheet=valuation_worksheet,
+                        taric_enrichments=taric_enrichments,
+                        processed_items=processed_items,
+                    )
+                },
+                deep=True,
+            )
+            job.approved_extraction_handoff = approved_handoff
+            _upsert_snapshot_artifacts(
+                job,
+                handoff=approved_handoff,
+                workbenches=workbenches,
+                origin_preferences=origin_preferences,
+                valuation_worksheet=valuation_worksheet,
+                taric_enrichments=taric_enrichments,
+                processed_items=processed_items,
+            )
         return BatchDecisionPipelineResult(
             normalized_lines=classified_lines,
             classification_workbenches=workbenches,
@@ -588,6 +707,8 @@ class BatchDecisionPipeline:
             processed_items=processed_items,
             synthesis=synthesis,
             domain_dossiers=domain_dossiers,
+            approved_snapshot_handoff=approved_handoff,
+            derived_snapshot_artifacts=list(job.derived_snapshot_artifacts),
             line_set_integrity=line_set_integrity,
             provider_report=_provider_report(
                 document_bundle,
@@ -849,6 +970,89 @@ class BatchDecisionPipeline:
                 completeness_line=completeness_by_line.get(line_id),
             )
             item.status = ItemStatus.REQUIRES_INPUT if has_blockers else ItemStatus.SUCCESS
+
+
+def _completed_handoff_domain_states(
+    *,
+    workbenches: list[DeclarationClassificationWorkbench],
+    origin_preferences: list[DeclarationOriginPreferenceResult],
+    valuation_worksheet: DeclarationValuationWorksheet | None,
+    taric_enrichments: list[DeclarationTaricEnrichment],
+    processed_items: list[ProcessedLineItem],
+) -> HandoffDomainStates:
+    """Summarize checked state without treating missing enrichment as success."""
+
+    requires_review = any(item.status is not ItemStatus.SUCCESS for item in processed_items)
+    duty_checked = any(item.duty_amount is not None or item.duty_rate is not None for item in processed_items)
+    return HandoffDomainStates(
+        declaration_lines="ready",
+        classification=("needs_review" if requires_review else "ready") if workbenches else "not_checked",
+        origin=("needs_review" if requires_review else "ready") if origin_preferences else "not_checked",
+        valuation=("needs_review" if requires_review else "ready")
+        if valuation_worksheet is not None
+        else "not_checked",
+        taric_ntm=("needs_review" if requires_review else "ready") if taric_enrichments else "not_checked",
+        duty=("needs_review" if requires_review else "ready") if duty_checked else "not_checked",
+        draft_export="needs_review" if requires_review else "ready",
+    )
+
+
+def _upsert_snapshot_artifacts(
+    job: BatchJob,
+    *,
+    handoff: ApprovedExtractionSnapshotHandoff,
+    workbenches: list[DeclarationClassificationWorkbench],
+    origin_preferences: list[DeclarationOriginPreferenceResult],
+    valuation_worksheet: DeclarationValuationWorksheet | None,
+    taric_enrichments: list[DeclarationTaricEnrichment],
+    processed_items: list[ProcessedLineItem],
+) -> None:
+    """Persist one idempotent artifact identity per checked downstream kind."""
+
+    if handoff.line_set_sha256 is None:
+        return
+    kinds = {DerivedArtifactKind.DECLARATION_LINES, DerivedArtifactKind.READINESS}
+    if workbenches:
+        kinds.add(DerivedArtifactKind.CLASSIFICATION)
+    if origin_preferences:
+        kinds.add(DerivedArtifactKind.ORIGIN)
+    if valuation_worksheet is not None:
+        kinds.add(DerivedArtifactKind.VALUATION)
+    if taric_enrichments:
+        kinds.add(DerivedArtifactKind.TARIC_NTM)
+    if any(item.duty_amount is not None or item.duty_rate is not None for item in processed_items):
+        kinds.add(DerivedArtifactKind.DUTY)
+    artifacts = {item.artifact_id: item for item in job.derived_snapshot_artifacts}
+    for kind in sorted(kinds, key=lambda item: item.value):
+        artifact = DerivedArtifact(
+            artifact_id=f"{handoff.snapshot_id}:{handoff.line_set_sha256}:{kind.value}",
+            kind=kind,
+            input_snapshot_id=handoff.snapshot_id,
+            input_snapshot_sha256=handoff.snapshot_sha256,
+            dependency_sha256=handoff.line_set_sha256,
+            algorithm_version=handoff.algorithm_version,
+        )
+        artifacts[artifact.artifact_id] = artifact
+    job.derived_snapshot_artifacts = sorted(
+        artifacts.values(),
+        key=lambda item: (item.input_snapshot_id, item.kind.value, item.artifact_id),
+    )
+
+
+def _mark_snapshot_artifacts_not_checked(
+    job: BatchJob,
+    handoff: ApprovedExtractionSnapshotHandoff,
+) -> None:
+    """Fail closed on rollback or stale approval without reviving candidate data."""
+
+    reason = handoff.issues[0].issue_id if handoff.issues else "approved_handoff.blocked"
+    job.derived_snapshot_artifacts = [
+        item.model_copy(
+            update={"stale": True, "stale_reason": reason},
+            deep=True,
+        )
+        for item in job.derived_snapshot_artifacts
+    ]
 
 
 def _approved_domain_dossiers(

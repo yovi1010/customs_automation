@@ -938,6 +938,17 @@ class CustomsConfig(BaseModel):
         default=os.getenv("CUSTOMS_SCHEMA_EXTRACTION_ENABLED", "true").lower()
         == "true"
     )
+    approved_extraction_handoff_enabled: bool = Field(
+        default_factory=lambda: _env_bool("CUSTOMS_APPROVED_EXTRACTION_HANDOFF_ENABLED", True),
+        description="Allow only approved reviewed snapshots to enter downstream declaration domains.",
+    )
+    approved_extraction_handoff_version: str = Field(
+        default_factory=lambda: os.getenv(
+            "CUSTOMS_APPROVED_EXTRACTION_HANDOFF_VERSION",
+            "approved_snapshot_handoff.v1",
+        ),
+        min_length=1,
+    )
     schema_agent_repair_enabled: bool = Field(
         default=os.getenv("CUSTOMS_SCHEMA_AGENT_REPAIR_ENABLED", "true").lower()
         == "true"

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
 
 from customs_assistant.batch import decision_pipeline as pipeline_module
+from customs_assistant.batch.approved_snapshot_handoff import ApprovedSnapshotHandoffBlockedError
 from customs_assistant.batch.decision_pipeline import (
     BatchDecisionPipeline,
     BatchDecisionPipelineResult,
@@ -49,6 +50,10 @@ from customs_assistant.batch.document_intelligence.models import (
     ExtractionRunStatus,
     ExtractionRunTrace,
 )
+from customs_assistant.batch.document_intelligence.snapshots import (
+    PacketSnapshotLedger,
+    ReviewedPacketSnapshot,
+)
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
@@ -88,6 +93,42 @@ class FakeExpansionProvider:
                 confidence=0.9,
             )
         ]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_never_calls_domain_provider_for_unapproved_snapshot() -> None:
+    bundle = hostalen_document_bundle()
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snapshot-unapproved",
+        packet_id=bundle.bundle_id,
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={},
+        command_log_position=0,
+        reviewed_values={},
+        schema_versions={"schema_extraction_result": "schema_extraction_result.v1"},
+        actor_id="reviewer",
+        created_at=datetime(2026, 7, 17, tzinfo=UTC),
+    )
+    job = BatchJob(
+        job_id=bundle.bundle_id,
+        owner_id="owner-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id=bundle.bundle_id,
+            owner_id="owner-1",
+        ).add_snapshot(snapshot),
+    )
+    classifier = AsyncMock()
+
+    with pytest.raises(ApprovedSnapshotHandoffBlockedError) as raised:
+        await BatchDecisionPipeline().run(
+            job=job,
+            document_bundle=bundle,
+            classifier=classifier,
+        )
+
+    assert raised.value.handoff.issues[0].issue_id == "approved_handoff.snapshot_not_approved"
+    classifier.assert_not_awaited()
 
 
 def test_stage_identity_uses_wrapper_configured_provider_and_model() -> None:
@@ -930,7 +971,7 @@ def test_pipeline_promotes_selected_generic_taric_without_source_hs() -> None:
 
 @pytest.mark.asyncio
 async def test_batch_job_state_exposes_decision_line_groups() -> None:
-    """Completed document-bundle jobs retain line groups for UI/export readers."""
+    """Completed legacy document-bundle jobs retain line groups for UI/export readers."""
 
     processor = BatchProcessor(
         requests_per_minute=999,
