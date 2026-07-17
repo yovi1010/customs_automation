@@ -34,6 +34,7 @@ from fasthtml.common import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.i18n import t
 from customs_assistant.batch.document_intelligence.models import CustomsOutputVariance  # noqa: TC001
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 
@@ -143,6 +144,18 @@ class ReviewChargeAllocation(_SurfaceModel):
     review_reason: str
 
 
+class ReviewApprovalBlocker(_SurfaceModel):
+    """One actionable approval blocker shown without weakening its policy."""
+
+    issue_id: str
+    message: str
+    suggested_action: str = ""
+    field_key: str = ""
+    affected_ids: tuple[str, ...] = ()
+    focus_href: str = "#invoice-review-grid"
+    override_allowed: bool = False
+
+
 class PacketReviewSurface(_SurfaceModel):
     """UI-only projection over immutable packet review contracts."""
 
@@ -151,6 +164,7 @@ class PacketReviewSurface(_SurfaceModel):
     snapshot_id: str
     snapshot_sha256: str
     readiness: str
+    approval_blockers: tuple[ReviewApprovalBlocker, ...] = ()
     blocker_ids: tuple[str, ...] = ()
     review_issue_ids: tuple[str, ...] = ()
     domain_statuses: tuple[str, ...] = ()
@@ -167,7 +181,12 @@ class PacketReviewSurface(_SurfaceModel):
 
     @property
     def can_approve(self) -> bool:
-        return self.readiness in {"ready", "ready_for_declaration"} and not self.blocker_ids and not self.stale_domains
+        return (
+            self.readiness in {"ready", "ready_for_declaration"}
+            and not self.approval_blockers
+            and not self.blocker_ids
+            and not self.stale_domains
+        )
 
 
 def render_packet_review_surface(
@@ -235,7 +254,7 @@ def render_packet_review_surface(
             Div(
                 _metric("Documents", len(surface.documents)),
                 _metric("Rows", len(surface.rows)),
-                _metric("Blockers", len(surface.blocker_ids)),
+                _metric(t("batch.packet_approval_blockers"), len(surface.approval_blockers)),
                 _metric("Review items", len(surface.review_issue_ids)),
                 cls="row g-2 mt-2",
             ),
@@ -323,6 +342,7 @@ def render_packet_review_surface(
             _pager(surface.packet_id, "row_page", row_page, row_pages, document_page),
             cls="card card-body mb-3",
             aria_label="Invoice review grid",
+            id="invoice-review-grid",
         ),
         Div(
             _list_panel("Conflicts and links", surface.conflict_labels, "No conflicts or ambiguous links."),
@@ -345,6 +365,42 @@ def render_packet_review_surface(
             cls="card card-body mb-3",
             aria_label="Charge allocation review",
         ),
+        Section(
+            H3(t("batch.packet_approval_gate"), cls="h5"),
+            P(
+                t("batch.packet_approval_not_checked"),
+                cls="alert alert-warning mb-2",
+                role="status",
+            )
+            if surface.readiness == "not_checked"
+            else "",
+            Ul(
+                *(
+                    Li(
+                        Strong(item.message),
+                        Small(
+                            f" {item.suggested_action}",
+                            cls="d-block text-body-secondary",
+                        )
+                        if item.suggested_action
+                        else "",
+                        A(
+                            t("batch.packet_approval_focus_action"),
+                            href=item.focus_href,
+                            cls="btn btn-sm btn-outline-secondary mt-1",
+                            data_approval_focus_target=item.field_key or ",".join(item.affected_ids),
+                        ),
+                        data_approval_blocker=item.issue_id,
+                    )
+                    for item in surface.approval_blockers
+                )
+            )
+            if surface.approval_blockers
+            else P(t("batch.packet_approval_checks_passed"), cls="text-success"),
+            cls="card card-body mb-3",
+            aria_label=t("batch.packet_approval_gate"),
+            data_approval_blocker_count=str(len(surface.approval_blockers)),
+        ),
         Form(
             Hidden(name="expected_revision", value=str(surface.revision)),
             Hidden(name="command_type", value=ReviewCommandType.APPROVE_DOMAIN.value),
@@ -358,9 +414,9 @@ def render_packet_review_surface(
                 aria_disabled=str(not surface.can_approve).lower(),
             ),
             Small(
-                " Resolve blockers and rerun stale domains before approval."
+                " " + t("batch.packet_approval_resolve_blockers")
                 if not surface.can_approve
-                else " Approval is bound to this content hash.",
+                else " " + t("batch.packet_approval_hash_bound"),
                 cls="text-body-secondary ms-2",
             ),
             hx_post=f"/batch/packet-review/{surface.packet_id}/commands",

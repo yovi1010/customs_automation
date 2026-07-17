@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -9,6 +10,7 @@ from uuid import uuid4
 from app.components.batch_review_surface import (
     PacketReviewSurface,
     ReviewAllocationCandidate,
+    ReviewApprovalBlocker,
     ReviewCandidateRow,
     ReviewChargeAllocation,
     ReviewDocument,
@@ -16,6 +18,10 @@ from app.components.batch_review_surface import (
     ReviewInvoiceRelationship,
     ReviewRow,
     SourceLink,
+)
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    MaterialApprovalBlocker,
+    build_material_approval_gate,
 )
 from customs_assistant.batch.document_intelligence.entity_graph import (
     InvoiceRelationshipDecision,
@@ -48,6 +54,7 @@ from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandSourceReference,
     ReviewCommandType,
     ReviewedGoodsRow,
+    ReviewRevisionConflict,
 )
 from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
@@ -67,6 +74,7 @@ from customs_assistant.core.observations import ExactCustomsNumber
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
     from customs_assistant.batch.models import BatchJob
     from customs_assistant.batch.ocr_quality import OcrBoundingBox, OcrLayoutArtifact
 
@@ -82,6 +90,12 @@ _CANDIDATE_REVIEW_COMMANDS = frozenset(
         ReviewCommandType.MARK_NOT_FOUND,
     }
 )
+
+
+def _review_fragment(value: str) -> str:
+    """Return a conservative HTML fragment identifier."""
+
+    return re.sub(r"[^a-zA-Z0-9_-]+", "-", value).strip("-") or "item"
 
 
 def build_packet_review_surface(
@@ -158,6 +172,7 @@ def build_packet_review_surface(
         if get_config().schema_extraction_enabled
         else ()
     )
+    approval_gate = build_material_approval_gate(job)
     readiness = job.domain_readiness
     blocker_ids = (
         tuple(
@@ -250,11 +265,7 @@ def build_packet_review_surface(
         for index, command in enumerate(log.commands if log else (), start=1)
     )
     stale = tuple(sorted({_enum_value(artifact.kind) for artifact in job.derived_snapshot_artifacts if artifact.stale}))
-    status = (
-        _enum_value(readiness.status)
-        if readiness
-        else ("blocked" if blocker_ids else "needs_review" if review_ids else "not_checked")
-    )
+    status = approval_gate.status.value
     customs_output_variances = tuple(
         build_customs_output_variances(
             bundle.prior_customs_outputs,
@@ -270,6 +281,18 @@ def build_packet_review_surface(
         snapshot_id=snapshot.snapshot_id,
         snapshot_sha256=snapshot.content_sha256,
         readiness=status,
+        approval_blockers=tuple(
+            ReviewApprovalBlocker(
+                issue_id=item.issue_id,
+                message=item.message,
+                suggested_action=item.suggested_action,
+                field_key=item.field_key,
+                affected_ids=item.affected_ids,
+                focus_href=_approval_blocker_focus_href(item, document_ids),
+                override_allowed=item.override_allowed,
+            )
+            for item in approval_gate.blockers
+        ),
         blocker_ids=blocker_ids,
         review_issue_ids=review_ids,
         domain_statuses=domain_statuses,
@@ -284,6 +307,24 @@ def build_packet_review_surface(
         stale_domains=stale,
         audit_labels=audit,
     )
+
+
+def _approval_blocker_focus_href(
+    blocker: MaterialApprovalBlocker,
+    document_ids: dict[str, str],
+) -> str:
+    """Return the closest stable source/row target for one approval blocker."""
+
+    if blocker.document_id:
+        document_id = document_ids.get(blocker.document_id, blocker.document_id)
+        return f"#source-{_review_fragment(document_id)}-page-{blocker.page_number or 1}"
+    line_id = next(
+        (item for item in blocker.affected_ids if item and item not in {blocker.field_key, blocker.document_id}),
+        "",
+    )
+    if blocker.field_key == "goods.line_items" and line_id:
+        return f"#line-{_review_fragment(line_id)}"
+    return "#invoice-review-grid"
 
 
 def _review_candidate_rows(
@@ -574,6 +615,9 @@ def append_packet_review_command(
     related_target_ids: tuple[str, ...] = (),
     goods_rows: tuple[ReviewedGoodsRow, ...] = (),
     manual_entry: bool = False,
+    before_value: str | None = None,
+    observation_ids: tuple[str, ...] = (),
+    invalidated_domains: tuple[ReviewImpactDomain, ...] = (),
 ) -> bool:
     """Append a command, returning false only for an accepted identical retry."""
 
@@ -599,6 +643,18 @@ def append_packet_review_command(
         after_value = _candidate_field_value(candidate, field_key)
     if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD and not after_value:
         raise ValueError("candidate field correction requires a replacement value")
+    if command_type is ReviewCommandType.RESOLVE_ISSUE:
+        issue = next((item for item in previous.issues if item.issue_id == target_id), None)
+        if issue is None:
+            raise ValueError("unknown snapshot issue")
+        if issue.severity == "blocking":
+            raise ValueError("material blocking issues cannot be overridden")
+        if not field_key or not observation_ids or not invalidated_domains:
+            raise ValueError(
+                "review issue override requires affected field, evidence observations, and downstream invalidation"
+            )
+        before_value = before_value or "unresolved"
+        after_value = after_value or "acknowledged"
     if (
         command_type
         in {
@@ -634,6 +690,14 @@ def append_packet_review_command(
                 and existing.related_target_ids == related_target_ids
                 and existing.goods_rows == goods_rows
                 and existing.manual_entry is manual_entry
+                and existing.before_value == before_value
+                and (
+                    command_type is not ReviewCommandType.RESOLVE_ISSUE
+                    or (
+                        existing.observation_ids == observation_ids
+                        and existing.invalidated_domains == invalidated_domains
+                    )
+                )
                 and (
                     description is None
                     or (existing.goods_row is not None and existing.goods_row.description == description)
@@ -642,6 +706,17 @@ def append_packet_review_command(
             if same_payload:
                 return False
             raise ValueError("idempotency key was reused with a different payload")
+    if expected_revision != log.revision:
+        raise ReviewRevisionConflict(expected_revision, log.revision)
+    if command_type is ReviewCommandType.APPROVE_DOMAIN:
+        if target_id not in {"packet", "classification", "origin", "valuation", "duty"}:
+            raise ValueError("unknown packet review domain")
+        if target_id == "packet":
+            approval_gate = build_material_approval_gate(job)
+            if not approval_gate.can_approve:
+                first = approval_gate.blockers[0] if approval_gate.blockers else None
+                detail = f" First blocker: {first.issue_id}." if first is not None else ""
+                raise ValueError(f"packet approval is blocked for revision {expected_revision}.{detail}")
     row = None
     candidate_allocation = None
     if command_type == ReviewCommandType.APPROVE_ALLOCATION:
@@ -682,6 +757,7 @@ def append_packet_review_command(
                 target_id,
                 *related_target_ids,
                 *(item.line_id for item in goods_rows),
+                *((field_key,) if command_type is ReviewCommandType.RESOLVE_ISSUE and field_key else ()),
             )
         )
     )
@@ -699,10 +775,12 @@ def append_packet_review_command(
         field_key=field_key,
         affected_ids=affected_ids,
         related_target_ids=related_target_ids,
+        before_value=before_value,
         after_value=after_value,
         goods_row=row,
         goods_rows=goods_rows,
-        observation_ids=(
+        observation_ids=observation_ids
+        or (
             row.observation_ids
             if row
             else candidate_allocation.observation_ids
@@ -715,13 +793,12 @@ def append_packet_review_command(
         ),
         source_references=source_references,
         manual_entry=manual_entry,
+        invalidated_domains=invalidated_domains,
     )
     updated_log = log.append(command)
     if updated_log is log:
         return False
     if command_type == ReviewCommandType.APPROVE_DOMAIN:
-        if target_id not in {"packet", "classification", "origin", "valuation", "duty"}:
-            raise ValueError("unknown packet review domain")
         job.packet_review_command_log = updated_log
         if target_id == "packet":
             approved_snapshot = _unchanged_review_successor(
@@ -843,7 +920,11 @@ def append_packet_review_command(
         command_log_position=updated_log.revision,
         reviewed_values=values,
         reviewed_rows=reviewed_rows,
-        line_set_snapshot=line_set_snapshot_from_reviewed_rows(reviewed_rows),
+        line_set_snapshot=(
+            previous.line_set_snapshot
+            if reviewed_rows == previous.reviewed_rows
+            else line_set_snapshot_from_reviewed_rows(reviewed_rows)
+        ),
         reviewed_entities=previous.reviewed_entities,
         reviewed_links=reviewed_links,
         reviewed_charge_allocations=reviewed_charge_allocations,

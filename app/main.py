@@ -206,6 +206,7 @@ from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewRevisionConflict,
     ReviewedGoodsRow,
 )
+from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
@@ -6933,6 +6934,23 @@ async def post(request, job_id: str, session=None):
             if item.strip()
         )
     )
+    observation_ids = tuple(
+        dict.fromkeys(
+            item.strip()
+            for item in (_form_text(form, "observation_ids") or "").split(",")
+            if item.strip()
+        )
+    )
+    try:
+        invalidated_domains = tuple(
+            dict.fromkeys(
+                ReviewImpactDomain(item.strip())
+                for item in (_form_text(form, "invalidated_domains") or "").split(",")
+                if item.strip()
+            )
+        )
+    except ValueError:
+        return PlainTextResponse("Invalid downstream invalidation domain.", status_code=400)
     goods_rows: tuple[ReviewedGoodsRow, ...] = ()
     if command_type is ReviewCommandType.SPLIT_CANDIDATE:
         descriptions = (
@@ -6960,16 +6978,10 @@ async def post(request, job_id: str, session=None):
     current_surface = build_packet_review_surface(
         job, artifact_loader=_ocr_layout_artifact_store.load
     )
-    approved_domains = {
-        item.target_id
-        for item in (job.packet_review_command_log.commands if job.packet_review_command_log else ())
-        if item.command_type.value == ReviewCommandType.APPROVE_DOMAIN.value
-    }
     if (
         command_type == ReviewCommandType.APPROVE_DOMAIN
         and target_id == "packet"
         and not current_surface.can_approve
-        and not ({"classification", "origin", "valuation", "duty"} <= approved_domains)
     ):
         return Response(
             content=to_xml(
@@ -6996,6 +7008,9 @@ async def post(request, job_id: str, session=None):
             related_target_ids=related_target_ids,
             goods_rows=goods_rows,
             manual_entry=(_form_text(form, "manual_entry") or "").lower() == "true",
+            before_value=_form_text(form, "before_value"),
+            observation_ids=observation_ids,
+            invalidated_domains=invalidated_domains,
         )
         if appended:
             batch_processor.save_reviewed_job(job, expected_revision=expected_revision)

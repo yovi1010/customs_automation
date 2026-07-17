@@ -584,6 +584,60 @@ def test_pre_decision_allows_valid_primary_invoice_line() -> None:
     assert not any(issue.issue_id.startswith("pre_decision_") for issue in report.issues)
 
 
+def test_document_approval_blocks_valid_legacy_line_until_extraction_is_checked() -> None:
+    """Processing success cannot bypass the stricter approval-run gate."""
+
+    bundle = _valid_primary_bundle(
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                total_amount=_fact("invoice.total_amount", DeclarationFactCategory.INVOICE, "100.00")
+            ),
+            currencies=CurrencyDeclarationFacts(
+                transaction_currency=_fact(
+                    "currency.transaction_currency",
+                    DeclarationFactCategory.CURRENCY,
+                    "EUR",
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    DeclarationGoodsLine(
+                        line_id="invoice-1",
+                        description=_anchored_fact(
+                            "goods[1].description",
+                            DeclarationFactCategory.GOODS,
+                            "Synthetic resin grade A",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        value=_anchored_fact(
+                            "goods[1].value",
+                            DeclarationFactCategory.GOODS,
+                            "100.00",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        currency=_anchored_fact(
+                            "goods[1].currency",
+                            DeclarationFactCategory.CURRENCY,
+                            "EUR",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                    )
+                ]
+            ),
+        ),
+    )
+
+    report = DocumentValidationEngine().validate_for_approval(bundle)
+
+    assert report.can_process is False
+    assert report.status is DocumentValidationStatus.BLOCKED
+    assert any(issue.issue_id == "invoice_line_extraction_not_checked" for issue in report.issues)
+
+
 def test_validation_blocks_service_invoice_marked_primary() -> None:
     """Service/freight/payment/customs documents cannot be primary."""
 

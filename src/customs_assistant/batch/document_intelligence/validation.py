@@ -17,6 +17,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentTriageDecision,
     DocumentType,
+    ExtractionRunStatus,
+    FieldVerificationVerdict,
     PacketDocumentChecklist,
     PacketDocumentChecklistItem,
     PacketDocumentChecklistStatus,
@@ -511,6 +513,27 @@ class DocumentValidationEngine:
         issues = list(report.issues)
         seen_issue_ids = {issue.issue_id for issue in issues}
         for issue in self._pre_decision_readiness_issues(bundle):
+            if issue.issue_id in seen_issue_ids:
+                continue
+            issues.append(issue)
+            seen_issue_ids.add(issue.issue_id)
+        return self._report_from_issues(
+            issues,
+            document_checklist=report.document_checklist,
+        )
+
+    def validate_for_approval(
+        self,
+        bundle: DocumentBundle,
+        *,
+        existing_report: DocumentValidationReport | None = None,
+    ) -> DocumentValidationReport:
+        """Validate stricter material evidence required for document approval."""
+
+        report = self.validate_pre_decision(bundle, existing_report=existing_report)
+        issues = list(report.issues)
+        seen_issue_ids = {issue.issue_id for issue in issues}
+        for issue in self._invoice_extraction_approval_issues(bundle):
             if issue.issue_id in seen_issue_ids:
                 continue
             issues.append(issue)
@@ -1504,6 +1527,7 @@ class DocumentValidationEngine:
                 or None,
             )
         )
+
         return [
             DocumentValidationIssue(
                 issue_id=failure.issue_id,
@@ -1521,6 +1545,74 @@ class DocumentValidationEngine:
             )
             for failure in result.failures
         ]
+
+    def _invoice_extraction_approval_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[DocumentValidationIssue]:
+        """Return fail-closed approval issues from canonical row extraction."""
+
+        extraction = bundle.invoice_line_extraction
+        document = bundle.primary_goods_document or extraction.document_id
+        if extraction.status is ExtractionRunStatus.NOT_CHECKED:
+            return [
+                DocumentValidationIssue(
+                    issue_id="invoice_line_extraction_not_checked",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Primary-invoice row extraction has not been run.",
+                    suggested_action="Run invoice-row extraction and coverage validation before approval.",
+                )
+            ]
+        if extraction.status is ExtractionRunStatus.FAILED:
+            return [
+                DocumentValidationIssue(
+                    issue_id="invoice_line_extraction_failed",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Primary-invoice row extraction failed for this revision.",
+                    suggested_action="Retry extraction or enter source-anchored reviewed rows.",
+                )
+            ]
+
+        issues: list[DocumentValidationIssue] = []
+        if not extraction.coverage_invariants_passed or extraction.status is not ExtractionRunStatus.COMPLETE:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id="invoice_line_coverage_incomplete",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Primary-invoice row coverage is incomplete or unresolved.",
+                    evidence_snippets=list(dict.fromkeys(extraction.unresolved_gaps))[:6],
+                    suggested_action="Resolve every source-row disposition and reconcile invoice totals.",
+                )
+            )
+        disputed = [
+            candidate.candidate_id
+            for candidate in extraction.candidates
+            if candidate.verification_status
+            in {
+                FieldVerificationVerdict.DISPUTED,
+                FieldVerificationVerdict.MISSING,
+                FieldVerificationVerdict.AMBIGUOUS,
+            }
+        ]
+        if disputed:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id="invoice_material_verifier_dispute",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Material invoice-row verifier outcomes remain disputed or ambiguous.",
+                    evidence_snippets=disputed[:6],
+                    suggested_action="Resolve the cited material fields against their source rows.",
+                )
+            )
+        return issues
 
     def _origin_consistency_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Return origin country consistency issues."""

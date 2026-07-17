@@ -1,0 +1,171 @@
+"""SET8-006 material packet approval gate regressions."""
+
+from datetime import UTC, datetime
+
+import pytest
+from fasthtml.core import to_xml
+
+from app.components.batch_review_surface import render_packet_review_surface
+from app.routes.batch_review_surface import (
+    append_packet_review_command,
+    build_packet_review_surface,
+)
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    MaterialApprovalStatus,
+    build_material_approval_gate,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+    ExtractionRunStatus,
+    FieldVerificationVerdict,
+    GoodsLineCandidate,
+)
+from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+from customs_assistant.batch.document_intelligence.snapshots import (
+    PacketSnapshotLedger,
+    ReviewedPacketSnapshot,
+)
+from customs_assistant.batch.models import BatchJob
+
+
+def _zero_row_set8_job() -> BatchJob:
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="set8-snapshot-0",
+        packet_id="SET_8",
+        owner_id="synthetic-owner",
+        revision=0,
+        base_artifact_hashes={"ocr": "8" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        actor_id="system",
+        created_at=datetime(2026, 7, 17, tzinfo=UTC),
+    )
+    bundle = DocumentBundle(
+        bundle_id="SET_8",
+        documents=[
+            DocumentRecord(
+                document_id="set8-primary-invoice",
+                segment_id="set8-primary-segment",
+                filename="SET_8_synthetic_invoice.pdf",
+                document_type=DocumentType.COMMERCIAL_INVOICE,
+                role=DocumentRole.PRIMARY_GOODS_INVOICE,
+                reviewer_confirmed=True,
+                page_range=[1],
+            )
+        ],
+        primary_goods_document="SET_8_synthetic_invoice.pdf",
+        primary_goods_document_id="set8-primary-invoice",
+    )
+    return BatchJob(
+        job_id="SET_8",
+        owner_id="synthetic-owner",
+        document_bundle=bundle,
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id="SET_8",
+            owner_id="synthetic-owner",
+        ).add_snapshot(snapshot),
+    )
+
+
+def test_set8_zero_row_primary_invoice_is_not_approvable() -> None:
+    """A selected invoice with no extracted rows must fail closed."""
+
+    job = _zero_row_set8_job()
+
+    gate = build_material_approval_gate(job)
+
+    assert gate.status is MaterialApprovalStatus.BLOCKED
+    assert gate.can_approve is False
+    assert {item.issue_id for item in gate.blockers} >= {
+        "invoice_line_extraction_not_checked",
+        "pre_decision_no_normalized_goods_lines",
+    }
+    with pytest.raises(ValueError, match="packet approval is blocked"):
+        append_packet_review_command(
+            job,
+            actor_id="reviewer-1",
+            expected_revision=0,
+            command_type=ReviewCommandType.APPROVE_DOMAIN,
+            target_id="packet",
+            reason="Unsafe approval attempt",
+        )
+    assert job.packet_review_command_log is None
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.active_approval is None
+
+
+def test_approval_control_names_count_and_first_source_focus() -> None:
+    """The disabled control should expose actionable blocker evidence."""
+
+    surface = build_packet_review_surface(_zero_row_set8_job())
+    html = to_xml(render_packet_review_surface(surface))
+
+    assert surface.can_approve is False
+    assert surface.approval_blockers
+    assert f'data-approval-blocker-count="{len(surface.approval_blockers)}"' in html
+    assert 'data-approval-blocker="invoice_line_extraction_not_checked"' in html
+    assert '#source-set8-primary-invoice-page-1' in html
+    assert 'aria-disabled="true"' in html
+
+
+def test_missing_bundle_renders_not_checked_instead_of_ready() -> None:
+    """No canonical material check may render as ready or issue-free."""
+
+    job = _zero_row_set8_job().model_copy(update={"document_bundle": None})
+    surface = build_packet_review_surface(job)
+    html = to_xml(render_packet_review_surface(surface))
+
+    assert surface.readiness == "not_checked"
+    assert surface.can_approve is False
+    assert "packet_material_validation_not_checked" in html
+    assert "Material approval checks passed" not in html
+
+
+@pytest.mark.parametrize(
+    ("extraction_update", "expected_issue"),
+    [
+        ({"status": ExtractionRunStatus.FAILED}, "invoice_line_extraction_failed"),
+        (
+            {"status": ExtractionRunStatus.NEEDS_REVIEW},
+            "invoice_line_coverage_incomplete",
+        ),
+        (
+            {
+                "status": ExtractionRunStatus.COMPLETE,
+                "coverage_invariants_passed": True,
+                "candidates": [
+                    GoodsLineCandidate(
+                        candidate_id="set8-row-1",
+                        description="Synthetic phosphoric acid",
+                        verification_status=FieldVerificationVerdict.DISPUTED,
+                    )
+                ],
+            },
+            "invoice_material_verifier_dispute",
+        ),
+    ],
+)
+def test_failed_incomplete_and_disputed_extraction_states_block_approval(
+    extraction_update: dict[str, object],
+    expected_issue: str,
+) -> None:
+    """Every named material extraction failure remains an approval blocker."""
+
+    job = _zero_row_set8_job()
+    assert job.document_bundle is not None
+    extraction = job.document_bundle.invoice_line_extraction.model_copy(
+        update=extraction_update,
+        deep=True,
+    )
+    job.document_bundle = job.document_bundle.model_copy(
+        update={"invoice_line_extraction": extraction},
+        deep=True,
+    )
+
+    gate = build_material_approval_gate(job)
+
+    assert gate.can_approve is False
+    assert expected_issue in {item.issue_id for item in gate.blockers}

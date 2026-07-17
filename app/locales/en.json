@@ -505,6 +505,13 @@
         "no_data": "No duty calculation data available."
     },
     "batch": {
+        "packet_approval_blockers": "Approval blockers",
+        "packet_approval_gate": "Packet approval gate",
+        "packet_approval_not_checked": "Material checks have not run for this revision. Approval remains blocked.",
+        "packet_approval_focus_action": "Open first actionable evidence",
+        "packet_approval_checks_passed": "Material approval checks passed for this exact revision.",
+        "packet_approval_resolve_blockers": "Resolve every listed blocker and rerun stale checks before approval.",
+        "packet_approval_hash_bound": "Approval is bound to this content hash.",
         "upload_docs": "Upload Docs",
         "ocr_verify": "OCR Verify",
         "result_review": "Result Review",

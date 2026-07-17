@@ -271,6 +271,52 @@ def test_exact_revision_approval_is_blocked_by_snapshot_issue() -> None:
     surface = build_packet_review_surface(job)
     assert surface.can_approve is False
     assert "Approve exact revision 0" in to_xml(render_packet_review_surface(surface))
+    with pytest.raises(ValueError, match="packet approval is blocked"):
+        append_packet_review_command(
+            job,
+            actor_id="reviewer-1",
+            expected_revision=0,
+            command_type=ReviewCommandType.APPROVE_DOMAIN,
+            target_id="packet",
+            reason="Attempted blocked approval",
+        )
+    assert job.packet_review_command_log is None
+
+
+def test_approved_exact_revision_survives_repository_reload(tmp_path, monkeypatch) -> None:
+    """Persisted approval retains its exact successor revision and hash."""
+
+    from types import SimpleNamespace
+
+    import app.routes.batch_review_surface as review_route
+
+    job = _job()
+    monkeypatch.setattr(
+        review_route,
+        "build_material_approval_gate",
+        lambda _job: SimpleNamespace(can_approve=True, blockers=()),
+    )
+    assert append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.APPROVE_DOMAIN,
+        target_id="packet",
+        reason="Canonical material checks passed",
+    )
+    repository = BatchJobRepository(tmp_path / "approved-jobs.sqlite")
+    repository.save(job)
+
+    reloaded = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+
+    assert reloaded is not None
+    assert reloaded.packet_review_command_log is not None
+    assert reloaded.packet_review_command_log.revision == 1
+    assert reloaded.packet_snapshot_ledger is not None
+    approval = reloaded.packet_snapshot_ledger.active_approval
+    assert approval is not None
+    assert approval.snapshot_id == reloaded.packet_snapshot_ledger.current_snapshot.snapshot_id
+    assert approval.snapshot_sha256 == reloaded.packet_snapshot_ledger.current_snapshot.content_sha256
 
 
 def test_reviewer_can_promote_a_visible_candidate_allocation() -> None:

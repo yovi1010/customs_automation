@@ -1,5 +1,11 @@
 """Document intelligence helpers for batch ingestion."""
 
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    MaterialApprovalBlocker,
+    MaterialApprovalGate,
+    MaterialApprovalStatus,
+    build_material_approval_gate,
+)
 from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
     FUSION_POLICY_VERSION,
     build_coverage_neutral_invoice_extraction,
@@ -318,6 +324,9 @@ __all__ = [
     "InvoiceLineMergeDiagnostic",
     "InvoiceLineStrategyAttempt",
     "LogisticsFactRejection",
+    "MaterialApprovalBlocker",
+    "MaterialApprovalGate",
+    "MaterialApprovalStatus",
     "MaterialFieldVerifier",
     "OcrTable",
     "OcrTableRow",
@@ -390,6 +399,7 @@ __all__ = [
     "build_customs_output_variances",
     "build_evidence_specific_review_questions",
     "build_extraction_evidence_pack",
+    "build_material_approval_gate",
     "build_packet_document_checklist",
     "build_packet_readiness_state",
     "build_packet_review_issue_sections",

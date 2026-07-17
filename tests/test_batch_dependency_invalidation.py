@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.routes.batch_review_surface import append_packet_review_command
 from customs_assistant.batch.document_intelligence.entity_graph import (
     ChargeAllocationResult,
     EntityConflict,
@@ -11,15 +12,22 @@ from customs_assistant.batch.document_intelligence.entity_graph import (
     LinkDecision,
     allocate_charge,
 )
-from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow
+from customs_assistant.batch.document_intelligence.review_commands import (
+    ReviewCommandType,
+    ReviewedGoodsRow,
+)
+from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
 from customs_assistant.batch.document_intelligence.snapshots import (
     DerivedArtifact,
     DerivedArtifactKind,
+    PacketSnapshotLedger,
     ReviewedDocumentRole,
     ReviewedPacketSnapshot,
+    SnapshotIssue,
     compute_invalidation,
     invalidate_for_snapshot_change,
 )
+from customs_assistant.batch.models import BatchJob
 from customs_assistant.core.observations import ExactCustomsNumber
 
 HASH = "a" * 64
@@ -73,6 +81,7 @@ def _snapshot(
     entities: tuple[GraphEntity, ...] = (),
     document_roles: tuple[ReviewedDocumentRole, ...] = (),
     missing_information: tuple[str, ...] = (),
+    issues: tuple[SnapshotIssue, ...] = (),
 ) -> ReviewedPacketSnapshot:
     return ReviewedPacketSnapshot.build(
         snapshot_id=f"snapshot-{revision}",
@@ -88,6 +97,7 @@ def _snapshot(
         reviewed_conflicts=conflicts,
         reviewed_document_roles=document_roles,
         reviewed_missing_information=missing_information,
+        issues=issues,
         actor_id="reviewer",
         created_at=datetime(2026, 7, 16, tzinfo=UTC),
     )
@@ -127,7 +137,6 @@ def test_regulatory_context_change_invalidates_taric_duty_and_readiness() -> Non
         {"regulatory.effective_date"},
         tuple(_artifact(kind) for kind in DerivedArtifactKind),
     )
-
     assert {item.kind for item in result.stale_artifacts} == {
         DerivedArtifactKind.TARIC_NTM,
         DerivedArtifactKind.DUTY,
@@ -135,6 +144,92 @@ def test_regulatory_context_change_invalidates_taric_duty_and_readiness() -> Non
         DerivedArtifactKind.XML,
     }
 
+
+def test_permitted_warning_override_is_append_only_and_invalidates_downstream() -> None:
+    """A documented warning acknowledgement must stale readiness and XML."""
+
+    snapshot = _snapshot(
+        0,
+        issues=(SnapshotIssue(issue_id="review-warning", severity="warning"),),
+    )
+    job = BatchJob(
+        job_id="packet-1",
+        owner_id="tenant-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id="packet-1",
+            owner_id="tenant-1",
+        ).add_snapshot(snapshot),
+        derived_snapshot_artifacts=[
+            _artifact(DerivedArtifactKind.READINESS),
+            _artifact(DerivedArtifactKind.XML),
+            _artifact(DerivedArtifactKind.CLASSIFICATION),
+        ],
+    )
+
+    assert append_packet_review_command(
+        job,
+        actor_id="reviewer-7",
+        expected_revision=0,
+        command_type=ReviewCommandType.RESOLVE_ISSUE,
+        target_id="review-warning",
+        field_key="invoice.total_amount",
+        reason="Reviewed exact source total and accepted the documented variance",
+        before_value="unresolved",
+        after_value="acknowledged",
+        observation_ids=("obs-total-1",),
+        invalidated_domains=(ReviewImpactDomain.READINESS, ReviewImpactDomain.XML),
+    )
+
+    assert job.packet_review_command_log is not None
+    command = job.packet_review_command_log.commands[0]
+    assert command.actor_id == "reviewer-7"
+    assert command.expected_revision == 0
+    assert command.affected_ids == ("review-warning", "invoice.total_amount")
+    assert command.observation_ids == ("obs-total-1",)
+    assert command.invalidated_domains == (
+        ReviewImpactDomain.READINESS,
+        ReviewImpactDomain.XML,
+    )
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.current_snapshot.issues[0].resolved is True
+    by_kind = {item.kind: item for item in job.derived_snapshot_artifacts}
+    assert by_kind[DerivedArtifactKind.READINESS].stale is True
+    assert by_kind[DerivedArtifactKind.XML].stale is True
+    assert by_kind[DerivedArtifactKind.CLASSIFICATION].stale is False
+
+
+def test_material_blocker_cannot_be_overridden() -> None:
+    """Hard snapshot blockers require evidence correction, never acknowledgement."""
+
+    snapshot = _snapshot(
+        0,
+        issues=(SnapshotIssue(issue_id="hard-blocker", severity="blocking"),),
+    )
+    job = BatchJob(
+        job_id="packet-1",
+        owner_id="tenant-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(
+            packet_id="packet-1",
+            owner_id="tenant-1",
+        ).add_snapshot(snapshot),
+    )
+
+    with pytest.raises(ValueError, match="material blocking issues cannot be overridden"):
+        append_packet_review_command(
+            job,
+            actor_id="reviewer-7",
+            expected_revision=0,
+            command_type=ReviewCommandType.RESOLVE_ISSUE,
+            target_id="hard-blocker",
+            field_key="goods.line_items",
+            reason="Unsafe acknowledgement attempt",
+            observation_ids=("obs-row-1",),
+            invalidated_domains=(ReviewImpactDomain.READINESS,),
+        )
+
+    assert job.packet_review_command_log is None
+    assert job.packet_snapshot_ledger is not None
+    assert job.packet_snapshot_ledger.current_snapshot.issues[0].resolved is False
 
 def test_reviewer_note_does_not_invalidate_domain_results() -> None:
     result = compute_invalidation({"review.note"}, tuple(_artifact(kind) for kind in DerivedArtifactKind))

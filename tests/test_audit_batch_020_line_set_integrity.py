@@ -522,8 +522,18 @@ def test_repeated_normalization_keeps_order_ids_and_hash() -> None:
     assert first_snapshot == second_snapshot
 
 
-def test_packet_approval_preserves_typed_review_line_set() -> None:
+def test_packet_approval_preserves_typed_review_line_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """Approval-only revisions retain the immutable reviewed line-set audit."""
+
+    from types import SimpleNamespace
+
+    import app.routes.batch_review_surface as review_route
+
+    monkeypatch.setattr(
+        review_route,
+        "build_material_approval_gate",
+        lambda _job: SimpleNamespace(can_approve=True, blockers=()),
+    )
 
     bundle = _set7_bundle()
     ledger, log = initialize_packet_review_state(
