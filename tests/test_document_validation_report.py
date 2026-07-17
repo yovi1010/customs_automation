@@ -429,6 +429,23 @@ def test_pre_decision_shows_supporting_goods_candidates_for_reviewer_rescue() ->
         "Candidate from packing.pdf (packing_list): Synthetic resin grade A | qty 1000 KG"
     ]
 
+    ambiguous_bundle = bundle.model_copy(deep=True)
+    ambiguous_bundle.documents.append(
+        _record(
+            "packing.pdf",
+            DocumentType.PACKING_LIST,
+            DocumentRole.SUPPORTING_PACKING,
+        )
+    )
+    ambiguous_report = DocumentValidationEngine().validate_pre_decision(ambiguous_bundle)
+    ambiguous_issue = next(
+        item
+        for item in ambiguous_report.issues
+        if item.issue_id == "pre_decision_no_normalized_goods_lines"
+    )
+    assert "supporting-document candidates" not in ambiguous_issue.message
+    assert ambiguous_issue.evidence_snippets == []
+
 
 def test_review_only_store_fact_becomes_traceable_reviewer_rescue() -> None:
     """Review-only support stays visible without silently creating a declaration line."""

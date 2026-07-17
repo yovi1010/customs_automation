@@ -228,9 +228,7 @@ def _extraction_stage_identity(bundle: DocumentBundle) -> ProviderStageIdentity:
             provider="deterministic_document_intelligence",
             model="declaration_fact_bundle",
         )
-    latest_by_input: dict[
-        tuple[str, str | None, str, str], ExtractionRunTrace
-    ] = {}
+    latest_by_input: dict[tuple[str, str | None, str, str], ExtractionRunTrace] = {}
     for trace in traces:
         key = (
             trace.document_id,
@@ -240,9 +238,7 @@ def _extraction_stage_identity(bundle: DocumentBundle) -> ProviderStageIdentity:
         )
         latest_by_input[key] = trace
     current_traces = list(latest_by_input.values())
-    providers = sorted(
-        {trace.provider for trace in current_traces if trace.provider}
-    )
+    providers = sorted({trace.provider for trace in current_traces if trace.provider})
     models = sorted({trace.model_id for trace in current_traces if trace.model_id})
     prompt_versions = sorted({trace.prompt_version for trace in traces})
     extractor_versions = sorted({trace.extractor_version for trace in traces})
@@ -303,6 +299,41 @@ def _validate_entity_graph_scope(job: BatchJob, document_bundle: DocumentBundle)
         raise PermissionError("packet entity graph is outside the batch job tenant scope")
     if graph.packet_id and graph.packet_id != document_bundle.bundle_id:
         raise ValueError("packet entity graph does not match the document bundle")
+
+
+def _primary_invoice_scope_document_ids(
+    document_bundle: DocumentBundle,
+) -> list[str]:
+    """Return immutable invoice-scope IDs with unique legacy migration only."""
+
+    scope = document_bundle.primary_invoice_scope
+    selected = [document_bundle.primary_goods_document_id] if document_bundle.primary_goods_document_id else []
+    legacy_names: list[str] = []
+    if scope is not None:
+        for segment in scope.included_segments:
+            if segment.included_for == "valuation_adjustment":
+                continue
+            if segment.document_id:
+                if segment.document_id not in selected:
+                    selected.append(segment.document_id)
+                continue
+            if segment.filename and segment.filename not in legacy_names:
+                legacy_names.append(segment.filename)
+    elif not document_bundle.primary_goods_document_id and document_bundle.primary_goods_document:
+        legacy_names.append(document_bundle.primary_goods_document)
+
+    records_by_filename: dict[str, list[DocumentRecord]] = {}
+    for record in document_bundle.documents:
+        records_by_filename.setdefault(record.filename, []).append(record)
+    for filename in legacy_names:
+        matches = records_by_filename.get(filename, [])
+        if len(matches) != 1:
+            continue
+        record = matches[0]
+        source_key = record.document_id or record.segment_id or record.filename
+        if source_key and source_key not in selected:
+            selected.append(source_key)
+    return selected
 
 
 class BatchDecisionPipeline:
@@ -378,12 +409,7 @@ class BatchDecisionPipeline:
         _validate_entity_graph_scope(job, document_bundle)
         shipment_id = document_bundle.bundle_id or job.job_id
         source_document_types = {document.filename: document.document_type for document in document_bundle.documents}
-        primary_scope_names = set(document_bundle.primary_invoice_scope_documents(include_adjustments=False))
-        primary_scope_ids = [
-            document.document_id or document.segment_id
-            for document in document_bundle.documents
-            if document.filename in primary_scope_names and (document.document_id or document.segment_id)
-        ]
+        primary_scope_ids = _primary_invoice_scope_document_ids(document_bundle)
         normalization = normalize_declaration_lines(
             document_bundle.declaration_facts,
             source_document_types=source_document_types,
@@ -840,17 +866,14 @@ def _approved_domain_dossiers(
         return None
     snapshot = ledger.current_snapshot
     normalized_scope = set(
-        source_line_ids_in_scope
-        if source_line_ids_in_scope is not None
-        else (line.source_line_id for line in lines)
+        source_line_ids_in_scope if source_line_ids_in_scope is not None else (line.source_line_id for line in lines)
     )
     active_reviewed_row_ids = {row.line_id for row in snapshot.reviewed_rows}
     if job.packet_review_command_log is not None:
         normalized_scope.update(
             command.target_id
             for command in job.packet_review_command_log.commands
-            if command.command_type is ReviewCommandType.ADD_GOODS_ROW
-            and command.target_id in active_reviewed_row_ids
+            if command.command_type is ReviewCommandType.ADD_GOODS_ROW and command.target_id in active_reviewed_row_ids
         )
     line_mapping: dict[str, list[str]] = {}
     for line in lines:
@@ -901,12 +924,8 @@ def _apply_duty_treatment_resolution(
         DutyTreatmentResolverInput(
             line_id=item.line_id or str(item.line_number),
             taric_code=item.taric_code or "",
-            declaration_date=(
-                job.regulatory_context.effective_date or job.regulatory_effective_date
-            ),
-            import_member_state=(
-                job.regulatory_context.destination_country or job.target_market or "EU"
-            ),
+            declaration_date=(job.regulatory_context.effective_date or job.regulatory_effective_date),
+            import_member_state=(job.regulatory_context.destination_country or job.target_market or "EU"),
             dispatch_country=_dispatch_country_from_bundle(bundle),
             non_preferential_origin=item.origin_country,
             proof_types=_dedupe_strings(
@@ -1058,9 +1077,7 @@ def _proof_types_from_bundle_for_duty_treatment(bundle: DocumentBundle) -> list[
         values.extend(
             proof.value
             for proof in bundle.origin_evidence.proofs
-            if proof.status == "present"
-            and _is_preferential_origin_proof(proof)
-            and proof.value
+            if proof.status == "present" and _is_preferential_origin_proof(proof) and proof.value
         )
     else:
         proof_fact = bundle.origin_evidence.proof_type
@@ -1296,11 +1313,7 @@ def _origin_context_from_line(
         total_weight_kg=_decimal_from_text(line.net_mass),
         direct_transport=direct_transport,
         direct_transport_evidence=direct_transport_evidence,
-        proof_available=(
-            True
-            if first_proof is not None and first_proof.status == "present"
-            else None
-        ),
+        proof_available=(True if first_proof is not None and first_proof.status == "present" else None),
         proof_type=first_proof.value if first_proof is not None else None,
         proof_citation=first_proof.document_reference if first_proof is not None else None,
         proof_evidence=proof_evidence,
@@ -1345,13 +1358,9 @@ def _resolve_job_regulatory_context(
         update={
             "effective_date": base.effective_date or job.regulatory_effective_date,
             "origin_country": base.origin_country or derived_origin,
-            "destination_country": (
-                base.destination_country or _taric_destination_country(job, bundle)
-            ),
+            "destination_country": (base.destination_country or _taric_destination_country(job, bundle)),
             "customs_procedure": base.customs_procedure or job.customs_procedure,
-            "preference": (
-                base.preference or job.preference_claim or job.trade_agreement
-            ),
+            "preference": (base.preference or job.preference_claim or job.trade_agreement),
         },
         deep=True,
     )
@@ -1381,9 +1390,7 @@ def _taric_lines_with_reviewed_origins(
             bound_origin = None
         else:
             bound_origin = item_origin or line_origin or context_origin
-        bound_lines.append(
-            line.model_copy(update={"origin_country": bound_origin}, deep=True)
-        )
+        bound_lines.append(line.model_copy(update={"origin_country": bound_origin}, deep=True))
     return bound_lines
 
 
@@ -1426,14 +1433,14 @@ def _origin_proof_evidence_from_bundle(bundle: DocumentBundle) -> list[OriginEvi
         return proofs
 
     for record in bundle.documents:
-        proof_type = _proof_type_from_document_record(record)
-        if proof_type is None:
+        record_proof_type = _proof_type_from_document_record(record)
+        if record_proof_type is None:
             continue
         proofs.append(
             OriginEvidence(
-                evidence_type=_proof_evidence_type(proof_type),
+                evidence_type=_proof_evidence_type(record_proof_type),
                 status="needs_review",
-                value=proof_type,
+                value=record_proof_type,
                 country=_fact_text(bundle.declaration_facts.countries.origin_country),
                 document_reference=_document_reference_from_record(record, "origin.proof_type"),
                 citation=_citation_from_document_record(
@@ -1772,10 +1779,7 @@ def _canonical_source_identity_value(value: object) -> object:
     """Canonicalize unordered normalized-line evidence for stable hashing."""
 
     if isinstance(value, dict):
-        return {
-            str(key): _canonical_source_identity_value(item)
-            for key, item in sorted(value.items())
-        }
+        return {str(key): _canonical_source_identity_value(item) for key, item in sorted(value.items())}
     if isinstance(value, list | tuple):
         items = [_canonical_source_identity_value(item) for item in value]
         return sorted(

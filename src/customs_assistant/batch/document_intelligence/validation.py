@@ -996,6 +996,32 @@ class DocumentValidationEngine:
             snippets.append(f"Candidate from {document}: {self._normalized_line_summary(line, include_value=False)}")
             if len(snippets) >= 5:
                 break
+        for goods_line in bundle.declaration_facts.goods.lines:
+            anchors = [anchor for fact in goods_line.facts() for anchor in fact.anchors]
+            if not anchors:
+                continue
+            resolved_records = [bundle._record_for_provenance(anchor) for anchor in anchors]
+            if any(record is None for record in resolved_records):
+                continue
+            unique_records = {id(record): record for record in resolved_records if record is not None}
+            if len(unique_records) != 1:
+                continue
+            record = next(iter(unique_records.values()))
+            if record.filename in primary_documents:
+                continue
+            description = self._declaration_fact_value_text(goods_line.description)
+            quantity = self._declaration_fact_value_text(goods_line.quantity)
+            value = self._declaration_fact_value_text(goods_line.value)
+            if not description or not (quantity or value):
+                continue
+            document = self._supporting_line_document(
+                goods_line,
+                source_documents={record.filename},
+                source_document_types=source_document_types,
+            )
+            snippets.append(f"Candidate from {document}: {self._declaration_goods_line_summary(goods_line)}")
+            if len(snippets) >= 5:
+                break
         return self._dedupe_strings(snippets, limit=5, max_len=180)
 
     def _supporting_store_goods_candidate_snippets(

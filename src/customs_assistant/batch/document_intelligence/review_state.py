@@ -12,6 +12,7 @@ from customs_assistant.batch.document_intelligence.review_commands import (
 )
 from customs_assistant.batch.document_intelligence.snapshots import (
     PacketSnapshotLedger,
+    ReviewedDocumentRole,
     ReviewedPacketSnapshot,
     SnapshotIssue,
 )
@@ -52,12 +53,16 @@ def initialize_packet_review_state(
         if id(fact) not in goods_facts and fact.value is not None
     }
     rows = tuple(_reviewed_row(line) for line in bundle.declaration_facts.goods.lines)
+    issue_severities = {
+        issue.issue_id: ("blocking" if issue.severity.value == "blocking" else "warning")
+        for issue in (validation_report.issues if validation_report else ())
+    }
+    for issue in bundle.entity_graph.migration_issues:
+        severity = "blocking" if issue.severity == "blocking" else "warning"
+        if issue_severities.get(issue.issue_id) != "blocking":
+            issue_severities[issue.issue_id] = severity
     issues = tuple(
-        SnapshotIssue(
-            issue_id=issue.issue_id,
-            severity="blocking" if issue.severity.value == "blocking" else "warning",
-        )
-        for issue in sorted(validation_report.issues if validation_report else (), key=lambda item: item.issue_id)
+        SnapshotIssue(issue_id=issue_id, severity=severity) for issue_id, severity in sorted(issue_severities.items())
     )
     timestamp = created_at or datetime.now(UTC)
     snapshot = ReviewedPacketSnapshot.build(
@@ -70,7 +75,13 @@ def initialize_packet_review_state(
         reviewed_values=values,
         reviewed_rows=rows,
         line_set_snapshot=line_set_snapshot_from_reviewed_rows(rows),
+        reviewed_entities=tuple(bundle.entity_graph.entities),
         reviewed_links=tuple(bundle.entity_graph.links),
+        reviewed_charge_allocations=tuple(bundle.entity_graph.charge_allocations),
+        reviewed_conflicts=tuple(bundle.entity_graph.conflicts),
+        reviewed_conflict_field_keys=tuple(conflict.field_key for conflict in bundle.conflicts),
+        reviewed_document_roles=_reviewed_document_roles(bundle),
+        reviewed_missing_information=tuple(bundle.missing_information),
         issues=issues,
         schema_versions=_packet_schema_versions(bundle),
         actor_id=actor_id,
@@ -78,6 +89,22 @@ def initialize_packet_review_state(
     )
     ledger = PacketSnapshotLedger.empty(packet_id=packet_id, owner_id=owner_id).add_snapshot(snapshot)
     return ledger, PacketReviewCommandLog(base_artifact_sha256=base_log_hash)
+
+
+def _reviewed_document_roles(bundle: DocumentBundle) -> tuple[ReviewedDocumentRole, ...]:
+    """Bind detected or confirmed document types to stable packet identities."""
+
+    return tuple(
+        ReviewedDocumentRole(document_id=document_id, document_type=document_type)
+        for document_id, document_type in sorted(
+            {
+                (document_id, record.document_type.value)
+                for record in bundle.documents
+                for document_id in (record.document_id, record.segment_id)
+                if document_id
+            }
+        )
+    )
 
 
 def _packet_schema_versions(bundle: DocumentBundle) -> dict[str, str]:
@@ -89,20 +116,14 @@ def _packet_schema_versions(bundle: DocumentBundle) -> dict[str, str]:
         "review_command": "packet_review_command.v1",
         "line_set_snapshot": "line_set_snapshot.v1",
         "extraction_run_trace": "extraction_run_trace.v1",
-        "invoice_line_extraction_result": (
-            bundle.invoice_line_extraction.schema_version
-        ),
+        "invoice_line_extraction_result": (bundle.invoice_line_extraction.schema_version),
         "extraction_coverage": bundle.invoice_line_extraction.coverage.schema_version,
     }
-    schema_result_versions = sorted(
-        {result.schema_version for result in bundle.schema_extraction_results}
-    )
+    schema_result_versions = sorted({result.schema_version for result in bundle.schema_extraction_results})
     if len(schema_result_versions) == 1:
         versions["schema_extraction_result"] = schema_result_versions[0]
     elif schema_result_versions:
-        versions["schema_extraction_result"] = (
-            "mixed:" + ",".join(schema_result_versions)
-        )
+        versions["schema_extraction_result"] = "mixed:" + ",".join(schema_result_versions)
     return versions
 
 

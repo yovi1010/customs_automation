@@ -204,6 +204,7 @@ def _shipment_linkage_bundle() -> DocumentBundle:
         provenance=[
             EvidenceProvenance(
                 source_document="current_coo.pdf",
+                source_document_id="fixture-document:current_coo.pdf",
                 source_type=DocumentType.CERTIFICATE_OF_ORIGIN.value,
                 field_path="origin.country",
                 excerpt="Country of Origin: Germany",
@@ -220,6 +221,7 @@ def _shipment_linkage_bundle() -> DocumentBundle:
             provenance=[
                 EvidenceProvenance(
                     source_document="upstream_coo.pdf",
+                    source_document_id="fixture-document:upstream_coo.pdf",
                     source_type=DocumentType.CERTIFICATE_OF_ORIGIN.value,
                     field_path="origin.country",
                     excerpt="Origin: European Union (Germany)",
@@ -233,6 +235,7 @@ def _shipment_linkage_bundle() -> DocumentBundle:
         link.evidence = [
             EvidenceProvenance(
                 source_document=link.source_filename,
+                source_document_id=f"fixture-document:{link.source_filename}",
                 field_path="fixture.reviewed_relationship",
                 observation_ids=[f"spr-073-link-observation:{index}"],
             )
@@ -385,6 +388,7 @@ def _fact(
         anchors=[
             DeclarationSourceAnchor(
                 source_document=source_document,
+                source_document_id=f"fixture-document:{source_document}",
                 source_type=source_type.value,
                 field_path=field_path or key,
                 excerpt=excerpt or str(value),

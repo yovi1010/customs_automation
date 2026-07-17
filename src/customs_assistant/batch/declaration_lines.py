@@ -666,9 +666,7 @@ def classification_eligible_line_hs_code(line: NormalizedDeclarationLine) -> str
     if source_digits and not matching_document_code:
         return source_code
 
-    product_master_code = (
-        line.product_master_match.taric_code if line.product_master_match is not None else None
-    )
+    product_master_code = line.product_master_match.taric_code if line.product_master_match is not None else None
     return product_master_code if _digits(product_master_code or "") else None
 
 
@@ -744,39 +742,136 @@ def normalize_declaration_lines(
     records = product_master or []
     primary_invoice_scope_documents = primary_invoice_scope_documents or []
     effective_source_document_types = dict(source_document_types or {})
+    document_record_list = document_records or []
+    records_by_filename: dict[str, list[DocumentRecord]] = {}
+    for record in document_record_list:
+        records_by_filename.setdefault(record.filename, []).append(record)
+    filename_counts = {filename: len(matching_records) for filename, matching_records in records_by_filename.items()}
+    source_facts = (
+        *fact_bundle.all_facts(),
+        *fact_bundle.alternatives,
+    )
+    anchor_source_ids_by_filename: dict[str, set[str]] = {}
+    for fact in source_facts:
+        for anchor in fact.anchors:
+            stable_id = anchor.source_document_id or anchor.source_segment_id
+            if stable_id and anchor.source_document:
+                anchor_source_ids_by_filename.setdefault(
+                    anchor.source_document,
+                    set(),
+                ).add(stable_id)
     graph_native = entity_graph is not None and bool(
         entity_graph.entities or entity_graph.links or entity_graph.migration_issues
     )
-    if graph_native:
-        primary_goods_document = primary_goods_document_id
-        primary_invoice_scope_documents = primary_invoice_scope_document_ids or []
-        effective_source_document_types = {}
-        for record in document_records or []:
-            stable_id = record.document_id or record.segment_id
-            if stable_id:
-                effective_source_document_types[stable_id] = record.document_type
-            effective_source_document_types[record.filename] = record.document_type
-    elif any(anchor.source_document_id for fact in fact_bundle.all_facts() for anchor in fact.anchors):
-        payload = fact_bundle.model_dump(mode="python")
+    stable_identity_mode = bool(
+        graph_native
+        or primary_goods_document_id
+        or primary_invoice_scope_document_ids
+        or any(
+            anchor.source_document_id or anchor.source_segment_id for fact in source_facts for anchor in fact.anchors
+        )
+        or any(record.document_id or record.segment_id for record in document_record_list)
+    )
+    ambiguous_primary_scope = False
+    ambiguous_legacy_names = {filename for filename, count in filename_counts.items() if count > 1} | {
+        filename for filename, stable_ids in anchor_source_ids_by_filename.items() if len(stable_ids) > 1
+    }
 
-        def clear_stable_ids(value: object) -> None:
-            if isinstance(value, dict):
-                if "source_document_id" in value:
-                    value["source_document_id"] = ""
-                for child in value.values():
-                    clear_stable_ids(child)
-            elif isinstance(value, list):
-                for child in value:
-                    clear_stable_ids(child)
+    def unique_legacy_source_key(filename: str | None) -> str | None:
+        if not filename:
+            return None
+        if document_record_list:
+            matches = records_by_filename.get(filename, [])
+            if len(matches) != 1:
+                return None
+            record = matches[0]
+            return record.document_id or record.segment_id or record.filename
+        stable_ids = anchor_source_ids_by_filename.get(filename, set())
+        return next(iter(stable_ids)) if len(stable_ids) == 1 else None
 
-        clear_stable_ids(payload)
-        fact_bundle = type(fact_bundle).model_validate(payload)
+    if stable_identity_mode:
+        if document_record_list:
+            effective_source_document_types = {}
+            for record in document_record_list:
+                stable_ids = {identity for identity in (record.document_id, record.segment_id) if identity}
+                for stable_id in stable_ids:
+                    effective_source_document_types[stable_id] = record.document_type
+                if filename_counts.get(record.filename) == 1:
+                    effective_source_document_types[record.filename] = record.document_type
+        else:
+            for filename, stable_ids in anchor_source_ids_by_filename.items():
+                if len(stable_ids) != 1 or filename not in effective_source_document_types:
+                    continue
+                effective_source_document_types[next(iter(stable_ids))] = effective_source_document_types[filename]
+            for filename in ambiguous_legacy_names:
+                effective_source_document_types.pop(filename, None)
+
+        resolved_primary = primary_goods_document_id or unique_legacy_source_key(primary_goods_document)
+        resolved_scope = list(dict.fromkeys(primary_invoice_scope_document_ids or []))
+        for filename in primary_invoice_scope_documents:
+            source_key = unique_legacy_source_key(filename)
+            if source_key and source_key not in resolved_scope:
+                resolved_scope.append(source_key)
+
+        requested_stable_keys = {key for key in (resolved_primary, *resolved_scope) if key}
+        for record in document_record_list:
+            record_ids = {identity for identity in (record.document_id, record.segment_id) if identity}
+            if (
+                record_ids & requested_stable_keys
+                and filename_counts.get(record.filename) == 1
+                and record.filename not in resolved_scope
+            ):
+                resolved_scope.append(record.filename)
+
+        if not resolved_primary and not resolved_scope:
+            commercial_records = [
+                record for record in document_record_list if record.document_type == DocumentType.COMMERCIAL_INVOICE
+            ]
+            if len(commercial_records) == 1:
+                record = commercial_records[0]
+                resolved_primary = record.document_id or record.segment_id or record.filename
+                if filename_counts.get(record.filename) == 1:
+                    resolved_scope.append(record.filename)
+            elif (
+                len(commercial_records) > 1
+                or primary_goods_document in ambiguous_legacy_names
+                or set(primary_invoice_scope_documents) & ambiguous_legacy_names
+            ):
+                ambiguous_primary_scope = True
+
+        primary_goods_document = resolved_primary
+        primary_invoice_scope_documents = resolved_scope
+    elif document_record_list:
+        effective_source_document_types = {
+            record.filename: record.document_type
+            for record in document_record_list
+            if filename_counts.get(record.filename) == 1
+        }
+        ambiguous_primary_scope = bool(
+            primary_goods_document in ambiguous_legacy_names
+            or set(primary_invoice_scope_documents) & ambiguous_legacy_names
+        )
     fact_bundle = _fact_bundle_with_suppressed_package_facts(fact_bundle)
-    selected_goods_lines = _select_declaration_goods_lines(
-        fact_bundle.goods.lines,
-        source_document_types=effective_source_document_types,
-        primary_goods_document=primary_goods_document,
-        primary_invoice_scope_documents=primary_invoice_scope_documents,
+    selectable_goods_lines = [
+        line
+        for line in fact_bundle.goods.lines
+        if not {
+            anchor.source_document
+            for fact in line.facts()
+            for anchor in fact.anchors
+            if not (anchor.source_document_id or anchor.source_segment_id)
+        }
+        & ambiguous_legacy_names
+    ]
+    selected_goods_lines = (
+        []
+        if ambiguous_primary_scope
+        else _select_declaration_goods_lines(
+            selectable_goods_lines,
+            source_document_types=effective_source_document_types,
+            primary_goods_document=primary_goods_document,
+            primary_invoice_scope_documents=primary_invoice_scope_documents,
+        )
     )
     single_line_total_value = _single_line_invoice_total_value(
         selected_goods_lines,
@@ -784,7 +879,16 @@ def normalize_declaration_lines(
         primary_goods_document=primary_goods_document,
         primary_invoice_scope_documents=primary_invoice_scope_documents,
     )
-    links_by_source = _entity_links_by_source(entity_graph, document_records or [])
+    links_by_source = _entity_links_by_source(entity_graph, document_record_list)
+    if not graph_native and document_links:
+        legacy_links_by_source = _links_by_source(document_links)
+        links_by_source = dict(legacy_links_by_source)
+        for filename, stable_ids in anchor_source_ids_by_filename.items():
+            if len(stable_ids) != 1:
+                continue
+            legacy_link = legacy_links_by_source.get(filename)
+            if legacy_link is not None:
+                links_by_source[next(iter(stable_ids))] = legacy_link
     lines = [
         _normalize_goods_line(
             goods_line,
@@ -801,22 +905,30 @@ def normalize_declaration_lines(
     ]
     duplicate_groups = _apply_duplicate_controls(lines)
     split_merge_controls = _line_level_controls(lines)
-    missing_source_warnings = [
-        warning.model_copy(deep=True)
-        for warning in fact_bundle.missing_source_warnings
-    ]
+    missing_source_warnings = [warning.model_copy(deep=True) for warning in fact_bundle.missing_source_warnings]
     if not lines:
         rescue_warning = _supporting_goods_line_rescue_warning(fact_bundle.goods.lines)
         if rescue_warning is not None:
             missing_source_warnings.append(rescue_warning)
+    if ambiguous_primary_scope or len(selectable_goods_lines) < len(fact_bundle.goods.lines):
+        missing_source_warnings.append(
+            DeclarationMissingSourceWarning(
+                field_key="goods.line_items",
+                message=(
+                    "Duplicate legacy document names require stable document identity "
+                    "before declaration goods lines can be selected."
+                ),
+                expected_sources=[DocumentType.COMMERCIAL_INVOICE],
+                severity="blocked",
+                related_fact_keys=["goods.description", "goods.quantity", "goods.value"],
+            )
+        )
     return DeclarationLineNormalizationResult(
         lines=lines,
         duplicate_groups=duplicate_groups,
         split_merge_controls=split_merge_controls,
         missing_source_warnings=missing_source_warnings,
-        source_line_ids_in_scope=tuple(
-            sorted({line.line_id for line in selected_goods_lines})
-        ),
+        source_line_ids_in_scope=tuple(sorted({line.line_id for line in selected_goods_lines})),
     )
 
 
@@ -881,9 +993,7 @@ def _suppressed_package_facts(
         if _goods_line_candidate_issue(goods_line) != "package_only_row":
             continue
         package_count_value = (
-            _fact_text(goods_line.quantity)
-            or _fact_text(goods_line.package_count)
-            or _fact_text(goods_line.value)
+            _fact_text(goods_line.quantity) or _fact_text(goods_line.package_count) or _fact_text(goods_line.value)
         )
         package_type_value = _fact_text(goods_line.description) or _fact_text(goods_line.unit)
         package_count = (
@@ -925,11 +1035,7 @@ def _package_fact_from_goods_line(
     label: str,
     value: str,
 ) -> DeclarationFact:
-    anchors = [
-        anchor.model_copy(update={"field_path": key})
-        for fact in goods_line.facts()
-        for anchor in fact.anchors
-    ]
+    anchors = [anchor.model_copy(update={"field_path": key}) for fact in goods_line.facts() for anchor in fact.anchors]
     return DeclarationFact(
         key=key,
         category=DeclarationFactCategory.PACKAGE,
@@ -975,9 +1081,7 @@ def _select_declaration_goods_lines(
     if not primary_documents:
         if source_document_types:
             commercial_invoice_lines = [
-                line
-                for line in goods_lines
-                if line.source_document_type == DocumentType.COMMERCIAL_INVOICE
+                line for line in goods_lines if line.source_document_type == DocumentType.COMMERCIAL_INVOICE
             ]
             if commercial_invoice_lines:
                 return _filter_declaration_goods_lines(commercial_invoice_lines)
@@ -993,12 +1097,13 @@ def _select_declaration_goods_lines(
     if primary_lines:
         return _filter_declaration_goods_lines(primary_lines)
 
-    return _filter_declaration_goods_lines([
-        line
-        for line in goods_lines
-        if line.source_document_type == DocumentType.COMMERCIAL_INVOICE
-        and not _goods_line_source_documents(line)
-    ])
+    return _filter_declaration_goods_lines(
+        [
+            line
+            for line in goods_lines
+            if line.source_document_type == DocumentType.COMMERCIAL_INVOICE and not _goods_line_source_documents(line)
+        ]
+    )
 
 
 def _goods_line_matches_primary_documents(
@@ -1010,11 +1115,7 @@ def _goods_line_matches_primary_documents(
     source_documents = _goods_line_source_documents(goods_line)
     if source_documents & primary_documents:
         return True
-    primary_scope_keys = {
-        _document_scope_key(document)
-        for document in primary_documents
-        if document
-    }
+    primary_scope_keys = {_document_scope_key(document) for document in primary_documents if document}
     if not primary_scope_keys:
         return False
     return any(
@@ -1207,9 +1308,7 @@ def _log_goods_line_suppressed(
         "declaration_goods_line.suppressed",
         extra={
             "event": "declaration_goods_line.suppressed",
-            "source_document_id": safe_document_log_id(
-                _primary_goods_line_source_document(goods_line)
-            ),
+            "source_document_id": safe_document_log_id(_primary_goods_line_source_document(goods_line)),
             "line_index": line_index,
             "source_line_id_hash": safe_document_log_id(goods_line.line_id),
             "reason": reason,
@@ -1267,13 +1366,19 @@ def _goods_line_has_source_document(
     return source_document in _goods_line_source_documents(goods_line)
 
 
+def _anchor_source_identity(anchor: DeclarationSourceAnchor) -> str:
+    """Return a stable source key without falling back past a supplied ID."""
+
+    return anchor.source_document_id or anchor.source_segment_id or anchor.source_document
+
+
 def _goods_line_source_documents(
     goods_line: DeclarationGoodsLine,
 ) -> set[str]:
     source_documents: set[str] = set()
     for fact in goods_line.facts():
         for anchor in fact.anchors:
-            identity = anchor.source_document_id or anchor.source_document
+            identity = _anchor_source_identity(anchor)
             if identity:
                 source_documents.add(identity)
     return source_documents
@@ -1368,10 +1473,7 @@ def _origin_country_for_line(
             key=lambda candidate: (candidate.rank, candidate.confidence_sort),
         )[0]
         logger.info(
-            (
-                "origin.product_origin_selected country=%s source_type=%s "
-                "field_path=%s confidence=%.2f reason=%s"
-            ),
+            ("origin.product_origin_selected country=%s source_type=%s field_path=%s confidence=%.2f reason=%s"),
             selected.country,
             selected.source_type,
             selected.field_path,
@@ -1411,10 +1513,7 @@ def _log_origin_candidate_rejected(
     confidence: float,
 ) -> None:
     logger.info(
-        (
-            "origin.candidate_rejected reason=%s source_type=%s "
-            "field_path=%s confidence=%.2f"
-        ),
+        ("origin.candidate_rejected reason=%s source_type=%s field_path=%s confidence=%.2f"),
         reason,
         document_type.value,
         field_path,
@@ -1508,8 +1607,9 @@ def _origin_fact_document_type(
     source_document_types: dict[str, DocumentType],
 ) -> DocumentType:
     for anchor in fact.anchors:
-        if anchor.source_document in source_document_types:
-            return source_document_types[anchor.source_document]
+        source_identity = _anchor_source_identity(anchor)
+        if source_identity in source_document_types:
+            return source_document_types[source_identity]
         if anchor.source_type:
             try:
                 return DocumentType(anchor.source_type)
@@ -1535,9 +1635,7 @@ def _origin_fact_source_may_decide(
     """Return whether a source can decide product-origin country."""
 
     source_documents = {
-        anchor.source_document_id or anchor.source_document
-        for anchor in fact.anchors
-        if anchor.source_document_id or anchor.source_document
+        _anchor_source_identity(anchor) for anchor in fact.anchors if _anchor_source_identity(anchor)
     } or ({source_document} if source_document else set())
     proof_document = _fact_is_origin_proof_document(
         fact,
@@ -1570,7 +1668,8 @@ def _fact_is_origin_proof_document(
     """Return whether the fact comes from an origin-proof document family."""
 
     for anchor in fact.anchors:
-        if anchor.source_document in source_document_types and source_document_types[anchor.source_document] in {
+        source_identity = _anchor_source_identity(anchor)
+        if source_identity in source_document_types and source_document_types[source_identity] in {
             DocumentType.CERTIFICATE_OF_ORIGIN,
             DocumentType.PROOF_OF_ORIGIN,
             DocumentType.SUPPLIER_DECLARATION,
@@ -1863,10 +1962,7 @@ def _invoice_total_is_customs_value_basis(
 
 
 def _is_plain_invoice_total_context(context: str) -> bool:
-    return (
-        _PLAIN_TOTAL_CONTEXT_RE.search(context) is not None
-        and _NET_INVOICE_TOTAL_CONTEXT_RE.search(context) is None
-    )
+    return _PLAIN_TOTAL_CONTEXT_RE.search(context) is not None and _NET_INVOICE_TOTAL_CONTEXT_RE.search(context) is None
 
 
 def _incoterm_evidence_is_customs_value_basis(
@@ -1954,11 +2050,7 @@ def _selected_invoice_scope_documents(
         scope_documents.add(primary_goods_document)
     for line in selected_goods_lines:
         scope_documents.update(_goods_line_source_documents(line))
-    return {
-        _document_identity_key(document)
-        for document in scope_documents
-        if document
-    }
+    return {_document_identity_key(document) for document in scope_documents if document}
 
 
 def _goods_line_in_invoice_scope(
@@ -1981,14 +2073,8 @@ def _source_document_in_invoice_scope(
 ) -> bool:
     if not source_document:
         return False
-    scope_has_page_segments = any(
-        _document_has_page_scope(document)
-        for document in invoice_scope_documents
-    )
-    scope_base_keys = {
-        _document_scope_key(document)
-        for document in invoice_scope_documents
-    }
+    scope_has_page_segments = any(_document_has_page_scope(document) for document in invoice_scope_documents)
+    scope_base_keys = {_document_scope_key(document) for document in invoice_scope_documents}
     source_key = _document_identity_key(source_document)
     if source_key in invoice_scope_documents:
         return True
@@ -2129,9 +2215,8 @@ def build_classification_evidence_profile(
         facts,
         ("package.physical_presentation", "goods.package_form", "package.package_form"),
     )
-    package_count = (
-        _fact_text(goods_line.package_count)
-        or _first_fact_text(facts, ("package.bags_count", "package.package_count"))
+    package_count = _fact_text(goods_line.package_count) or _first_fact_text(
+        facts, ("package.bags_count", "package.package_count")
     )
     package_type = _first_fact_text(
         facts,
@@ -2294,8 +2379,7 @@ def attach_prior_customs_classification_evidence(
         profile = line.classification_evidence or ClassificationEvidenceProfile(line_id=line.line_id)
         prior_codes = list(profile.prior_customs_codes)
         prior_seen = {
-            (code.normalized_code, code.source_document, code.page_number, code.excerpt)
-            for code in prior_codes
+            (code.normalized_code, code.source_document, code.page_number, code.excerpt) for code in prior_codes
         }
         for code in additions:
             key = (code.normalized_code, code.source_document, code.page_number, code.excerpt)
@@ -2332,9 +2416,7 @@ def _prior_customs_code_target_indexes(
     for index, line in enumerate(lines):
         current_codes = [_digits(line.hs_code or "")]
         if line.classification_evidence is not None:
-            current_codes.extend(
-                code.normalized_code for code in line.classification_evidence.document_hs_codes
-            )
+            current_codes.extend(code.normalized_code for code in line.classification_evidence.document_hs_codes)
         if any(
             current and normalized_code[: min(6, len(current))] == current[: min(6, len(current))]
             for current in current_codes
@@ -2547,9 +2629,7 @@ def _technical_analysis_row_may_enrich(
     if not links_by_source:
         return True
     source_documents = {
-        provenance.source_document
-        for provenance in row.source_provenance
-        if provenance.source_document
+        provenance.source_document for provenance in row.source_provenance if provenance.source_document
     }
     if not source_documents:
         return True
@@ -2618,11 +2698,7 @@ def _classification_alternatives_for_line(
         if id(fact) in packet_level_hs_fact_ids:
             applicable.append(fact)
             continue
-        source_documents = {
-            anchor.source_document
-            for anchor in fact.anchors
-            if anchor.source_document
-        }
+        source_documents = {anchor.source_document for anchor in fact.anchors if anchor.source_document}
         if not source_documents:
             if single_line_context:
                 applicable.append(fact)
@@ -2710,11 +2786,7 @@ def _supporting_fact_may_enrich_classification_evidence(
 
     if not links_by_source:
         return True
-    source_documents = {
-        anchor.source_document
-        for anchor in fact.anchors
-        if anchor.source_document
-    }
+    source_documents = {anchor.source_document for anchor in fact.anchors if anchor.source_document}
     if not source_documents:
         return True
     for source_document in source_documents:
@@ -2762,11 +2834,7 @@ def _compact_product_key(value: str) -> str:
 def _product_match_tokens(value: str) -> list[str]:
     normalized = re.sub(r"([A-Za-z])(\d)", r"\1 \2", value)
     normalized = re.sub(r"(\d)([A-Za-z])", r"\1 \2", normalized)
-    return [
-        token
-        for token in re.split(r"\W+", normalized.casefold())
-        if len(token) >= 3 or token.isdigit()
-    ]
+    return [token for token in re.split(r"\W+", normalized.casefold()) if len(token) >= 3 or token.isdigit()]
 
 
 def _is_classification_fact(fact: DeclarationFact) -> bool:
@@ -2831,15 +2899,11 @@ def _document_hs_codes(
         if not normalized_code:
             continue
         anchors = fact.anchors or [None]
-        fallback_document_type = (
-            goods_line.source_document_type if fact is goods_line.hs_code else DocumentType.UNKNOWN
-        )
+        fallback_document_type = goods_line.source_document_type if fact is goods_line.hs_code else DocumentType.UNKNOWN
         for anchor in anchors:
             source_document = anchor.source_document if anchor is not None else ""
-            source_document_identity = (
-                anchor.source_document_id or source_document if anchor is not None else source_document
-            )
-            key = (normalized_code, source_document)
+            source_document_identity = _anchor_source_identity(anchor) if anchor is not None else source_document
+            key = (normalized_code, source_document_identity)
             if key in seen:
                 continue
             seen.add(key)
@@ -2879,9 +2943,9 @@ def _document_type_for_anchor(
     if anchor is not None:
         if anchor.source_document_type != DocumentType.UNKNOWN:
             return anchor.source_document_type
-        source_document = anchor.source_document
-        if source_document in source_document_types:
-            return source_document_types[source_document]
+        source_identity = _anchor_source_identity(anchor)
+        if source_identity in source_document_types:
+            return source_document_types[source_identity]
         if anchor.source_type:
             try:
                 return DocumentType(anchor.source_type)
@@ -3003,9 +3067,7 @@ def _entity_links_by_source(
     if graph is None:
         return {}
     records_by_id = {
-        record.document_id or record.segment_id: record
-        for record in records
-        if record.document_id or record.segment_id
+        record.document_id or record.segment_id: record for record in records if record.document_id or record.segment_id
     }
     links: list[DocumentLink] = []
     for item in graph.links:
@@ -3084,11 +3146,7 @@ def _classification_evidence_metadata(
         status = _classification_status_for_link(link)
         score = link.confidence
         link_uses = [use.value for use in link.usable_for] or ["review_only"]
-        usable_for = [
-            use
-            for use in policy_uses
-            if use in link_uses or use == "review_only"
-        ] or ["review_only"]
+        usable_for = [use for use in policy_uses if use in link_uses or use == "review_only"] or ["review_only"]
         source_role = link.relation or document_legal_function(document_type)
 
     reliability = _source_reliability_for_classification_field(
@@ -3106,11 +3164,7 @@ def _classification_evidence_metadata(
         document_type,
         field_key,
     )
-    if (
-        document_type != DocumentType.UNKNOWN
-        and policy_strength == "audit_only"
-        and not validated_document_code_uses
-    ):
+    if document_type != DocumentType.UNKNOWN and policy_strength == "audit_only" and not validated_document_code_uses:
         evidence_strength = "audit_only"
     return {
         "source_role": source_role,
@@ -3137,10 +3191,7 @@ def _validated_document_code_classification_uses(
         return False
     if link.shipment_linkage == DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY:
         return False
-    return (
-        link.classification_code_validated
-        and DocumentEvidenceUse.CLASSIFICATION in link.usable_for
-    )
+    return link.classification_code_validated and DocumentEvidenceUse.CLASSIFICATION in link.usable_for
 
 
 def _source_reliability_for_classification_field(
@@ -3150,9 +3201,7 @@ def _source_reliability_for_classification_field(
     status: str,
     usable_for: list[str],
 ) -> Literal["high", "medium", "low", "review_only"]:
-    if status == "unlinked" or (
-        "review_only" in usable_for and "classification" not in usable_for
-    ):
+    if status == "unlinked" or ("review_only" in usable_for and "classification" not in usable_for):
         return "review_only"
     if status == "needs_review":
         return "low"
@@ -3231,18 +3280,10 @@ def _profile_match_summary(
     if not items:
         return "linked", 1.0
     if any(item.shipment_match_status == "linked" for item in items):
-        linked_scores = [
-            item.shipment_match_score
-            for item in items
-            if item.shipment_match_status == "linked"
-        ]
+        linked_scores = [item.shipment_match_score for item in items if item.shipment_match_status == "linked"]
         return "linked", max(linked_scores) if linked_scores else 1.0
     if any(item.shipment_match_status == "needs_review" for item in items):
-        review_scores = [
-            item.shipment_match_score
-            for item in items
-            if item.shipment_match_status == "needs_review"
-        ]
+        review_scores = [item.shipment_match_score for item in items if item.shipment_match_status == "needs_review"]
         return "needs_review", max(review_scores) if review_scores else 0.5
     unlinked_scores = [item.shipment_match_score for item in items]
     return "unlinked", max(unlinked_scores) if unlinked_scores else 0.0
@@ -3349,9 +3390,7 @@ def _append_indicator(
         return
     first_anchor = fact.anchors[0] if fact.anchors else None
     source_document = first_anchor.source_document if first_anchor is not None else ""
-    source_document_identity = (
-        first_anchor.source_document_id or source_document if first_anchor is not None else source_document
-    )
+    source_document_identity = _anchor_source_identity(first_anchor) if first_anchor is not None else source_document
     document_type = _document_type_for_anchor(
         anchor=first_anchor,
         fallback=DocumentType.UNKNOWN,
@@ -3363,7 +3402,7 @@ def _append_indicator(
         field_key=fact.key,
         links_by_source=links_by_source,
     )
-    key = (indicator_type, normalized_value, source_document)
+    key = (indicator_type, normalized_value, source_document_identity)
     if key in seen:
         return
     seen.add(key)
@@ -3441,11 +3480,7 @@ def _classification_evidence_summary(profile: ClassificationEvidenceProfile) -> 
     fragments: list[str] = []
     if profile.trade_name:
         fragments.append(profile.trade_name)
-    material = "/".join(
-        value
-        for value in (profile.material_family, profile.polymer_type)
-        if value
-    )
+    material = "/".join(value for value in (profile.material_family, profile.polymer_type) if value)
     if material:
         fragments.append(f"material {material}")
     if profile.grade_or_application:
@@ -3479,10 +3514,7 @@ def _classification_evidence_summary(profile: ClassificationEvidenceProfile) -> 
     if profile.technical_analysis_rows:
         fragments.append(
             "analysis "
-            + "; ".join(
-                f"{row.analyte} {row.result}{row.unit or ''}"
-                for row in profile.technical_analysis_rows[:4]
-            )
+            + "; ".join(f"{row.analyte} {row.result}{row.unit or ''}" for row in profile.technical_analysis_rows[:4])
         )
     if profile.primary_form_indicators:
         fragments.append(
@@ -3676,7 +3708,7 @@ def _document_references_for_line(
     seen: set[tuple[str, str, int | None]] = set()
     for fact in goods_line.facts():
         for anchor in fact.anchors:
-            source_identity = anchor.source_document_id or anchor.source_document
+            source_identity = _anchor_source_identity(anchor)
             key = (source_identity, anchor.field_path, anchor.line_number)
             if key in seen:
                 continue
@@ -3684,7 +3716,7 @@ def _document_references_for_line(
             references.append(
                 DeclarationDocumentReference(
                     source_document=anchor.source_document,
-                    source_document_id=anchor.source_document_id,
+                    source_document_id=(anchor.source_document_id or anchor.source_segment_id),
                     field_path=anchor.field_path,
                     excerpt=anchor.excerpt,
                     page_number=anchor.page_number,

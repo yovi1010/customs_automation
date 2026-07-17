@@ -3081,7 +3081,10 @@ def _linked_supporting_verified_text(
         Normalized OCR text for linked supporting documents only.
     """
 
-    linked_filenames = set(shipment_bundle.linked_supporting_documents())
+    # Candidate same-upload segments are admitted only by the stable,
+    # review-context-specific adapter. Origin/valuation adapters continue to
+    # require domain-filtered approved links.
+    linked_filenames = set(shipment_bundle.review_context_supporting_documents())
     if not linked_filenames:
         return ""
 
@@ -6844,6 +6847,7 @@ async def post(request, job_id: str, session=None):
         ReviewCommandType.CORRECT_FACT,
         ReviewCommandType.RESOLVE_ISSUE,
         ReviewCommandType.DISMISS_ISSUE,
+        ReviewCommandType.APPROVE_ALLOCATION,
         ReviewCommandType.APPROVE_DOMAIN,
         ReviewCommandType.SET_INVOICE_RELATIONSHIP,
     }

@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 from customs_assistant.batch.declaration_lines import normalize_declaration_lines
-from customs_assistant.batch.document_intelligence.legacy_link_migration import (
-    project_bundle_links_for_legacy_normalizer,
-)
 from customs_assistant.batch.document_intelligence import (
+    DocumentEvidenceUse,
     DocumentInput,
-    DocumentLinkApplicability,
     DocumentReconciler,
     DocumentRole,
-    DocumentShipmentLinkage,
     DocumentType,
+)
+from customs_assistant.batch.document_intelligence.legacy_link_migration import (
+    project_bundle_links_for_legacy_normalizer,
 )
 from tests.reproductions.repro_spr_073_shipment_linkage import (
     _helper_country_bundle,
@@ -104,8 +103,8 @@ def test_unlinked_origin_proof_document_is_not_decisive_origin() -> None:
     assert result.lines[0].origin_country is None
 
 
-def test_current_origin_certificate_without_invoice_reference_is_decisive() -> None:
-    """Current supporting origin proofs can decide origin without invoice refs."""
+def test_current_origin_certificate_without_invoice_reference_requires_review() -> None:
+    """A generic origin certificate needs exact transaction or row linkage."""
 
     bundle = DocumentReconciler(parallel_enabled=False).reconcile_documents(
         [
@@ -139,6 +138,7 @@ def test_current_origin_certificate_without_invoice_reference_is_decisive() -> N
     )
 
     certificate_link = next(link for link in bundle.entity_graph.links if link.source_entity_id == "upload:102")
-    assert certificate_link.decision.value == "approved"
-    assert certificate_link.shipment_linkage == DocumentShipmentLinkage.PRIMARY_CURRENT_SHIPMENT.value
-    assert result.lines[0].origin_country == "DE"
+    assert certificate_link.decision.value == "candidate"
+    assert certificate_link.covered_entity_ids == ()
+    assert certificate_link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,)
+    assert result.lines[0].origin_country is None

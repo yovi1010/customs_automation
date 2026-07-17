@@ -108,6 +108,23 @@ class ReviewInvoiceRelationship(_SurfaceModel):
     decision: str
 
 
+class ReviewAllocationCandidate(_SurfaceModel):
+    """One exact candidate amount proposed for a charge target."""
+
+    target_entity_id: str
+    amount: str
+
+
+class ReviewChargeAllocation(_SurfaceModel):
+    """Review-required charge split that can be explicitly promoted."""
+
+    charge_entity_id: str
+    field_key: str
+    source_amount: str
+    candidates: tuple[ReviewAllocationCandidate, ...]
+    review_reason: str
+
+
 class PacketReviewSurface(_SurfaceModel):
     """UI-only projection over immutable packet review contracts."""
 
@@ -123,6 +140,7 @@ class PacketReviewSurface(_SurfaceModel):
     header_facts: tuple[ReviewFact, ...] = ()
     rows: tuple[ReviewRow, ...] = ()
     invoice_relationships: tuple[ReviewInvoiceRelationship, ...] = ()
+    charge_allocations: tuple[ReviewChargeAllocation, ...] = ()
     customs_output_variances: tuple[CustomsOutputVariance, ...] = ()
     conflict_labels: tuple[str, ...] = ()
     stale_domains: tuple[str, ...] = ()
@@ -207,9 +225,7 @@ def render_packet_review_surface(
             cls="card card-body mb-3",
             aria_label="Domain readiness",
         ),
-        _customs_output_variance_section(surface.customs_output_variances)
-        if surface.customs_output_variances
-        else "",
+        _customs_output_variance_section(surface.customs_output_variances) if surface.customs_output_variances else "",
         Div(
             Section(
                 H3("Promoted packet facts", cls="h5"),
@@ -259,6 +275,13 @@ def render_packet_review_surface(
             else "",
             cls="card card-body mb-3",
             aria_label="Invoice transaction relationships",
+        ),
+        Section(
+            H3("Charge allocations", cls="h5"),
+            *(_charge_allocation_card(surface, item) for item in surface.charge_allocations),
+            _empty("No charge allocation proposals are awaiting review.") if not surface.charge_allocations else "",
+            cls="card card-body mb-3",
+            aria_label="Charge allocation review",
         ),
         Form(
             Hidden(name="expected_revision", value=str(surface.revision)),
@@ -357,9 +380,7 @@ def _fact_card(fact: ReviewFact):
         Div(
             Strong(fact.label),
             Span(fact.state, cls=f"badge text-bg-{badge}"),
-            Span("Calculated", cls="badge text-bg-info")
-            if fact.value_origin == "calculated"
-            else "",
+            Span("Calculated", cls="badge text-bg-info") if fact.value_origin == "calculated" else "",
             cls="d-flex gap-2",
         ),
         P(fact.value or "Not provided", cls="mb-1"),
@@ -451,6 +472,38 @@ def _invoice_relationship_card(
         ),
         cls="border rounded p-2 mb-2",
         data_invoice_relationship_link=relationship.link_id,
+    )
+
+
+def _charge_allocation_card(
+    surface: PacketReviewSurface,
+    allocation: ReviewChargeAllocation,
+):
+    return Article(
+        Strong(f"{allocation.field_key} · {allocation.charge_entity_id}"),
+        P(
+            f"Source amount: {allocation.source_amount} · {allocation.review_reason}",
+            cls="small text-body-secondary mb-2",
+        ),
+        Ul(
+            *(Li(f"{candidate.target_entity_id}: {candidate.amount}") for candidate in allocation.candidates),
+            cls="small",
+        ),
+        Form(
+            Hidden(name="expected_revision", value=str(surface.revision)),
+            Hidden(name="command_type", value=ReviewCommandType.APPROVE_ALLOCATION.value),
+            Hidden(name="target_id", value=allocation.charge_entity_id),
+            Label(
+                "Review reason",
+                Input(name="reason", required=True, cls="form-control form-control-sm mb-2"),
+            ),
+            Button("Approve exact allocation", type="submit", cls="btn btn-sm btn-primary"),
+            hx_post=f"/batch/packet-review/{surface.packet_id}/commands",
+            hx_target=f"#packet-review-surface-{_fragment(surface.packet_id)}",
+            hx_swap="outerHTML",
+        ),
+        cls="border rounded p-2 mb-2",
+        data_charge_allocation=allocation.charge_entity_id,
     )
 
 

@@ -1,6 +1,7 @@
 """Typed command and optimistic-concurrency behavior for packet review."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 from fasthtml.core import to_xml
@@ -13,6 +14,14 @@ from app.routes.batch_review_surface import (
 )
 from customs_assistant.batch.decision_pipeline import _source_identity_sha256
 from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.document_intelligence.entity_graph import (
+    AllocationDecision,
+    ChargeAllocation,
+    ChargeAllocationResult,
+    EntityGraphLink,
+    GraphEntity,
+    LinkDecision,
+)
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
     ReviewRevisionConflict,
@@ -25,6 +34,7 @@ from customs_assistant.batch.document_intelligence.snapshots import (
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.batch.orchestration import BatchJobRepository
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.core.observations import ExactCustomsNumber
 
 
 def _job(*, blocked: bool = False) -> BatchJob:
@@ -38,6 +48,77 @@ def _job(*, blocked: bool = False) -> BatchJob:
         command_log_position=0,
         reviewed_values={},
         issues=issue,
+        actor_id="system",
+        created_at=datetime.now(UTC),
+    )
+    return BatchJob(
+        job_id="packet-1",
+        owner_id="owner-1",
+        packet_snapshot_ledger=PacketSnapshotLedger.empty(packet_id="packet-1", owner_id="owner-1").add_snapshot(
+            snapshot
+        ),
+    )
+
+
+def _allocation_job(
+    *,
+    approved_link: bool = True,
+    source_value: str = "100.00",
+    candidate_currency: str = "EUR",
+) -> BatchJob:
+    source_amount = ExactCustomsNumber.parse(source_value, locale="en-US", currency="EUR")
+    candidate_amount = ExactCustomsNumber.parse(
+        "100.00",
+        locale="en-US",
+        currency=candidate_currency,
+    )
+    entities = (
+        GraphEntity(entity_id="charge-1", entity_type="charge"),
+        GraphEntity(entity_id="invoice-1", entity_type="invoice"),
+    )
+    allocation = ChargeAllocation(
+        allocation_id="legacy:charge-1:invoice-1",
+        charge_entity_id="charge-1",
+        target_entity_id="invoice-1",
+        amount=candidate_amount,
+    )
+    link = EntityGraphLink(
+        link_id="link:charge-1:invoice-1",
+        source_entity_id="charge-1",
+        target_entity_id="invoice-1",
+        link_type="applies_to_invoice",
+        observation_ids=("obs-link",),
+        confidence=Decimal("1"),
+        decision=LinkDecision.APPROVED if approved_link else LinkDecision.CANDIDATE,
+        usable_for=("valuation",),
+    )
+    snapshot = ReviewedPacketSnapshot.build(
+        snapshot_id="snapshot-0",
+        packet_id="packet-1",
+        owner_id="owner-1",
+        revision=0,
+        base_artifact_hashes={"ocr": "a" * 64},
+        command_log_position=0,
+        reviewed_values={},
+        reviewed_entities=entities,
+        reviewed_links=(link,),
+        reviewed_charge_allocations=(
+            ChargeAllocationResult(
+                charge_entity_id="charge-1",
+                decision=AllocationDecision.NEEDS_REVIEW,
+                field_key="valuation.freight",
+                source_amount=source_amount,
+                observation_ids=("obs-charge",),
+                candidate_allocations=(allocation,),
+                review_reason="legacy_allocation_requires_revalidation",
+            ),
+        ),
+        issues=(
+            SnapshotIssue(
+                issue_id="migration:legacy-charge-allocation:test",
+                severity="blocking",
+            ),
+        ),
         actor_id="system",
         created_at=datetime.now(UTC),
     )
@@ -192,6 +273,121 @@ def test_exact_revision_approval_is_blocked_by_snapshot_issue() -> None:
     assert "Approve exact revision 0" in to_xml(render_packet_review_surface(surface))
 
 
+def test_reviewer_can_promote_a_visible_candidate_allocation() -> None:
+    job = _allocation_job()
+    previous = job.packet_snapshot_ledger.current_snapshot
+    before = build_packet_review_surface(job)
+    assert any("invoice-1=100.00 EUR" in label for label in before.conflict_labels)
+    assert before.blocker_ids == ("migration:legacy-charge-allocation:test",)
+    assert before.charge_allocations[0].candidates[0].target_entity_id == "invoice-1"
+    before_html = to_xml(render_packet_review_surface(before))
+    assert 'value="approve_allocation"' in before_html
+    assert "Approve exact allocation" in before_html
+
+    assert append_packet_review_command(
+        job,
+        actor_id="reviewer-1",
+        expected_revision=0,
+        command_type=ReviewCommandType.APPROVE_ALLOCATION,
+        target_id="charge-1",
+        reason="Freight applies to the commercial invoice",
+    )
+
+    current = job.packet_snapshot_ledger.current_snapshot
+    result = current.reviewed_charge_allocations[0]
+    command = job.packet_review_command_log.commands[0]
+    assert result.decision is AllocationDecision.APPROVED
+    assert result.allocations[0].target_entity_id == "invoice-1"
+    assert result.candidate_allocations == ()
+    assert result.reviewer_command_id == command.command_id
+    assert current.content_sha256 != previous.content_sha256
+    assert current.unresolved_blocking_issue_ids == ()
+    assert current.issues[0].resolved is True
+    after = build_packet_review_surface(job)
+    assert after.charge_allocations == ()
+    assert not any("invoice-1=100.00 EUR" in label for label in after.conflict_labels)
+
+
+def test_allocation_approval_requires_approved_valuation_coverage() -> None:
+    job = _allocation_job(approved_link=False)
+
+    with pytest.raises(ValueError, match="approved valuation or transport coverage"):
+        append_packet_review_command(
+            job,
+            actor_id="reviewer-1",
+            expected_revision=0,
+            command_type=ReviewCommandType.APPROVE_ALLOCATION,
+            target_id="charge-1",
+            reason="Unsupported allocation",
+        )
+
+    assert len(job.packet_snapshot_ledger.snapshots) == 1
+    assert job.packet_review_command_log is None
+
+
+@pytest.mark.parametrize(
+    ("source_value", "candidate_currency", "message"),
+    [
+        ("90.00", "EUR", "allocation total does not match source amount"),
+        ("100.00", "USD", "allocation currency does not match source amount"),
+    ],
+)
+def test_allocation_approval_rejects_nonconserving_or_mixed_currency_candidates(
+    source_value: str,
+    candidate_currency: str,
+    message: str,
+) -> None:
+    job = _allocation_job(
+        source_value=source_value,
+        candidate_currency=candidate_currency,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        append_packet_review_command(
+            job,
+            actor_id="reviewer-1",
+            expected_revision=0,
+            command_type=ReviewCommandType.APPROVE_ALLOCATION,
+            target_id="charge-1",
+            reason="Candidate values checked",
+        )
+
+    assert len(job.packet_snapshot_ledger.snapshots) == 1
+    assert job.packet_review_command_log is None
+
+
+def test_htmx_route_accepts_allocation_approval(monkeypatch) -> None:
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    import app.main as main
+
+    job = _allocation_job()
+    saves: list[int] = []
+    monkeypatch.setattr(main, "_authorized_batch_job", lambda _job_id, _session: job)
+    monkeypatch.setattr(
+        main.batch_processor,
+        "save_reviewed_job",
+        lambda _job, *, expected_revision: saves.append(expected_revision),
+        raising=False,
+    )
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/batch/packet-review/packet-1/commands",
+            data={
+                "expected_revision": "0",
+                "command_type": "approve_allocation",
+                "target_id": "charge-1",
+                "reason": "Freight applies to this invoice",
+            },
+            headers={"HX-Request": "true"},
+        )
+
+    assert response.status_code == 200
+    assert saves == [0]
+    assert job.packet_snapshot_ledger.current_snapshot.reviewed_charge_allocations[0].decision is (
+        AllocationDecision.APPROVED
+    )
+
+
 def test_htmx_route_returns_conflict_surface_and_owner_scope(monkeypatch) -> None:
     """The HTTP adapter uses the scoped lookup and returns a visible stale banner."""
 
@@ -344,9 +540,7 @@ def test_submit_details_survives_repository_reload(monkeypatch, tmp_path) -> Non
     monkeypatch.setattr(
         main,
         "_authorized_batch_job",
-        lambda _job_id, _session: repository.get_scoped(
-            "packet-1", owner_id="owner-1", tenant_id="default"
-        ),
+        lambda _job_id, _session: repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default"),
     )
     monkeypatch.setattr(main, "_save_authorized_batch_item", processor.save_authorized_item)
 
@@ -380,12 +574,8 @@ def test_item_only_save_preserves_concurrent_packet_review_audit(tmp_path) -> No
         deep=True,
     )
     repository.save(initial)
-    stale_details = repository.get_scoped(
-        "packet-1", owner_id="owner-1", tenant_id="default"
-    )
-    concurrent_review = repository.get_scoped(
-        "packet-1", owner_id="owner-1", tenant_id="default"
-    )
+    stale_details = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
+    concurrent_review = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
     assert stale_details is not None and concurrent_review is not None
 
     append_packet_review_command(
@@ -397,26 +587,17 @@ def test_item_only_save_preserves_concurrent_packet_review_audit(tmp_path) -> No
         reason="Matched source page",
         after_value="INV-42",
     )
-    BatchProcessor(job_repository=repository).save_reviewed_job(
-        concurrent_review, expected_revision=0
-    )
+    BatchProcessor(job_repository=repository).save_reviewed_job(concurrent_review, expected_revision=0)
 
     stale_details.items[0].additional_details = "Reviewed composition"
-    BatchProcessor(job_repository=repository).save_authorized_item(
-        stale_details, item_index=0
-    )
+    BatchProcessor(job_repository=repository).save_authorized_item(stale_details, item_index=0)
 
-    persisted = repository.get_scoped(
-        "packet-1", owner_id="owner-1", tenant_id="default"
-    )
+    persisted = repository.get_scoped("packet-1", owner_id="owner-1", tenant_id="default")
     assert persisted is not None
     assert persisted.items[0].additional_details == "Reviewed composition"
     assert persisted.packet_review_command_log is not None
     assert persisted.packet_review_command_log.revision == 1
-    assert (
-        persisted.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"]
-        == "INV-42"
-    )
+    assert persisted.packet_snapshot_ledger.current_snapshot.reviewed_values["invoice.number"] == "INV-42"
 
 
 def test_item_only_save_enforces_persisted_owner_scope(tmp_path) -> None:
@@ -435,9 +616,7 @@ def test_item_only_save_enforces_persisted_owner_scope(tmp_path) -> None:
     )
 
     with pytest.raises(PermissionError, match="not accessible"):
-        BatchProcessor(job_repository=repository).save_authorized_item(
-            unauthorized, item_index=0
-        )
+        BatchProcessor(job_repository=repository).save_authorized_item(unauthorized, item_index=0)
 
     assert repository["packet-1"].items[0].description == "Synthetic item"
 
@@ -447,26 +626,16 @@ def test_item_only_save_rejects_same_position_with_different_stable_line_id(tmp_
     repository.save(
         BatchJob(
             job_id="packet-1",
-            items=[
-                ProcessedLineItem(
-                    line_number=1, line_id="current-line", description="Current"
-                )
-            ],
+            items=[ProcessedLineItem(line_number=1, line_id="current-line", description="Current")],
         )
     )
     stale = BatchJob(
         job_id="packet-1",
-        items=[
-            ProcessedLineItem(
-                line_number=1, line_id="stale-line", description="Stale overwrite"
-            )
-        ],
+        items=[ProcessedLineItem(line_number=1, line_id="stale-line", description="Stale overwrite")],
     )
 
     with pytest.raises(ValueError, match="identity changed"):
-        BatchProcessor(job_repository=repository).save_authorized_item(
-            stale, item_index=0
-        )
+        BatchProcessor(job_repository=repository).save_authorized_item(stale, item_index=0)
 
     assert repository["packet-1"].items[0].line_id == "current-line"
     assert repository["packet-1"].items[0].description == "Current"
@@ -500,9 +669,7 @@ def test_item_only_save_rejects_reused_ordinal_for_different_source_line(tmp_pat
     )
 
     with pytest.raises(ValueError, match="identity changed"):
-        BatchProcessor(job_repository=repository).save_authorized_item(
-            stale, item_index=0
-        )
+        BatchProcessor(job_repository=repository).save_authorized_item(stale, item_index=0)
 
     assert repository["packet-1"].items[0].source_line_id == "source-current"
     assert repository["packet-1"].items[0].description == "Current"
@@ -536,9 +703,7 @@ def test_item_only_save_rejects_reused_ordinal_for_changed_source_content(tmp_pa
     )
 
     with pytest.raises(ValueError, match="identity changed"):
-        BatchProcessor(job_repository=repository).save_authorized_item(
-            stale, item_index=0
-        )
+        BatchProcessor(job_repository=repository).save_authorized_item(stale, item_index=0)
 
     persisted = repository["packet-1"].items[0]
     assert persisted.description == "Current physical row"
@@ -564,9 +729,7 @@ def test_item_only_save_accepts_review_edit_bound_to_same_source_fingerprint(tmp
     reviewed = repository["packet-1"]
     reviewed.items[0].description = "Reviewer-corrected description"
 
-    BatchProcessor(job_repository=repository).save_authorized_item(
-        reviewed, item_index=0
-    )
+    BatchProcessor(job_repository=repository).save_authorized_item(reviewed, item_index=0)
 
     persisted = repository["packet-1"].items[0]
     assert persisted.description == "Reviewer-corrected description"
@@ -616,9 +779,7 @@ def test_item_only_save_rejects_stale_value_for_same_ordinal_source_row(tmp_path
     )
 
     with pytest.raises(ValueError, match="identity changed"):
-        BatchProcessor(job_repository=repository).save_authorized_item(
-            stale, item_index=0
-        )
+        BatchProcessor(job_repository=repository).save_authorized_item(stale, item_index=0)
 
     persisted = repository["packet-1"].items[0]
     assert persisted.invoice_value == 25.0

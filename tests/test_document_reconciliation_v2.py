@@ -160,12 +160,11 @@ def test_set7_style_coas_create_no_commercial_goods_rows() -> None:
     assert len(bundle.declaration_facts.goods.lines) == 5
     assert len(bundle.primary_extraction_candidates()) == 5
     coa_documents = [
-        document
-        for document in bundle.documents
-        if document.document_type == DocumentType.CERTIFICATE_OF_ANALYSIS
+        document for document in bundle.documents if document.document_type == DocumentType.CERTIFICATE_OF_ANALYSIS
     ]
     assert len(coa_documents) == 5
     assert all(document.role == DocumentRole.SUPPORTING_GOODS_DETAIL for document in coa_documents)
+
 
 FREIGHT_INVOICE_TEXT = """
 GARTNER
@@ -1082,6 +1081,7 @@ def test_linked_service_invoice_charge_retains_valuation_field_use() -> None:
         anchors=[
             DeclarationSourceAnchor(
                 source_document="service_invoice.pdf",
+                source_document_id="doc-service",
                 source_type=DocumentType.SERVICE_INVOICE.value,
                 field_path="valuation.service_charge",
                 excerpt="Customs representation service charge 150.00 EUR",
@@ -1151,6 +1151,7 @@ def test_carried_forward_service_invoice_charge_retains_valuation_field_use() ->
             kind="declaration_fact",
             field_key="valuation.service_charge",
             source_document="service_invoice.pdf",
+            source_document_id="doc-service",
             source_document_type=DocumentType.SERVICE_INVOICE,
             source_role=DocumentRole.IGNORE,
             legal_function="service_charge",
@@ -1714,11 +1715,16 @@ def test_reconcile_documents_marks_unrelated_support_documents_review_only():
     )
 
     assert bundle.primary_goods_document == "inv_1.pdf"
-    assert {link.source_entity_id: link.decision.value for link in bundle.entity_graph.links} == {
+    support_links = {
+        link.source_entity_id: link
+        for link in bundle.entity_graph.links
+        if link.source_entity_id in {"upload:22", "upload:23"}
+    }
+    assert {source_id: link.decision.value for source_id, link in support_links.items()} == {
         "upload:22": "rejected",
         "upload:23": "rejected",
     }
-    assert all(link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,) for link in bundle.entity_graph.links)
+    assert all(link.usable_for == (DocumentEvidenceUse.REVIEW_ONLY.value,) for link in support_links.values())
 
     scoped_context = bundle.origin_supporting_context_for_primary()
     assert scoped_context.get("country_of_dispatch") is None

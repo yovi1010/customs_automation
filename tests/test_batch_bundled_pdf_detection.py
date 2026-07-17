@@ -14,14 +14,15 @@ from app.main import (
 )
 from app.pages.batch.fasthtml_routes import DetectedDocumentsPanel
 from customs_assistant.batch.document_intelligence import (
+    DocumentEvidenceUse,
     DocumentInput,
-    ExtractionProfile,
     DocumentReconciler,
     DocumentRole,
     DocumentTriageClassifier,
     DocumentTriageGroup,
     DocumentTriageResult,
     DocumentType,
+    ExtractionProfile,
 )
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
@@ -307,6 +308,8 @@ def test_bundled_file_primary_hint_waits_for_packet_level_primary_selection() ->
         "set6_bundle.pdf#pages=2",
         "set6_bundle.pdf#pages=3",
     }.issubset(set(bundle.linked_supporting_documents()))
+    assert bundle.linked_supporting_documents(DocumentEvidenceUse.ORIGIN) == []
+    assert bundle.linked_supporting_documents(DocumentEvidenceUse.VALUATION) == []
 
     competing_bundle = DocumentReconciler().reconcile_documents(
         [

@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from app.components.batch_review_surface import (
     PacketReviewSurface,
+    ReviewAllocationCandidate,
+    ReviewChargeAllocation,
     ReviewDocument,
     ReviewFact,
     ReviewInvoiceRelationship,
@@ -16,6 +18,7 @@ from app.components.batch_review_surface import (
 )
 from customs_assistant.batch.document_intelligence.entity_graph import (
     InvoiceRelationshipDecision,
+    approve_candidate_allocation,
     review_invoice_relationship,
 )
 from customs_assistant.batch.document_intelligence.models import (
@@ -157,12 +160,48 @@ def build_packet_review_surface(
         for item in reviewed_links
         if item.link_type in invoice_relationship_link_types
     )
-    conflicts = []
+    charge_allocations = tuple(
+        ReviewChargeAllocation(
+            charge_entity_id=result.charge_entity_id,
+            field_key=result.field_key,
+            source_amount=(
+                f"{result.source_amount.canonical or result.source_amount.raw_token} "
+                f"{result.source_amount.currency or '[currency missing]'}"
+                if result.source_amount is not None
+                else "[source amount missing]"
+            ),
+            candidates=tuple(
+                ReviewAllocationCandidate(
+                    target_entity_id=allocation.target_entity_id,
+                    amount=(
+                        f"{allocation.amount.canonical or allocation.amount.raw_token} "
+                        f"{allocation.amount.currency or '[currency missing]'}"
+                    ),
+                )
+                for allocation in result.candidate_allocations
+            ),
+            review_reason=result.review_reason,
+        )
+        for result in snapshot.reviewed_charge_allocations
+        if _enum_value(result.decision) == "needs_review" and result.candidate_allocations
+    )
+    conflicts: list[str] = []
     if bundle:
         conflicts.extend(
             f"{item.field_key}: {item.suggested_reviewer_action}" for item in bundle.entity_graph.conflicts
         )
     conflicts.extend(f"Link {item.link_id}: {_enum_value(item.decision)}" for item in reviewed_links)
+    conflicts.extend(
+        f"Allocation {result.charge_entity_id}: needs_review · "
+        + ", ".join(
+            f"{allocation.target_entity_id}="
+            f"{allocation.amount.canonical or allocation.amount.raw_token} "
+            f"{allocation.amount.currency or '[currency missing]'}"
+            for allocation in result.candidate_allocations
+        )
+        for result in snapshot.reviewed_charge_allocations
+        if _enum_value(result.decision) == "needs_review" and result.candidate_allocations
+    )
     log = job.packet_review_command_log
     audit = tuple(
         f"Revision {index}: {_enum_value(command.command_type)} · {command.target_id} · {command.reason}"
@@ -196,6 +235,7 @@ def build_packet_review_surface(
         header_facts=headers,
         rows=rows,
         invoice_relationships=invoice_relationships,
+        charge_allocations=charge_allocations,
         customs_output_variances=customs_output_variances,
         conflict_labels=tuple(sorted(conflicts)),
         stale_domains=stale,
@@ -292,6 +332,14 @@ def append_packet_review_command(
                 return False
             raise ValueError("idempotency key was reused with a different payload")
     row = None
+    candidate_allocation = None
+    if command_type == ReviewCommandType.APPROVE_ALLOCATION:
+        candidate_allocation = next(
+            (item for item in previous.reviewed_charge_allocations if item.charge_entity_id == target_id),
+            None,
+        )
+        if candidate_allocation is None:
+            raise ValueError("unknown charge allocation")
     if command_type in {
         ReviewCommandType.ADD_GOODS_ROW,
         ReviewCommandType.EDIT_GOODS_ROW,
@@ -313,7 +361,13 @@ def append_packet_review_command(
         target_id=target_id,
         after_value=after_value,
         goods_row=row,
-        observation_ids=row.observation_ids if row else (),
+        observation_ids=(
+            row.observation_ids
+            if row
+            else candidate_allocation.observation_ids
+            if candidate_allocation is not None
+            else ()
+        ),
     )
     updated_log = log.append(command)
     if updated_log is log:
@@ -354,6 +408,19 @@ def append_packet_review_command(
     values = dict(previous.reviewed_values)
     rows = {item.line_id: item for item in previous.reviewed_rows}
     reviewed_links = previous.reviewed_links
+    reviewed_charge_allocations = previous.reviewed_charge_allocations
+    if command_type == ReviewCommandType.APPROVE_ALLOCATION and candidate_allocation is not None:
+        reviewed_charge_allocations = tuple(
+            approve_candidate_allocation(
+                item,
+                entities=previous.reviewed_entities,
+                links=previous.reviewed_links,
+                reviewer_command_id=command.command_id,
+            )
+            if item.charge_entity_id == target_id
+            else item
+            for item in reviewed_charge_allocations
+        )
     if command_type == ReviewCommandType.SET_INVOICE_RELATIONSHIP:
         relationship = InvoiceRelationshipDecision(str(after_value))
         if not any(link.link_id == target_id for link in reviewed_links):
@@ -384,6 +451,21 @@ def append_packet_review_command(
         issues = tuple(
             item.model_copy(update={"resolved": True}) if item.issue_id == target_id else item for item in issues
         )
+    if (
+        command_type == ReviewCommandType.APPROVE_ALLOCATION
+        and candidate_allocation is not None
+        and candidate_allocation.review_reason == "legacy_allocation_requires_revalidation"
+        and not any(
+            item.decision.value == "needs_review" and item.review_reason == "legacy_allocation_requires_revalidation"
+            for item in reviewed_charge_allocations
+        )
+    ):
+        issues = tuple(
+            item.model_copy(update={"resolved": True})
+            if item.issue_id.startswith("migration:legacy-charge-allocation:")
+            else item
+            for item in issues
+        )
     reviewed_rows = tuple(sorted(rows.values(), key=lambda item: item.line_id))
     current = ReviewedPacketSnapshot.build(
         snapshot_id=f"{job.job_id}:revision:{len(ledger.snapshots)}",
@@ -395,7 +477,13 @@ def append_packet_review_command(
         reviewed_values=values,
         reviewed_rows=reviewed_rows,
         line_set_snapshot=line_set_snapshot_from_reviewed_rows(reviewed_rows),
+        reviewed_entities=previous.reviewed_entities,
         reviewed_links=reviewed_links,
+        reviewed_charge_allocations=reviewed_charge_allocations,
+        reviewed_conflicts=previous.reviewed_conflicts,
+        reviewed_conflict_field_keys=previous.reviewed_conflict_field_keys,
+        reviewed_document_roles=previous.reviewed_document_roles,
+        reviewed_missing_information=previous.reviewed_missing_information,
         issues=issues,
         schema_versions=previous.schema_versions,
         actor_id=actor_id,
@@ -478,7 +566,13 @@ def _unchanged_review_successor(
         reviewed_values=dict(previous.reviewed_values),
         reviewed_rows=previous.reviewed_rows,
         line_set_snapshot=previous.line_set_snapshot,
+        reviewed_entities=previous.reviewed_entities,
         reviewed_links=previous.reviewed_links,
+        reviewed_charge_allocations=previous.reviewed_charge_allocations,
+        reviewed_conflicts=previous.reviewed_conflicts,
+        reviewed_conflict_field_keys=previous.reviewed_conflict_field_keys,
+        reviewed_document_roles=previous.reviewed_document_roles,
+        reviewed_missing_information=previous.reviewed_missing_information,
         issues=previous.issues,
         schema_versions=dict(previous.schema_versions),
         actor_id=actor_id,

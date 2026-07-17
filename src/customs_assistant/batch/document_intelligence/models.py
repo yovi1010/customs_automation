@@ -219,7 +219,8 @@ class SupportingDocumentEvidenceItem(BaseModel):
         bucket: Functional evidence bucket for reviewer routing.
         kind: Source item kind, such as declaration fact or goods candidate.
         field_key: Stable declaration/review field key.
-        source_document: Source document or segment filename.
+        source_document: Reviewer-visible document or segment filename.
+        source_document_id: Immutable upload/segment identifier used for joins.
         source_document_type: Document family that supplied the item.
         source_role: Document role that supplied the item.
         legal_function: Deterministic legal function for the source document.
@@ -242,6 +243,7 @@ class SupportingDocumentEvidenceItem(BaseModel):
     kind: Literal["declaration_fact", "goods_candidate", "document_record", "document_link"]
     field_key: str
     source_document: str = ""
+    source_document_id: str = ""
     source_document_type: DocumentType = DocumentType.UNKNOWN
     source_role: DocumentRole = DocumentRole.UNKNOWN
     legal_function: str = ""
@@ -258,6 +260,27 @@ class SupportingDocumentEvidenceItem(BaseModel):
     shipment_linkage: DocumentShipmentLinkage = DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
     notes: str = ""
     use_explanation: str = "Requires reviewer confirmation before downstream use."
+
+    @model_validator(mode="after")
+    def stable_identity_matches_provenance(
+        self,
+    ) -> "SupportingDocumentEvidenceItem":
+        """Reject evidence whose immutable item/source identities disagree."""
+
+        if not self.source_document_id:
+            return self
+        for provenance in self.provenance:
+            stable_ids = {
+                item
+                for item in (
+                    provenance.source_document_id,
+                    provenance.source_segment_id,
+                )
+                if item
+            }
+            if stable_ids and self.source_document_id not in stable_ids:
+                raise ValueError("supporting evidence source_document_id does not match provenance")
+        return self
 
 
 def _empty_supporting_evidence_buckets() -> dict[
@@ -2282,55 +2305,40 @@ class ExtractionRowInventoryItem(BaseModel):
         "unresolved",
     ]
     reason_codes: tuple[str, ...] = ()
-    disposition_proof_origin: Literal[
-        "deterministic_source_semantics",
-        "canonical_parser_representation",
-    ] | None = None
+    disposition_proof_origin: (
+        Literal[
+            "deterministic_source_semantics",
+            "canonical_parser_representation",
+        ]
+        | None
+    ) = None
     disposition_proof_version: str = ""
 
     @model_validator(mode="after")
     def _validate_inventory_identity(self) -> "ExtractionRowInventoryItem":
         if len(self.candidate_ids) != len(set(self.candidate_ids)):
             raise ValueError("row candidate_ids must be unique")
-        if len(self.conflicting_candidate_ids) != len(
-            set(self.conflicting_candidate_ids)
-        ):
+        if len(self.conflicting_candidate_ids) != len(set(self.conflicting_candidate_ids)):
             raise ValueError("row conflicting_candidate_ids must be unique")
         if set(self.candidate_ids) & set(self.conflicting_candidate_ids):
-            raise ValueError(
-                "row owned and conflicting candidate IDs must be disjoint"
-            )
+            raise ValueError("row owned and conflicting candidate IDs must be disjoint")
         if self.conflicting_candidate_ids and self.disposition != "unresolved":
-            raise ValueError(
-                "candidate ownership conflicts require an unresolved disposition"
-            )
+            raise ValueError("candidate ownership conflicts require an unresolved disposition")
         if len(self.source_observation_ids) != len(set(self.source_observation_ids)):
             raise ValueError("row source_observation_ids must be unique")
         if self.disposition in {"accepted", "duplicate"} and not self.candidate_ids:
             raise ValueError("accepted or duplicate rows require a candidate_id")
         if any(not _EXTRACTION_TRACE_CODE_RE.fullmatch(code) for code in self.reason_codes):
             raise ValueError("row reason_codes must be stable machine codes")
-        if bool(self.disposition_proof_origin) != bool(
-            self.disposition_proof_version
-        ):
-            raise ValueError(
-                "row disposition proof origin and version must be set together"
-            )
+        if bool(self.disposition_proof_origin) != bool(self.disposition_proof_version):
+            raise ValueError("row disposition proof origin and version must be set together")
         if self.disposition_proof_origin == "deterministic_source_semantics":
             if self.disposition != "excluded":
-                raise ValueError(
-                    "deterministic disposition proof applies only to excluded rows"
-                )
-        elif (
-            self.disposition_proof_origin == "canonical_parser_representation"
-            and self.disposition != "duplicate"
-        ):
-            raise ValueError(
-                "parser-representation proof applies only to duplicate rows"
-            )
+                raise ValueError("deterministic disposition proof applies only to excluded rows")
+        elif self.disposition_proof_origin == "canonical_parser_representation" and self.disposition != "duplicate":
+            raise ValueError("parser-representation proof applies only to duplicate rows")
         if self.disposition_proof_origin is not None and (
-            self.disposition_proof_version
-            != DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+            self.disposition_proof_version != DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
         ):
             raise ValueError("unsupported row disposition proof version")
         return self
@@ -2387,10 +2395,14 @@ class ExtractionCoverageFieldDecision(BaseModel):
             raise ValueError("missing coverage fields cannot carry a value")
         if self.origin is not FieldValueOrigin.MISSING and not self.value_present:
             raise ValueError("non-missing coverage fields require a value")
-        if self.origin in {
-            FieldValueOrigin.CALCULATED,
-            FieldValueOrigin.INFERRED,
-        } and not self.requires_confirmation:
+        if (
+            self.origin
+            in {
+                FieldValueOrigin.CALCULATED,
+                FieldValueOrigin.INFERRED,
+            }
+            and not self.requires_confirmation
+        ):
             raise ValueError("calculated or inferred fields require confirmation")
         return self
 
@@ -2418,10 +2430,7 @@ class ExtractionCoverageLegacyShadow(BaseModel):
             raise ValueError("legacy coverage input_sha256 must be a SHA-256 digest")
         if len(self.unresolved_gap_codes) != len(set(self.unresolved_gap_codes)):
             raise ValueError("legacy unresolved_gap_codes must be unique")
-        if any(
-            not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code)
-            for code in self.unresolved_gap_codes
-        ):
+        if any(not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code) for code in self.unresolved_gap_codes):
             raise ValueError("legacy unresolved_gap_codes must be stable machine codes")
         if self.coverage_invariants_passed and (
             self.status is not ExtractionRunStatus.COMPLETE
@@ -2487,10 +2496,7 @@ class ExtractionCoverageReport(BaseModel):
         issue_ids = [issue.issue_id for issue in self.issues]
         if len(issue_ids) != len(set(issue_ids)):
             raise ValueError("coverage issue_ids must be unique")
-        decision_keys = [
-            (decision.candidate_id, decision.field_key)
-            for decision in self.field_decisions
-        ]
+        decision_keys = [(decision.candidate_id, decision.field_key) for decision in self.field_decisions]
         if len(decision_keys) != len(set(decision_keys)):
             raise ValueError("coverage field decisions must be unique per candidate and field")
         known_candidates = set(self.candidate_row_ids)
@@ -2512,9 +2518,7 @@ class ExtractionCoverageReport(BaseModel):
             if set(decision.observation_ids) - known_observations:
                 raise ValueError("coverage field decision references an unknown observation_id")
         unresolved_issue_codes = {
-            issue.code
-            for issue in self.issues
-            if issue.severity in {"review_required", "blocked"}
+            issue.code for issue in self.issues if issue.severity in {"review_required", "blocked"}
         }
         if self.evaluator_version and unresolved_issue_codes - set(self.unresolved_gap_codes):
             raise ValueError("coverage failures must appear in unresolved_gap_codes")
@@ -2533,9 +2537,7 @@ class ExtractionCoverageReport(BaseModel):
                 or self.source_row_signal_count
                 or self.candidate_row_count
             ) and not self.accepted_candidate_ids:
-                raise ValueError(
-                    "signal-bearing complete coverage requires an accepted candidate"
-                )
+                raise ValueError("signal-bearing complete coverage requires an accepted candidate")
             if self.header_required_missing or self.material_field_missing or self.unresolved_gap_codes:
                 raise ValueError("complete coverage cannot retain unresolved gaps")
             if not self.source_anchor_check_passed:
@@ -2549,10 +2551,7 @@ class ExtractionCoverageReport(BaseModel):
                 )
             ):
                 raise ValueError("complete coverage cannot retain failed checks")
-            if any(
-                issue.severity in {"review_required", "blocked"}
-                for issue in self.issues
-            ):
+            if any(issue.severity in {"review_required", "blocked"} for issue in self.issues):
                 raise ValueError("complete coverage cannot retain unresolved issues")
             if any(decision.requires_confirmation for decision in self.field_decisions):
                 raise ValueError("complete coverage cannot retain unconfirmed field decisions")
@@ -2623,9 +2622,7 @@ def stamp_goods_candidate_source_identity(
         )
     )
     preserve_existing = (
-        not force_recompute
-        and candidate_id_is_valid
-        and expected_observation_id in existing_observation_ids
+        not force_recompute and candidate_id_is_valid and expected_observation_id in existing_observation_ids
     )
     if preserve_existing:
         observation_ids = existing_observation_ids
@@ -2706,10 +2703,7 @@ def _source_row_identity_from_provenance(
         return ExtractionSourceRowIdentity(
             document_id=applied_document_id,
             segment_id=provenance.source_segment_id or segment_id,
-            page_id=(
-                provenance.page_id
-                or (f"page-{page_number}" if page_number is not None else None)
-            ),
+            page_id=(provenance.page_id or (f"page-{page_number}" if page_number is not None else None)),
             page_number=page_number,
             table_id=provenance.table_id,
             row_number=row_number if row_number and row_number > 0 else None,
@@ -3143,8 +3137,7 @@ class SchemaExtractionResult(BaseModel):
                 raise ValueError("legacy schema extraction must remain not_checked")
             return self
         if self.migration_issue_codes and any(
-            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
-            for code in self.migration_issue_codes
+            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code) for code in self.migration_issue_codes
         ):
             raise ValueError("migration_issue_codes must be stable machine codes")
 
@@ -3179,26 +3172,19 @@ class SchemaExtractionResult(BaseModel):
         _validate_inventory_coverage_dispositions(self.row_inventory, self.coverage)
         if self.status is ExtractionRunStatus.COMPLETE:
             if any(
-                item.disposition == "excluded"
-                and not _inventory_exclusion_has_deterministic_proof(item)
+                item.disposition == "excluded" and not _inventory_exclusion_has_deterministic_proof(item)
                 for item in self.row_inventory
             ):
-                raise ValueError(
-                    "complete invoice extraction requires proven excluded rows"
-                )
+                raise ValueError("complete invoice extraction requires proven excluded rows")
             if any(
                 item.disposition == "duplicate"
                 and not (
-                    item.disposition_proof_origin
-                    == "canonical_parser_representation"
-                    and item.disposition_proof_version
-                    == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+                    item.disposition_proof_origin == "canonical_parser_representation"
+                    and item.disposition_proof_version == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
                 )
                 for item in self.row_inventory
             ):
-                raise ValueError(
-                    "complete invoice extraction requires proven duplicate rows"
-                )
+                raise ValueError("complete invoice extraction requires proven duplicate rows")
         _validate_canonical_row_source_identities(
             rows=[
                 (
@@ -3334,9 +3320,7 @@ class InvoiceLineCandidateBatch(BaseModel):
     def validate_candidate_identity_aliases(self) -> "InvoiceLineCandidateBatch":
         """Require an explicit alias disposition for every candidate or none."""
 
-        if self.candidate_identity_aliases and len(
-            self.candidate_identity_aliases
-        ) != len(self.candidates):
+        if self.candidate_identity_aliases and len(self.candidate_identity_aliases) != len(self.candidates):
             raise ValueError("candidate_identity_aliases must align with candidates")
         return self
 
@@ -3394,9 +3378,7 @@ class InvoiceCoverageAmountSource(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     amount_field: InvoiceCoverageAmountField
-    source_identities: tuple[ExtractionSourceRowIdentity, ...] = Field(
-        min_length=1
-    )
+    source_identities: tuple[ExtractionSourceRowIdentity, ...] = Field(min_length=1)
     observation_ids: tuple[str, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -3405,14 +3387,9 @@ class InvoiceCoverageAmountSource(BaseModel):
             raise ValueError("coverage amount source identities must be unique")
         if len(self.observation_ids) != len(set(self.observation_ids)):
             raise ValueError("coverage amount observation_ids must be unique")
-        expected_observation_ids = {
-            build_extraction_observation_id(identity)
-            for identity in self.source_identities
-        }
+        expected_observation_ids = {build_extraction_observation_id(identity) for identity in self.source_identities}
         if set(self.observation_ids) != expected_observation_ids:
-            raise ValueError(
-                "coverage amount observation_ids must match source identities"
-            )
+            raise ValueError("coverage amount observation_ids must match source identities")
         return self
 
 
@@ -3452,9 +3429,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["invoice_coverage_replay_inputs.v1"] = (
-        "invoice_coverage_replay_inputs.v1"
-    )
+    schema_version: Literal["invoice_coverage_replay_inputs.v1"] = "invoice_coverage_replay_inputs.v1"
     declared_total: ExactCustomsNumber | None = None
     declared_total_origin: FieldValueOrigin = FieldValueOrigin.MISSING
     declared_subtotal: ExactCustomsNumber | None = None
@@ -3500,30 +3475,22 @@ class InvoiceCoverageReplayInputs(BaseModel):
         ):
             present = getattr(self, field_name) is not None
             if present == (origin is FieldValueOrigin.MISSING):
-                raise ValueError(
-                    f"{field_name} and its value origin must agree on presence"
-                )
-        if len(self.totals_policy.compare_field_keys) != len(
-            set(self.totals_policy.compare_field_keys)
-        ):
+                raise ValueError(f"{field_name} and its value origin must agree on presence")
+        if len(self.totals_policy.compare_field_keys) != len(set(self.totals_policy.compare_field_keys)):
             raise ValueError("coverage replay total comparison keys must be unique")
         source_fields = [source.amount_field for source in self.amount_sources]
         if len(source_fields) != len(set(source_fields)):
             raise ValueError("coverage replay amount source fields must be unique")
         for source in self.amount_sources:
             if getattr(self, source.amount_field) is None:
-                raise ValueError(
-                    "coverage amount source requires its persisted amount value"
-                )
+                raise ValueError("coverage amount source requires its persisted amount value")
         return self
 
     @property
     def evaluation_declared_subtotal(self) -> ExactCustomsNumber | None:
         """Return the exact line-sum target allowed by the totals policy."""
 
-        if (
-            self.totals_policy.mode is not ReviewTotalsMode.COMMERCIAL_INVOICE
-        ):
+        if self.totals_policy.mode is not ReviewTotalsMode.COMMERCIAL_INVOICE:
             return None
         if self.total_reconciliation_gap_code is not None:
             return None
@@ -3531,10 +3498,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
             self.declared_subtotal,
             self.declared_subtotal_origin,
         )
-        if (
-            printed_subtotal is not None
-            and "invoice.goods_value" in self.totals_policy.compare_field_keys
-        ):
+        if printed_subtotal is not None and "invoice.goods_value" in self.totals_policy.compare_field_keys:
             return printed_subtotal
         return self._adjusted_authoritative_total_target()
 
@@ -3557,10 +3521,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
             self.declared_subtotal,
             self.declared_subtotal_origin,
         )
-        if (
-            printed_subtotal is None
-            or "invoice.goods_value" not in self.totals_policy.compare_field_keys
-        ):
+        if printed_subtotal is None or "invoice.goods_value" not in self.totals_policy.compare_field_keys:
             return None
         return self._adjusted_authoritative_total_target()
 
@@ -3573,10 +3534,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
             self.declared_total,
             self.declared_total_origin,
         )
-        if (
-            document_total is None
-            or "invoice.total_amount" not in self.totals_policy.compare_field_keys
-        ):
+        if document_total is None or "invoice.total_amount" not in self.totals_policy.compare_field_keys:
             return None
         adjustments = {
             "discount": self._authoritative_optional_amount(
@@ -3625,10 +3583,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
         return ExactCustomsNumber.parse(
             format(target, "f"),
             locale="en",
-            currency=(
-                document_total.currency
-                or self.evaluation_transaction_currency
-            ),
+            currency=(document_total.currency or self.evaluation_transaction_currency),
         )
 
     @property
@@ -3637,21 +3592,12 @@ class InvoiceCoverageReplayInputs(BaseModel):
 
         if self.tax_amount is not None and not self.totals_policy.allow_tax_total:
             return "invoice_total_tax_adjustment_not_permitted"
-        if (
-            self.freight_amount is not None
-            and not self.totals_policy.allow_freight_total
-        ):
+        if self.freight_amount is not None and not self.totals_policy.allow_freight_total:
             return "invoice_total_freight_adjustment_not_permitted"
-        if (
-            self.insurance_amount is not None
-            and not self.totals_policy.allow_freight_total
-        ):
+        if self.insurance_amount is not None and not self.totals_policy.allow_freight_total:
             return "invoice_total_insurance_adjustment_not_permitted"
         transaction_currency = self.evaluation_transaction_currency
-        if (
-            transaction_currency
-            and normalize_iso_currency_code(transaction_currency) is None
-        ):
+        if transaction_currency and normalize_iso_currency_code(transaction_currency) is None:
             return "invoice_transaction_currency_unsupported"
         for field_name, value in (
             ("subtotal", self.declared_subtotal),
@@ -3680,11 +3626,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
         )
         if self.declared_total is not None and authoritative_total is None:
             return "invoice_declared_total_not_authoritative"
-        if (
-            self.declared_subtotal is not None
-            and authoritative_subtotal is None
-            and authoritative_total is None
-        ):
+        if self.declared_subtotal is not None and authoritative_subtotal is None and authoritative_total is None:
             return "invoice_declared_subtotal_not_authoritative"
 
         authoritative_adjustments: list[ExactCustomsNumber] = []
@@ -3704,9 +3646,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
                 return "invoice_total_adjustment_sign_ambiguous"
             authoritative_adjustments.append(authoritative)
 
-        reference_currency = normalize_iso_currency_code(
-            self.evaluation_transaction_currency
-        )
+        reference_currency = normalize_iso_currency_code(self.evaluation_transaction_currency)
         for field_name, value in (
             ("subtotal", authoritative_subtotal),
             ("total", authoritative_total),
@@ -3759,10 +3699,7 @@ class InvoiceCoverageReplayInputs(BaseModel):
             or value.currency_mismatch
             or value.rounding_applied
             or value.migrated_from_float
-            or (
-                bool(value.currency)
-                and normalize_iso_currency_code(value.currency) is None
-            )
+            or (bool(value.currency) and normalize_iso_currency_code(value.currency) is None)
         ):
             return None
         return value
@@ -3798,9 +3735,7 @@ class InvoiceCoverageEvaluationInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["invoice_coverage_evaluation_input.v1"] = (
-        "invoice_coverage_evaluation_input.v1"
-    )
+    schema_version: Literal["invoice_coverage_evaluation_input.v1"] = "invoice_coverage_evaluation_input.v1"
     evaluator_version: str = "invoice_coverage.v1"
     document_id: str = Field(min_length=1)
     segment_id: str | None = None
@@ -3851,10 +3786,7 @@ class InvoiceCoverageEvaluationInput(BaseModel):
         )
         if any(len(values) != len(set(values)) for values in semantic_collections):
             raise ValueError("coverage evaluation semantic inputs must be unique")
-        if any(
-            not field_key.strip()
-            for field_key in (*self.required_line_fields, *self.material_line_fields)
-        ):
+        if any(not field_key.strip() for field_key in (*self.required_line_fields, *self.material_line_fields)):
             raise ValueError("coverage evaluation field keys must be non-empty")
         if any(
             not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code)
@@ -3865,18 +3797,12 @@ class InvoiceCoverageEvaluationInput(BaseModel):
         sequences = [item.source_sequence for item in self.row_inventory]
         if len(row_ids) != len(set(row_ids)) or len(sequences) != len(set(sequences)):
             raise ValueError("coverage input row IDs and sequences must be unique")
-        populated_candidate_ids = [
-            candidate.candidate_id
-            for candidate in self.candidates
-            if candidate.candidate_id
-        ]
+        populated_candidate_ids = [candidate.candidate_id for candidate in self.candidates if candidate.candidate_id]
         if len(populated_candidate_ids) != len(self.candidates):
             raise ValueError("coverage input candidates require stable candidate_ids")
         if len(populated_candidate_ids) != len(set(populated_candidate_ids)):
             raise ValueError("coverage input candidate_ids must be unique when present")
-        amount_source_fields = [
-            source.amount_field for source in self.amount_sources
-        ]
+        amount_source_fields = [source.amount_field for source in self.amount_sources]
         if len(amount_source_fields) != len(set(amount_source_fields)):
             raise ValueError("coverage input amount source fields must be unique")
         known_candidates = set(populated_candidate_ids)
@@ -3886,9 +3812,7 @@ class InvoiceCoverageEvaluationInput(BaseModel):
                 scoped_key,
             )
             if match is None or match.group(1) not in known_candidates:
-                raise ValueError(
-                    "explicit_not_found_keys must reference a known invoice candidate field"
-                )
+                raise ValueError("explicit_not_found_keys must reference a known invoice candidate field")
         if any(
             candidate_id not in known_candidates
             for item in self.row_inventory
@@ -3902,8 +3826,7 @@ class InvoiceCoverageEvaluationInput(BaseModel):
         if len(alternative_ids) != len(set(alternative_ids)):
             raise ValueError("coverage input alternative IDs must be unique")
         if known_candidates and any(
-            item.selected_candidate_id not in known_candidates
-            for item in self.candidate_alternatives
+            item.selected_candidate_id not in known_candidates for item in self.candidate_alternatives
         ):
             raise ValueError("coverage input alternative references an unknown candidate_id")
         if self.legacy_coverage_invariants_passed and (
@@ -3917,9 +3840,7 @@ class InvoiceCoverageEvaluationInput(BaseModel):
             and self.legacy_coverage is not None
             and not self.legacy_coverage.accepted_candidate_ids
         ):
-            raise ValueError(
-                "legacy passed invoice coverage requires an accepted candidate"
-            )
+            raise ValueError("legacy passed invoice coverage requires an accepted candidate")
         if self.status_override not in {
             None,
             ExtractionRunStatus.NOT_CHECKED,
@@ -4027,19 +3948,14 @@ class InvoiceCoverageEvaluationResult(BaseModel):
             raise ValueError("evaluated candidates require stable candidate_ids")
         if len(candidate_ids) != len(set(candidate_ids)):
             raise ValueError("evaluated candidate_ids must be unique")
-        amount_source_fields = [
-            source.amount_field for source in self.amount_sources
-        ]
+        amount_source_fields = [source.amount_field for source in self.amount_sources]
         if len(amount_source_fields) != len(set(amount_source_fields)):
             raise ValueError("evaluated amount source fields must be unique")
         known_candidates = set(candidate_ids)
         if known_candidates != set(self.coverage.candidate_row_ids):
             raise ValueError("coverage candidate inventory must match evaluated candidates")
         known_observations = set(self.coverage.input_observation_ids)
-        if any(
-            set(candidate.observation_ids) - known_observations
-            for candidate in self.candidates
-        ):
+        if any(set(candidate.observation_ids) - known_observations for candidate in self.candidates):
             raise ValueError("evaluated candidate references an unknown observation_id")
         _validate_row_inventory(
             list(self.row_inventory),
@@ -4050,40 +3966,26 @@ class InvoiceCoverageEvaluationResult(BaseModel):
             list(self.row_inventory),
             self.coverage,
         )
-        if (
-            self.coverage.evaluator_version
-            and self.coverage.source_row_signal_count != len(self.row_inventory)
-        ):
+        if self.coverage.evaluator_version and self.coverage.source_row_signal_count != len(self.row_inventory):
             raise ValueError("coverage source-row count must match row inventory")
-        known_source_rows = {
-            item.source_row_id for item in self.row_inventory
-        } | {
+        known_source_rows = {item.source_row_id for item in self.row_inventory} | {
             build_extraction_source_row_id(identity)
             for source in self.amount_sources
             for identity in source.source_identities
         }
-        if any(
-            set(issue.source_row_ids) - known_source_rows
-            for issue in self.coverage.issues
-        ):
+        if any(set(issue.source_row_ids) - known_source_rows for issue in self.coverage.issues):
             raise ValueError("coverage issue references an unknown source_row_id")
         amount_observation_ids = {
-            observation_id
-            for source in self.amount_sources
-            for observation_id in source.observation_ids
+            observation_id for source in self.amount_sources for observation_id in source.observation_ids
         }
         if amount_observation_ids - known_observations:
-            raise ValueError(
-                "evaluated amount source references an unknown observation_id"
-            )
+            raise ValueError("evaluated amount source references an unknown observation_id")
         expected_passed = (
             self.coverage.status is ExtractionRunStatus.COMPLETE
             and self.coverage.line_state is InvoiceLineExtractionState.COMPLETE
         )
         if expected_passed and not self.coverage.accepted_candidate_ids:
-            raise ValueError(
-                "complete invoice coverage evaluation requires an accepted candidate"
-            )
+            raise ValueError("complete invoice coverage evaluation requires an accepted candidate")
         if self.coverage_invariants_passed != expected_passed:
             raise ValueError("coverage_invariants_passed must match the authoritative coverage state")
         return self
@@ -4118,9 +4020,7 @@ class InvoiceLineCandidateFusionResult(BaseModel):
     fusion_policy_version: str
     candidates: list[GoodsLineCandidate] = Field(default_factory=list)
     fusion_inputs: list[InvoiceLineFusionInput] = Field(default_factory=list)
-    candidate_alternatives: list[InvoiceLineCandidateAlternative] = Field(
-        default_factory=list
-    )
+    candidate_alternatives: list[InvoiceLineCandidateAlternative] = Field(default_factory=list)
     merge_diagnostics: list[InvoiceLineMergeDiagnostic] = Field(default_factory=list)
     failed_strategy_names: list[str] = Field(default_factory=list)
     unresolved_gap_codes: list[str] = Field(default_factory=list)
@@ -4181,16 +4081,11 @@ class ExtractionRepairCandidatePayload(BaseModel):
 
     @model_validator(mode="after")
     def _validate_candidate_citations(self) -> "ExtractionRepairCandidatePayload":
-        if len(self.source_observation_ids) != len(
-            set(self.source_observation_ids)
-        ):
+        if len(self.source_observation_ids) != len(set(self.source_observation_ids)):
             raise ValueError("repair candidate observation IDs must be unique")
         if any(not item.strip() for item in self.source_observation_ids):
             raise ValueError("repair candidate observation IDs must be non-empty")
-        if any(
-            not item.startswith("obs-") or len(item) > 128
-            for item in self.source_observation_ids
-        ):
+        if any(not item.startswith("obs-") or len(item) > 128 for item in self.source_observation_ids):
             raise ValueError("repair candidate citations must be opaque observation IDs")
         return self
 
@@ -4229,30 +4124,19 @@ class ExtractionRepairOperation(BaseModel):
             raise ValueError("repair related candidate IDs must be unique")
         if self.target_candidate_id in set(self.related_candidate_ids):
             raise ValueError("repair target cannot also be a related candidate")
-        if len(self.source_observation_ids) != len(
-            set(self.source_observation_ids)
-        ):
+        if len(self.source_observation_ids) != len(set(self.source_observation_ids)):
             raise ValueError("repair source observation IDs must be unique")
         if any(not item.strip() for item in self.source_observation_ids):
             raise ValueError("repair source observation IDs must be non-empty")
         candidate_references = tuple(
-            item
-            for item in (self.target_candidate_id, *self.related_candidate_ids)
-            if item is not None
+            item for item in (self.target_candidate_id, *self.related_candidate_ids) if item is not None
         )
-        if any(
-            not item.startswith("candidate-") or len(item) > 128
-            for item in candidate_references
-        ):
+        if any(not item.startswith("candidate-") or len(item) > 128 for item in candidate_references):
             raise ValueError("repair targets must be opaque candidate IDs")
-        if any(
-            not item.startswith("obs-") or len(item) > 128
-            for item in self.source_observation_ids
-        ):
+        if any(not item.startswith("obs-") or len(item) > 128 for item in self.source_observation_ids):
             raise ValueError("repair citations must be opaque observation IDs")
         if any(
-            set(candidate.source_observation_ids)
-            - set(self.source_observation_ids)
+            set(candidate.source_observation_ids) - set(self.source_observation_ids)
             for candidate in self.proposed_candidates
         ):
             raise ValueError("repair candidate citations must be declared by the operation")
@@ -4274,9 +4158,7 @@ class ExtractionRepairOperation(BaseModel):
                 or self.related_candidate_ids
                 or self.proposed_candidates
             ):
-                raise ValueError(
-                    "replace_candidate_value requires a target, field, and value"
-                )
+                raise ValueError("replace_candidate_value requires a target, field, and value")
         elif self.operation == "split_candidate":
             if (
                 self.target_candidate_id is None
@@ -4284,18 +4166,10 @@ class ExtractionRepairOperation(BaseModel):
                 or not no_field_value
                 or len(self.proposed_candidates) < 2
             ):
-                raise ValueError(
-                    "split_candidate requires a target and at least two candidates"
-                )
+                raise ValueError("split_candidate requires a target and at least two candidates")
         elif self.operation == "join_row_fragments":
-            if (
-                self.target_candidate_id is None
-                or not no_field_value
-                or len(self.proposed_candidates) != 1
-            ):
-                raise ValueError(
-                    "join_row_fragments requires a target and one candidate"
-                )
+            if self.target_candidate_id is None or not no_field_value or len(self.proposed_candidates) != 1:
+                raise ValueError("join_row_fragments requires a target and one candidate")
         elif (
             self.target_candidate_id is None
             or self.field_key is None
@@ -4312,9 +4186,7 @@ class ExtractionRepairResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["extraction_repair_response.v1"] = (
-        "extraction_repair_response.v1"
-    )
+    schema_version: Literal["extraction_repair_response.v1"] = "extraction_repair_response.v1"
     operations: tuple[ExtractionRepairOperation, ...] = ()
 
     @model_validator(mode="after")
@@ -4360,9 +4232,7 @@ class ExtractionRepairAttemptDiagnostic(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["extraction_repair_attempt.v1"] = (
-        "extraction_repair_attempt.v1"
-    )
+    schema_version: Literal["extraction_repair_attempt.v1"] = "extraction_repair_attempt.v1"
     attempt_number: Literal[1] = 1
     status: ExtractionRepairAttemptStatus
     repair_signature: str = Field(default="", pattern=r"^(?:|[0-9a-f]{64})$")
@@ -4455,9 +4325,7 @@ def _downgrade_legacy_invoice_payload(
     migrated["schema_version"] = "invoice_line_extraction_result.v1"
     migrated["status"] = ExtractionRunStatus.NOT_CHECKED
     migrated["coverage"] = ExtractionCoverageReport().model_dump(mode="json")
-    migrated["coverage_inputs"] = InvoiceCoverageReplayInputs().model_dump(
-        mode="json"
-    )
+    migrated["coverage_inputs"] = InvoiceCoverageReplayInputs().model_dump(mode="json")
     migrated["state"] = InvoiceLineExtractionState.BLOCKED
     migrated["coverage_invariants_passed"] = False
     issues = list(migrated.get("migration_issue_codes") or [])
@@ -4473,11 +4341,7 @@ def _downgrade_legacy_invoice_payload(
     if isinstance(legacy_candidates, list):
         migrated["candidates"] = [
             {
-                **(
-                    candidate.model_dump(mode="python")
-                    if isinstance(candidate, GoodsLineCandidate)
-                    else candidate
-                ),
+                **(candidate.model_dump(mode="python") if isinstance(candidate, GoodsLineCandidate) else candidate),
                 "candidate_id": "",
                 "observation_ids": [],
             }
@@ -4510,9 +4374,7 @@ class InvoiceLineExtractionResult(BaseModel):
     extractor_profile_version: str = ""
     status: ExtractionRunStatus = ExtractionRunStatus.NOT_CHECKED
     coverage: ExtractionCoverageReport = Field(default_factory=ExtractionCoverageReport)
-    coverage_inputs: InvoiceCoverageReplayInputs = Field(
-        default_factory=InvoiceCoverageReplayInputs
-    )
+    coverage_inputs: InvoiceCoverageReplayInputs = Field(default_factory=InvoiceCoverageReplayInputs)
     coverage_evaluation_input: InvoiceCoverageEvaluationInput | None = None
     requested_keys: list[str] = Field(default_factory=list)
     not_found_keys: list[str] = Field(default_factory=list)
@@ -4526,12 +4388,8 @@ class InvoiceLineExtractionResult(BaseModel):
     merge_diagnostics: list[InvoiceLineMergeDiagnostic] = Field(default_factory=list)
     fusion_policy_version: str = ""
     fusion_inputs: list[InvoiceLineFusionInput] = Field(default_factory=list)
-    candidate_alternatives: list[InvoiceLineCandidateAlternative] = Field(
-        default_factory=list
-    )
-    repair_attempts: list[ExtractionRepairAttemptDiagnostic] = Field(
-        default_factory=list
-    )
+    candidate_alternatives: list[InvoiceLineCandidateAlternative] = Field(default_factory=list)
+    repair_attempts: list[ExtractionRepairAttemptDiagnostic] = Field(default_factory=list)
     state: InvoiceLineExtractionState = InvoiceLineExtractionState.BLOCKED
     coverage_invariants_passed: bool = False
     unresolved_gaps: list[str] = Field(default_factory=list)
@@ -4549,8 +4407,7 @@ class InvoiceLineExtractionResult(BaseModel):
             if "legacy_invoice_coverage_not_recomputed" in set(migrated.get("migration_issue_codes") or []):
                 raise ValueError("legacy invoice migration marker is reserved")
             if _invoice_payload_claims_complete(migrated) and not (
-                _invoice_payload_has_evaluator_metadata(migrated)
-                and _invoice_payload_has_replay_policy(migrated)
+                _invoice_payload_has_evaluator_metadata(migrated) and _invoice_payload_has_replay_policy(migrated)
             ):
                 return _downgrade_legacy_invoice_payload(migrated)
             if "coverage" not in migrated or "status" not in migrated:
@@ -4583,8 +4440,7 @@ class InvoiceLineExtractionResult(BaseModel):
                 raise ValueError("legacy invoice extraction must remain not_checked")
             return self
         if self.migration_issue_codes and any(
-            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code)
-            for code in self.migration_issue_codes
+            not _EXTRACTION_TRACE_CODE_RE.fullmatch(code) for code in self.migration_issue_codes
         ):
             raise ValueError("migration_issue_codes must be stable machine codes")
         expected_status = (
@@ -4600,13 +4456,8 @@ class InvoiceLineExtractionResult(BaseModel):
         )
         if self.status != expected_status:
             raise ValueError("invoice line state and extraction status disagree")
-        if (
-            self.status is ExtractionRunStatus.COMPLETE
-            and not self.coverage.accepted_candidate_ids
-        ):
-            raise ValueError(
-                "complete invoice extraction requires an accepted candidate"
-            )
+        if self.status is ExtractionRunStatus.COMPLETE and not self.coverage.accepted_candidate_ids:
+            raise ValueError("complete invoice extraction requires an accepted candidate")
         candidate_ids = [candidate.candidate_id for candidate in self.candidates]
         if any(not candidate_id for candidate_id in candidate_ids):
             raise ValueError("current invoice candidates require stable candidate_ids")
@@ -4630,9 +4481,7 @@ class InvoiceLineExtractionResult(BaseModel):
             for observation_id in source.observation_ids
         }
         if replay_observation_ids - known_observations:
-            raise ValueError(
-                "coverage amount source references an unknown observation_id"
-            )
+            raise ValueError("coverage amount source references an unknown observation_id")
         for candidate in self.candidates:
             if not candidate.observation_ids:
                 raise ValueError("current invoice rows require source observation_ids")
@@ -4646,26 +4495,19 @@ class InvoiceLineExtractionResult(BaseModel):
         _validate_inventory_coverage_dispositions(self.row_inventory, self.coverage)
         if self.status is ExtractionRunStatus.COMPLETE:
             if any(
-                item.disposition == "excluded"
-                and not _inventory_exclusion_has_deterministic_proof(item)
+                item.disposition == "excluded" and not _inventory_exclusion_has_deterministic_proof(item)
                 for item in self.row_inventory
             ):
-                raise ValueError(
-                    "complete invoice extraction requires proven excluded rows"
-                )
+                raise ValueError("complete invoice extraction requires proven excluded rows")
             if any(
                 item.disposition == "duplicate"
                 and not (
-                    item.disposition_proof_origin
-                    == "canonical_parser_representation"
-                    and item.disposition_proof_version
-                    == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+                    item.disposition_proof_origin == "canonical_parser_representation"
+                    and item.disposition_proof_version == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
                 )
                 for item in self.row_inventory
             ):
-                raise ValueError(
-                    "complete invoice extraction requires proven duplicate rows"
-                )
+                raise ValueError("complete invoice extraction requires proven duplicate rows")
             _validate_complete_invoice_exclusion_sources(self)
         _validate_canonical_row_source_identities(
             rows=[
@@ -4719,9 +4561,7 @@ class TargetedExtractionRepairResult(BaseModel):
 
     @model_validator(mode="after")
     def _validate_result_metadata(self) -> "TargetedExtractionRepairResult":
-        if len(self.accepted_operation_ids) != len(
-            set(self.accepted_operation_ids)
-        ):
+        if len(self.accepted_operation_ids) != len(set(self.accepted_operation_ids)):
             raise ValueError("accepted repair operation IDs must be unique")
         if self.accepted_operation_ids != self.diagnostic.accepted_operation_ids:
             raise ValueError("repair result and diagnostic accepted IDs disagree")
@@ -4746,9 +4586,7 @@ def _validate_invoice_coverage_evaluator_replay(
     evaluation_input = result.coverage_evaluation_input
     if not result.coverage.evaluator_version:
         if evaluation_input is not None:
-            raise ValueError(
-                "coverage evaluator input requires evaluator metadata"
-            )
+            raise ValueError("coverage evaluator input requires evaluator metadata")
         return
     if evaluation_input is None:
         raise ValueError("evaluated invoice coverage requires replay input")
@@ -4775,28 +4613,17 @@ def _validate_invoice_coverage_evaluator_replay(
         },
         deep=True,
     )
-    if (
-        result.status is ExtractionRunStatus.COMPLETE
-        and replayed_coverage != result.coverage
-    ):
+    if result.status is ExtractionRunStatus.COMPLETE and replayed_coverage != result.coverage:
         differing_fields = sorted(
             field_name
             for field_name in ExtractionCoverageReport.model_fields
-            if getattr(replayed_coverage, field_name)
-            != getattr(result.coverage, field_name)
+            if getattr(replayed_coverage, field_name) != getattr(result.coverage, field_name)
         )
-        raise ValueError(
-            "persisted invoice coverage disagrees with evaluator replay: "
-            + ",".join(differing_fields)
-        )
+        raise ValueError("persisted invoice coverage disagrees with evaluator replay: " + ",".join(differing_fields))
     if list(replayed.candidates) != result.candidates:
-        raise ValueError(
-            "coverage evaluator input digest mismatch: persisted candidates changed"
-        )
+        raise ValueError("coverage evaluator input digest mismatch: persisted candidates changed")
     if list(replayed.row_inventory) != result.row_inventory:
-        raise ValueError(
-            "coverage evaluator input digest mismatch: persisted row inventory changed"
-        )
+        raise ValueError("coverage evaluator input digest mismatch: persisted row inventory changed")
     if replayed.amount_sources != result.coverage_inputs.amount_sources:
         raise ValueError("persisted amount sources disagree with evaluator replay")
     if list(replayed.requested_keys) != result.requested_keys:
@@ -4810,21 +4637,15 @@ def _validate_invoice_coverage_evaluator_replay(
     if result.status != replayed.coverage.status or result.state != replayed.coverage.line_state:
         raise ValueError("persisted invoice state disagrees with evaluator replay")
     if result.status is ExtractionRunStatus.COMPLETE and (
-        evaluation_input.declared_total
-        != result.coverage_inputs.evaluation_declared_total
-        or evaluation_input.declared_subtotal
-        != result.coverage_inputs.evaluation_declared_subtotal
+        evaluation_input.declared_total != result.coverage_inputs.evaluation_declared_total
+        or evaluation_input.declared_subtotal != result.coverage_inputs.evaluation_declared_subtotal
         or (
             result.coverage_inputs.evaluation_transaction_currency is not None
-            and evaluation_input.transaction_currency
-            != result.coverage_inputs.evaluation_transaction_currency
+            and evaluation_input.transaction_currency != result.coverage_inputs.evaluation_transaction_currency
         )
-        or evaluation_input.explicit_currency_conversion
-        != result.coverage_inputs.explicit_currency_conversion
-        or evaluation_input.allow_negative_rows
-        != result.coverage_inputs.allow_negative_rows
-        or evaluation_input.require_balanced
-        != result.coverage_inputs.totals_policy.require_balanced
+        or evaluation_input.explicit_currency_conversion != result.coverage_inputs.explicit_currency_conversion
+        or evaluation_input.allow_negative_rows != result.coverage_inputs.allow_negative_rows
+        or evaluation_input.require_balanced != result.coverage_inputs.totals_policy.require_balanced
     ):
         raise ValueError("persisted coverage policy disagrees with evaluator replay")
 
@@ -4837,8 +4658,7 @@ def _validate_complete_invoice_exclusion_sources(
     packaging_rows = [
         item
         for item in result.row_inventory
-        if item.disposition == "excluded"
-        and "non_goods_packaging_note" in item.reason_codes
+        if item.disposition == "excluded" and "non_goods_packaging_note" in item.reason_codes
     ]
     if not packaging_rows:
         return
@@ -4848,31 +4668,15 @@ def _validate_complete_invoice_exclusion_sources(
     for table in result.tables:
         for row_index, row in enumerate(table.rows):
             rows_by_sequence.append(row)
-            page_number = (
-                row.page_number
-                if row.page_number is not None and row.page_number > 0
-                else None
-            )
+            page_number = row.page_number if row.page_number is not None and row.page_number > 0 else None
             identity = ExtractionSourceRowIdentity(
                 document_id=result.document_id,
                 segment_id=result.segment_id,
-                page_id=(
-                    f"page-{page_number}"
-                    if page_number is not None
-                    else None
-                ),
+                page_id=(f"page-{page_number}" if page_number is not None else None),
                 page_number=page_number,
                 table_id=table.table_id,
-                row_number=(
-                    row.row_number
-                    if row.row_number is not None and row.row_number > 0
-                    else row_index + 1
-                ),
-                line_number=(
-                    row.line_number
-                    if row.line_number is not None and row.line_number > 0
-                    else None
-                ),
+                row_number=(row.row_number if row.row_number is not None and row.row_number > 0 else row_index + 1),
+                line_number=(row.line_number if row.line_number is not None and row.line_number > 0 else None),
             )
             rows_by_source_id.setdefault(
                 build_extraction_source_row_id(identity),
@@ -4881,29 +4685,16 @@ def _validate_complete_invoice_exclusion_sources(
 
     for inventory_item in packaging_rows:
         source_rows = rows_by_source_id.get(inventory_item.source_row_id, [])
-        if (
-            not source_rows
-            and inventory_item.source_sequence <= len(rows_by_sequence)
-        ):
-            source_rows = [
-                rows_by_sequence[inventory_item.source_sequence - 1]
-            ]
-        if not source_rows or not all(
-            _persisted_packaging_note_row_is_safe(row) for row in source_rows
-        ):
-            raise ValueError(
-                "packaging-note exclusion proof conflicts with source row values"
-            )
+        if not source_rows and inventory_item.source_sequence <= len(rows_by_sequence):
+            source_rows = [rows_by_sequence[inventory_item.source_sequence - 1]]
+        if not source_rows or not all(_persisted_packaging_note_row_is_safe(row) for row in source_rows):
+            raise ValueError("packaging-note exclusion proof conflicts with source row values")
 
 
 def _persisted_packaging_note_row_is_safe(row: OcrTableRow) -> bool:
     """Return whether a source table row is only an explicit note label."""
 
-    populated_cells = [
-        re.sub(r"\s+", " ", cell).strip()
-        for cell in row.cells
-        if cell and cell.strip()
-    ]
+    populated_cells = [re.sub(r"\s+", " ", cell).strip() for cell in row.cells if cell and cell.strip()]
     if len(populated_cells) != 1:
         return False
     return bool(
@@ -4926,31 +4717,22 @@ def _validate_invoice_fusion_references(
     """Reject broken audit references in persisted candidate fusion state."""
 
     diagnostic_fusion_state = any(
-        diagnostic.input_candidate_ids
-        or diagnostic.output_candidate_ids
-        or diagnostic.fusion_policy_version
+        diagnostic.input_candidate_ids or diagnostic.output_candidate_ids or diagnostic.fusion_policy_version
         for diagnostic in diagnostics
     )
-    if not (
-        fusion_inputs
-        or alternatives
-        or fusion_policy_version
-        or diagnostic_fusion_state
-    ):
+    if not (fusion_inputs or alternatives or fusion_policy_version or diagnostic_fusion_state):
         return
     if not fusion_policy_version:
         raise ValueError("persisted invoice fusion state requires a policy version")
     input_ids = [item.input_candidate_id for item in fusion_inputs]
-    if any(not input_id for input_id in input_ids) or len(input_ids) != len(
-        set(input_ids)
-    ):
+    if any(not input_id for input_id in input_ids) or len(input_ids) != len(set(input_ids)):
         raise ValueError("invoice fusion input IDs must be non-empty and unique")
     known_input_ids = set(input_ids)
     referenced_output_ids: set[str] = set()
     alternative_ids = [item.alternative_id for item in alternatives]
-    if any(not alternative_id for alternative_id in alternative_ids) or len(
-        alternative_ids
-    ) != len(set(alternative_ids)):
+    if any(not alternative_id for alternative_id in alternative_ids) or len(alternative_ids) != len(
+        set(alternative_ids)
+    ):
         raise ValueError("invoice fusion alternative IDs must be non-empty and unique")
     for item in fusion_inputs:
         if not item.output_candidate_ids:
@@ -4990,9 +4772,7 @@ def _validate_row_inventory(
         if set(item.candidate_ids) - candidate_ids:
             raise ValueError("row inventory references an unknown candidate_id")
         if set(item.conflicting_candidate_ids) - candidate_ids:
-            raise ValueError(
-                "row inventory conflict references an unknown candidate_id"
-            )
+            raise ValueError("row inventory conflict references an unknown candidate_id")
         if set(item.source_observation_ids) - observation_ids:
             raise ValueError("row inventory references an unknown observation_id")
         for candidate_id in item.candidate_ids:
@@ -5030,10 +4810,8 @@ def _inventory_exclusion_has_deterministic_proof(
     return bool(
         not item.candidate_ids
         and item.disposition_proof_origin == "deterministic_source_semantics"
-        and item.disposition_proof_version
-        == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
-        and _DETERMINISTIC_PROVEN_ROW_EXCLUSION_CODES
-        & set(item.reason_codes)
+        and item.disposition_proof_version == DETERMINISTIC_ROW_DISPOSITION_PROOF_VERSION
+        and _DETERMINISTIC_PROVEN_ROW_EXCLUSION_CODES & set(item.reason_codes)
     )
 
 
@@ -5053,11 +4831,7 @@ def _validate_canonical_row_source_identities(
 ) -> None:
     """Reject row IDs that are not derived from their source coordinates."""
 
-    inventory_by_candidate = {
-        candidate_id: item
-        for item in inventory
-        for candidate_id in item.candidate_ids
-    }
+    inventory_by_candidate = {candidate_id: item for item in inventory for candidate_id in item.candidate_ids}
     for candidate_id, observation_ids, provenance_items, fallback_line_number in rows:
         identities = _canonical_source_identities(
             provenance_items,
@@ -5082,18 +4856,14 @@ def _validate_canonical_row_source_identities(
         if candidate_id not in valid_candidate_ids:
             raise ValueError("candidate_id is not derived from current source provenance")
 
-        canonical_observation_ids = {
-            build_extraction_observation_id(identity) for identity in identities
-        }
+        canonical_observation_ids = {build_extraction_observation_id(identity) for identity in identities}
         actual_observation_ids = set(observation_ids)
         primary_observation_id = build_extraction_observation_id(primary_identity)
         if (
             primary_observation_id not in actual_observation_ids
             or not actual_observation_ids <= canonical_observation_ids
         ):
-            raise ValueError(
-                "observation_ids are not derived from current source provenance"
-            )
+            raise ValueError("observation_ids are not derived from current source provenance")
         provenance_observation_ids = {
             observation_id
             for provenance in provenance_items
@@ -5101,21 +4871,13 @@ def _validate_canonical_row_source_identities(
             if observation_id
         }
         if provenance_observation_ids != actual_observation_ids:
-            raise ValueError(
-                "row observation_ids must match positioned source provenance"
-            )
+            raise ValueError("row observation_ids must match positioned source provenance")
 
         inventory_item = inventory_by_candidate[candidate_id]
-        if inventory_item.source_row_id != build_extraction_source_row_id(
-            primary_identity
-        ):
-            raise ValueError(
-                "source_row_id is not derived from current source provenance"
-            )
+        if inventory_item.source_row_id != build_extraction_source_row_id(primary_identity):
+            raise ValueError("source_row_id is not derived from current source provenance")
         if set(inventory_item.source_observation_ids) != actual_observation_ids:
-            raise ValueError(
-                "row inventory observation_ids must match the value-bearing row"
-            )
+            raise ValueError("row inventory observation_ids must match the value-bearing row")
 
 
 def _canonical_source_identities(
@@ -5225,9 +4987,7 @@ def _extraction_result_sha256(
         },
     )
     evaluation_input = payload.get("coverage_evaluation_input")
-    if isinstance(evaluation_input, dict) and not evaluation_input.get(
-        "explicit_not_found_keys"
-    ):
+    if isinstance(evaluation_input, dict) and not evaluation_input.get("explicit_not_found_keys"):
         evaluation_input.pop("explicit_not_found_keys", None)
     for key in ("fields", "totals", "alternatives"):
         values = payload.get(key)
@@ -6010,7 +5770,8 @@ class PrimaryInvoiceScopeSegment(BaseModel):
     """One document segment included in the selected primary invoice scope.
 
     Args:
-        filename: Segment or document filename used in provenance.
+        document_id: Immutable document or segment identity used for authority.
+        filename: Segment or document filename used for presentation.
         parent_filename: Parent uploaded file for bundled packets.
         page_range: One-based page numbers included in this segment.
         document_type: Confirmed or detected document family.
@@ -6018,6 +5779,7 @@ class PrimaryInvoiceScopeSegment(BaseModel):
         included_for: Why this segment belongs to the primary invoice scope.
     """
 
+    document_id: str = ""
     filename: str
     parent_filename: str = ""
     page_range: list[int] = Field(default_factory=list)
@@ -6184,6 +5946,102 @@ class DocumentBundle(BaseModel):
             linked_supporting_document_count=linked_supporting_document_count,
         )
 
+    @staticmethod
+    def _record_source_key(record: DocumentRecord) -> str:
+        """Return one record's immutable authority key or legacy display key."""
+
+        return record.document_id or record.segment_id or record.filename
+
+    def _record_for_provenance(
+        self,
+        provenance: EvidenceProvenance,
+    ) -> DocumentRecord | None:
+        """Resolve provenance by stable identity, with unique legacy fallback."""
+
+        stable_source_ids = tuple(
+            source_id
+            for source_id in (
+                provenance.source_document_id,
+                provenance.source_segment_id,
+            )
+            if source_id
+        )
+        if stable_source_ids:
+            resolved_records: list[DocumentRecord] = []
+            for source_id in stable_source_ids:
+                matches = [record for record in self.documents if source_id in {record.document_id, record.segment_id}]
+                if len(matches) != 1:
+                    return None
+                resolved_records.append(matches[0])
+            first_record = resolved_records[0]
+            if any(record is not first_record for record in resolved_records[1:]):
+                return None
+            return first_record
+        matches = [
+            record
+            for record in self.documents
+            if provenance.source_document
+            and provenance.source_document == record.filename
+            and not (record.document_id or record.segment_id)
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    def _record_for_candidate_provenance(
+        self,
+        provenance: EvidenceProvenance,
+    ) -> DocumentRecord | None:
+        """Resolve candidate provenance at the legacy extraction boundary.
+
+        Historical bundles selected their primary invoice by display filename
+        before candidate provenance carried immutable IDs. Such provenance may
+        be migrated only when the bundle still has filename-only primary scope
+        and exactly one packet record owns the display name.
+        """
+
+        record = self._record_for_provenance(provenance)
+        if record is not None:
+            return record
+        if provenance.source_document_id or provenance.source_segment_id:
+            return None
+        if not self.primary_goods_document or self.primary_goods_document_id:
+            return None
+        if self.primary_invoice_scope is not None and any(
+            segment.document_id for segment in self.primary_invoice_scope.included_segments
+        ):
+            return None
+        matches = [record for record in self.documents if record.filename == provenance.source_document]
+        return matches[0] if provenance.source_document and len(matches) == 1 else None
+
+    def _primary_invoice_source_keys(self) -> set[str]:
+        """Return stable primary/scope invoice keys without ambiguous aliases."""
+
+        keys: set[str] = set()
+        if self.primary_goods_document_id:
+            keys.add(self.primary_goods_document_id)
+        elif self.primary_goods_document:
+            primary_id = self._document_id_for_display_name(self.primary_goods_document)
+            if primary_id:
+                keys.add(primary_id)
+        if self.primary_invoice_scope is not None:
+            keys.update(
+                segment.document_id
+                for segment in self.primary_invoice_scope.included_segments
+                if segment.document_id and segment.included_for != "valuation_adjustment"
+            )
+        for filename in self.primary_invoice_scope_documents(include_adjustments=False):
+            document_id = self._document_id_for_display_name(filename)
+            if document_id:
+                keys.add(document_id)
+                continue
+            matches = [
+                record
+                for record in self.documents
+                if record.filename == filename and not (record.document_id or record.segment_id)
+            ]
+            if len(matches) == 1:
+                keys.add(filename)
+        return keys
+
     def primary_extraction_candidates(self) -> list[GoodsLineCandidate]:
         """Return goods candidates that are authoritative for declaration rows.
 
@@ -6194,15 +6052,18 @@ class DocumentBundle(BaseModel):
         """
 
         source_candidates = self.merged_goods_candidates or self.goods_candidates
-        if not self.primary_goods_document:
+        if not self.primary_goods_document and not self.primary_goods_document_id:
             return list(source_candidates)
-        primary_documents = set(self.primary_invoice_scope_documents(include_adjustments=False))
-        primary_documents.add(self.primary_goods_document)
+        primary_source_keys = self._primary_invoice_source_keys()
 
         primary_candidates = [
             candidate
             for candidate in source_candidates
-            if any(provenance.source_document in primary_documents for provenance in candidate.provenance)
+            if any(
+                (record := self._record_for_candidate_provenance(provenance)) is not None
+                and self._record_source_key(record) in primary_source_keys
+                for provenance in candidate.provenance
+            )
         ]
         if primary_candidates:
             return primary_candidates
@@ -6210,7 +6071,11 @@ class DocumentBundle(BaseModel):
         return [
             candidate
             for candidate in self.goods_candidates
-            if any(provenance.source_document in primary_documents for provenance in candidate.provenance)
+            if any(
+                (record := self._record_for_candidate_provenance(provenance)) is not None
+                and self._record_source_key(record) in primary_source_keys
+                for provenance in candidate.provenance
+            )
         ]
 
     def primary_invoice_scope_documents(
@@ -6276,18 +6141,32 @@ class DocumentBundle(BaseModel):
             DocumentType.UNKNOWN,
         }
 
-        source_documents = {
-            provenance.source_document for provenance in candidate.provenance if provenance.source_document
-        }
-        source_records = [document for document in self.documents if document.filename in source_documents]
+        source_records_by_key: dict[str, DocumentRecord] = {}
+        has_source_reference = False
+        for provenance in candidate.provenance:
+            provenance_has_source = bool(
+                provenance.source_document_id or provenance.source_segment_id or provenance.source_document
+            )
+            has_source_reference = has_source_reference or provenance_has_source
+            record = self._record_for_candidate_provenance(provenance)
+            if provenance_has_source and record is None:
+                return False
+            if record is not None:
+                source_records_by_key[self._record_source_key(record)] = record
+        source_records = list(source_records_by_key.values())
         if not source_records:
+            if has_source_reference:
+                return False
             return candidate.source_document_type not in ineligible_types
 
-        primary_scope_documents = set(self.primary_invoice_scope_documents(include_adjustments=False))
+        primary_source_keys = self._primary_invoice_source_keys()
         if any(
             record.document_type == DocumentType.COMMERCIAL_INVOICE
             and record.role != DocumentRole.IGNORE
-            and (record.role == DocumentRole.PRIMARY_GOODS_INVOICE or record.filename in primary_scope_documents)
+            and (
+                record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+                or self._record_source_key(record) in primary_source_keys
+            )
             for record in source_records
         ):
             return True
@@ -6299,7 +6178,7 @@ class DocumentBundle(BaseModel):
             if (
                 record.document_type == DocumentType.COMMERCIAL_INVOICE
                 and record.role != DocumentRole.PRIMARY_GOODS_INVOICE
-                and record.filename not in primary_scope_documents
+                and self._record_source_key(record) not in primary_source_keys
             ):
                 return False
         return True
@@ -6352,14 +6231,25 @@ class DocumentBundle(BaseModel):
             single-document review behavior is preserved.
         """
 
-        if not self.primary_goods_document:
+        if not self.primary_goods_document and not self.primary_goods_document_id:
             return self.origin_supporting_context()
-        source_documents = {
-            self.primary_goods_document,
-            *self.linked_supporting_documents(DocumentEvidenceUse.ORIGIN),
-            *self.linked_supporting_documents(DocumentEvidenceUse.TRANSPORT),
-        }
-        context = self._origin_supporting_context_for_sources(source_documents)
+        primary_name = self.primary_goods_document
+        primary_id = self.primary_goods_document_id or (
+            self._document_id_for_display_name(primary_name) if primary_name else None
+        )
+        source_keys = {primary_id} if primary_id is not None else set()
+        for link in self._resolved_entity_graph().approved_links():
+            if primary_id is None:
+                break
+            if link.target_entity_id != primary_id:
+                continue
+            if not {
+                DocumentEvidenceUse.ORIGIN.value,
+                DocumentEvidenceUse.TRANSPORT.value,
+            } & set(link.usable_for):
+                continue
+            source_keys.add(link.source_entity_id)
+        context = self._origin_supporting_context_for_sources(source_keys)
         excluded_notes = self.excluded_supporting_document_notes()
         if excluded_notes:
             context["excluded_supporting_documents"] = excluded_notes
@@ -6385,20 +6275,41 @@ class DocumentBundle(BaseModel):
             None.
         """
 
-        return self._origin_supporting_context_for_sources(source_documents)
+        source_keys: set[str] = set()
+        known_ids = {key for record in self.documents for key in (record.document_id, record.segment_id) if key}
+        for source in source_documents:
+            if source in known_ids:
+                source_keys.add(source)
+                continue
+            document_id = self._document_id_for_display_name(source)
+            if document_id:
+                source_keys.add(document_id)
+                continue
+            matches = [
+                record
+                for record in self.documents
+                if record.filename == source and not (record.document_id or record.segment_id)
+            ]
+            if len(matches) == 1:
+                source_keys.add(source)
+        return self._origin_supporting_context_for_sources(source_keys)
 
     def linked_supporting_documents(
         self,
         usable_for: DocumentEvidenceUse | None = None,
     ) -> list[str]:
-        """Return linked supporting document names for optional workflow use.
+        """Return supporting document names for optional workflow use.
 
         Args:
-            usable_for: Optional workflow filter.
+            usable_for: Optional workflow filter. Domain-filtered calls return
+                approved links only. The legacy unfiltered call also exposes
+                stable same-upload segments for review-context extraction.
 
         Returns:
             File names for supporting documents linked to the primary goods
-            document and usable by the requested workflow.
+            document and usable by the requested workflow. Unfiltered
+            same-upload candidates remain review-only and must not be treated
+            as approved origin, valuation, or classification evidence.
         """
 
         if not self.primary_goods_document:
@@ -6406,16 +6317,90 @@ class DocumentBundle(BaseModel):
         primary_id = self.primary_goods_document_id
         if primary_id is None:
             return []
+        if usable_for is None:
+            return self.review_context_supporting_documents()
         documents: list[str] = []
         for link in self._resolved_entity_graph().approved_links():
             if link.target_entity_id != primary_id:
                 continue
-            if usable_for is not None and usable_for.value not in link.usable_for:
+            if usable_for.value not in link.usable_for:
                 continue
             filename = self._display_name_for_document_id(link.source_entity_id)
             if filename and filename not in documents:
                 documents.append(filename)
         return documents
+
+    def review_context_supporting_documents(self) -> list[str]:
+        """Return approved links plus stable same-upload review candidates.
+
+        This adapter is intentionally limited to reviewer/support-context
+        extraction. A candidate is surfaced only when both graph endpoints
+        uniquely resolve by immutable segment identity to authoritative,
+        disjoint segments of the same uploaded file. Domain adapters must call
+        :meth:`linked_supporting_documents` with ``usable_for`` so they consume
+        approved links only.
+        """
+
+        primary_id = self.primary_goods_document_id
+        if not self.primary_goods_document or primary_id is None:
+            return []
+        documents: list[str] = []
+        for link in self._resolved_entity_graph().links:
+            if link.target_entity_id != primary_id:
+                continue
+            if link.decision.value != "approved" and not self._is_stable_same_upload_review_link(link):
+                continue
+            filename = self._display_name_for_document_id(link.source_entity_id)
+            if filename and filename not in documents:
+                documents.append(filename)
+        return documents
+
+    def _is_stable_same_upload_review_link(self, link: EntityGraphLink) -> bool:
+        """Return whether a candidate is safe to expose as review context."""
+
+        if (
+            link.decision.value != "candidate"
+            or link.link_type != "possible_supporting_document"
+            or set(link.usable_for) != {DocumentEvidenceUse.REVIEW_ONLY.value}
+        ):
+            return False
+        primary_matches = [
+            record
+            for record in self.documents
+            if link.target_entity_id in {record.document_id, record.segment_id}
+        ]
+        supporting_matches = [
+            record
+            for record in self.documents
+            if link.source_entity_id in {record.document_id, record.segment_id}
+        ]
+        if len(primary_matches) != 1 or len(supporting_matches) != 1:
+            return False
+        primary = primary_matches[0]
+        supporting = supporting_matches[0]
+        if (
+            not primary.segment_id
+            or not supporting.segment_id
+            or not primary.page_range
+            or not supporting.page_range
+            or primary.source_file_id is None
+            or primary.source_file_id != supporting.source_file_id
+            or not primary.parent_filename
+            or primary.parent_filename != supporting.parent_filename
+            or set(primary.page_range) & set(supporting.page_range)
+        ):
+            return False
+        return (
+            primary.document_type is DocumentType.COMMERCIAL_INVOICE
+            and primary.role is DocumentRole.PRIMARY_GOODS_INVOICE
+            and primary.segment_authority is SegmentEvidenceAuthority.DECLARATION_SOURCE
+            and supporting.role not in {
+                DocumentRole.PRIMARY_GOODS_INVOICE,
+                DocumentRole.IGNORE,
+                DocumentRole.UNKNOWN,
+            }
+            and supporting.segment_authority is SegmentEvidenceAuthority.SUPPORTING_SOURCE
+        )
 
     def upstream_origin_corroboration_notes(self) -> list[str]:
         """Return upstream origin facts retained as corroboration.
@@ -6427,13 +6412,12 @@ class DocumentBundle(BaseModel):
 
         primary_id = self.primary_goods_document_id
         upstream_documents = {
-            filename
+            link.source_entity_id
             for link in self._resolved_entity_graph().links
             if link.decision.value != "rejected"
             if link.target_entity_id == primary_id
             and link.shipment_linkage == DocumentShipmentLinkage.UPSTREAM_SUPPLIER_CHAIN.value
             and DocumentEvidenceUse.ORIGIN.value in link.usable_for
-            if (filename := self._display_name_for_document_id(link.source_entity_id))
         }
         if not upstream_documents:
             return []
@@ -6670,8 +6654,8 @@ class DocumentBundle(BaseModel):
             context["raw_summary"] = "; ".join([*origin_evidence, *direct_transport_evidence])[:3000]
         return context
 
-    @staticmethod
     def _fact_has_allowed_source(
+        self,
         fact: EvidenceFact | None,
         source_documents: set[str] | None,
     ) -> bool:
@@ -6683,7 +6667,20 @@ class DocumentBundle(BaseModel):
             return False
         if not fact.provenance:
             return False
-        return any(provenance.source_document in source_documents for provenance in fact.provenance)
+        for provenance in fact.provenance:
+            if provenance.source_document_id:
+                if provenance.source_document_id in source_documents:
+                    return True
+                continue
+            if provenance.source_segment_id:
+                if provenance.source_segment_id in source_documents:
+                    return True
+                continue
+            record = self._record_for_provenance(provenance)
+            source_key = self._record_source_key(record) if record is not None else provenance.source_document
+            if source_key in source_documents:
+                return True
+        return False
 
     @staticmethod
     def _fact_value_text(fact: EvidenceFact | None) -> str | None:
