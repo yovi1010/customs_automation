@@ -37,6 +37,7 @@ PACKET_CONSISTENCY_REVIEW_COMPLETED = (
 PACKET_REVIEW_QUEUE_BUILT = "document_ai.packet_review_queue_built"
 PACKET_READINESS_RESOLVED = "document_ai.packet_readiness_resolved"
 EXTRACTION_RUN_COMPLETED = "document_ai.extraction_run_completed"
+EXTRACTION_SHADOW_COMPLETED = "document_ai.extraction_shadow_completed"
 
 _SAFE_LABEL_PATTERN = re.compile(r"[^a-z0-9_.-]+")
 _VERDICT_KEYS = ("confirmed", "disputed", "ambiguous", "missing", "not_checked")
@@ -142,6 +143,96 @@ def emit_extraction_run_completed(
                 _mapping_or_attr(trace, "extractor_version", "not_checked")
             )
             or "not_checked",
+            "extraction_profile_version": safe_label(
+                _mapping_or_attr(trace, "extraction_profile_version", "not_checked")
+            )
+            or "not_checked",
+        },
+    )
+
+
+def emit_extraction_shadow_completed(
+    report: object,
+    *,
+    context: TelemetryContext | None = None,
+) -> TelemetryEvent | None:
+    """Emit only redacted profile identities, counts, timing, cost, and reasons."""
+
+    active_counts = _mapping_or_attr(report, "active_counts", {})
+    candidate_counts = _mapping_or_attr(report, "candidate_counts", {})
+    reason_codes = _sequence(_mapping_or_attr(report, "reason_codes", ()))
+    status_label = safe_label(_mapping_or_attr(report, "status", "needs_review"))
+    return emit_document_ai_event(
+        EXTRACTION_SHADOW_COMPLETED,
+        context=context,
+        status=(
+            TelemetryStatus.SUCCESS
+            if status_label == "complete"
+            else TelemetryStatus.HUMAN_REVIEW
+        ),
+        metadata={
+            "active_profile_version": safe_label(
+                _mapping_or_attr(report, "active_profile_version", "not_checked")
+            )
+            or "not_checked",
+            "candidate_profile_version": safe_label(
+                _mapping_or_attr(report, "candidate_profile_version", "not_checked")
+            )
+            or "not_checked",
+            "status": status_label or "needs_review",
+            "reason_count": len(reason_codes),
+            "cost_status": safe_label(
+                _mapping_or_attr(report, "cost_status", "not_checked")
+            )
+            or "not_checked",
+            "latency_limit_ms": _int_value(
+                _mapping_or_attr(report, "latency_limit_ms", 0)
+            )
+            or 0,
+            "active_document_count": _int_value(
+                _mapping_or_attr(active_counts, "document_count", 0)
+            )
+            or 0,
+            "candidate_document_count": _int_value(
+                _mapping_or_attr(candidate_counts, "document_count", 0)
+            )
+            or 0,
+            "active_field_count": _int_value(
+                _mapping_or_attr(active_counts, "field_count", 0)
+            )
+            or 0,
+            "candidate_field_count": _int_value(
+                _mapping_or_attr(candidate_counts, "field_count", 0)
+            )
+            or 0,
+            "active_row_count": _int_value(
+                _mapping_or_attr(active_counts, "row_count", 0)
+            )
+            or 0,
+            "candidate_row_count": _int_value(
+                _mapping_or_attr(candidate_counts, "row_count", 0)
+            )
+            or 0,
+            "active_covered_key_count": _int_value(
+                _mapping_or_attr(active_counts, "covered_key_count", 0)
+            )
+            or 0,
+            "candidate_covered_key_count": _int_value(
+                _mapping_or_attr(candidate_counts, "covered_key_count", 0)
+            )
+            or 0,
+            "active_issue_count": _int_value(
+                _mapping_or_attr(active_counts, "issue_count", 0)
+            )
+            or 0,
+            "candidate_issue_count": _int_value(
+                _mapping_or_attr(candidate_counts, "issue_count", 0)
+            )
+            or 0,
+            "candidate_latency_ms": _int_value(
+                _mapping_or_attr(report, "candidate_latency_ms", 0)
+            )
+            or 0,
         },
     )
 

@@ -124,6 +124,17 @@ def _packet_schema_versions(bundle: DocumentBundle) -> dict[str, str]:
         versions["schema_extraction_result"] = schema_result_versions[0]
     elif schema_result_versions:
         versions["schema_extraction_result"] = "mixed:" + ",".join(schema_result_versions)
+    profile_versions = sorted(
+        {
+            trace.extraction_profile_version
+            for trace in bundle.extraction_run_traces
+            if trace.extraction_profile_version
+        }
+    )
+    if len(profile_versions) == 1:
+        versions["extraction_profile"] = profile_versions[0]
+    elif profile_versions:
+        versions["extraction_profile"] = "mixed:" + ",".join(profile_versions)
     return versions
 
 

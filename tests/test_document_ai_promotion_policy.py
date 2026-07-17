@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from customs_assistant.testing.document_ai_eval import (
     EvaluationCohort,
     EvaluationEvidence,
     EvaluationReport,
     LiveEvalMetadata,
     MetricResult,
+    PromotionApproval,
     PromotionPolicy,
     ProtectedPopulationEvidence,
     detect_drift,
@@ -171,3 +174,39 @@ def test_missing_candidate_family_cannot_hide_behind_global_average() -> None:
     assert decision.status == "insufficient_evidence"
     assert "family_metrics:commercial_invoice" in decision.blockers
     assert "missing_candidate_cohort:commercial_invoice/digital" in decision.blockers
+
+
+def test_unknown_critical_failure_blocks_profile_promotion() -> None:
+    report = _report().model_copy(
+        update={"evidence": _report().evidence.model_copy(update={"unknown_critical_failure_count": 1})}
+    )
+
+    decision = evaluate_report_thresholds(report, PromotionPolicy())
+
+    assert decision.status == "rejected"
+    assert "unknown_critical_failures" in decision.blockers
+
+
+def test_cost_exception_requires_bound_product_owner_approval() -> None:
+    candidate = _report().model_copy(
+        update={"total_cost_usd": Decimal("2.00"), "product_owner_cost_exception": True}
+    )
+    report_hash = candidate.approval_payload_sha256()
+    approved_candidate = type(candidate).model_validate(
+        {
+            **candidate.model_dump(mode="json"),
+            "promotion_approvals": [
+                PromotionApproval(
+                    role="product_owner",
+                    actor_id="product-owner-1",
+                    report_sha256=report_hash,
+                )
+            ],
+        }
+    )
+
+    rejected = evaluate_promotion(candidate, _report(), PromotionPolicy())
+    approved = evaluate_promotion(approved_candidate, _report(), PromotionPolicy())
+
+    assert "cost_regression" in rejected.blockers
+    assert "cost_regression" not in approved.blockers

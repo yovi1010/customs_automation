@@ -21,6 +21,7 @@ from customs_assistant.batch.document_intelligence.models import (
     ExtractionRunTrace,
     ExtractionStage,
 )
+from customs_assistant.core.extraction_profiles import ExtractionPromotionEvidence
 from customs_assistant.testing.packet_corpus import (
     CorpusManifest,
     CorpusPrediction,
@@ -32,6 +33,7 @@ from customs_assistant.testing.packet_corpus import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from datetime import datetime
 
 Readiness = Literal["ready", "needs_review", "blocked", "not_checked"]
 MetricStatus = Literal["ready", "not_checked"]
@@ -203,6 +205,7 @@ class EvaluationEvidence(_StrictModel):
     missing_required_packet_ids: list[OpaqueFailureId] = Field(default_factory=list)
     failed_required_packet_ids: list[OpaqueFailureId] = Field(default_factory=list)
     critical_silent_error_count: int = Field(default=0, ge=0)
+    unknown_critical_failure_count: int = Field(default=0, ge=0)
     declaration_delta_count: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
@@ -284,6 +287,7 @@ class EvaluationReport(_StrictModel):
     )
     total_cost_usd: Decimal | None = Field(default=None, ge=0)
     latency_p95_ms: int | None = Field(default=None, ge=0)
+    product_owner_cost_exception: bool = False
     evaluator_versions: tuple[str, ...] = ()
     population_evidence: ProtectedPopulationEvidence | None = None
     promotion_approvals: list[PromotionApproval] = Field(default_factory=list)
@@ -356,6 +360,7 @@ class PromotionDecision(_StrictModel):
     status: Literal["approved", "rejected", "insufficient_evidence"]
     blockers: list[str]
     rollback_metadata: LiveEvalMetadata
+    evaluation_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 def evaluate_report_thresholds(
@@ -379,6 +384,8 @@ def evaluate_report_thresholds(
         quality_blockers.append("failed_required_packets")
     if evidence.critical_silent_error_count:
         quality_blockers.append("critical_silent_errors")
+    if evidence.unknown_critical_failure_count:
+        quality_blockers.append("unknown_critical_failures")
     if evidence.declaration_delta_count:
         quality_blockers.append("declaration_deltas")
     if evidence.prediction_source == "evaluator_contract":
@@ -459,6 +466,7 @@ def evaluate_report_thresholds(
         status=status,
         blockers=blockers,
         rollback_metadata=report.rollback_metadata,
+        evaluation_report_sha256=report.approval_payload_sha256(),
     )
 
 
@@ -507,8 +515,13 @@ def evaluate_promotion(
     if baseline.total_cost_usd is not None and candidate.total_cost_usd is not None and baseline.total_cost_usd > 0:
         allowed_cost = baseline.total_cost_usd * Decimal(str(1 + policy.maximum_cost_increase_ratio))
         if candidate.total_cost_usd > allowed_cost:
-            blockers.append("cost_regression")
-            has_rejection = True
+            product_owner_approved = candidate.product_owner_cost_exception and any(
+                approval.role == "product_owner"
+                for approval in candidate.promotion_approvals
+            )
+            if not product_owner_approved:
+                blockers.append("cost_regression")
+                has_rejection = True
     if baseline.latency_p95_ms is not None and candidate.latency_p95_ms is not None and baseline.latency_p95_ms > 0:
         allowed_latency = max(
             policy.maximum_latency_p95_ms,
@@ -528,6 +541,49 @@ def evaluate_promotion(
         ),
         blockers=unique_blockers,
         rollback_metadata=baseline.metadata,
+        evaluation_report_sha256=candidate.approval_payload_sha256(),
+    )
+
+
+def build_extraction_promotion_evidence(
+    *,
+    report: EvaluationReport,
+    decision: PromotionDecision,
+    new_failure_clusters_reviewed: bool,
+    rollback_profile_version: str,
+    rollback_profile_readable_until: datetime,
+    product_owner_cost_exception: bool = False,
+) -> ExtractionPromotionEvidence:
+    """Bind protected evaluation output to profile activation evidence."""
+
+    report_sha256 = report.approval_payload_sha256()
+    if decision.evaluation_report_sha256 != report_sha256:
+        raise ValueError("promotion decision must match the exact evaluation report")
+    cohort_families = {cohort.document_family for cohort in report.cohorts}
+    expected_families = (
+        set(report.population_evidence.document_family_counts)
+        if report.population_evidence is not None
+        else set()
+    )
+    family_blockers = (
+        not expected_families
+        or not expected_families.issubset(cohort_families)
+        or any(
+            blocker.startswith(("family_", "held_out_family_", "cohort_regression:"))
+            for blocker in decision.blockers
+        )
+    )
+    return ExtractionPromotionEvidence(
+        evaluation_status=decision.status,
+        evaluation_report_sha256=report_sha256,
+        sample_count=report.sample_count,
+        global_gates_passed=decision.status == "approved",
+        supported_family_gates_passed=not family_blockers,
+        new_failure_clusters_reviewed=new_failure_clusters_reviewed,
+        unknown_critical_failure_count=report.evidence.unknown_critical_failure_count,
+        rollback_profile_version=rollback_profile_version,
+        rollback_profile_readable_until=rollback_profile_readable_until,
+        product_owner_cost_exception=product_owner_cost_exception,
     )
 
 

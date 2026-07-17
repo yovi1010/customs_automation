@@ -2909,6 +2909,7 @@ class ExtractionRunTrace(BaseModel):
     model_id: str | None = None
     prompt_version: str
     extractor_version: str
+    extraction_profile_version: str = "legacy.v1"
     input_artifact_ids: list[str] = Field(default_factory=list)
     input_character_count: int = Field(default=0, ge=0)
     input_page_count: int = Field(default=0, ge=0)
@@ -2963,6 +2964,7 @@ class ExtractionRunTrace(BaseModel):
         "model_id",
         "prompt_version",
         "extractor_version",
+        "extraction_profile_version",
     )
     @classmethod
     def _validate_technical_labels(cls, value: str | None) -> str | None:

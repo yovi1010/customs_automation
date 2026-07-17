@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import unicodedata
+from asyncio import to_thread
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,6 +48,11 @@ from customs_assistant.batch.document_intelligence.extraction_evidence import (
     ExtractionEvidenceRegion,
     build_extraction_evidence_pack,
     render_evidence_chunk_prompt,
+)
+from customs_assistant.batch.document_intelligence.extraction_shadow import (
+    ExtractionShadowStore,
+    content_sha256,
+    run_extraction_shadow,
 )
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
     MaterialFieldVerifier,
@@ -106,6 +112,10 @@ from customs_assistant.batch.document_intelligence.targeted_extraction_repair im
 )
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.extraction_profiles import (
+    CANDIDATE_R3_EXTRACTION_PROFILE,
+    ExtractionDeploymentProfile,
+)
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
@@ -132,7 +142,10 @@ from customs_assistant.core.observations import (
     build_extraction_candidate_id,
     build_extraction_observation_id,
 )
-from customs_assistant.observability.document_ai import emit_extraction_run_completed
+from customs_assistant.observability.document_ai import (
+    emit_extraction_run_completed,
+    emit_extraction_shadow_completed,
+)
 from customs_assistant.observability.guardrails import (
     ModelTokenUsage,
     estimate_workflow_cost,
@@ -551,6 +564,7 @@ class _ExtractionTraceBuilder:
         input_character_count: int,
         input_page_count: int,
         truncated: bool,
+        extraction_profile_version: str,
     ) -> None:
         self.run_id = f"extract-{uuid4().hex}"
         self.prior_run_id = prior_run_id
@@ -562,6 +576,7 @@ class _ExtractionTraceBuilder:
         self.input_character_count = input_character_count
         self.input_page_count = input_page_count
         self.truncated = truncated
+        self.extraction_profile_version = extraction_profile_version
         self.provider: str | None = None
         self.model_id: str | None = None
         self.events: list[ExtractionStageEvent] = []
@@ -648,6 +663,7 @@ class _ExtractionTraceBuilder:
             model_id=self.model_id,
             prompt_version=DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION,
             extractor_version=DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION,
+            extraction_profile_version=self.extraction_profile_version,
             input_artifact_ids=self.input_artifact_ids,
             input_character_count=self.input_character_count,
             input_page_count=self.input_page_count,
@@ -1080,6 +1096,7 @@ class DocumentObjectExtractionAgent:
         always_verify_high_impact_fields: bool | None = None,
         verification_confidence_threshold: float | None = None,
         material_field_verifier: MaterialFieldVerifier | None = None,
+        deployment_profile: ExtractionDeploymentProfile | None = None,
     ) -> None:
         """Initialize the extraction agent.
 
@@ -1103,6 +1120,7 @@ class DocumentObjectExtractionAgent:
         """
 
         config = get_config()
+        self.deployment_profile = deployment_profile or config.active_extraction_profile
         self.enabled = config.schema_extraction_enabled if enabled is None else enabled
         self.repair_enabled = config.schema_agent_repair_enabled if repair_enabled is None else repair_enabled
         configured_repair_max_attempts = (
@@ -1974,6 +1992,91 @@ class DocumentObjectExtractionAgent:
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
     ) -> DocumentBundle:
+        """Run the authoritative profile and an optional isolated shadow."""
+
+        active_started = perf_counter()
+        active_bundle = await self._enrich_bundle_for_profile(
+            ocr_text=ocr_text,
+            base_bundle=base_bundle,
+            filename=filename,
+            source_type=source_type,
+            document_type_override=document_type_override,
+            language=language,
+            layout_artifact=layout_artifact,
+        )
+        active_latency_ms = max(0, int((perf_counter() - active_started) * 1_000))
+        config = get_config()
+        if (
+            not config.extraction_shadow_enabled
+            or self.deployment_profile.name == CANDIDATE_R3_EXTRACTION_PROFILE.name
+        ):
+            return active_bundle
+
+        async def run_candidate(candidate_base: DocumentBundle) -> DocumentBundle:
+            candidate_agent = DocumentObjectExtractionAgent(
+                llm_provider=self._llm_provider,
+                enabled=self.enabled,
+                repair_enabled=self.repair_enabled,
+                repair_max_attempts=self.repair_max_attempts,
+                verify_material_fields=self.verify_material_fields,
+                always_verify_high_impact_fields=self.always_verify_high_impact_fields,
+                verification_confidence_threshold=self.verification_confidence_threshold,
+                material_field_verifier=self._material_field_verifier,
+                deployment_profile=CANDIDATE_R3_EXTRACTION_PROFILE,
+            )
+            return await candidate_agent._enrich_bundle_for_profile(
+                ocr_text=ocr_text,
+                base_bundle=candidate_base,
+                filename=filename,
+                source_type=source_type,
+                document_type_override=document_type_override,
+                language=language,
+                layout_artifact=layout_artifact,
+            )
+
+        try:
+            shadow_store = await to_thread(
+                ExtractionShadowStore,
+                config.extraction_shadow_store_path,
+            )
+            report = await run_extraction_shadow(
+                active_state=active_bundle,
+                candidate_input_state=base_bundle,
+                content_sha256=content_sha256(ocr_text),
+                active_profile=self.deployment_profile,
+                candidate_profile=CANDIDATE_R3_EXTRACTION_PROFILE,
+                candidate_runner=run_candidate,
+                store=shadow_store,
+                sample_percent=config.extraction_shadow_sample_percent,
+                active_latency_ms=active_latency_ms,
+                maximum_latency_p95_ms=config.extraction_maximum_latency_p95_ms,
+                maximum_latency_increase_ratio=config.extraction_maximum_latency_increase_ratio,
+                maximum_cost_increase_ratio=config.extraction_maximum_cost_increase_ratio,
+            )
+        except Exception as exc:
+            logger.warning(
+                "document_object_agent.shadow_failed",
+                extra={
+                    "event": "document_object_agent.shadow_failed",
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return active_bundle
+        if report is not None:
+            emit_extraction_shadow_completed(report)
+        return active_bundle
+
+    async def _enrich_bundle_for_profile(
+        self,
+        *,
+        ocr_text: str,
+        base_bundle: DocumentBundle,
+        filename: str,
+        source_type: str = "llm_inferred",
+        document_type_override: DocumentType | None = None,
+        language: str | None = None,
+        layout_artifact: OcrLayoutArtifact | None = None,
+    ) -> DocumentBundle:
         """Return a bundle enriched with validated schema-normalized fields.
 
         Args:
@@ -2705,6 +2808,7 @@ class DocumentObjectExtractionAgent:
                 if layout_artifact is not None
                 else len(ocr_text) > self.max_chars
             ),
+            extraction_profile_version=self.deployment_profile.version,
         )
 
     @staticmethod
