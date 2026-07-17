@@ -1381,6 +1381,8 @@ def _goods_line_source_documents(
             identity = _anchor_source_identity(anchor)
             if identity:
                 source_documents.add(identity)
+            if anchor.source_document:
+                source_documents.add(anchor.source_document)
     return source_documents
 
 

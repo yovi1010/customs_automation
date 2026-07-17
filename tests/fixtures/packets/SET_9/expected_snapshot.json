@@ -41,6 +41,7 @@
       "completeness.decl-line-001.classification.approval",
       "completeness.decl-line-001.origin.action.origin:agreement_selection",
       "completeness.decl-line-001.origin.evidence",
+      "completeness.shipment.shipment.valuation",
       "filing.origin.decl-line-001.0",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
@@ -282,7 +283,7 @@
     }
   ],
   "valuation_worksheet": {
-    "can_approve": true,
+    "can_approve": false,
     "currency": "EUR",
     "declaration_currency": "BGN",
     "declaration_exchange_rate": "1.95583",
@@ -330,6 +331,11 @@
         "action_id": "docbundle-8f1b2c09272d:charge:invoice-value",
         "blocking": false,
         "field_path": "invoice.goods_value"
+      },
+      {
+        "action_id": "docbundle-8f1b2c09272d:charge:freight-to-border",
+        "blocking": true,
+        "field_path": "valuation.freight_amount"
       },
       {
         "action_id": "decl-line-001:cascade_review_required",

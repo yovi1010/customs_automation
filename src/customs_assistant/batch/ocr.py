@@ -548,9 +548,7 @@ class OcrFallbackRouter:
         }
         if issue_set.intersection(hard_issues):
             return True
-        if page_result.quality_score < self.confidence_threshold:
-            return True
-        return False
+        return page_result.quality_score < self.confidence_threshold
 
     def _layout_page_requires_fallback(self, page: OcrPageLayout) -> bool:
         """Return whether canonical layout evidence should trigger fallback/review."""
@@ -565,9 +563,7 @@ class OcrFallbackRouter:
         low_confidence = page.confidence < self.confidence_threshold
         if table_fragmented and not has_structured_table:
             return True
-        if low_confidence and (has_table_shell or has_form_fields):
-            return True
-        return False
+        return low_confidence and (has_table_shell or has_form_fields)
 
     @staticmethod
     def _has_canonical_layout(result: OcrResult) -> bool:
@@ -2644,7 +2640,24 @@ class DocumentExtractor:
                     source_type=source or "ocr",
                 )
                 deterministic_items = deterministic_bundle.extraction_items()
-                if deterministic_items and self._deterministic_goods_are_reliable(deterministic_bundle):
+                if self._deterministic_goods_are_reliable(deterministic_bundle):
+                    if not deterministic_items:
+                        deterministic_items = [
+                            {
+                                "description": candidate.description,
+                                "value": candidate.value,
+                                "currency": candidate.currency,
+                                "incoterm": None,
+                                "origin_country": candidate.origin_country,
+                                "extraction_confidence": candidate.confidence,
+                                "source_provenance": list(candidate.provenance),
+                                "missing_information": list(candidate.missing_information),
+                                "manual_signoff_required": candidate.requires_confirmation
+                                or bool(candidate.missing_information),
+                            }
+                            for candidate in deterministic_bundle.primary_extraction_candidates()
+                            if candidate.value is not None
+                        ]
                     date_parse = parse_trade_document_date(text_content)
                     invoice_date = None
                     if date_parse.is_reliable:

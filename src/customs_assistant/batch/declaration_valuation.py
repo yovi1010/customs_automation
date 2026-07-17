@@ -972,7 +972,6 @@ def _charge_association(
             record
             for record in bundle.documents
             if source_document in {record.filename, record.parent_filename}
-            and not (record.document_id or record.segment_id)
         ]
         if len(records) > 1:
             return _ChargeAssociation(
@@ -1137,16 +1136,35 @@ def _apply_charge_association(
         )
     elif association.status == "excluded":
         reason = f"{decision.reason} {association.reason}"
+        preserve_reviewer_visible_candidate = (
+            "pre-entry" in decision.reason
+            and "post-entry" in decision.reason
+            and (
+                decision.review_required
+                or any(
+                    candidate == "review_required"
+                    for candidate in (
+                        decision.decision,
+                        decision.customs_value_decision,
+                        decision.import_vat_decision,
+                    )
+                )
+            )
+        )
         updates.update(
-            decision="exclude",
+            decision="review_required" if preserve_reviewer_visible_candidate else "exclude",
             reason=reason,
-            review_required=False,
-            customs_value_decision="exclude",
-            import_vat_decision="exclude",
+            review_required=preserve_reviewer_visible_candidate,
+            customs_value_decision=(
+                "review_required" if preserve_reviewer_visible_candidate else "exclude"
+            ),
+            import_vat_decision=(
+                "review_required" if preserve_reviewer_visible_candidate else "exclude"
+            ),
             customs_value_reason=reason,
             import_vat_reason=reason,
-            customs_value_review_required=False,
-            import_vat_review_required=False,
+            customs_value_review_required=preserve_reviewer_visible_candidate,
+            import_vat_review_required=preserve_reviewer_visible_candidate,
         )
     return decision.model_copy(update=updates, deep=True)
 

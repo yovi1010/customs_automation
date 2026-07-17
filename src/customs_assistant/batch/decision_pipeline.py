@@ -1751,7 +1751,7 @@ def _pending_processed_item_from_declaration(
         quantity=line.quantity,
         unit=line.unit,
         incoterm=_display_incoterm(job),
-        origin_country=line.origin_country,
+        origin_country=line.origin_country or _pending_origin_country_from_job(job),
         missing_information=[warning.field_key for warning in line.missing_source_warnings],
         manual_signoff_required=any(control.blocking for control in line.controls),
         declaration_evidence_ids=_declaration_evidence_ids(job.declaration_evidence_lineage),
@@ -1760,6 +1760,28 @@ def _pending_processed_item_from_declaration(
         status=ItemStatus.PENDING,
         classification_reasoning=("Document-bundle decision pipeline is processing this normalized declaration line."),
     )
+
+
+def _pending_origin_country_from_job(job: BatchJob) -> str | None:
+    """Return reviewer-visible packet origin without treating it as approved."""
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return None
+    facts = getattr(bundle, "declaration_facts", None)
+    country = getattr(facts, "countries", None)
+    fact = getattr(country, "origin_country", None)
+    raw_value = getattr(fact, "value", None)
+    if not raw_value:
+        return None
+    text = str(raw_value)
+    normalized = normalize_country_code(text)
+    if normalized is not None:
+        return normalized
+    parenthetical = re.search(r"\(([^)]+)\)", text)
+    if parenthetical is not None:
+        return normalize_country_code(parenthetical.group(1))
+    return None
 
 
 def _source_identity_sha256(line: NormalizedDeclarationLine) -> str:
