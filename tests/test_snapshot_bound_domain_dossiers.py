@@ -238,6 +238,10 @@ def test_approved_links_and_observations_are_domain_and_row_scoped() -> None:
     assert dossiers.classification.facts[0].observation_ids == ()
     assert dossiers.origin.evidence[0].observation_ids == ()
     assert dossiers.origin.evidence[0].evidence_kind == "non_preferential"
+    assert all(
+        evidence.evidence_kind != "preferential"
+        for evidence in dossiers.origin.evidence
+    )
     assert dossiers.valuation.amounts[0].observation_ids == ()
     assert dossiers.classification.approved_links[0].observation_ids == ("obs-packing",)
     assert dossiers.origin.approved_links[0].observation_ids == ("obs-coo",)

@@ -6613,6 +6613,8 @@ OCR text:
                     bags_count=getattr(item, "bags_count", None),
                     net_weight=getattr(item, "net_weight", None),
                     gross_weight=getattr(item, "gross_weight", None),
+                    weight_unit=getattr(item, "weight_unit", None),
+                    invoice_reference=getattr(item, "invoice_reference", None),
                     article_dimensions_present=item.article_dimensions_present,
                     finished_article_indicators=item.finished_article_indicators,
                     primary_form_indicators=item.primary_form_indicators,
@@ -8138,6 +8140,13 @@ OCR text:
             case "invoice.invoice_number":
                 facts.invoice.invoice_number = fact
                 facts.reference_numbers.invoice_number = fact
+            case "reference.invoice_number":
+                # Supporting-document references prove linkage only. They must
+                # not replace the primary transaction invoice identity.
+                if facts.reference_numbers.invoice_number is None:
+                    facts.reference_numbers.invoice_number = fact
+                else:
+                    facts.alternatives.append(fact)
             case "invoice.invoice_date":
                 facts.invoice.invoice_date = fact
             case "party.seller":
@@ -8293,7 +8302,7 @@ OCR text:
     ) -> None:
         """Persist one origin-certificate goods row with page/table provenance."""
 
-        quantity = Decimal(str(item.quantity)) if item.quantity is not None else None
+        quantity = self._exact_schema_number(item.exact_quantity, item.quantity)
         provenance = self._item_provenance(
             item,
             filename=filename,
@@ -8312,6 +8321,10 @@ OCR text:
             extraction,
             "certificate.issuing_authority",
         )
+        invoice_reference = item.invoice_reference or self._extraction_field_text(
+            extraction,
+            "reference.invoice_number",
+        )
         row = CertificateOriginGoodsRow(
             origin_country=origin_country,
             description=" ".join(item.description.split()).strip(),
@@ -8320,6 +8333,12 @@ OCR text:
             document_hs_code=item.document_hs_code,
             certificate_reference=self._safe_certificate_text(certificate_reference),
             issuing_authority=self._safe_certificate_text(issuing_authority),
+            invoice_reference=self._safe_certificate_text(invoice_reference),
+            package_count=item.package_count,
+            package_form=self._safe_certificate_text(item.package_form),
+            net_weight=item.net_weight,
+            gross_weight=item.gross_weight,
+            weight_unit=self._safe_certificate_text(item.weight_unit),
             source_provenance=provenance,
             confidence=min(item.confidence, 0.95),
         )

@@ -29,6 +29,7 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
     PacketConsistencySeverity,
 )
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.money import (
     MoneyReconciliationInput,
     reconcile_money_equations,
@@ -435,6 +436,7 @@ class DocumentValidationEngine:
         issues.extend(self._totals_reconciliation_issues(bundle))
         issues.extend(self._origin_consistency_issues(bundle))
         issues.extend(self._certificate_completeness_issues(bundle.documents))
+        issues.extend(self._certificate_goods_coverage_issues(bundle))
         if expected_document_keys is not None:
             issues.extend(self._document_checklist_issues(document_checklist))
         issues.extend(
@@ -1578,6 +1580,145 @@ class DocumentValidationEngine:
                     )
                 )
         return issues
+
+    def _certificate_goods_coverage_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[DocumentValidationIssue]:
+        """Return conservative row-coverage and country-conflict questions."""
+
+        certificate_records = [
+            record
+            for record in bundle.documents
+            if record.document_type == DocumentType.CERTIFICATE_OF_ORIGIN
+        ]
+        certificate_rows = bundle.declaration_facts.certificate_goods_rows
+        invoice_lines = bundle.declaration_facts.goods.lines
+        if not certificate_records or not invoice_lines:
+            return []
+
+        record = certificate_records[0]
+        certificate_facts = [
+            *bundle.declaration_facts.all_facts(),
+            *bundle.declaration_facts.alternatives,
+        ]
+        has_certificate_evidence = bool(certificate_rows) or any(
+            fact.key.startswith("certificate.")
+            or (
+                fact.key == "country.origin_country"
+                and any(
+                    anchor.source_document_id == record.document_id
+                    or anchor.source_document == record.filename
+                    for anchor in fact.anchors
+                )
+            )
+            for fact in certificate_facts
+        )
+        if not has_certificate_evidence:
+            return []
+        stable_document_key = record.document_id or record.segment_id or "certificate-of-origin"
+        matches_by_row = [
+            [
+                index
+                for index, line in enumerate(invoice_lines)
+                if self._certificate_row_matches_invoice_line(row, line)
+            ]
+            for row in certificate_rows
+        ]
+        uniquely_covered = {
+            matches[0]
+            for matches in matches_by_row
+            if len(matches) == 1
+        }
+        ambiguous_rows = sum(len(matches) != 1 for matches in matches_by_row)
+        issues: list[DocumentValidationIssue] = []
+        if len(uniquely_covered) != len(invoice_lines) or ambiguous_rows:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id=f"certificate_goods_row_coverage:{stable_document_key}",
+                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    field_key="certificate.goods_rows",
+                    document=record.filename,
+                    page_range=list(record.page_range),
+                    message=(
+                        "Certificate goods rows uniquely cover "
+                        f"{len(uniquely_covered)} of {len(invoice_lines)} invoice rows; "
+                        "remaining or ambiguous coverage needs reviewer linkage."
+                    ),
+                    evidence_snippets=[
+                        row.description[:160]
+                        for row, matches in zip(certificate_rows, matches_by_row, strict=True)
+                        if len(matches) != 1
+                    ][:3],
+                    suggested_action=(
+                        "Link each certificate goods row to the matching invoice row, "
+                        "or add the missing certificate row before relying on row-level origin."
+                    ),
+                )
+            )
+
+        shipment_origin = normalize_country_code(
+            self._fact_text(bundle.declaration_facts.countries.origin_country)
+        )
+        row_origins = {
+            normalized
+            for row in certificate_rows
+            if (normalized := normalize_country_code(row.origin_country or ""))
+        }
+        if (shipment_origin and any(origin != shipment_origin for origin in row_origins)) or len(row_origins) > 1:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id=f"certificate_origin_country_conflict:{stable_document_key}",
+                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    field_key="country.origin_country",
+                    document=record.filename,
+                    page_range=list(record.page_range),
+                    message=(
+                        "Certificate header and goods-row origin countries conflict; "
+                        "the certificate remains evidence that needs review."
+                    ),
+                    evidence_snippets=[
+                        value
+                        for value in [shipment_origin, *sorted(row_origins)]
+                        if value
+                    ][:4],
+                    suggested_action=(
+                        "Open the certificate anchors and confirm the production country "
+                        "for each linked invoice row."
+                    ),
+                )
+            )
+        return issues
+
+    def _certificate_row_matches_invoice_line(
+        self,
+        row: object,
+        line: DeclarationGoodsLine,
+    ) -> bool:
+        """Return whether exact row identity signals match one invoice line."""
+
+        row_description = self._normalized_certificate_description(
+            str(getattr(row, "description", "") or "")
+        )
+        line_description = self._normalized_certificate_description(
+            self._fact_text(line.description)
+        )
+        if not row_description or row_description != line_description:
+            return False
+        row_quantity = getattr(row, "quantity", None)
+        if row_quantity is not None:
+            line_quantity = self._decimal_from_fact(line.quantity)
+            if line_quantity is None or Decimal(str(row_quantity)) != line_quantity:
+                return False
+        row_unit = " ".join(str(getattr(row, "unit", "") or "").split()).casefold()
+        line_unit = " ".join(self._fact_text(line.unit).split()).casefold()
+        return not row_unit or row_unit == line_unit
+
+    @staticmethod
+    def _normalized_certificate_description(value: str) -> str:
+        """Return a punctuation-insensitive exact description key."""
+
+        return "".join(character for character in value.casefold() if character.isalnum())
 
     def _packet_consistency_issues(
         self,

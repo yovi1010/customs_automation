@@ -482,6 +482,12 @@ _CERTIFICATE_ORIGIN_GOODS_COLUMNS = [
     _column("description", "Goods description", required=True, material=True),
     _column("quantity", "Quantity", ReviewFieldType.QUANTITY, material=True),
     _column("unit", "Unit", material=True),
+    _column("invoice_reference", "Invoice reference", ReviewFieldType.IDENTIFIER, material=True),
+    _column("package_count", "Packages", ReviewFieldType.QUANTITY, material=True),
+    _column("package_form", "Package form", material=True),
+    _column("net_weight", "Net weight", ReviewFieldType.QUANTITY, material=True),
+    _column("gross_weight", "Gross weight", ReviewFieldType.QUANTITY, material=True),
+    _column("weight_unit", "Weight unit", material=True),
     _column("origin_country", "Origin country", ReviewFieldType.COUNTRY, required=True, material=True),
     _column("document_hs_code", "Printed HS/CN", ReviewFieldType.IDENTIFIER, material=True),
     _column("certificate_reference", "Certificate reference", ReviewFieldType.IDENTIFIER, material=True),
@@ -828,6 +834,15 @@ _ORIGIN_FIELDS = [
 
 
 _CERTIFICATE_ORIGIN_HEADER_FIELDS = [
+    _field(
+        "reference.invoice_number",
+        "Invoice reference",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[DocumentType.CERTIFICATE_OF_ORIGIN],
+        form_field="field_origin_invoice_reference",
+    ),
     _field(
         "certificate.reference",
         "Certificate reference",

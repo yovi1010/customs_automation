@@ -1839,6 +1839,8 @@ class StructuredDocumentLineItem(BaseModel):
         product_form: Physical product form, such as granules, resin, or pipe.
         grade_or_application: Grade, model, standard, or intended application.
         package_form: Visible package form for the row.
+        invoice_reference: Invoice number printed as the row/document linkage.
+        weight_unit: Unit applying to row-level net and gross weights.
         article_dimensions_present: Whether finished-article dimensions are visible.
         finished_article_indicators: Visible cues for finished articles.
         primary_form_indicators: Visible cues for primary-form goods.
@@ -1865,6 +1867,8 @@ class StructuredDocumentLineItem(BaseModel):
     bags_count: Decimal | None = Field(default=None, ge=0)
     net_weight: Decimal | None = Field(default=None, ge=0)
     gross_weight: Decimal | None = Field(default=None, ge=0)
+    weight_unit: str | None = None
+    invoice_reference: str | None = None
     article_dimensions_present: bool | None = None
     finished_article_indicators: list[str] = Field(default_factory=list)
     primary_form_indicators: list[str] = Field(default_factory=list)
@@ -2086,6 +2090,8 @@ class SchemaLineItem(BaseModel):
         product_form: Physical product form, such as granules, resin, or pipe.
         grade_or_application: Grade, model, standard, or intended application.
         package_form: Visible package form for the row.
+        invoice_reference: Invoice number printed as the row/document linkage.
+        weight_unit: Unit applying to row-level net and gross weights.
         article_dimensions_present: Whether finished-article dimensions are visible.
         finished_article_indicators: Visible cues for finished articles.
         primary_form_indicators: Visible cues for primary-form goods.
@@ -2127,11 +2133,13 @@ class SchemaLineItem(BaseModel):
     bags_count: Decimal | None = Field(default=None, ge=0)
     net_weight: Decimal | None = Field(default=None, ge=0)
     gross_weight: Decimal | None = Field(default=None, ge=0)
+    weight_unit: str | None = None
     article_dimensions_present: bool | None = None
     finished_article_indicators: list[str] = Field(default_factory=list)
     primary_form_indicators: list[str] = Field(default_factory=list)
     certificate_reference: str | None = None
     issuing_authority: str | None = None
+    invoice_reference: str | None = None
     analyte: str | None = None
     analysis_result: str | None = None
     analysis_unit: str | None = None
@@ -5583,6 +5591,12 @@ class CertificateOriginGoodsRow(BaseModel):
         document_hs_code: Supplier/authority-printed HS or CN candidate.
         certificate_reference: Certificate number or reference.
         issuing_authority: Issuing chamber or competent authority.
+        invoice_reference: Invoice number cited by the certificate.
+        package_count: Number of packages linked to the certificate row.
+        package_form: Package form printed for the row.
+        net_weight: Net weight printed for the row.
+        gross_weight: Gross weight printed for the row.
+        weight_unit: Unit applying to the row weights.
         source_provenance: Page/table/row anchors supporting the row.
         confidence: Aggregate extraction confidence.
     """
@@ -5594,6 +5608,12 @@ class CertificateOriginGoodsRow(BaseModel):
     document_hs_code: str | None = None
     certificate_reference: str | None = None
     issuing_authority: str | None = None
+    invoice_reference: str | None = None
+    package_count: Decimal | None = Field(default=None, ge=0)
+    package_form: str | None = None
+    net_weight: Decimal | None = Field(default=None, ge=0)
+    gross_weight: Decimal | None = Field(default=None, ge=0)
+    weight_unit: str | None = None
     source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
 

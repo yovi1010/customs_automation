@@ -368,6 +368,12 @@ _STRUCTURED_ROW_FIELDS: dict[str, set[str]] = {
         "document_hs_code",
         "certificate_reference",
         "issuing_authority",
+        "invoice_reference",
+        "package_count",
+        "package_form",
+        "net_weight",
+        "gross_weight",
+        "weight_unit",
     },
     "technical_analysis_rows": {
         "product_description",

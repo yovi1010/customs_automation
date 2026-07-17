@@ -2529,11 +2529,39 @@ def _certificate_goods_rows_for_line(
     return [
         row
         for row in fact_bundle.certificate_goods_rows
-        if (
-            (row.description and _product_descriptions_match(description, row.description))
-            or (not row.description and allow_unscoped)
+        if _certificate_row_matches_goods_line(
+            row,
+            goods_line,
+            description=description,
+            allow_unscoped=allow_unscoped,
         )
     ]
+
+
+def _certificate_row_matches_goods_line(
+    row: CertificateOriginGoodsRow,
+    goods_line: DeclarationGoodsLine,
+    *,
+    description: str,
+    allow_unscoped: bool,
+) -> bool:
+    """Return whether certificate row identity fits one declaration line."""
+
+    if row.description:
+        if not _product_descriptions_match(description, row.description):
+            return False
+    elif not allow_unscoped:
+        return False
+    if row.quantity is not None:
+        line_quantity = _decimal_from_fact(goods_line.quantity)
+        if line_quantity is None or row.quantity != line_quantity:
+            return False
+    if row.unit:
+        line_unit = " ".join((_fact_text(goods_line.unit) or "").split()).casefold()
+        row_unit = " ".join(row.unit.split()).casefold()
+        if not line_unit or line_unit != row_unit:
+            return False
+    return True
 
 
 def _certificate_row_fact(

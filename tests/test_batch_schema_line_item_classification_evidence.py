@@ -170,6 +170,71 @@ def test_schema_classification_evidence_enriches_primary_line_without_duplicates
     assert "bags on pallets" in context
 
 
+def test_certificate_hs_is_corroborating_candidate_not_approved_classification() -> None:
+    """A printed COO HS code reaches the dossier without setting the line code."""
+
+    bundle = _bundle()
+    bundle.documents.append(
+        DocumentRecord(
+            filename="certificate_of_origin.pdf",
+            document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+            confidence=0.91,
+        )
+    )
+    bundle.document_links.append(
+        DocumentLink(
+            source_filename="certificate_of_origin.pdf",
+            target_filename=bundle.primary_goods_document,
+            relation="supports_non_preferential_origin_evidence",
+            confidence=0.91,
+            applicability=DocumentLinkApplicability.LINKED,
+            usable_for=[
+                DocumentEvidenceUse.ORIGIN,
+                DocumentEvidenceUse.CLASSIFICATION,
+            ],
+        )
+    )
+    bundle = DocumentObjectExtractionAgent(enabled=False, repair_enabled=False).apply_extraction(
+        base_bundle=bundle,
+        extraction=SchemaExtractionResult(
+            document_type=DocumentType.CERTIFICATE_OF_ORIGIN,
+            role=DocumentRole.SUPPORTING_ORIGIN,
+            line_items=[
+                SchemaLineItem(
+                    description="PE - HDPE PIPE - HOSTALEN CRP100 BLACK",
+                    quantity=23.375,
+                    unit="MT",
+                    origin_country="CN",
+                    document_hs_code="2809.20",
+                    source_excerpt="23.375 MT origin China HS 2809.20",
+                    confidence=0.91,
+                )
+            ],
+        ),
+        filename="certificate_of_origin.pdf",
+        source_type=DocumentType.CERTIFICATE_OF_ORIGIN.value,
+        schema=get_review_schema(DocumentType.CERTIFICATE_OF_ORIGIN),
+    )
+
+    result = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={
+            document.filename: document.document_type
+            for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+        document_links=bundle.document_links,
+    )
+
+    assert result.lines[0].hs_code is None
+    evidence = result.lines[0].classification_evidence
+    assert evidence is not None
+    assert [(code.normalized_code, code.evidence_strength) for code in evidence.document_hs_codes] == [
+        ("280920", "corroborating")
+    ]
+
+
 def _bundle() -> DocumentBundle:
     invoice_document = "commercial_invoice.pdf"
     candidate = GoodsLineCandidate(
