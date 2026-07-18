@@ -35,9 +35,18 @@ from fasthtml.common import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.i18n import t
+from app.i18n import t, t_strict
+from app.review_issue_localization import (
+    localize_review_issue,
+    review_issue_document_label,
+    review_issue_field_label,
+)
 from customs_assistant.batch.document_intelligence.models import CustomsOutputVariance  # noqa: TC001
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
+from customs_assistant.batch.document_intelligence.review_summary import (
+    review_issue_error_class,
+    stable_packet_review_issue_code,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -379,13 +388,28 @@ def render_packet_review_surface(
             Ul(
                 *(
                     Li(
-                        Strong(item.message),
+                        Strong(
+                            f"{t_strict('batch.review_issue_consequence_label')}: "
+                            f"{localize_review_issue(item.issue_id).consequence}"
+                        ),
                         Small(
-                            f" {item.suggested_action}",
+                            f"{t_strict('batch.review_issue_document_label')}: "
+                            f"{review_issue_document_label('')} | "
+                            f"{t_strict('batch.review_issue_field_label')}: "
+                            f"{review_issue_field_label(item.field_key)} | "
+                            f"{t_strict('batch.review_issue_action_label')}: "
+                            f"{localize_review_issue(item.issue_id).action}",
                             cls="d-block text-body-secondary",
-                        )
-                        if item.suggested_action
-                        else "",
+                        ),
+                        Details(
+                            Summary(t_strict("batch.review_issue_audit_details")),
+                            Small(
+                                f"{t_strict('batch.review_issue_code_label')}: "
+                                f"{stable_packet_review_issue_code(item.issue_id)} | "
+                                f"{t_strict('batch.review_issue_error_class_label')}: "
+                                f"{review_issue_error_class(item.issue_id)}"
+                            ),
+                        ),
                         A(
                             t("batch.packet_approval_focus_action"),
                             href=item.focus_href,

@@ -13,7 +13,7 @@ from pydantic import BaseModel
 import app.state as app_state
 from app.components.runtime_readiness import RuntimeReadinessBanner
 from app.db.batch_files import BatchFileRepository
-from app.i18n import get_lang, t
+from app.i18n import get_lang, t, t_strict
 from app.pages.shared.citations import (
     coerce_source_citation,
     render_source_citation_card,
@@ -23,6 +23,11 @@ from app.pages.shared.design_system import (
     render_evidence_card,
     render_flush_accordion,
     render_risk_badge,
+)
+from app.review_issue_localization import (
+    localize_review_issue,
+    review_issue_document_label,
+    review_issue_field_label,
 )
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
@@ -50,11 +55,16 @@ from customs_assistant.batch.document_intelligence import (
     ReviewFieldSpec,
     get_review_schema,
 )
-from customs_assistant.batch.document_intelligence.segments import (
-    build_document_page_segments,
-)
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueueItem as PacketReviewQueueItem,
+)
+from customs_assistant.batch.document_intelligence.review_summary import (
+    packet_review_issue_identity,
+    review_issue_error_class,
+    stable_packet_review_issue_code,
+)
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
 )
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
@@ -66,16 +76,16 @@ from customs_assistant.batch.models import (
     determine_regulatory_review_fields,
 )
 from customs_assistant.batch.ocr_quality import OcrPageResult
-from customs_assistant.batch.sse_events import (
-    OcrExecutionStatus,
-    OcrFileExecutionState,
-)
 from customs_assistant.batch.review_queue import (
     BatchReviewQueueRow,
     ReviewQueueApprovalStatus,
     ReviewQueueIssue,
     build_review_queue_rows,
     review_queue_issue_label,
+)
+from customs_assistant.batch.sse_events import (
+    OcrExecutionStatus,
+    OcrFileExecutionState,
 )
 from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
@@ -9014,33 +9024,35 @@ def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
         DocumentType.PAYMENT_ORDER,
     }
     if segment.document_type in primary_ineligible_types:
-        labels.append("Not eligible as primary goods invoice")
+        labels.append(t_strict("batch.segment_eligibility_primary_ineligible"))
     if segment.document_type in {
         DocumentType.TRANSIT_DECLARATION,
         DocumentType.TRANSIT_ITEM_LIST,
     }:
-        labels.append("Supports transport and customs-prior classification evidence")
+        labels.append(t_strict("batch.segment_eligibility_transport_customs_support"))
     if segment.document_type in {
         DocumentType.NOTICE_OF_ARRIVAL,
         DocumentType.DISPATCH_INSTRUCTION,
     }:
-        labels.append("Supports transport evidence")
+        labels.append(t_strict("batch.segment_eligibility_transport_support"))
     if segment.document_type == DocumentType.HEALTH_CERTIFICATE:
-        labels.append("Supports regulatory certificate review")
+        labels.append(t_strict("batch.segment_eligibility_regulatory_support"))
     if segment.document_type in {
         DocumentType.SERVICE_INVOICE,
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
         DocumentType.PAYMENT_ORDER,
     } or segment.role == DocumentRole.IGNORE:
-        labels.append("Review-only for valuation")
+        labels.append(t_strict("batch.segment_eligibility_valuation_review_only"))
     if (
         segment.document_type == DocumentType.COMMERCIAL_INVOICE
         and segment.role != DocumentRole.PRIMARY_GOODS_INVOICE
     ):
-        labels.append("Requires reviewer confirmation before transaction value use")
+        labels.append(
+            t_strict("batch.segment_eligibility_transaction_value_confirmation")
+        )
     if segment.needs_human_review:
-        labels.append("Needs reviewer confirmation")
+        labels.append(t_strict("batch.segment_eligibility_reviewer_confirmation"))
     return labels
 
 
@@ -11692,7 +11704,12 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
             ),
             cls="d-flex align-items-center justify-content-between gap-2",
         ),
-        Div(result.reason, cls="vibe-doc-evidence-excerpt") if result.reason else None,
+        Div(
+            localize_review_issue("field_verification").consequence,
+            cls="vibe-doc-evidence-excerpt",
+        )
+        if blocking
+        else None,
         Div(
             t("batch.verification_proposed_value").format(value=proposed_value),
             cls="vibe-doc-evidence-main",
@@ -12213,58 +12230,51 @@ def _validation_severity_label(issue: DocumentValidationIssue) -> str:
 
 
 def _validation_message_text(issue: DocumentValidationIssue) -> str:
-    """Return localized, sanitized validation issue copy."""
+    """Return localized consequence selected only from the stable issue code."""
 
-    message = issue.message.strip()
-    translations = {
-        "Multiple primary commercial invoice segments are selected.": t(
-            "batch.validation_multiple_primary_invoices"
-        ),
-        "No confirmed seller-to-buyer goods commercial invoice is selected.": t(
-            "batch.validation_missing_primary_invoice"
-        ),
-        "Only a seller-to-buyer goods commercial invoice can be used as the primary document.": t(
-            "batch.validation_invalid_primary_invoice"
-        ),
-        "Multiple commercial invoices were detected.": t(
-            "batch.validation_multiple_commercial_invoices"
-        ),
-    }
-    return _validation_clean_text(translations.get(message, message))
+    return localize_review_issue(issue.issue_id).consequence
 
 
 def _validation_action_text(issue: DocumentValidationIssue) -> str:
-    """Return localized, sanitized validation suggested action copy."""
+    """Return localized action selected only from the stable issue code."""
 
-    action = issue.suggested_action.strip()
-    translations = {
-        "Keep one primary invoice and set the others to supporting or ignore.": t(
-            "batch.validation_action_keep_one_primary"
-        ),
-        "Mark exactly one goods commercial invoice segment as primary.": t(
-            "batch.validation_action_mark_one_primary"
-        ),
-        "Change the segment role or document type before processing.": t(
-            "batch.validation_action_change_role"
-        ),
-        "Review conflicting source documents and confirm the correct value.": t(
-            "batch.validation_action_confirm_value"
-        ),
-    }
-    return _validation_clean_text(translations.get(action, action))
+    return localize_review_issue(issue.issue_id).action
 
 
 def _validation_meta_parts(issue: DocumentValidationIssue) -> list[str]:
-    """Return sanitized validation metadata without backend field paths."""
+    """Return localized document, field/row, and source-page context."""
 
-    parts: list[str] = []
-    document = _validation_clean_text(issue.document)
-    if document:
-        parts.append(document)
+    parts = [
+        f"{t_strict('batch.review_issue_document_label')}: "
+        f"{review_issue_document_label(_validation_clean_text(issue.document))}",
+        f"{t_strict('batch.review_issue_field_label')}: "
+        f"{review_issue_field_label(issue.field_key)}",
+    ]
     page_label = _page_range_text(issue.page_range)
     if page_label:
-        parts.append(f"{t('batch.validation_pages')} {page_label}")
+        parts.append(
+            f"{t_strict('batch.review_issue_pages_label')}: {page_label}"
+        )
     return parts
+
+
+def _review_issue_audit_details(issue_id: str, error_class: str = "") -> object:
+    """Render safe technical issue identity away from primary guidance."""
+
+    issue_code = stable_packet_review_issue_code(issue_id)
+    return Details(
+        Summary(t_strict("batch.review_issue_audit_details")),
+        Div(
+            f"{t_strict('batch.review_issue_code_label')}: {issue_code}",
+            cls="vibe-validation-meta",
+        ),
+        Div(
+            f"{t_strict('batch.review_issue_error_class_label')}: "
+            f"{error_class or review_issue_error_class(issue_id)}",
+            cls="vibe-validation-meta",
+        ),
+        cls="vibe-validation-audit",
+    )
 
 
 def ValidationSummaryPanel(
@@ -12309,7 +12319,11 @@ def ValidationSummaryPanel(
                     cls=f"vibe-validation-severity {severity_class}",
                 ),
                 Div(
-                    Div(_validation_message_text(issue), cls="vibe-validation-message"),
+                    Div(
+                        f"{t_strict('batch.review_issue_consequence_label')}: "
+                        f"{_validation_message_text(issue)}",
+                        cls="vibe-validation-message",
+                    ),
                     Div(
                         " | ".join(part for part in meta_parts if part),
                         cls="vibe-validation-meta",
@@ -12323,11 +12337,13 @@ def ValidationSummaryPanel(
                     if evidence_summary
                     else None,
                     Div(
-                        f"{t('batch.validation_suggested_action')}: {suggested_action}",
+                        f"{t_strict('batch.review_issue_action_label')}: "
+                        f"{suggested_action}",
                         cls="vibe-validation-action",
                     )
                     if suggested_action
                     else None,
+                    _review_issue_audit_details(issue.issue_id),
                     cls="vibe-validation-copy",
                 ),
                 cls="vibe-validation-issue",
@@ -12641,10 +12657,10 @@ def _packet_review_issue_cards(summary: PacketReviewSummary) -> list[PacketRevie
     if not cards:
         for section in summary.issue_sections:
             cards.extend(section.issues)
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, tuple[int, ...]]] = set()
     deduped: list[PacketReviewIssueCard] = []
     for card in cards:
-        key = (card.issue_id, card.field_key, _status_token(card.section))
+        key = packet_review_issue_identity(card)
         if key in seen:
             continue
         seen.add(key)
@@ -12721,19 +12737,33 @@ def _packet_review_issue_card(issue: PacketReviewIssueCard) -> object:
     """Render one packet review issue without exposing raw document text."""
 
     page_label = _page_range_text(issue.page_range)
+    guidance = localize_review_issue(issue.issue_id)
     meta_parts = [
-        f"Document: {issue.document}" if issue.document else "",
-        f"Pages: {page_label}" if page_label else "",
-        f"Field: {issue.field_key}" if issue.field_key else "",
+        f"{t_strict('batch.review_issue_document_label')}: "
+        f"{review_issue_document_label(issue.document)}",
+        f"{t_strict('batch.review_issue_field_label')}: "
+        f"{review_issue_field_label(issue.field_key)}",
+        f"{t_strict('batch.review_issue_pages_label')}: {page_label}"
+        if page_label
+        else "",
     ]
-    suggested_action = issue.suggested_action.strip()
     return Div(
         Span(
-            issue.severity.value.replace("_", " "),
+            _validation_severity_label(
+                DocumentValidationIssue(
+                    issue_id=issue.issue_id,
+                    severity=issue.severity,
+                    message="",
+                )
+            ),
             cls=f"vibe-validation-severity {_packet_review_severity_class(issue)}",
         ),
         Div(
-            Div(issue.message, cls="vibe-validation-message"),
+            Div(
+                f"{t_strict('batch.review_issue_consequence_label')}: "
+                f"{guidance.consequence}",
+                cls="vibe-validation-message",
+            ),
             Div(
                 " | ".join(part for part in meta_parts if part),
                 cls="vibe-validation-meta",
@@ -12741,11 +12771,13 @@ def _packet_review_issue_card(issue: PacketReviewIssueCard) -> object:
             if any(meta_parts)
             else None,
             Div(
-                f"Suggested action: {suggested_action}",
+                f"{t_strict('batch.review_issue_action_label')}: {guidance.action}",
                 cls="vibe-validation-meta",
-            )
-            if suggested_action
-            else None,
+            ),
+            _review_issue_audit_details(
+                issue.issue_id,
+                review_issue_error_class(issue.issue_id),
+            ),
             cls="vibe-validation-copy",
         ),
         cls="vibe-validation-issue",
@@ -13096,6 +13128,8 @@ def _packet_review_field_label(field_key: str) -> str:
     )
     if normalized in labels:
         return labels[normalized]
+    if get_lang() == "bg":
+        return t_strict("batch.review_issue_field_fallback")
     display_key = normalized.rsplit(".", 1)[-1]
     return _humanize_snake_case_display(display_key) or normalized
 

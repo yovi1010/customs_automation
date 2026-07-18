@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.i18n import t_strict
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.models import ClassificationResult, ConfidenceLevel, Item
@@ -154,3 +155,21 @@ async def test_generate_duty_breakdown_localized():
     # Bulgarian
     bg_breakdown = processor.valuator._generate_duty_breakdown(val_result, item, language="bg")
     assert "Базова Стойност" in bg_breakdown
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "batch.review_issue_document_label",
+        "batch.review_issue_field_label",
+        "batch.review_issue_consequence_label",
+        "batch.review_issue_action_label",
+        "batch.review_issue_generic_consequence",
+        "batch.review_issue_generic_action",
+    ],
+)
+def test_reviewer_issue_translation_keys_have_en_bg_parity(key: str) -> None:
+    """Trust-boundary issue copy must exist explicitly in both locales."""
+
+    assert t_strict(key, lang="en")
+    assert t_strict(key, lang="bg")

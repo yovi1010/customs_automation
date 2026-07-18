@@ -68,4 +68,9 @@ def test_packet_approval_gate_uses_localized_blocker_controls() -> None:
     assert "Блокери за одобрение" in html
     assert "Проверка за одобрение на пакета" in html
     assert "Отвори първото доказателство за действие" in html
+    assert "Synthetic material blocker." not in html
+    assert "Редове със стоки" in html
+    assert "Последствие:" in html
+    assert "Действие:" in html
+    assert "invoice_line_coverage_incomplete" in html
     assert 'data-approval-blocker-count="1"' in html
