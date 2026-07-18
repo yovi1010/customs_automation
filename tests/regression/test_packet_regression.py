@@ -209,6 +209,12 @@ async def test_set8_two_row_money_and_fail_closed_readiness_guardrails() -> None
     lines = snapshot["normalized_declaration_lines"]
 
     assert len(candidates) == len(lines) == 2
+    assert [row["line_id"] for row in candidates] == ["goods-001", "goods-002"]
+    assert [row["source_line_id"] for row in lines] == [
+        "goods-001",
+        "goods-002",
+    ]
+    assert len({row["source_line_id"] for row in lines}) == 2
     assert [(row["quantity"], row["unit"], row["value"]) for row in candidates] == [
         ("13.3", "MT", "10773.0 USD"),
         ("39.6", "MT", "31086.0 USD"),

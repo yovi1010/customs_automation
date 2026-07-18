@@ -7,6 +7,11 @@ from decimal import Decimal
 
 import pytest
 
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.declaration_valuation import (
+    DeclarationValuationShipmentInput,
+    value_declaration_lines,
+)
 from customs_assistant.batch.document_intelligence.models import (
     CountryDeclarationFacts,
     DeclarationFact,
@@ -20,18 +25,18 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     IncotermDeclarationFacts,
+    InsuranceAmountSemanticLevel,
+    InsuranceEvidence,
+    InsuranceMonetaryFact,
     InvoiceDeclarationFacts,
     PartyDeclarationFacts,
     TransportDeclarationFacts,
 )
-from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
-from customs_assistant.batch.declaration_valuation import (
-    DeclarationValuationShipmentInput,
-    value_declaration_lines,
-)
 from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem, SupportingDocContext
 from customs_assistant.batch.valuation import BatchValuator
+from customs_assistant.batch.valuation_readiness import build_method_a_evidence_profile
 from customs_assistant.core.duty_service import DutyResult
+from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.currency_service import CustomsExchangeRateQuote
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
@@ -107,6 +112,38 @@ class FixedDutyService:
 
         self.calls.append((taric_code, origin_country))
         return DutyResult(rate=0.0)
+
+
+def test_method_a_readiness_retains_insurance_source_evidence() -> None:
+    """Insurance facts remain auditable even though insured value is non-additive."""
+
+    bundle = _set1_bundle()
+    source = EvidenceProvenance(
+        source_document="insurance-certificate.pdf",
+        source_type=DocumentType.INSURANCE_CERTIFICATE.value,
+        field_path="insurance.insured_value",
+        excerpt="Insured Value: USD 46,044.90",
+        page_number=3,
+    )
+    bundle.valuation_evidence.insurance_documents = [
+        InsuranceEvidence(
+            insured_value=InsuranceMonetaryFact(
+                amount=EvidenceFact(
+                    key="insurance.insured_value",
+                    value="46,044.90 USD",
+                    provenance=[source],
+                ),
+                currency="USD",
+                semantic_level=InsuranceAmountSemanticLevel.INSURED_VALUE,
+            )
+        )
+    ]
+    job = _job(document_bundle=bundle)
+
+    profile = build_method_a_evidence_profile(item=_hostalen_item(), job=job)
+
+    assert profile is not None
+    assert any(ref.field_path == "insurance.insured_value" for ref in profile.evidence_refs)
 
 
 @pytest.mark.asyncio

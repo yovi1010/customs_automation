@@ -429,6 +429,23 @@ def test_pre_decision_shows_supporting_goods_candidates_for_reviewer_rescue() ->
         "Candidate from packing.pdf (packing_list): Synthetic resin grade A | qty 1000 KG"
     ]
 
+    ambiguous_bundle = bundle.model_copy(deep=True)
+    ambiguous_bundle.documents.append(
+        _record(
+            "packing.pdf",
+            DocumentType.PACKING_LIST,
+            DocumentRole.SUPPORTING_PACKING,
+        )
+    )
+    ambiguous_report = DocumentValidationEngine().validate_pre_decision(ambiguous_bundle)
+    ambiguous_issue = next(
+        item
+        for item in ambiguous_report.issues
+        if item.issue_id == "pre_decision_no_normalized_goods_lines"
+    )
+    assert "supporting-document candidates" not in ambiguous_issue.message
+    assert ambiguous_issue.evidence_snippets == []
+
 
 def test_review_only_store_fact_becomes_traceable_reviewer_rescue() -> None:
     """Review-only support stays visible without silently creating a declaration line."""
@@ -565,6 +582,60 @@ def test_pre_decision_allows_valid_primary_invoice_line() -> None:
 
     assert report.can_process is True
     assert not any(issue.issue_id.startswith("pre_decision_") for issue in report.issues)
+
+
+def test_document_approval_blocks_valid_legacy_line_until_extraction_is_checked() -> None:
+    """Processing success cannot bypass the stricter approval-run gate."""
+
+    bundle = _valid_primary_bundle(
+        declaration_facts=DeclarationFactBundle(
+            invoice=InvoiceDeclarationFacts(
+                total_amount=_fact("invoice.total_amount", DeclarationFactCategory.INVOICE, "100.00")
+            ),
+            currencies=CurrencyDeclarationFacts(
+                transaction_currency=_fact(
+                    "currency.transaction_currency",
+                    DeclarationFactCategory.CURRENCY,
+                    "EUR",
+                )
+            ),
+            goods=GoodsDeclarationFacts(
+                lines=[
+                    DeclarationGoodsLine(
+                        line_id="invoice-1",
+                        description=_anchored_fact(
+                            "goods[1].description",
+                            DeclarationFactCategory.GOODS,
+                            "Synthetic resin grade A",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        value=_anchored_fact(
+                            "goods[1].value",
+                            DeclarationFactCategory.GOODS,
+                            "100.00",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        currency=_anchored_fact(
+                            "goods[1].currency",
+                            DeclarationFactCategory.CURRENCY,
+                            "EUR",
+                            source_document="ci.pdf",
+                            source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                        ),
+                        source_document_type=DocumentType.COMMERCIAL_INVOICE,
+                    )
+                ]
+            ),
+        ),
+    )
+
+    report = DocumentValidationEngine().validate_for_approval(bundle)
+
+    assert report.can_process is False
+    assert report.status is DocumentValidationStatus.BLOCKED
+    assert any(issue.issue_id == "invoice_line_extraction_not_checked" for issue in report.issues)
 
 
 def test_validation_blocks_service_invoice_marked_primary() -> None:

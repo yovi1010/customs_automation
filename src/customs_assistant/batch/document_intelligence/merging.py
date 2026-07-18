@@ -17,8 +17,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentType,
 )
 from customs_assistant.batch.document_intelligence.source_priority import (
-    policy_explanation,
     SourceAuthorityDecision,
+    policy_explanation,
     source_authority_for_field,
     source_rank,
 )
@@ -54,12 +54,13 @@ def merge_declaration_fact_candidates(
     Args:
         field_key: Stable declaration field key.
         candidates: Candidate facts extracted from all documents.
-        source_types_by_document: Document type lookup keyed by source filename.
-        source_roles_by_document: Optional document role lookup keyed by
-            source filename, used to avoid false conflicts between a primary
-            goods invoice and legitimate supporting-document identifiers.
-        primary_source_documents: Source documents in the selected primary
-            commercial invoice scope.
+        source_types_by_document: Document type lookup keyed by immutable
+            document/segment ID. A unique filename key remains supported only
+            for historical facts without stable provenance.
+        source_roles_by_document: Optional document role lookup using the same
+            immutable-ID-first key policy.
+        primary_source_documents: Immutable source IDs in the selected primary
+            commercial invoice scope, or unique legacy names during migration.
 
     Returns:
         Merge result containing selected fact, alternatives, and conflict state.
@@ -102,8 +103,7 @@ def merge_declaration_fact_candidates(
                 key=lambda fact: _fact_sort_key(field_key, fact, source_types_by_document),
             ),
             source_priority_explanation=(
-                f"No authoritative source was available for {field_key}; "
-                "candidate facts were retained for audit."
+                f"No authoritative source was available for {field_key}; candidate facts were retained for audit."
             ),
         )
     selected = ranked[0]
@@ -111,11 +111,7 @@ def merge_declaration_fact_candidates(
     alternatives = [
         *ranked[1:],
         *sorted(
-            [
-                candidate
-                for candidate in candidate_copies
-                if id(candidate) not in selectable_ids
-            ],
+            [candidate for candidate in candidate_copies if id(candidate) not in selectable_ids],
             key=lambda fact: _fact_sort_key(field_key, fact, source_types_by_document),
         ),
     ]
@@ -167,7 +163,7 @@ def _fact_sort_key(
     """Return deterministic sort key for selecting a fact."""
 
     document_type = _fact_document_type(fact, source_types_by_document)
-    document_name = _fact_document_name(fact)
+    document_name = _fact_source_identity(fact)
     return (
         1 if is_missing_value(fact.value) else 0,
         source_rank(field_key, document_type),
@@ -186,9 +182,10 @@ def _fact_with_authority_metadata(
 ) -> DeclarationFact:
     """Attach source authority metadata to a fact's anchors and notes."""
 
-    source_document = _fact_document_name(fact)
+    source_document = _fact_source_identity(fact)
     document_type = _fact_document_type(fact, source_types_by_document)
     document_role = source_roles_by_document.get(source_document, DocumentRole.UNKNOWN)
+    unresolved_stable_source = _fact_has_stable_source(fact) and source_document not in source_types_by_document
     decision = source_authority_for_field(
         field_key,
         document_type,
@@ -211,6 +208,12 @@ def _fact_with_authority_metadata(
             fact.requires_confirmation = True
     elif decision.reason:
         fact.notes = _append_note(fact.notes, decision.reason)
+    if unresolved_stable_source:
+        fact.requires_confirmation = True
+        fact.notes = _append_note(
+            fact.notes,
+            "review: stable source ID is not present in the packet document index",
+        )
     return fact
 
 
@@ -223,7 +226,7 @@ def _source_authority_for_fact(
 ) -> SourceAuthorityDecision:
     """Return source authority for one candidate fact."""
 
-    source_document = _fact_document_name(fact)
+    source_document = _fact_source_identity(fact)
     return source_authority_for_field(
         field_key,
         _fact_document_type(fact, source_types_by_document),
@@ -258,8 +261,29 @@ def _fact_document_type(
 ) -> DocumentType:
     """Return the document type that supplied a fact."""
 
-    document_name = _fact_document_name(fact)
-    return source_types_by_document.get(document_name, DocumentType.UNKNOWN)
+    source_identity = _fact_source_identity(fact)
+    return source_types_by_document.get(source_identity, DocumentType.UNKNOWN)
+
+
+def _fact_source_identity(fact: DeclarationFact) -> str:
+    """Return an immutable source ID, with unique legacy name as fallback.
+
+    A stable identifier is authoritative when present. Deliberately do not
+    fall back to the display filename when that identifier is unknown to the
+    caller: doing so could borrow the type, role, or approval of a different
+    upload with the same name.
+    """
+
+    if not fact.anchors:
+        return ""
+    anchor = fact.anchors[0]
+    return anchor.source_document_id or anchor.source_segment_id or anchor.source_document
+
+
+def _fact_has_stable_source(fact: DeclarationFact) -> bool:
+    """Return whether provenance supplied an immutable source identifier."""
+
+    return any(anchor.source_document_id or anchor.source_segment_id for anchor in fact.anchors)
 
 
 def _fact_document_name(fact: DeclarationFact) -> str:
@@ -306,6 +330,8 @@ def _anchor_key(anchor: DeclarationSourceAnchor) -> tuple[object, ...]:
     """Return a comparable key for one anchor."""
 
     return (
+        anchor.source_document_id,
+        anchor.source_segment_id,
         anchor.source_document,
         anchor.source_type,
         anchor.field_path,
@@ -421,27 +447,20 @@ def _is_legitimate_cross_document_difference(
     """Return whether different source-document values should not be conflicts."""
 
     normalized_key = field_key.strip().casefold()
-    if (
-        normalized_key not in _DOCUMENT_SCOPED_INVOICE_FIELDS
-        and normalized_key not in _PRIMARY_COMMERCIAL_PARTY_FIELDS
-    ):
+    if normalized_key not in _DOCUMENT_SCOPED_INVOICE_FIELDS and normalized_key not in _PRIMARY_COMMERCIAL_PARTY_FIELDS:
         return False
-    selected_document = _fact_document_name(selected)
+    selected_document = _fact_source_identity(selected)
     selected_role = source_roles_by_document.get(selected_document, DocumentRole.UNKNOWN)
     selected_type = _fact_document_type(selected, source_types_by_document)
     if selected_role != _PRIMARY_INVOICE_ROLE and selected_type != DocumentType.COMMERCIAL_INVOICE:
         return False
 
     selected_value = _normalized_value(selected)
-    differing = [
-        fact
-        for fact in candidates
-        if _normalized_value(fact) != selected_value
-    ]
+    differing = [fact for fact in candidates if _normalized_value(fact) != selected_value]
     if not differing:
         return False
     for fact in differing:
-        source_document = _fact_document_name(fact)
+        source_document = _fact_source_identity(fact)
         role = source_roles_by_document.get(source_document, DocumentRole.UNKNOWN)
         document_type = _fact_document_type(fact, source_types_by_document)
         if normalized_key in _PRIMARY_COMMERCIAL_PARTY_FIELDS:

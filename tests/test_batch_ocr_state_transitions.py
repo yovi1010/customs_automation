@@ -243,17 +243,32 @@ def test_pdf_viewer_can_retry_initialization_after_dropdown_switch() -> None:
         ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
     ).read_text(encoding="utf-8")
 
-    assert "typeof window.__pdfViewers[fileId].init === 'function'" in main_source
+    assert "new CustomEvent('batch:pdf-activate'" in main_source
     assert "pane.style.setProperty('display', 'flex', 'important');" in main_source
     assert "swap.then(function() {" in main_source
     assert "window.switchVerifyTab(fileId, idx, total);" in main_source
     assert "window.restoreBatchReviewFields" in main_source
     assert "window.applyBatchVerifyMode" in main_source
-    assert "viewer.resizeToContainer" in main_source
+    assert "window.__pendingPdfActivations" in main_source
     assert "init:     function() {{ initViewer(); }}," in route_source
-    assert "preload:  function() {{ return preloadViewer(); }}," in route_source
-    assert "window.__prefetchBatchPdfViewers" in route_source
-    assert "requestAnimationFrame(function() {{ initViewer(); }});" not in route_source
+    assert "retry:    function() {{ return retryViewer(); }}," in route_source
+    assert "document.addEventListener('batch:pdf-activate'" in route_source
+    assert "requestAnimationFrame(function() {{ initViewer(); }});" in route_source
+
+
+def test_pdf_activation_dispatches_after_the_visible_pane_has_been_measured() -> None:
+    """Activation remains reliable when HTMX and inline scripts finish out of order."""
+
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    route_source = (
+        ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+    ).read_text(encoding="utf-8")
+
+    assert "new CustomEvent('batch:pdf-activate'" in main_source
+    assert "document.addEventListener('batch:pdf-activate'" in route_source
+    assert "detail.fileId" in route_source
+    assert "pane.getAttribute('data-pdf-file-id')" in route_source
+    assert "pane.getAttribute('data-pdf-url')" in route_source
 
 
 def test_verification_layout_keeps_document_panes_tall_and_page_scrollable() -> None:
@@ -303,8 +318,8 @@ def test_pdf_zoom_remeasures_visible_container_before_rendering() -> None:
     assert "var nextFitScale = size.width / natural.width;" in route_source
     assert "updateZoomLabel(); resizeToContainer(true);" in route_source
     assert "ensurePdfLoaded().then(function()" in route_source
-    assert "window.__pdfPrefetchRunning" in route_source
-    assert "Math.min(ids.length, 3)" in route_source
+    assert "if (loadPromise) return loadPromise;" in route_source
+    assert "function retryViewer()" in route_source
     assert "justify-content: flex-start !important;" in css
     assert "flex: 0 0 auto !important;" in css
     assert "max-width: none !important;" in css

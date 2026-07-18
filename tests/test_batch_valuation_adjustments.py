@@ -175,6 +175,26 @@ async def test_structured_freight_and_insurance_do_not_double_count_dedicated_fi
 
 
 @pytest.mark.asyncio
+async def test_legacy_insured_value_text_cannot_become_insurance_cost() -> None:
+    """A coverage limit in legacy supporting context blocks instead of adding."""
+
+    engine = RecordingValuationEngine()
+    result = await BatchValuator(engine).valuate_item(
+        _item(),
+        job=_job(
+            SupportingDocContext(
+                insurance_cost="Insured Value: USD 46,044.90",
+            )
+        ),
+        language="en",
+    )
+
+    assert engine.call_count == 0
+    assert result.customs_value is None
+    assert "insurance_premium_or_cost" in result.missing_information
+
+
+@pytest.mark.asyncio
 async def test_explicitly_absent_legacy_adjustment_text_does_not_block() -> None:
     """Legacy text fields that state absence must not become blockers."""
 

@@ -649,8 +649,8 @@ def test_addable_freight_ledger_marks_unconsumed_candidates_for_review() -> None
     assert "not consumed" in freight[1].reason.casefold()
 
 
-def test_addable_insurance_ledger_marks_unconsumed_candidates_for_review() -> None:
-    """Only insurance consumed by deterministic mapping is labeled included."""
+def test_untyped_insurance_ledger_keeps_all_candidates_out_of_arithmetic() -> None:
+    """Legacy amounts need semantic and inclusion review before consumption."""
 
     shipment = declaration_valuation_shipment_input_from_bundle(
         _bundle(
@@ -673,9 +673,11 @@ def test_addable_insurance_ledger_marks_unconsumed_candidates_for_review() -> No
         if decision.section_key == "insurance"
         and decision.source_field == "valuation.insurance_amount"
     ]
-    assert shipment.insurance_cost == Decimal("25.00")
+    assert shipment.insurance_cost is None
     assert len(insurance) == 2
-    assert insurance[0].decision == "include"
+    assert insurance[0].decision == "review_required"
+    assert insurance[0].amount_semantic_level == "premium_or_cost"
+    assert insurance[0].inclusion_decision == "pending"
     assert insurance[1].decision == "review_required"
     assert insurance[1].review_required is True
     assert "not consumed" in insurance[1].reason.casefold()

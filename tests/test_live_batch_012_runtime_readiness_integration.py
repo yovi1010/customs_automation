@@ -84,8 +84,8 @@ def test_readiness_endpoint_returns_503_when_no_report_exists(monkeypatch) -> No
     assert b'"production_ready":false' in response.body
 
 
-def test_failed_refresh_clears_green_report_and_marks_health_failing(monkeypatch) -> None:
-    """A refresh failure must not leave an old production-ready response green."""
+def test_failed_refresh_marks_last_report_stale_and_health_failing(monkeypatch) -> None:
+    """A refresh failure keeps last-checked evidence without leaving it green."""
 
     import app.main as main
 
@@ -98,12 +98,20 @@ def test_failed_refresh_clears_green_report_and_marks_health_failing(monkeypatch
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("synthetic private path")),
     )
 
-    assert main._refresh_runtime_readiness() is None
-    assert main._runtime_readiness_report is None
+    stale = main._refresh_runtime_readiness()
+    assert stale is not None
+    assert main._runtime_readiness_report is stale
+    assert stale.production_ready is False
+    assert stale.freshness.value == "stale"
     aggregate = registry.get("platform.readiness")
     assert aggregate is not None
     assert aggregate.status is HealthStatus.FAILING
+    assert aggregate.metadata == {
+        "error_class": "RuntimeError",
+        "stale_report_available": True,
+    }
     assert "synthetic private path" not in aggregate.message
+    assert "synthetic private path" not in repr(aggregate.metadata)
 
 
 def test_batch_page_keeps_readiness_banner_outside_swapped_workflow(monkeypatch) -> None:

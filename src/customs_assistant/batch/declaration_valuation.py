@@ -8,13 +8,15 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationGoodsLine,
     DocumentBundle,
     DocumentType,
+    InsuranceInclusionDecision,
+    InsuranceMonetaryFact,
     SupportingDocumentEvidenceItem,
     SupportingEvidenceBucket,
 )
@@ -38,6 +40,8 @@ from customs_assistant.valuation.freight_policy import apply_unsplit_freight_pol
 
 if TYPE_CHECKING:
     from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+    from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink
+    from customs_assistant.batch.document_intelligence.models import DocumentRecord
     from customs_assistant.core.models import EvidenceFact
 
 
@@ -299,7 +303,14 @@ class _FreightMapping:
 @dataclass(frozen=True)
 class _InsuranceMapping:
     insurance_cost: Decimal | None = None
-    status: str = "missing"
+    status: Literal[
+        "confirmed_zero",
+        "premium_observed",
+        "included_in_price",
+        "excluded",
+        "missing",
+        "needs_review",
+    ] = "missing"
     notes: tuple[str, ...] = ()
 
 
@@ -375,7 +386,19 @@ def transport_route_legs_from_bundle(bundle: DocumentBundle) -> list[ShipmentRou
 
     explicit = ordered_transport_route_legs(bundle.declaration_facts.transport.route_legs)
     if explicit:
-        return explicit
+        if not _bundle_has_route_authority_context(bundle):
+            return explicit
+        approved_explicit: list[ShipmentRouteLeg] = []
+        for leg in explicit:
+            if not leg.evidence:
+                approved_explicit.append(leg)
+                continue
+            source_identities = {_provenance_source_identity_for_bundle(bundle, evidence) for evidence in leg.evidence}
+            if "" in source_identities or not source_identities:
+                continue
+            if all(_route_source_is_approved(bundle, source_identity) for source_identity in source_identities):
+                approved_explicit.append(leg)
+        return ordered_transport_route_legs(approved_explicit)
 
     transport = bundle.declaration_facts.transport
     facts = [
@@ -386,27 +409,24 @@ def transport_route_legs_from_bundle(bundle: DocumentBundle) -> list[ShipmentRou
             transport.route_to,
             *bundle.declaration_facts.alternatives,
         )
-        if fact is not None
-        and fact.key in {"transport.mode", "transport.route_from", "transport.route_to"}
+        if fact is not None and fact.key in {"transport.mode", "transport.route_from", "transport.route_to"}
     ]
     by_document: dict[str, dict[str, DeclarationFact]] = {}
     for fact in facts:
-        source_document = fact.anchors[0].source_document if fact.anchors else ""
-        if not source_document:
+        source_identity = _fact_source_identity_for_bundle(bundle, fact)
+        if not source_identity:
             continue
-        by_document.setdefault(source_document, {}).setdefault(fact.key, fact)
+        if not _route_source_is_approved(bundle, source_identity):
+            continue
+        by_document.setdefault(source_identity, {}).setdefault(fact.key, fact)
 
     derived: list[ShipmentRouteLeg] = []
-    for source_document, document_facts in sorted(by_document.items()):
+    for source_identity, document_facts in sorted(by_document.items()):
         mode_text = _fact_text(document_facts.get("transport.mode")) or ""
         origin = _fact_text(document_facts.get("transport.route_from")) or ""
         destination = _fact_text(document_facts.get("transport.route_to")) or ""
-        identity = "\x1f".join((source_document, mode_text, origin, destination))
-        evidence = [
-            anchor.to_provenance()
-            for fact in document_facts.values()
-            for anchor in fact.anchors
-        ]
+        identity = "\x1f".join((source_identity, mode_text, origin, destination))
+        evidence = [anchor.to_provenance() for fact in document_facts.values() for anchor in fact.anchors]
         derived.append(
             ShipmentRouteLeg(
                 leg_id=f"route-leg-{sha256(identity.encode('utf-8')).hexdigest()[:12]}",
@@ -422,6 +442,153 @@ def transport_route_legs_from_bundle(bundle: DocumentBundle) -> list[ShipmentRou
     return _order_connected_route_legs(derived)
 
 
+def _fact_source_identity_for_bundle(
+    bundle: DocumentBundle,
+    fact: DeclarationFact,
+) -> str:
+    """Resolve one fact source without trusting an ambiguous display name."""
+
+    stable_identities = {
+        identifier
+        for anchor in fact.anchors
+        for identifier in (
+            anchor.source_document_id,
+            anchor.source_segment_id,
+        )
+        if identifier
+    }
+    if stable_identities:
+        if not bundle.documents:
+            return next(iter(stable_identities)) if len(stable_identities) == 1 else ""
+        resolved_records: list[DocumentRecord] = []
+        for stable_identity in stable_identities:
+            matches = [
+                record for record in bundle.documents if stable_identity in {record.document_id, record.segment_id}
+            ]
+            if len(matches) != 1:
+                return ""
+            if all(record is not matches[0] for record in resolved_records):
+                resolved_records.append(matches[0])
+        if len(resolved_records) != 1:
+            return ""
+        return resolved_records[0].document_id or resolved_records[0].segment_id
+    display_names = {anchor.source_document for anchor in fact.anchors if anchor.source_document}
+    if len(display_names) != 1:
+        return ""
+    source_document = next(iter(display_names))
+    if not bundle.documents:
+        return source_document
+    matches = [
+        record
+        for record in bundle.documents
+        if record.filename == source_document and not (record.document_id or record.segment_id)
+    ]
+    if len(matches) != 1:
+        # Legacy filename-only evidence is review-only when more than one
+        # upload can own the name; do not derive an applicable route leg.
+        return ""
+    record = matches[0]
+    return record.document_id or record.segment_id or source_document
+
+
+def _provenance_source_identity_for_bundle(
+    bundle: DocumentBundle,
+    evidence: EvidenceProvenance,
+) -> str:
+    """Resolve explicit route evidence to exactly one packet document."""
+
+    stable_ids = {
+        identifier
+        for identifier in (
+            evidence.source_document_id,
+            evidence.source_segment_id,
+        )
+        if identifier
+    }
+    if stable_ids:
+        matches = [
+            record
+            for record in bundle.documents
+            if stable_ids <= {identifier for identifier in (record.document_id, record.segment_id) if identifier}
+        ]
+        if len(matches) != 1:
+            return ""
+        record = matches[0]
+        return record.document_id or record.segment_id
+    if not evidence.source_document:
+        return ""
+    matches = [
+        record
+        for record in bundle.documents
+        if record.filename == evidence.source_document and not (record.document_id or record.segment_id)
+    ]
+    if len(matches) != 1:
+        return ""
+    record = matches[0]
+    return record.document_id or record.segment_id or evidence.source_document
+
+
+def _route_source_is_approved(
+    bundle: DocumentBundle,
+    source_identity: str,
+) -> bool:
+    """Require approved graph scope before promoting a packet route fact."""
+
+    if not _bundle_has_route_authority_context(bundle):
+        return True
+    graph = bundle._resolved_entity_graph()
+    source_records = [
+        record for record in bundle.documents if source_identity in {record.document_id, record.segment_id}
+    ]
+    if len(source_records) != 1:
+        return False
+    source_record = source_records[0]
+    source_document_ids = {
+        identifier for identifier in (source_record.document_id, source_record.segment_id) if identifier
+    }
+    source_entity_ids = {
+        *source_document_ids,
+        *(entity.entity_id for entity in graph.entities if entity.source_document_id in source_document_ids),
+    }
+    primary_document_ids = {
+        identifier
+        for identifier in (
+            bundle.primary_goods_document_id,
+            *(
+                record.document_id or record.segment_id
+                for record in bundle.documents
+                if record.role.value == "primary_goods_invoice"
+            ),
+        )
+        if identifier
+    }
+    if not primary_document_ids:
+        return False
+    primary_entity_ids = {
+        *primary_document_ids,
+        *(entity.entity_id for entity in graph.entities if entity.source_document_id in primary_document_ids),
+    }
+    approved_links = [
+        link
+        for link in graph.links
+        if link.decision.value == "approved"
+        and link.shipment_linkage == "primary_current_shipment"
+        and bool({"transport", "valuation"} & set(link.usable_for))
+    ]
+    return _graph_entities_connected(
+        source_entity_ids,
+        primary_entity_ids,
+        approved_links,
+    )
+
+
+def _bundle_has_route_authority_context(bundle: DocumentBundle) -> bool:
+    """Return whether route facts require packet graph authorization."""
+
+    graph = bundle._resolved_entity_graph()
+    return bool(bundle.documents or graph.links or graph.migration_issues)
+
+
 def _order_connected_route_legs(legs: list[ShipmentRouteLeg]) -> list[ShipmentRouteLeg]:
     """Order derived legs by endpoint continuity with stable fallback ordering."""
 
@@ -434,29 +601,18 @@ def _order_connected_route_legs(legs: list[ShipmentRouteLeg]) -> list[ShipmentRo
         if not ordered:
             destinations = {leg.destination.casefold().strip() for leg in remaining if leg.destination}
             start = next(
-                (
-                    leg
-                    for leg in remaining
-                    if leg.origin and leg.origin.casefold().strip() not in destinations
-                ),
+                (leg for leg in remaining if leg.origin and leg.origin.casefold().strip() not in destinations),
                 remaining[0],
             )
         else:
             endpoint = ordered[-1].destination.casefold().strip()
             start = next(
-                (
-                    leg
-                    for leg in remaining
-                    if endpoint and leg.origin.casefold().strip() == endpoint
-                ),
+                (leg for leg in remaining if endpoint and leg.origin.casefold().strip() == endpoint),
                 remaining[0],
             )
         remaining.remove(start)
         ordered.append(start)
-    return [
-        leg.model_copy(update={"sequence": index}, deep=True)
-        for index, leg in enumerate(ordered, 1)
-    ]
+    return [leg.model_copy(update={"sequence": index}, deep=True) for index, leg in enumerate(ordered, 1)]
 
 
 def _transport_mode(value: str) -> str:
@@ -518,12 +674,7 @@ def _charge_route_context(
         leg
         for leg in ordered
         if leg.leg_id.casefold() in text
-        or (
-            leg.origin
-            and leg.destination
-            and leg.origin.casefold() in text
-            and leg.destination.casefold() in text
-        )
+        or (leg.origin and leg.destination and leg.origin.casefold() in text and leg.destination.casefold() in text)
     ]
     if len(matches) != 1:
         if len(ordered) != 1:
@@ -677,7 +828,12 @@ def _valuation_charge_decisions_from_bundle(
         (
             index
             for index, candidate in enumerate(freight_candidates)
-            if _charge_association(bundle, candidate.source_document).status == "linked"
+            if _charge_association(
+                bundle,
+                candidate.source_document,
+                evidence_refs=candidate.evidence_refs,
+            ).status
+            == "linked"
         ),
         None,
     )
@@ -705,11 +861,17 @@ def _valuation_charge_decisions_from_bundle(
         (
             index
             for index, candidate in enumerate(insurance_candidates)
-            if _charge_association(bundle, candidate.source_document).status == "linked"
+            if _charge_association(
+                bundle,
+                candidate.source_document,
+                evidence_refs=candidate.evidence_refs,
+            ).status
+            == "linked"
         ),
         None,
     )
     for index, insurance in enumerate(insurance_candidates):
+        typed_insurance = _typed_insurance_amount_for_candidate(bundle, insurance)
         decisions.append(
             _insurance_charge_decision(
                 insurance,
@@ -719,6 +881,11 @@ def _valuation_charge_decisions_from_bundle(
                 multiple=len(insurance_candidates) > 1,
                 consumed=index == first_linked_insurance_index,
                 route_legs=route_legs,
+                inclusion_decision=(
+                    typed_insurance.inclusion_decision
+                    if typed_insurance is not None
+                    else InsuranceInclusionDecision.PENDING
+                ),
             )
         )
 
@@ -728,7 +895,7 @@ def _valuation_charge_decisions_from_bundle(
     for index, item in enumerate(supporting_items):
         if item.source_document_type != DocumentType.SERVICE_INVOICE:
             continue
-        source_key = item.source_document or f"unlinked-service-{index}"
+        source_key = _supporting_item_source_identity(item) or f"unlinked-service-{index}"
         service_items_by_source.setdefault(source_key, []).append(item)
     for source_key, source_items in service_items_by_source.items():
         source_currency = supporting_currencies.get(source_key) or currency
@@ -756,7 +923,7 @@ def _valuation_charge_decisions_from_bundle(
             continue
         decision = _supporting_charge_decision(
             item,
-            fallback_currency=(supporting_currencies.get(item.source_document) or currency),
+            fallback_currency=(supporting_currencies.get(_supporting_item_source_identity(item)) or currency),
             transaction_currency=currency,
             route_legs=route_legs,
         )
@@ -768,8 +935,15 @@ def _valuation_charge_decisions_from_bundle(
 def _charge_association(
     bundle: DocumentBundle,
     source_document: str,
+    *,
+    evidence_refs: tuple[EvidenceProvenance, ...] | list[EvidenceProvenance] = (),
 ) -> _ChargeAssociation:
-    """Resolve one charge source against the selected packet transaction."""
+    """Resolve one charge source against the selected packet transaction.
+
+    Immutable provenance identifiers are authoritative. A display filename is
+    accepted only as a unique legacy migration key; duplicate names are never
+    allowed to borrow another upload's approved valuation link.
+    """
 
     transaction_id = bundle.primary_goods_document_id or bundle.bundle_id or "unscoped-transaction"
     if not bundle.documents:
@@ -785,34 +959,66 @@ def _charge_association(
             reason="Charge source document is missing and cannot be linked to the selected transaction.",
         )
 
+    stable_source_ids = {
+        identifier
+        for evidence in evidence_refs
+        for identifier in (
+            evidence.source_document_id,
+            evidence.source_segment_id,
+        )
+        if identifier
+    }
+    if stable_source_ids:
+        records: list[DocumentRecord] = []
+        for stable_source_id in stable_source_ids:
+            matches = [
+                record for record in bundle.documents if stable_source_id in {record.document_id, record.segment_id}
+            ]
+            if len(matches) != 1:
+                return _ChargeAssociation(
+                    transaction_id=transaction_id,
+                    status="review_required",
+                    reason="Stable charge source ID does not resolve to exactly one packet document.",
+                )
+            if all(record is not matches[0] for record in records):
+                records.append(matches[0])
+    else:
+        records = [
+            record
+            for record in bundle.documents
+            if source_document in {record.filename, record.parent_filename}
+        ]
+        if len(records) > 1:
+            return _ChargeAssociation(
+                transaction_id=transaction_id,
+                status="review_required",
+                reason=("Legacy charge filename is ambiguous across packet documents; reviewer linkage is required."),
+            )
+    if len(records) != 1:
+        reason = (
+            "Charge evidence resolves to multiple source documents; linkage is ambiguous."
+            if records
+            else "Charge source is missing or ambiguous and has no unique legacy document mapping."
+        )
+        return _ChargeAssociation(
+            transaction_id=transaction_id,
+            status="review_required",
+            reason=reason,
+        )
+    source_record = records[0]
+    source_ids = {identifier for identifier in (source_record.document_id, source_record.segment_id) if identifier}
     primary_scope = set(bundle.primary_invoice_scope_documents(include_adjustments=True))
-    records = [
-        record
-        for record in bundle.documents
-        if source_document
-        in {
-            record.filename,
-            record.parent_filename,
-            record.document_id,
-            record.segment_id,
-        }
-    ]
-    if source_document in primary_scope or any(
-        record.document_id == bundle.primary_goods_document_id
-        or record.role.value == "primary_goods_invoice"
-        for record in records
+    if (
+        source_record.document_id == bundle.primary_goods_document_id
+        or source_record.segment_id == bundle.primary_goods_document_id
+        or source_record.role.value == "primary_goods_invoice"
+        or (not stable_source_ids and source_document in primary_scope)
     ):
         return _ChargeAssociation(
             transaction_id=transaction_id,
             status="linked",
             reason="Source belongs to the selected primary invoice scope.",
         )
-    source_ids = {
-        identifier
-        for record in records
-        for identifier in (record.document_id, record.segment_id)
-        if identifier
-    }
     if not source_ids or not bundle.primary_goods_document_id:
         return _ChargeAssociation(
             transaction_id=transaction_id,
@@ -820,28 +1026,53 @@ def _charge_association(
             reason="No stable document link associates this charge with the selected transaction.",
         )
 
-    links = [
+    graph = bundle._resolved_entity_graph()
+    source_entity_ids = {
+        *source_ids,
+        *(entity.entity_id for entity in graph.entities if entity.source_document_id in source_ids),
+    }
+    primary_document_ids = {
+        identifier
+        for identifier in (
+            bundle.primary_goods_document_id,
+            *(
+                record.document_id or record.segment_id
+                for record in bundle.documents
+                if record.role.value == "primary_goods_invoice"
+            ),
+        )
+        if identifier
+    }
+    primary_entity_ids = {
+        *primary_document_ids,
+        *(entity.entity_id for entity in graph.entities if entity.source_document_id in primary_document_ids),
+    }
+    approved_links = [
         link
-        for link in bundle._resolved_entity_graph().links
-        if bundle.primary_goods_document_id in {link.source_entity_id, link.target_entity_id}
-        and bool(source_ids & {link.source_entity_id, link.target_entity_id})
-    ]
-    approved = [
-        link
-        for link in links
+        for link in graph.links
         if link.decision.value == "approved"
         and "valuation" in link.usable_for
         and link.shipment_linkage == "primary_current_shipment"
     ]
-    if approved:
+    if _graph_entities_connected(
+        source_entity_ids,
+        primary_entity_ids,
+        approved_links,
+    ):
         return _ChargeAssociation(
             transaction_id=transaction_id,
             status="linked",
             reason="Approved valuation link associates the source with the selected transaction.",
         )
+    direct_links = [
+        link
+        for link in graph.links
+        if (link.source_entity_id in source_entity_ids and link.target_entity_id in primary_entity_ids)
+        or (link.target_entity_id in source_entity_ids and link.source_entity_id in primary_entity_ids)
+    ]
     rejected = [
         link
-        for link in links
+        for link in direct_links
         if link.decision.value == "rejected" or link.shipment_linkage != "primary_current_shipment"
     ]
     if rejected:
@@ -855,8 +1086,38 @@ def _charge_association(
     return _ChargeAssociation(
         transaction_id=transaction_id,
         status="review_required",
-        reason="Document relationship or valuation usability requires reviewer confirmation.",
+        reason="No stable document link approved for valuation associates the source with the selected transaction.",
     )
+
+
+def _graph_entities_connected(
+    source_entity_ids: set[str],
+    target_entity_ids: set[str],
+    links: list[EntityGraphLink],
+) -> bool:
+    """Return whether approved links connect either stable entity set."""
+
+    if source_entity_ids & target_entity_ids:
+        return True
+    adjacency: dict[str, set[str]] = {}
+    for link in links:
+        source_id = link.source_entity_id
+        target_id = link.target_entity_id
+        if not source_id or not target_id:
+            continue
+        adjacency.setdefault(source_id, set()).add(target_id)
+        adjacency.setdefault(target_id, set()).add(source_id)
+    pending = list(source_entity_ids)
+    visited = set(source_entity_ids)
+    while pending:
+        entity_id = pending.pop()
+        for neighbour in adjacency.get(entity_id, set()):
+            if neighbour in target_entity_ids:
+                return True
+            if neighbour not in visited:
+                visited.add(neighbour)
+                pending.append(neighbour)
+    return False
 
 
 def _apply_charge_association(
@@ -865,7 +1126,11 @@ def _apply_charge_association(
 ) -> DeclarationValuationChargeDecision:
     """Apply transaction linkage as a fail-closed charge-ledger boundary."""
 
-    association = _charge_association(bundle, decision.source_document)
+    association = _charge_association(
+        bundle,
+        decision.source_document,
+        evidence_refs=decision.evidence_refs,
+    )
     updates: dict[str, object] = {
         "transaction_id": association.transaction_id,
         "association_status": association.status,
@@ -886,16 +1151,35 @@ def _apply_charge_association(
         )
     elif association.status == "excluded":
         reason = f"{decision.reason} {association.reason}"
+        preserve_reviewer_visible_candidate = (
+            "pre-entry" in decision.reason
+            and "post-entry" in decision.reason
+            and (
+                decision.review_required
+                or any(
+                    candidate == "review_required"
+                    for candidate in (
+                        decision.decision,
+                        decision.customs_value_decision,
+                        decision.import_vat_decision,
+                    )
+                )
+            )
+        )
         updates.update(
-            decision="exclude",
+            decision="review_required" if preserve_reviewer_visible_candidate else "exclude",
             reason=reason,
-            review_required=False,
-            customs_value_decision="exclude",
-            import_vat_decision="exclude",
+            review_required=preserve_reviewer_visible_candidate,
+            customs_value_decision=(
+                "review_required" if preserve_reviewer_visible_candidate else "exclude"
+            ),
+            import_vat_decision=(
+                "review_required" if preserve_reviewer_visible_candidate else "exclude"
+            ),
             customs_value_reason=reason,
             import_vat_reason=reason,
-            customs_value_review_required=False,
-            import_vat_review_required=False,
+            customs_value_review_required=preserve_reviewer_visible_candidate,
+            import_vat_review_required=preserve_reviewer_visible_candidate,
         )
     return decision.model_copy(update=updates, deep=True)
 
@@ -913,10 +1197,7 @@ def _has_structured_service_ledger_fields(
         "route_leg",
         "service_currency",
     )
-    return any(
-        any(token in item.field_key.casefold() for token in structured_tokens)
-        for item in items
-    )
+    return any(any(token in item.field_key.casefold() for token in structured_tokens) for item in items)
 
 
 def _supporting_service_charge_decision(
@@ -964,7 +1245,7 @@ def _supporting_service_charge_decision(
         for item in ordered
         if item.value is not None and str(item.value) != ""
     )
-    provenance = [record for item in ordered for record in item.provenance]
+    provenance = [record for item in ordered for record in _supporting_item_provenance(item)]
     synthetic = primary.model_copy(
         update={
             "value": combined_text,
@@ -992,19 +1273,11 @@ def _supporting_service_charge_decision(
     net_amount = net.amount if net is not None else decision.amount
     gross_amount = gross.amount if gross is not None else None
     tax_amount = tax.amount if tax is not None else decision.tax_amount
-    tax_currency = (
-        tax.currency
-        if tax is not None
-        else decision.tax_currency
-    )
+    tax_currency = tax.currency if tax is not None else decision.tax_currency
     return decision.model_copy(
         update={
             "amount": net_amount,
-            "currency": (
-                net.currency
-                if net is not None and net.currency
-                else decision.currency
-            ),
+            "currency": (net.currency if net is not None and net.currency else decision.currency),
             "net_amount": net_amount,
             "gross_amount": gross_amount,
             "service_scope": scope,
@@ -1028,8 +1301,7 @@ def _supporting_service_money(
         (
             candidate
             for candidate in items
-            if token in candidate.field_key.casefold()
-            and "currency" not in candidate.field_key.casefold()
+            if token in candidate.field_key.casefold() and "currency" not in candidate.field_key.casefold()
         ),
         None,
     )
@@ -1046,13 +1318,19 @@ def _service_fact_order(item: SupportingDocumentEvidenceItem) -> tuple[int, str]
 
     field = item.field_key.casefold()
     order = (
-        0 if "net" in field else
-        1 if "tax" in field else
-        2 if "gross" in field or "total" in field else
-        3 if "currency" in field else
-        4 if "scope" in field else
-        5 if "route_leg" in field else
-        6
+        0
+        if "net" in field
+        else 1
+        if "tax" in field
+        else 2
+        if "gross" in field or "total" in field
+        else 3
+        if "currency" in field
+        else 4
+        if "scope" in field
+        else 5
+        if "route_leg" in field
+        else 6
     )
     return order, field
 
@@ -1060,10 +1338,12 @@ def _service_fact_order(item: SupportingDocumentEvidenceItem) -> tuple[int, str]
 def _dedupe_provenance(records: list[EvidenceProvenance]) -> list[EvidenceProvenance]:
     """Return source provenance in stable order without duplicate anchors."""
 
-    seen: set[tuple[str, str, str, str, int | None, int | None]] = set()
+    seen: set[tuple[str, str, str, str, str, str, int | None, int | None]] = set()
     result: list[EvidenceProvenance] = []
     for record in records:
         key = (
+            record.source_document_id,
+            record.source_segment_id,
             record.source_document,
             record.source_type,
             record.field_path,
@@ -1179,11 +1459,7 @@ def _freight_charge_decision(
             if route_allocation_required
             else "eu_border"
         ),
-        first_destination_scope=(
-            route_context.first_destination_scope
-            if route_context.route_leg_id
-            else "unknown"
-        ),
+        first_destination_scope=(route_context.first_destination_scope if route_context.route_leg_id else "unknown"),
         evidence_refs=list(freight.evidence_refs),
         customs_value_decision=(
             "already_included"
@@ -1231,6 +1507,7 @@ def _insurance_charge_decision(
     multiple: bool,
     consumed: bool,
     route_legs: list[ShipmentRouteLeg],
+    inclusion_decision: InsuranceInclusionDecision = InsuranceInclusionDecision.PENDING,
 ) -> DeclarationValuationChargeDecision:
     """Build one source-backed insurance treatment decision."""
 
@@ -1277,6 +1554,11 @@ def _insurance_charge_decision(
     insured_value = _insurance_fact_is_insured_amount(insurance)
     currency_conflict = bool(currency and insurance.currency and insurance.currency != currency)
     unconsumed = not border_insurance_included and not price_includes_insurance and not consumed
+    inclusion_pending = inclusion_decision is InsuranceInclusionDecision.PENDING
+    inclusion_excluded = inclusion_decision is InsuranceInclusionDecision.EXCLUDE
+    explicitly_included = inclusion_decision is InsuranceInclusionDecision.INCLUDE
+    explicitly_already_included = inclusion_decision is InsuranceInclusionDecision.ALREADY_INCLUDED
+    evidence_confirmation_pending = insurance.requires_confirmation and inclusion_pending
     reason = _charge_evidence_reason(
         (
             "CIF/CIP price to the named EU place already includes the insurance premium, so do not add it again."
@@ -1288,6 +1570,8 @@ def _insurance_charge_decision(
             if incoterm_scope_review and not insured_value
             else "Confirm that the source amount is an insurance premium rather than the insured goods value."
             if insured_value
+            else "Confirm whether this insurance premium should be included, excluded, or treated as already included."
+            if inclusion_pending
             else "Insurance to the EU border is an Article 71 addition when not included in price."
         ),
         insurance,
@@ -1313,15 +1597,22 @@ def _insurance_charge_decision(
         decision=(
             "review_required"
             if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            else "exclude"
+            if inclusion_excluded
             else "already_included"
-            if border_insurance_included
+            if border_insurance_included or explicitly_already_included
+            else "review_required"
+            if inclusion_pending
             else "include"
+            if explicitly_included
+            else "review_required"
         ),
         reason=reason,
         legal_category="UCC Article 71(1)(e)(i)",
         review_required=(
             insured_value
-            or insurance.requires_confirmation
+            or inclusion_pending
+            or evidence_confirmation_pending
             or currency_conflict
             or unconsumed
             or incoterm_scope_review
@@ -1335,27 +1626,52 @@ def _insurance_charge_decision(
         border_scope=(route_context.border_scope if route_context.route_leg_id else "eu_border"),
         first_destination_scope=route_context.first_destination_scope,
         evidence_refs=list(insurance.evidence_refs),
+        amount_semantic_level="insured_value" if insured_value else "premium_or_cost",
+        inclusion_decision=(
+            "pending"
+            if insured_value
+            else "exclude"
+            if inclusion_excluded
+            else "already_included"
+            if border_insurance_included or explicitly_already_included
+            else "pending"
+            if inclusion_pending
+            else "include"
+        ),
         customs_value_decision=(
             "review_required"
             if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            else "exclude"
+            if inclusion_excluded
             else "already_included"
-            if border_insurance_included
+            if border_insurance_included or explicitly_already_included
+            else "review_required"
+            if inclusion_pending
             else "include"
+            if explicitly_included
+            else "review_required"
         ),
         import_vat_decision=(
             "review_required"
             if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            else "exclude"
+            if inclusion_excluded
+            else "already_included"
+            if border_insurance_included or explicitly_already_included
+            else "review_required"
+            if inclusion_pending
             else "already_included"
         ),
         customs_value_reason=reason,
         import_vat_reason=(
             "Confirm the source is an insurance premium and verify its import-VAT treatment."
-            if insured_value or currency_conflict or unconsumed or incoterm_scope_review
+            if insured_value or inclusion_pending or currency_conflict or unconsumed or incoterm_scope_review
             else "The insurance is already represented in customs value and must not be added twice to import VAT."
         ),
         customs_value_review_required=(
             insured_value
-            or insurance.requires_confirmation
+            or inclusion_pending
+            or evidence_confirmation_pending
             or currency_conflict
             or unconsumed
             or incoterm_scope_review
@@ -1363,7 +1679,8 @@ def _insurance_charge_decision(
         ),
         import_vat_review_required=(
             insured_value
-            or insurance.requires_confirmation
+            or inclusion_pending
+            or evidence_confirmation_pending
             or currency_conflict
             or unconsumed
             or incoterm_scope_review
@@ -1384,7 +1701,7 @@ def _evidence_charge_id(
         return prefix
     identity = "\x1f".join(
         (
-            candidate.source_document,
+            _money_candidate_source_identity(candidate),
             candidate.field_path,
             _format_decimal(candidate.amount),
             candidate.currency,
@@ -1398,20 +1715,86 @@ def _evidence_charge_id(
 def _supporting_source_currencies(
     items: list[SupportingDocumentEvidenceItem],
 ) -> dict[str, str]:
-    """Return unambiguous currency facts keyed by supporting source document."""
+    """Return unambiguous currency facts keyed by immutable source identity."""
 
     currencies: dict[str, set[str]] = {}
     for item in items:
-        if not item.source_document or "currency" not in item.field_key.casefold():
+        source_identity = _supporting_item_source_identity(item)
+        if not source_identity or "currency" not in item.field_key.casefold():
             continue
         currency = _currency_from_text(str(item.value or "")) or _currency_from_text(item.excerpt)
         if currency:
-            currencies.setdefault(item.source_document, set()).add(currency)
+            currencies.setdefault(source_identity, set()).add(currency)
     return {
         source_document: next(iter(source_currencies))
         for source_document, source_currencies in currencies.items()
         if len(source_currencies) == 1
     }
+
+
+def _supporting_item_source_identity(
+    item: SupportingDocumentEvidenceItem,
+) -> str:
+    """Return stable supporting-document identity with legacy name fallback."""
+
+    stable_ids = {
+        identifier
+        for identifier in (
+            item.source_document_id,
+            *(provenance.source_document_id or provenance.source_segment_id for provenance in item.provenance),
+        )
+        if identifier
+    }
+    if len(stable_ids) == 1:
+        return next(iter(stable_ids))
+    if len(stable_ids) > 1:
+        # Keep a multi-source item isolated and deterministic. Association will
+        # still fail closed because it cannot resolve to one source record.
+        identity = "\x1f".join(sorted(stable_ids))
+        return f"ambiguous:{sha256(identity.encode('utf-8')).hexdigest()[:16]}"
+    return item.source_document
+
+
+def _supporting_item_provenance(
+    item: SupportingDocumentEvidenceItem,
+) -> list[EvidenceProvenance]:
+    """Return source provenance, synthesizing only stable audit metadata."""
+
+    if item.provenance:
+        records = [
+            evidence
+            if evidence.source_document_id or evidence.source_segment_id or not item.source_document_id
+            else evidence.model_copy(
+                update={"source_document_id": item.source_document_id},
+                deep=True,
+            )
+            for evidence in item.provenance
+        ]
+        provenance_ids = {
+            evidence.source_document_id or evidence.source_segment_id
+            for evidence in records
+            if evidence.source_document_id or evidence.source_segment_id
+        }
+        if item.source_document_id and item.source_document_id not in provenance_ids:
+            records.append(
+                EvidenceProvenance(
+                    source_document=item.source_document,
+                    source_document_id=item.source_document_id,
+                    source_type=item.source_document_type.value,
+                    field_path=item.field_key,
+                    excerpt=item.excerpt,
+                )
+            )
+        return records
+    return [
+        EvidenceProvenance(
+            source_document=item.source_document,
+            source_document_id=item.source_document_id,
+            source_type=item.source_document_type.value,
+            field_path=item.field_key,
+            excerpt=item.excerpt,
+        )
+    ]
 
 
 def _supporting_charge_decision(
@@ -1510,9 +1893,7 @@ def _supporting_charge_decision(
         charge_decision = "exclude"
         service_type = "vat_only_service"
         route_segment = (
-            "first_destination"
-            if "first_destination" in normalized or "first destination" in normalized
-            else "unknown"
+            "first_destination" if "first_destination" in normalized or "first destination" in normalized else "unknown"
         )
         included_in_invoice = "not_included"
         customs_value_decision = "exclude"
@@ -1626,14 +2007,7 @@ def _supporting_charge_decision(
         item,
         fallback_currency=money.currency or fallback_currency,
     )
-    evidence_refs = list(item.provenance) or [
-        EvidenceProvenance(
-            source_document=item.source_document,
-            source_type=item.source_document_type.value,
-            field_path=item.field_key,
-            excerpt=item.excerpt,
-        )
-    ]
+    evidence_refs = _supporting_item_provenance(item)
 
     return DeclarationValuationChargeDecision(
         charge_id=_supporting_charge_id(item, money),
@@ -1709,7 +2083,7 @@ def _supporting_charge_id(
 
     identity = "\x1f".join(
         (
-            item.source_document,
+            _supporting_item_source_identity(item),
             item.field_key,
             _format_decimal(money.amount),
             money.currency,
@@ -1718,6 +2092,8 @@ def _supporting_charge_id(
                 sorted(
                     "\x1d".join(
                         (
+                            provenance.source_document_id,
+                            provenance.source_segment_id,
                             provenance.source_document,
                             provenance.source_type,
                             provenance.field_path,
@@ -1754,14 +2130,17 @@ def _freight_mapping_from_bundle(
         (
             candidate
             for candidate in candidates
-            if _charge_association(bundle, candidate.source_document).status == "linked"
+            if _charge_association(
+                bundle,
+                candidate.source_document,
+                evidence_refs=candidate.evidence_refs,
+            ).status
+            == "linked"
         ),
         None,
     )
     if freight is None:
-        return _FreightMapping(
-            notes=("freight_not_mapped_selected_transaction_scope",) if candidates else ()
-        )
+        return _FreightMapping(notes=("freight_not_mapped_selected_transaction_scope",) if candidates else ())
 
     route_context = _charge_route_context(
         freight,
@@ -1785,10 +2164,7 @@ def _freight_mapping_from_bundle(
         return _FreightMapping(
             notes=((f"freight_currency_review_required={freight.currency}_vs_transaction_{currency}"),)
         )
-    if (
-        (incoterm or "").strip().upper() == "FCA"
-        and route_context.border_scope not in {"pre_entry", "eu_border"}
-    ):
+    if (incoterm or "").strip().upper() == "FCA" and route_context.border_scope not in {"pre_entry", "eu_border"}:
         return _FreightMapping(
             notes=(
                 (
@@ -1833,12 +2209,25 @@ def _insurance_mapping_from_bundle(
         (
             candidate
             for candidate in insurance_candidates
-            if _charge_association(bundle, candidate.source_document).status == "linked"
+            if _charge_association(
+                bundle,
+                candidate.source_document,
+                evidence_refs=candidate.evidence_refs,
+            ).status
+            == "linked"
         ),
         None,
     )
     explicit_zero = _explicit_zero_insurance_candidate(bundle, fallback_currency=currency)
-    if explicit_zero is not None and _charge_association(bundle, explicit_zero.source_document).status != "linked":
+    if (
+        explicit_zero is not None
+        and _charge_association(
+            bundle,
+            explicit_zero.source_document,
+            evidence_refs=explicit_zero.evidence_refs,
+        ).status
+        != "linked"
+    ):
         explicit_zero = None
     if explicit_zero is not None and (insurance is None or insurance.amount == 0):
         return _InsuranceMapping(
@@ -1847,13 +2236,19 @@ def _insurance_mapping_from_bundle(
             notes=("insurance_confirmed_zero=explicit_not_insured_evidence",),
         )
     if insurance is None:
+        if insurance_candidates:
+            return _InsuranceMapping(
+                status="needs_review",
+                notes=("insurance_transaction_scope_review_required",),
+            )
         return _InsuranceMapping()
+    typed_insurance = _typed_insurance_amount_for_candidate(bundle, insurance)
     if _insurance_fact_is_insured_amount(insurance):
         return _InsuranceMapping(
             status="needs_review",
             notes=(
                 (f"insurance_amount_treated_as_insured_value={_format_decimal(insurance.amount)} {insurance.currency}"),
-            )
+            ),
         )
     if _incoterm_price_includes_border_insurance(incoterm, incoterm_named_place):
         return _InsuranceMapping(
@@ -1861,7 +2256,7 @@ def _insurance_mapping_from_bundle(
             notes=(
                 f"insurance_not_added_incoterm={incoterm}",
                 (f"insurance_premium_observed={_format_decimal(insurance.amount)} {insurance.currency}"),
-            )
+            ),
         )
     if _incoterm_price_includes_named_place_insurance(incoterm):
         return _InsuranceMapping(
@@ -1871,16 +2266,67 @@ def _insurance_mapping_from_bundle(
                 (f"insurance_premium_observed={_format_decimal(insurance.amount)} {insurance.currency}"),
             ),
         )
+    if typed_insurance is None:
+        return _InsuranceMapping(
+            status="needs_review",
+            notes=("insurance_semantic_level_and_inclusion_decision_required",),
+        )
+    if not insurance.currency or not insurance.source_document or not insurance.evidence_refs:
+        return _InsuranceMapping(
+            status="needs_review",
+            notes=("insurance_currency_scope_source_and_semantic_level_required",),
+        )
+    if typed_insurance.inclusion_decision is InsuranceInclusionDecision.PENDING:
+        return _InsuranceMapping(
+            status="needs_review",
+            notes=("insurance_inclusion_decision_required",),
+        )
+    if typed_insurance.inclusion_decision is InsuranceInclusionDecision.EXCLUDE:
+        return _InsuranceMapping(
+            status="excluded",
+            notes=("insurance_excluded_by_reviewed_inclusion_decision",),
+        )
+    if typed_insurance.inclusion_decision is InsuranceInclusionDecision.ALREADY_INCLUDED:
+        return _InsuranceMapping(
+            status="included_in_price",
+            notes=("insurance_already_included_by_reviewed_inclusion_decision",),
+        )
     if currency and insurance.currency and insurance.currency != currency:
         return _InsuranceMapping(
             status="needs_review",
-            notes=((f"insurance_currency_review_required={insurance.currency}_vs_transaction_{currency}"),)
+            notes=((f"insurance_currency_review_required={insurance.currency}_vs_transaction_{currency}"),),
         )
     return _InsuranceMapping(
         insurance_cost=insurance.amount,
         status="premium_observed",
         notes=(f"insurance_premium_mapped={_format_decimal(insurance.amount)} {insurance.currency}",),
     )
+
+
+def _typed_insurance_amount_for_candidate(
+    bundle: DocumentBundle,
+    candidate: _MoneyCandidate,
+) -> InsuranceMonetaryFact | None:
+    """Return the typed premium contract corresponding to one money candidate."""
+
+    candidate_identity = _money_candidate_source_identity(candidate)
+    for insurance_document in bundle.valuation_evidence.insurance_documents:
+        typed_amount = insurance_document.premium_or_cost
+        if typed_amount is None:
+            continue
+        typed_candidate = _money_candidate_from_evidence_fact(
+            typed_amount.amount,
+            fallback_currency=typed_amount.currency,
+        )
+        if typed_candidate is None:
+            continue
+        if (
+            typed_candidate.amount == candidate.amount
+            and typed_candidate.currency == candidate.currency
+            and _money_candidate_source_identity(typed_candidate) == candidate_identity
+        ):
+            return typed_amount
+    return None
 
 
 def _explicit_zero_insurance_candidate(
@@ -1920,7 +2366,7 @@ def _explicit_zero_insurance_candidate(
             excerpt=item.excerpt or text,
             source_type=item.source_document_type.value,
             requires_confirmation=item.requires_review,
-            evidence_refs=tuple(item.provenance),
+            evidence_refs=tuple(_supporting_item_provenance(item)),
             explicit_zero=True,
         )
     return None
@@ -2037,7 +2483,7 @@ def _money_candidates(
         key = (
             candidate.amount,
             candidate.currency,
-            candidate.source_document,
+            _money_candidate_source_identity(candidate),
             candidate.field_path,
             candidate.excerpt,
         )
@@ -2046,6 +2492,22 @@ def _money_candidates(
         seen.add(key)
         candidates.append(candidate)
     return candidates
+
+
+def _money_candidate_source_identity(candidate: _MoneyCandidate) -> str:
+    """Return a stable charge source identity for grouping and audit IDs."""
+
+    stable_ids = {
+        evidence.source_document_id or evidence.source_segment_id
+        for evidence in candidate.evidence_refs
+        if evidence.source_document_id or evidence.source_segment_id
+    }
+    if len(stable_ids) == 1:
+        return next(iter(stable_ids))
+    if len(stable_ids) > 1:
+        identity = "\x1f".join(sorted(stable_ids))
+        return f"ambiguous:{sha256(identity.encode('utf-8')).hexdigest()[:16]}"
+    return candidate.source_document
 
 
 def _money_candidate_from_evidence_fact(

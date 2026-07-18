@@ -8,7 +8,12 @@ from enum import StrEnum
 from pathlib import Path
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from customs_assistant.core.extraction_profiles import (
+    ExtractionDeploymentProfile,
+    resolve_extraction_profile,
+)
 
 load_dotenv()
 
@@ -938,6 +943,49 @@ class CustomsConfig(BaseModel):
         default=os.getenv("CUSTOMS_SCHEMA_EXTRACTION_ENABLED", "true").lower()
         == "true"
     )
+    extraction_profile: str = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_EXTRACTION_PROFILE", "legacy"),
+        description="Name of the immutable extraction deployment profile used for authoritative runs.",
+    )
+    extraction_shadow_enabled: bool = Field(
+        default_factory=lambda: _env_bool("CUSTOMS_EXTRACTION_SHADOW_ENABLED", False),
+        description="Run the candidate profile only for isolated, non-authoritative comparison.",
+    )
+    extraction_shadow_sample_percent: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_EXTRACTION_SHADOW_SAMPLE_PERCENT", 10),
+        ge=0,
+        le=100,
+    )
+    extraction_shadow_store_path: str = Field(
+        default_factory=lambda: os.getenv(
+            "CUSTOMS_EXTRACTION_SHADOW_STORE_PATH",
+            str(Path.home() / ".customs_automation" / "extraction_shadow.sqlite"),
+        ),
+        description="Separate redacted shadow trace/report store; never packet state.",
+    )
+    extraction_maximum_latency_p95_ms: int = Field(
+        default_factory=lambda: _env_int("CUSTOMS_EXTRACTION_MAXIMUM_LATENCY_P95_MS", 15_000),
+        ge=1,
+    )
+    extraction_maximum_latency_increase_ratio: float = Field(
+        default_factory=lambda: _env_float("CUSTOMS_EXTRACTION_MAXIMUM_LATENCY_INCREASE_RATIO", 0.20),
+        ge=0.0,
+    )
+    extraction_maximum_cost_increase_ratio: float = Field(
+        default_factory=lambda: _env_float("CUSTOMS_EXTRACTION_MAXIMUM_COST_INCREASE_RATIO", 0.25),
+        ge=0.0,
+    )
+    approved_extraction_handoff_enabled: bool = Field(
+        default_factory=lambda: _env_bool("CUSTOMS_APPROVED_EXTRACTION_HANDOFF_ENABLED", True),
+        description="Allow only approved reviewed snapshots to enter downstream declaration domains.",
+    )
+    approved_extraction_handoff_version: str = Field(
+        default_factory=lambda: os.getenv(
+            "CUSTOMS_APPROVED_EXTRACTION_HANDOFF_VERSION",
+            "approved_snapshot_handoff.v1",
+        ),
+        min_length=1,
+    )
     schema_agent_repair_enabled: bool = Field(
         default=os.getenv("CUSTOMS_SCHEMA_AGENT_REPAIR_ENABLED", "true").lower()
         == "true"
@@ -1095,6 +1143,20 @@ class CustomsConfig(BaseModel):
     feature_xml_export: bool = Field(
         default=os.getenv("CUSTOMS_FEATURE_XML_EXPORT", "false").lower() == "true"
     )
+
+    @field_validator("extraction_profile")
+    @classmethod
+    def _validate_extraction_profile(cls, value: str) -> str:
+        """Reject unknown profile names instead of silently selecting legacy."""
+
+        resolve_extraction_profile(value)
+        return value
+
+    @property
+    def active_extraction_profile(self) -> ExtractionDeploymentProfile:
+        """Return the immutable profile selected for new authoritative runs."""
+
+        return resolve_extraction_profile(self.extraction_profile)
 
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)

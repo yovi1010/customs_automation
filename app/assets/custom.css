@@ -7878,6 +7878,50 @@ button.vibe-approve-selected-btn {
     min-height: 0 !important;
     min-width: 0 !important;
     scrollbar-gutter: stable both-edges !important;
+    position: relative !important;
+}
+
+.pdf-preview-status {
+    align-items: center !important;
+    background: #F8FAFC !important;
+    color: #334155 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 12px !important;
+    inset: 16px !important;
+    justify-content: center !important;
+    min-height: 240px !important;
+    padding: 24px !important;
+    position: absolute !important;
+    text-align: center !important;
+    z-index: 2 !important;
+}
+
+.pdf-preview-status[hidden] {
+    display: none !important;
+}
+
+.pdf-preview-status[data-pdf-preview-state="error"] {
+    color: #991B1B !important;
+}
+
+.pdf-preview-status-icon {
+    font-size: 2rem !important;
+}
+
+.pdf-preview-status[data-pdf-preview-state="loading"] .pdf-preview-status-icon {
+    animation: vibe-pdf-pulse 1.1s ease-in-out infinite alternate !important;
+}
+
+@keyframes vibe-pdf-pulse {
+    from { opacity: 0.4; }
+    to { opacity: 1; }
+}
+
+[data-source-page].source-reference-focus {
+    background: #EFF6FF !important;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.28) !important;
+    outline: none !important;
 }
 
 .pdf-canvas-inner {

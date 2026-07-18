@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 from fasthtml.common import Div, I, Li, Span, Strong, Ul
 
 from app.i18n import t
 from customs_assistant.core.startup_diagnostics import (
     ProductionReadinessMode,
     ProductionReadinessReport,
+    RuntimeReadinessFreshness,
     StartupComponent,
+    StartupComponentStatus,
 )
 
 _COMPONENT_LABEL_KEYS: dict[StartupComponent, str] = {
@@ -44,6 +48,19 @@ def RuntimeReadinessBanner(report: ProductionReadinessReport | None) -> object:
             colors=("#FEF9C3", "#FDE68A", "#854D0E"),
         )
 
+    if report.freshness is RuntimeReadinessFreshness.STALE:
+        return _banner(
+            mode="stale",
+            title=t("runtime_readiness.stale.title"),
+            impact=t("runtime_readiness.stale.impact"),
+            action=t("runtime_readiness.stale.action"),
+            icon="bi bi-clock-history",
+            role="alert",
+            colors=("#FEF9C3", "#FDE68A", "#854D0E"),
+            component_list=_component_status_list(report),
+            last_checked=_last_checked_text(report),
+        )
+
     if report.mode is ProductionReadinessMode.DEVELOPER:
         return _banner(
             mode=report.mode,
@@ -67,16 +84,6 @@ def RuntimeReadinessBanner(report: ProductionReadinessReport | None) -> object:
             compact=True,
         )
 
-    degraded_labels = _degraded_component_labels(report)
-    component_list = (
-        Ul(
-            *(Li(label) for label in degraded_labels),
-            cls="mb-2 ps-4",
-            aria_label=t("runtime_readiness.degraded.components_label"),
-        )
-        if degraded_labels
-        else None
-    )
     return _banner(
         mode=report.mode,
         title=t("runtime_readiness.degraded.title"),
@@ -85,7 +92,7 @@ def RuntimeReadinessBanner(report: ProductionReadinessReport | None) -> object:
         icon="bi bi-exclamation-triangle",
         role="alert",
         colors=("#FEF9C3", "#FDE68A", "#854D0E"),
-        component_list=component_list,
+        component_list=_component_status_list(report),
     )
 
 
@@ -104,6 +111,62 @@ def _degraded_component_labels(report: ProductionReadinessReport) -> tuple[str, 
     return tuple(t(key) for key in label_keys)
 
 
+def _component_status_list(report: ProductionReadinessReport) -> object | None:
+    """Render each checked capability with safe reviewer impact and action text."""
+
+    if report.components:
+        rows = []
+        for item in report.components:
+            label = t(
+                _COMPONENT_LABEL_KEYS.get(
+                    item.component,
+                    "runtime_readiness.component.other",
+                )
+            )
+            if item.status is StartupComponentStatus.AVAILABLE:
+                rows.append(
+                    Li(
+                        Strong(label),
+                        f" — {t('runtime_readiness.component_status.available')}",
+                    )
+                )
+                continue
+            rows.append(
+                Li(
+                    Strong(label),
+                    f" — {t('runtime_readiness.component_status.unavailable')}. ",
+                    Span(
+                        Strong(t("runtime_readiness.impact_label")),
+                        f" {t('runtime_readiness.component_status.degraded_impact')} ",
+                    ),
+                    Span(
+                        Strong(t("runtime_readiness.action_label")),
+                        f" {t('runtime_readiness.component_status.degraded_action')}",
+                    ),
+                )
+            )
+    else:
+        rows = [Li(label) for label in _degraded_component_labels(report)]
+    return (
+        Ul(
+            *rows,
+            cls="mb-2 ps-4",
+            aria_label=t("runtime_readiness.degraded.components_label"),
+        )
+        if rows
+        else None
+    )
+
+
+def _last_checked_text(report: ProductionReadinessReport) -> str | None:
+    """Return a localized, minute-precision last-successful-check label."""
+
+    if report.last_checked_at is None:
+        return None
+    timestamp = report.last_checked_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    return f"{t('runtime_readiness.stale.last_checked_label')} {timestamp}"
+
+
 def _banner(
     *,
     mode: ProductionReadinessMode | str,
@@ -115,6 +178,7 @@ def _banner(
     colors: tuple[str, str, str],
     compact: bool = False,
     component_list: object | None = None,
+    last_checked: str | None = None,
 ) -> object:
     """Build one consistent banner surface for a readiness mode."""
 
@@ -135,6 +199,7 @@ def _banner(
                 cls="d-block mb-2",
             ),
             component_list,
+            Span(last_checked, cls="d-block mb-2") if last_checked else None,
             Span(
                 Strong(t("runtime_readiness.action_label")),
                 f" {action}",

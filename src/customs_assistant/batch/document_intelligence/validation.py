@@ -17,6 +17,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentTriageDecision,
     DocumentType,
+    ExtractionRunStatus,
+    FieldVerificationVerdict,
     PacketDocumentChecklist,
     PacketDocumentChecklistItem,
     PacketDocumentChecklistStatus,
@@ -29,6 +31,7 @@ from customs_assistant.batch.document_intelligence.packet_consistency import (
     PacketConsistencyReviewer,
     PacketConsistencySeverity,
 )
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.money import (
     MoneyReconciliationInput,
     reconcile_money_equations,
@@ -368,6 +371,8 @@ class DocumentValidationEngine:
         DocumentType.CREDIT_NOTE,
         DocumentType.FREIGHT_INVOICE,
         DocumentType.SERVICE_INVOICE,
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentType.DISPATCH_INSTRUCTION,
         DocumentType.INSURANCE_CERTIFICATE,
         DocumentType.PAYMENT_ORDER,
         DocumentType.CUSTOMS_DECLARATION,
@@ -377,6 +382,7 @@ class DocumentValidationEngine:
         DocumentType.CERTIFICATE_OF_ANALYSIS,
         DocumentType.CERTIFICATE_OF_QUALITY,
         DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.HEALTH_CERTIFICATE,
         DocumentType.RULES_OR_GUIDANCE,
         DocumentType.INSTRUCTION_PAGE,
         DocumentType.OTHER,
@@ -391,6 +397,7 @@ class DocumentValidationEngine:
         DocumentType.CERTIFICATE_OF_ANALYSIS,
         DocumentType.CERTIFICATE_OF_QUALITY,
         DocumentType.INSPECTION_CERTIFICATE,
+        DocumentType.HEALTH_CERTIFICATE,
     }
 
     def validate(
@@ -435,6 +442,7 @@ class DocumentValidationEngine:
         issues.extend(self._totals_reconciliation_issues(bundle))
         issues.extend(self._origin_consistency_issues(bundle))
         issues.extend(self._certificate_completeness_issues(bundle.documents))
+        issues.extend(self._certificate_goods_coverage_issues(bundle))
         if expected_document_keys is not None:
             issues.extend(self._document_checklist_issues(document_checklist))
         issues.extend(
@@ -505,6 +513,27 @@ class DocumentValidationEngine:
         issues = list(report.issues)
         seen_issue_ids = {issue.issue_id for issue in issues}
         for issue in self._pre_decision_readiness_issues(bundle):
+            if issue.issue_id in seen_issue_ids:
+                continue
+            issues.append(issue)
+            seen_issue_ids.add(issue.issue_id)
+        return self._report_from_issues(
+            issues,
+            document_checklist=report.document_checklist,
+        )
+
+    def validate_for_approval(
+        self,
+        bundle: DocumentBundle,
+        *,
+        existing_report: DocumentValidationReport | None = None,
+    ) -> DocumentValidationReport:
+        """Validate stricter material evidence required for document approval."""
+
+        report = self.validate_pre_decision(bundle, existing_report=existing_report)
+        issues = list(report.issues)
+        seen_issue_ids = {issue.issue_id for issue in issues}
+        for issue in self._invoice_extraction_approval_issues(bundle):
             if issue.issue_id in seen_issue_ids:
                 continue
             issues.append(issue)
@@ -943,13 +972,14 @@ class DocumentValidationEngine:
             suggested_action = (
                 "Have a reviewer select primary invoice scope and explicitly promote "
                 "a candidate goods line only after confirming it belongs to the primary "
-                "commercial invoice, or re-run OCR for the invoice page."
+                "commercial invoice, manually enter the reviewed row, or re-run OCR "
+                "for the invoice page."
             )
         else:
             message = "Primary commercial invoice did not yield declaration goods lines."
             suggested_action = (
                 "Select primary invoice scope, re-run OCR for unreadable invoice "
-                "pages, or add/promote a goods line before processing."
+                "pages, or manually enter and promote a reviewed goods line before processing."
             )
         return DocumentValidationIssue(
             issue_id="pre_decision_no_normalized_goods_lines",
@@ -994,6 +1024,32 @@ class DocumentValidationEngine:
                 source_document_types=source_document_types,
             )
             snippets.append(f"Candidate from {document}: {self._normalized_line_summary(line, include_value=False)}")
+            if len(snippets) >= 5:
+                break
+        for goods_line in bundle.declaration_facts.goods.lines:
+            anchors = [anchor for fact in goods_line.facts() for anchor in fact.anchors]
+            if not anchors:
+                continue
+            resolved_records = [bundle._record_for_provenance(anchor) for anchor in anchors]
+            if any(record is None for record in resolved_records):
+                continue
+            unique_records = {id(record): record for record in resolved_records if record is not None}
+            if len(unique_records) != 1:
+                continue
+            record = next(iter(unique_records.values()))
+            if record.filename in primary_documents:
+                continue
+            description = self._declaration_fact_value_text(goods_line.description)
+            quantity = self._declaration_fact_value_text(goods_line.quantity)
+            value = self._declaration_fact_value_text(goods_line.value)
+            if not description or not (quantity or value):
+                continue
+            document = self._supporting_line_document(
+                goods_line,
+                source_documents={record.filename},
+                source_document_types=source_document_types,
+            )
+            snippets.append(f"Candidate from {document}: {self._declaration_goods_line_summary(goods_line)}")
             if len(snippets) >= 5:
                 break
         return self._dedupe_strings(snippets, limit=5, max_len=180)
@@ -1471,6 +1527,7 @@ class DocumentValidationEngine:
                 or None,
             )
         )
+
         return [
             DocumentValidationIssue(
                 issue_id=failure.issue_id,
@@ -1488,6 +1545,74 @@ class DocumentValidationEngine:
             )
             for failure in result.failures
         ]
+
+    def _invoice_extraction_approval_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[DocumentValidationIssue]:
+        """Return fail-closed approval issues from canonical row extraction."""
+
+        extraction = bundle.invoice_line_extraction
+        document = bundle.primary_goods_document or extraction.document_id
+        if extraction.status is ExtractionRunStatus.NOT_CHECKED:
+            return [
+                DocumentValidationIssue(
+                    issue_id="invoice_line_extraction_not_checked",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Primary-invoice row extraction has not been run.",
+                    suggested_action="Run invoice-row extraction and coverage validation before approval.",
+                )
+            ]
+        if extraction.status is ExtractionRunStatus.FAILED:
+            return [
+                DocumentValidationIssue(
+                    issue_id="invoice_line_extraction_failed",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Primary-invoice row extraction failed for this revision.",
+                    suggested_action="Retry extraction or enter source-anchored reviewed rows.",
+                )
+            ]
+
+        issues: list[DocumentValidationIssue] = []
+        if not extraction.coverage_invariants_passed or extraction.status is not ExtractionRunStatus.COMPLETE:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id="invoice_line_coverage_incomplete",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Primary-invoice row coverage is incomplete or unresolved.",
+                    evidence_snippets=list(dict.fromkeys(extraction.unresolved_gaps))[:6],
+                    suggested_action="Resolve every source-row disposition and reconcile invoice totals.",
+                )
+            )
+        disputed = [
+            candidate.candidate_id
+            for candidate in extraction.candidates
+            if candidate.verification_status
+            in {
+                FieldVerificationVerdict.DISPUTED,
+                FieldVerificationVerdict.MISSING,
+                FieldVerificationVerdict.AMBIGUOUS,
+            }
+        ]
+        if disputed:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id="invoice_material_verifier_dispute",
+                    severity=DocumentValidationSeverity.BLOCKING,
+                    field_key="goods.line_items",
+                    document=document,
+                    message="Material invoice-row verifier outcomes remain disputed or ambiguous.",
+                    evidence_snippets=disputed[:6],
+                    suggested_action="Resolve the cited material fields against their source rows.",
+                )
+            )
+        return issues
 
     def _origin_consistency_issues(self, bundle: DocumentBundle) -> list[DocumentValidationIssue]:
         """Return origin country consistency issues."""
@@ -1551,6 +1676,145 @@ class DocumentValidationEngine:
                     )
                 )
         return issues
+
+    def _certificate_goods_coverage_issues(
+        self,
+        bundle: DocumentBundle,
+    ) -> list[DocumentValidationIssue]:
+        """Return conservative row-coverage and country-conflict questions."""
+
+        certificate_records = [
+            record
+            for record in bundle.documents
+            if record.document_type == DocumentType.CERTIFICATE_OF_ORIGIN
+        ]
+        certificate_rows = bundle.declaration_facts.certificate_goods_rows
+        invoice_lines = bundle.declaration_facts.goods.lines
+        if not certificate_records or not invoice_lines:
+            return []
+
+        record = certificate_records[0]
+        certificate_facts = [
+            *bundle.declaration_facts.all_facts(),
+            *bundle.declaration_facts.alternatives,
+        ]
+        has_certificate_evidence = bool(certificate_rows) or any(
+            fact.key.startswith("certificate.")
+            or (
+                fact.key == "country.origin_country"
+                and any(
+                    anchor.source_document_id == record.document_id
+                    or anchor.source_document == record.filename
+                    for anchor in fact.anchors
+                )
+            )
+            for fact in certificate_facts
+        )
+        if not has_certificate_evidence:
+            return []
+        stable_document_key = record.document_id or record.segment_id or "certificate-of-origin"
+        matches_by_row = [
+            [
+                index
+                for index, line in enumerate(invoice_lines)
+                if self._certificate_row_matches_invoice_line(row, line)
+            ]
+            for row in certificate_rows
+        ]
+        uniquely_covered = {
+            matches[0]
+            for matches in matches_by_row
+            if len(matches) == 1
+        }
+        ambiguous_rows = sum(len(matches) != 1 for matches in matches_by_row)
+        issues: list[DocumentValidationIssue] = []
+        if len(uniquely_covered) != len(invoice_lines) or ambiguous_rows:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id=f"certificate_goods_row_coverage:{stable_document_key}",
+                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    field_key="certificate.goods_rows",
+                    document=record.filename,
+                    page_range=list(record.page_range),
+                    message=(
+                        "Certificate goods rows uniquely cover "
+                        f"{len(uniquely_covered)} of {len(invoice_lines)} invoice rows; "
+                        "remaining or ambiguous coverage needs reviewer linkage."
+                    ),
+                    evidence_snippets=[
+                        row.description[:160]
+                        for row, matches in zip(certificate_rows, matches_by_row, strict=True)
+                        if len(matches) != 1
+                    ][:3],
+                    suggested_action=(
+                        "Link each certificate goods row to the matching invoice row, "
+                        "or add the missing certificate row before relying on row-level origin."
+                    ),
+                )
+            )
+
+        shipment_origin = normalize_country_code(
+            self._fact_text(bundle.declaration_facts.countries.origin_country)
+        )
+        row_origins = {
+            normalized
+            for row in certificate_rows
+            if (normalized := normalize_country_code(row.origin_country or ""))
+        }
+        if (shipment_origin and any(origin != shipment_origin for origin in row_origins)) or len(row_origins) > 1:
+            issues.append(
+                DocumentValidationIssue(
+                    issue_id=f"certificate_origin_country_conflict:{stable_document_key}",
+                    severity=DocumentValidationSeverity.REVIEW_REQUIRED,
+                    field_key="country.origin_country",
+                    document=record.filename,
+                    page_range=list(record.page_range),
+                    message=(
+                        "Certificate header and goods-row origin countries conflict; "
+                        "the certificate remains evidence that needs review."
+                    ),
+                    evidence_snippets=[
+                        value
+                        for value in [shipment_origin, *sorted(row_origins)]
+                        if value
+                    ][:4],
+                    suggested_action=(
+                        "Open the certificate anchors and confirm the production country "
+                        "for each linked invoice row."
+                    ),
+                )
+            )
+        return issues
+
+    def _certificate_row_matches_invoice_line(
+        self,
+        row: object,
+        line: DeclarationGoodsLine,
+    ) -> bool:
+        """Return whether exact row identity signals match one invoice line."""
+
+        row_description = self._normalized_certificate_description(
+            str(getattr(row, "description", "") or "")
+        )
+        line_description = self._normalized_certificate_description(
+            self._fact_text(line.description)
+        )
+        if not row_description or row_description != line_description:
+            return False
+        row_quantity = getattr(row, "quantity", None)
+        if row_quantity is not None:
+            line_quantity = self._decimal_from_fact(line.quantity)
+            if line_quantity is None or Decimal(str(row_quantity)) != line_quantity:
+                return False
+        row_unit = " ".join(str(getattr(row, "unit", "") or "").split()).casefold()
+        line_unit = " ".join(self._fact_text(line.unit).split()).casefold()
+        return not row_unit or row_unit == line_unit
+
+    @staticmethod
+    def _normalized_certificate_description(value: str) -> str:
+        """Return a punctuation-insensitive exact description key."""
+
+        return "".join(character for character in value.casefold() if character.isalnum())
 
     def _packet_consistency_issues(
         self,

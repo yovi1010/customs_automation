@@ -159,11 +159,12 @@ class ReconcilerConflictMixin:
     ) -> list[EvidenceConflict]:
         """Detect unresolved conflicts between linked document tariff codes."""
 
-        records_by_name = {record.filename: record for record in document_records if record.filename}
-        source_types = {
-            record.document_id or record.segment_id: record.document_type for record in document_records
-        }
-        links_by_source_id = {link.source_entity_id: link for link in entity_links}
+        records_by_id = self._records_by_stable_id(document_records)
+        records_by_name = self._records_by_display_name(document_records)
+        links_by_entity_id: dict[str, list[EntityGraphLink]] = {}
+        for link in entity_links:
+            links_by_entity_id.setdefault(link.source_entity_id, []).append(link)
+            links_by_entity_id.setdefault(link.target_entity_id, []).append(link)
         code_facts: list[tuple[int, str, DeclarationFact]] = []
         seen: set[tuple[str, str, str, int | None, int | None]] = set()
         for fact in (
@@ -175,13 +176,17 @@ class ReconcilerConflictMixin:
             code = re.sub(r"\D", "", str(fact.value or ""))
             if len(code) not in {6, 8, 10}:
                 continue
-            if not self._classification_code_fact_in_scope(
+            record = self._classification_record_for_fact(
                 fact,
+                records_by_id=records_by_id,
                 records_by_name=records_by_name,
-                links_by_source_id=links_by_source_id,
+            )
+            if not self._classification_code_fact_in_scope(
+                record,
+                links_by_entity_id=links_by_entity_id,
             ):
                 continue
-            source_document = self._first_fact_source_document(fact)
+            source_document = self._first_fact_source_identity(fact)
             first_anchor = fact.anchors[0] if fact.anchors else None
             key = (
                 fact.key,
@@ -193,9 +198,7 @@ class ReconcilerConflictMixin:
             if key in seen:
                 continue
             seen.add(key)
-            record = records_by_name.get(source_document)
-            source_id = record.document_id or record.segment_id if record else ""
-            document_type = source_types.get(source_id, DocumentType.UNKNOWN)
+            document_type = record.document_type if record is not None else DocumentType.UNKNOWN
             code_facts.append(
                 (
                     self._classification_code_reliability_rank(document_type),
@@ -207,20 +210,12 @@ class ReconcilerConflictMixin:
             return []
 
         strongest_rank = min(rank for rank, _, _ in code_facts)
-        strongest_facts = [
-            (code, fact)
-            for rank, code, fact in code_facts
-            if rank == strongest_rank
-        ]
+        strongest_facts = [(code, fact) for rank, code, fact in code_facts if rank == strongest_rank]
         strongest_codes = list(dict.fromkeys(code for code, _ in strongest_facts))
         if len(strongest_codes) <= 1:
             return []
 
-        provenance = [
-            anchor.to_provenance()
-            for _, fact in strongest_facts
-            for anchor in fact.anchors
-        ]
+        provenance = [anchor.to_provenance() for _, fact in strongest_facts for anchor in fact.anchors]
         source_summary = self._classification_code_source_summary(strongest_facts)
         return [
             EvidenceConflict(
@@ -238,39 +233,100 @@ class ReconcilerConflictMixin:
 
     @staticmethod
     def _classification_code_fact_in_scope(
-        fact: DeclarationFact,
+        record: DocumentRecord | None,
         *,
-        records_by_name: dict[str, DocumentRecord],
-        links_by_source_id: dict[str, EntityGraphLink],
+        links_by_entity_id: dict[str, list[EntityGraphLink]],
     ) -> bool:
-        """Return whether a tariff-code fact may affect classification review."""
+        """Return whether a tariff-code fact may affect classification review.
 
-        if not links_by_source_id:
+        An unresolved record identity remains review-only and therefore stays
+        visible to conflict review. It is never allowed to borrow another
+        same-named record's link or source-reliability tier.
+        """
+
+        if not links_by_entity_id or record is None:
             return True
-        source_documents = {
-            anchor.source_document
-            for anchor in fact.anchors
-            if anchor.source_document
-        }
-        if not source_documents:
+        source_ids = {identifier for identifier in (record.document_id, record.segment_id) if identifier}
+        if not source_ids:
             return True
-        for source_document in source_documents:
-            record = records_by_name.get(source_document)
-            if record is None:
-                return True
-            link = links_by_source_id.get(record.document_id or record.segment_id)
-            if link is None:
-                return True
+        links = [link for source_id in source_ids for link in links_by_entity_id.get(source_id, [])]
+        if not links:
+            return True
+        for link in links:
             if link.decision is LinkDecision.REJECTED:
                 continue
             if link.decision is LinkDecision.CANDIDATE:
                 return True
-            if (
-                link.decision is LinkDecision.APPROVED
-                and DocumentEvidenceUse.CLASSIFICATION.value in link.usable_for
-            ):
+            if link.decision is LinkDecision.APPROVED and DocumentEvidenceUse.CLASSIFICATION.value in link.usable_for:
                 return True
         return False
+
+    @staticmethod
+    def _records_by_stable_id(
+        records: list[DocumentRecord],
+    ) -> dict[str, tuple[DocumentRecord, ...]]:
+        """Index stable IDs without collapsing invalid duplicate records."""
+
+        grouped: dict[str, list[DocumentRecord]] = {}
+        for record in records:
+            for identifier in (record.document_id, record.segment_id):
+                if identifier:
+                    grouped.setdefault(identifier, []).append(record)
+        return {identifier: tuple(items) for identifier, items in grouped.items()}
+
+    @staticmethod
+    def _records_by_display_name(
+        records: list[DocumentRecord],
+    ) -> dict[str, tuple[DocumentRecord, ...]]:
+        """Index legacy display names without collapsing duplicates."""
+
+        grouped: dict[str, list[DocumentRecord]] = {}
+        for record in records:
+            if record.filename and not (record.document_id or record.segment_id):
+                grouped.setdefault(record.filename, []).append(record)
+        return {name: tuple(items) for name, items in grouped.items()}
+
+    @staticmethod
+    def _classification_record_for_fact(
+        fact: DeclarationFact,
+        *,
+        records_by_id: dict[str, tuple[DocumentRecord, ...]],
+        records_by_name: dict[str, tuple[DocumentRecord, ...]],
+    ) -> DocumentRecord | None:
+        """Resolve one fact to exactly one record using stable IDs first."""
+
+        matches: dict[str, DocumentRecord] = {}
+        for anchor in fact.anchors:
+            stable_ids = tuple(
+                identifier
+                for identifier in (
+                    anchor.source_document_id,
+                    anchor.source_segment_id,
+                )
+                if identifier
+            )
+            if stable_ids:
+                resolved_records = [
+                    records_by_id[identifier][0]
+                    for identifier in stable_ids
+                    if len(records_by_id.get(identifier, ())) == 1
+                ]
+                stable_matches = {record.document_id or record.segment_id: record for record in resolved_records}
+                record = (
+                    next(iter(stable_matches.values()))
+                    if len(stable_matches) == 1 and len(resolved_records) == len(stable_ids)
+                    else None
+                )
+            else:
+                legacy_matches = records_by_name.get(anchor.source_document, ())
+                record = legacy_matches[0] if len(legacy_matches) == 1 else None
+            if record is None:
+                return None
+            record_id = record.document_id or record.segment_id
+            if not record_id:
+                return None
+            matches[record_id] = record
+        return next(iter(matches.values())) if len(matches) == 1 else None
 
     @staticmethod
     def _classification_code_reliability_rank(document_type: DocumentType) -> int:
@@ -304,6 +360,16 @@ class ReconcilerConflictMixin:
         for anchor in fact.anchors:
             if anchor.source_document:
                 return anchor.source_document
+        return ""
+
+    @staticmethod
+    def _first_fact_source_identity(fact: DeclarationFact) -> str:
+        """Return immutable fact source ID with legacy display fallback."""
+
+        for anchor in fact.anchors:
+            identity = anchor.source_document_id or anchor.source_segment_id or anchor.source_document
+            if identity:
+                return identity
         return ""
 
     @staticmethod

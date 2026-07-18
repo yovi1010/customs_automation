@@ -2,6 +2,11 @@
 
 from fasthtml.core import to_xml
 
+from app.components.batch_review_surface import (
+    PacketReviewSurface,
+    ReviewApprovalBlocker,
+    render_packet_review_surface,
+)
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ProgressiveReviewTable
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
@@ -37,3 +42,35 @@ def test_progressive_review_sse_uses_localized_blocker_labels() -> None:
     assert "missing.push('Manufacturer')" not in html
     assert "missing.push('Additional TARIC Code')" not in html
     assert "Classification candidate confirmation" not in html
+
+
+def test_packet_approval_gate_uses_localized_blocker_controls() -> None:
+    """Packet blocker count and source-focus action should use the locale."""
+
+    set_lang("bg")
+    surface = PacketReviewSurface(
+        packet_id="SET_8",
+        revision=3,
+        snapshot_id="snapshot-3",
+        snapshot_sha256="8" * 64,
+        readiness="blocked",
+        approval_blockers=(
+            ReviewApprovalBlocker(
+                issue_id="invoice_line_coverage_incomplete",
+                message="Synthetic material blocker.",
+                field_key="goods.line_items",
+            ),
+        ),
+    )
+
+    html = to_xml(render_packet_review_surface(surface))
+
+    assert "Блокери за одобрение" in html
+    assert "Проверка за одобрение на пакета" in html
+    assert "Отвори първото доказателство за действие" in html
+    assert "Synthetic material blocker." not in html
+    assert "Редове със стоки" in html
+    assert "Последствие:" in html
+    assert "Действие:" in html
+    assert "invoice_line_coverage_incomplete" in html
+    assert 'data-approval-blocker-count="1"' in html

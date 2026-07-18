@@ -322,7 +322,10 @@ class GoodsExtractorMixin:
     _NON_DECLARATION_GOODS_CANDIDATE_DOCUMENT_TYPES = {
         DocumentType.ATR_MOVEMENT_CERTIFICATE,
         DocumentType.CUSTOMS_DECLARATION,
+        DocumentType.DISPATCH_INSTRUCTION,
+        DocumentType.HEALTH_CERTIFICATE,
         DocumentType.INSTRUCTION_PAGE,
+        DocumentType.NOTICE_OF_ARRIVAL,
         DocumentType.PAYMENT_ORDER,
         DocumentType.RULES_OR_GUIDANCE,
         DocumentType.SERVICE_INVOICE,
@@ -3919,6 +3922,21 @@ class GoodsExtractorMixin:
             if unit_price is not None
             else self._unit_price_from_per_unit_source(excerpt, unit=unit)
         )
+        row_supporting_facts = [
+            fact.model_copy(deep=True) for fact in (supporting_facts or [])
+        ]
+        row_supporting_facts.extend(
+            self._package_supporting_facts_from_source_row(
+                excerpt,
+                filename=filename,
+                source_type=source_type,
+                line_number=line_number,
+                row_number=row_number,
+                page_number=page_number,
+                table_id=table_id,
+                confidence=calibrated_confidence,
+            )
+        )
         return GoodsLineCandidate(
             description=description,
             value=value,
@@ -3957,10 +3975,77 @@ class GoodsExtractorMixin:
                     confidence=calibrated_confidence,
                 )
             ],
-            supporting_facts=[fact.model_copy(deep=True) for fact in (supporting_facts or [])],
+            supporting_facts=row_supporting_facts,
             missing_information=missing,
             requires_confirmation=requires_confirmation,
         )
+
+    def _package_supporting_facts_from_source_row(
+        self,
+        source_row: str,
+        *,
+        filename: str,
+        source_type: str,
+        line_number: int,
+        row_number: int | None,
+        page_number: int | None,
+        table_id: str | None,
+        confidence: float,
+    ) -> list[DeclarationFact]:
+        """Return row-scoped package count and form facts from visible source text."""
+
+        match = re.search(
+            r"/\s*(?P<count>\d+(?:[.,]\d+)?)\s*"
+            r"(?P<form>IBC(?:\s+DRUMS?)?|DRUMS?)\b",
+            source_row,
+            flags=re.IGNORECASE,
+        )
+        if match is None:
+            return []
+        raw_count = match.group("count").replace(",", ".")
+        count = raw_count[:-2] if raw_count.endswith(".0") else raw_count
+        raw_form = " ".join(match.group("form").upper().split())
+        package_form = "IBC" if raw_form.startswith("IBC") else "drums"
+        facts: list[DeclarationFact] = []
+        for key, value, label, category in (
+            (
+                "goods.package_count",
+                count,
+                "Package count",
+                DeclarationFactCategory.PACKAGE,
+            ),
+            (
+                "goods.package_form",
+                package_form,
+                "Package form",
+                DeclarationFactCategory.GOODS,
+            ),
+        ):
+            facts.append(
+                DeclarationFact(
+                    key=key,
+                    category=category,
+                    value=value,
+                    label=label,
+                    confidence=confidence,
+                    anchors=[
+                        DeclarationSourceAnchor(
+                            source_document=filename,
+                            source_type=source_type,
+                            field_path=key,
+                            excerpt=source_row.strip()[:240],
+                            page_number=page_number,
+                            table_id=table_id,
+                            row_number=row_number or line_number,
+                            line_number=line_number,
+                            confidence=confidence,
+                        )
+                    ],
+                    material=True,
+                    notes="Persisted from package evidence printed on the invoice row.",
+                )
+            )
+        return facts
 
     def _unit_price_from_per_unit_source(
         self,

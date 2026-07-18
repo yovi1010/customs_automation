@@ -8,9 +8,11 @@ import json
 import os
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING, TypeVar
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -32,6 +34,9 @@ from customs_assistant.misv.release_manifest import (
     verify_misv_release_manifest,
 )
 from customs_assistant.observability.models import HealthStatus
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 class StartupComponent(StrEnum):
@@ -136,6 +141,13 @@ class ProductionReadinessMode(StrEnum):
     DEVELOPER = "developer"
     DEGRADED_REVIEW = "degraded_review"
     PRODUCTION_READY = "production_ready"
+
+
+class RuntimeReadinessFreshness(StrEnum):
+    """Freshness of the public runtime-readiness report."""
+
+    CURRENT = "current"
+    STALE = "stale"
 
 
 class StartupComponentStatus(StrEnum):
@@ -255,12 +267,65 @@ class ProductionReadinessReport(BaseModel):
     """Content-safe deployment readiness contract for health and reviewer UI."""
 
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC).replace(microsecond=0))
+    last_checked_at: datetime | None = None
     environment: DeploymentEnvironment
     mode: ProductionReadinessMode
     production_ready: bool
     review_available: bool = True
+    freshness: RuntimeReadinessFreshness = RuntimeReadinessFreshness.CURRENT
+    refresh_failed_at: datetime | None = None
+    refresh_error_class: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$",
+    )
     components: tuple[PublicStartupDiagnosticItem, ...] = Field(default_factory=tuple)
     degraded_components: tuple[StartupComponent, ...] = Field(default_factory=tuple)
+
+    @model_validator(mode="after")
+    def _derive_refresh_state(self) -> ProductionReadinessReport:
+        """Keep freshness timestamps and production finality internally consistent."""
+
+        if self.last_checked_at is None:
+            self.last_checked_at = self.generated_at
+        if self.freshness is RuntimeReadinessFreshness.STALE:
+            self.production_ready = False
+            if self.mode is ProductionReadinessMode.PRODUCTION_READY:
+                self.mode = ProductionReadinessMode.DEGRADED_REVIEW
+        return self
+
+    def stale_after_failure(
+        self,
+        *,
+        failed_at: datetime,
+        error_class: str,
+    ) -> ProductionReadinessReport:
+        """Return a fail-closed stale copy retaining the last successful check."""
+
+        return ProductionReadinessReport.model_validate(
+            {
+                **self.model_dump(),
+                "freshness": RuntimeReadinessFreshness.STALE,
+                "refresh_failed_at": failed_at,
+                "refresh_error_class": error_class,
+                "production_ready": False,
+            }
+        )
+
+
+_ReadinessResultT = TypeVar("_ReadinessResultT")
+
+
+def _run_async_builder_sync(
+    builder: Callable[[], Awaitable[_ReadinessResultT]],
+) -> _ReadinessResultT:
+    """Resolve an async builder from sync code without leaking a coroutine."""
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(builder())
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="readiness-sync") as executor:
+        return executor.submit(lambda: asyncio.run(builder())).result()
 
 
 async def build_startup_diagnostics(
@@ -324,12 +389,13 @@ def build_startup_diagnostics_sync(
     Returns:
         Startup diagnostics report.
 
-    Raises:
-        RuntimeError: If called while an event loop is already running.
+    Notes:
+        When a caller already owns an event loop, the async builder runs in a
+        bounded compatibility thread so no coroutine crosses the sync boundary.
     """
 
-    return asyncio.run(
-        build_startup_diagnostics(
+    return _run_async_builder_sync(
+        lambda: build_startup_diagnostics(
             config=config,
             required_components=required_components,
             active_schema_release_manifest_path=active_schema_release_manifest_path,
@@ -386,6 +452,7 @@ async def build_production_readiness(
         mode = ProductionReadinessMode.DEGRADED_REVIEW
     return ProductionReadinessReport(
         generated_at=diagnostics.generated_at,
+        last_checked_at=diagnostics.generated_at,
         environment=resolved_environment,
         mode=mode,
         production_ready=mode is ProductionReadinessMode.PRODUCTION_READY,
@@ -402,8 +469,8 @@ def build_production_readiness_sync(
 ) -> ProductionReadinessReport:
     """Build deployment readiness from synchronous startup code."""
 
-    return asyncio.run(
-        build_production_readiness(
+    return _run_async_builder_sync(
+        lambda: build_production_readiness(
             config=config,
             environment=environment,
             active_schema_release_manifest_path=active_schema_release_manifest_path,

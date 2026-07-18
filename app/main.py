@@ -204,7 +204,9 @@ from customs_assistant.batch.document_intelligence.review_queue import (
 from customs_assistant.batch.document_intelligence.review_commands import (
     ReviewCommandType,
     ReviewRevisionConflict,
+    ReviewedGoodsRow,
 )
+from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
 from customs_assistant.batch.document_intelligence.segments import (
     build_document_page_segments,
     document_inputs_from_page_segments,
@@ -1085,15 +1087,34 @@ def _refresh_runtime_readiness() -> ProductionReadinessReport | None:
     try:
         report = build_production_readiness_sync(environment=_DEPLOYMENT_ENVIRONMENT)
     except Exception as exc:
+        failed_at = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+        error_class = _safe_runtime_readiness_error_class(exc)
         with _runtime_readiness_lock:
-            _runtime_readiness_report = None
+            previous = _runtime_readiness_report
+            _runtime_readiness_report = (
+                previous.stale_after_failure(
+                    failed_at=failed_at,
+                    error_class=error_class,
+                )
+                if previous is not None
+                else None
+            )
+            stale_report = _runtime_readiness_report
         health_registry.record(
             "platform.readiness",
             HealthStatus.FAILING,
-            message="Runtime readiness report is unavailable.",
+            message=(
+                "Runtime readiness refresh failed; the last successful report is stale."
+                if stale_report is not None
+                else "Runtime readiness report is unavailable."
+            ),
+            metadata={
+                "error_class": error_class,
+                "stale_report_available": stale_report is not None,
+            },
         )
         log_safe_event(logger, logging.WARNING, "app.runtime_readiness_refresh_failed", error=exc)
-        return None
+        return stale_report
     with _runtime_readiness_lock:
         previous = _runtime_readiness_report
         publish_production_readiness(report, previous=previous)
@@ -1106,6 +1127,15 @@ def _refresh_runtime_readiness() -> ProductionReadinessReport | None:
         len(report.degraded_components),
     )
     return report
+
+
+def _safe_runtime_readiness_error_class(exc: BaseException) -> str:
+    """Return a bounded exception class label without its sensitive message."""
+
+    error_class = type(exc).__name__
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", error_class):
+        return error_class
+    return "UnexpectedError"
 
 
 def _current_runtime_readiness() -> ProductionReadinessReport | None:
@@ -1165,6 +1195,7 @@ hdrs = (
     Link(rel="stylesheet", href="/assets/custom.css?v=3.2"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
+    Script(src="/assets/pdf-review.js?v=1.1"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
     # Global tab-switcher for the OCR verify screen.  Defined here (in <head>) so
     # it is ALWAYS available when an onclick fires, regardless of which HTMX swap
@@ -1405,15 +1436,11 @@ window.switchVerifyTab = function(fileId, idx, total) {
     
     window.updateBatchOcrConfirmButton(idx, total);
     requestAnimationFrame(function() {
-        var viewer = window.__pdfViewers && window.__pdfViewers[fileId];
-        if (viewer && typeof viewer.resizeToContainer === 'function') viewer.resizeToContainer(false);
-        if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
-            window.__pdfLazyInits[fileId]();
-            delete window.__pdfLazyInits[fileId];
-        } else if (window.__pdfViewers && window.__pdfViewers[fileId] && typeof window.__pdfViewers[fileId].init === 'function') {
-            window.__pdfViewers[fileId].init();
-        }
-        if (window.__prefetchBatchPdfViewers) window.__prefetchBatchPdfViewers(fileId);
+        window.__pendingPdfActivations = window.__pendingPdfActivations || {};
+        window.__pendingPdfActivations[String(fileId)] = true;
+        document.dispatchEvent(new CustomEvent('batch:pdf-activate', {
+            detail: { fileId: String(fileId) }
+        }));
     });
 };
 
@@ -2033,14 +2060,25 @@ def _reviewed_goods_table(fields: Mapping[str, object]) -> str:
             continue
         quantity = str(fields.get(f"{key}_quantity") or "").strip()
         unit = str(fields.get(f"{key}_unit") or "").strip()
+        unit_price = str(fields.get(f"{key}_unit_price") or "").strip()
+        package_count = str(fields.get(f"{key}_package_count") or "").strip()
+        package_type = str(fields.get(f"{key}_package_type") or "").strip()
+        reviewed_quantity = quantity
+        if package_count:
+            reviewed_quantity = (
+                f"{quantity}{unit}/{package_count} {package_type}".strip()
+            )
         value = str(fields.get(f"{key}_value") or "").strip()
         if value and currency and currency.casefold() not in value.casefold():
             value = f"{value} {currency}"
         row = (
             "<tr>"
             f"<td>{escape(description)}</td>"
-            f"<td>{escape(quantity)}</td>"
+            f"<td>{escape(reviewed_quantity)}</td>"
             f"<td>{escape(unit)}</td>"
+            f"<td>{escape(unit_price)}</td>"
+            f"<td>{escape(package_count)}</td>"
+            f"<td>{escape(package_type)}</td>"
             f"<td>{escape(value)}</td>"
             "</tr>"
         )
@@ -2052,7 +2090,9 @@ def _reviewed_goods_table(fields: Mapping[str, object]) -> str:
     return (
         "REVIEWER CONFIRMED GOODS LINES\n"
         '<table data-source="reviewer-confirmed">'
-        "<tr><th>Description</th><th>Quantity</th><th>Unit</th><th>Amount</th></tr>"
+        "<tr><th>Description</th><th>Quantity</th><th>Unit</th>"
+        "<th>Unit Price</th><th>Package Count</th><th>Package Type</th>"
+        "<th>Amount</th></tr>"
         f"{rendered_rows}</table>"
     )
 
@@ -3081,7 +3121,10 @@ def _linked_supporting_verified_text(
         Normalized OCR text for linked supporting documents only.
     """
 
-    linked_filenames = set(shipment_bundle.linked_supporting_documents())
+    # Candidate same-upload segments are admitted only by the stable,
+    # review-context-specific adapter. Origin/valuation adapters continue to
+    # require domain-filtered approved links.
+    linked_filenames = set(shipment_bundle.review_context_supporting_documents())
     if not linked_filenames:
         return ""
 
@@ -3555,7 +3598,12 @@ def get_runtime_readiness():
     report = _current_runtime_readiness()
     if report is None:
         return JSONResponse(
-            {"status": "unavailable", "production_ready": False},
+            {
+                "status": "unavailable",
+                "freshness": "unavailable",
+                "last_checked_at": None,
+                "production_ready": False,
+            },
             status_code=503,
             headers={"Cache-Control": "no-store"},
         )
@@ -5706,12 +5754,18 @@ async def _build_review_document_bundle(
 
     artifact = _ocr_layout_artifact_cache.get(file_id)
     reconciler = DocumentReconciler()
+    normalized_text = normalize_ocr_review_text(text_data)
+    reconciliation_text = (
+        text_data
+        if re.search(r"<\s*table\b", text_data, flags=re.IGNORECASE)
+        else normalized_text
+    )
     if artifact is not None:
         base_bundle = reconciler.reconcile_layout_documents(
             [
                 DocumentInput(
                     filename=filename,
-                    text=normalize_ocr_review_text(text_data),
+                    text=reconciliation_text,
                     file_id=file_id,
                     source_type=source_type,
                     layout_artifacts=[artifact],
@@ -5723,7 +5777,7 @@ async def _build_review_document_bundle(
             [
                 DocumentInput(
                     filename=filename,
-                    text=normalize_ocr_review_text(text_data),
+                    text=reconciliation_text,
                     file_id=file_id,
                     source_type=source_type,
                 )
@@ -6779,6 +6833,37 @@ def get(job_id: str, session=None):
     return UploadProgressContainer(job_id, progress=0, status_text="Initializing...")
 
 
+@rt("/batch/evaluation-metadata/{job_id}")
+def get(job_id: str, session=None):
+    """Return owner-scoped, content-free telemetry for protected evaluation."""
+
+    job = _authorized_batch_job(job_id, session)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+    return JSONResponse(
+        {
+            "schema_version": "batch_evaluation_metadata.v1",
+            "status": job.status.value,
+            "packet_finalization_status": job.packet_finalization.status.value,
+            "provider_report": [
+                {
+                    "stage": identity.stage,
+                    "provider": identity.provider,
+                    "model": identity.model,
+                    "prompt_versions": identity.prompt_versions,
+                    "extractor_versions": identity.extractor_versions,
+                    "terminal_status": (
+                        identity.terminal_status.value
+                        if identity.terminal_status is not None
+                        else None
+                    ),
+                }
+                for identity in job.provider_report
+            ],
+        }
+    )
+
+
 @rt("/batch/review/{job_id}")
 def get(job_id: str, session=None):
     """Return the ReviewTable fragment for the job - now with progressive loading."""
@@ -6803,7 +6888,13 @@ def get(job_id: str, session=None):
 
 
 @rt("/batch/packet-review/{job_id}/surface")
-def get(job_id: str, row_page: int = 1, document_page: int = 1, session=None):
+def get(
+    job_id: str,
+    row_page: int = 1,
+    document_page: int = 1,
+    candidate_page: int = 1,
+    session=None,
+):
     """Return the owner-scoped source-grounded packet review surface."""
 
     job = _authorized_batch_job(job_id, session)
@@ -6819,6 +6910,7 @@ def get(job_id: str, row_page: int = 1, document_page: int = 1, session=None):
         surface,
         row_page=row_page,
         document_page=document_page,
+        candidate_page=candidate_page,
     )
 
 
@@ -6844,8 +6936,16 @@ async def post(request, job_id: str, session=None):
         ReviewCommandType.CORRECT_FACT,
         ReviewCommandType.RESOLVE_ISSUE,
         ReviewCommandType.DISMISS_ISSUE,
+        ReviewCommandType.APPROVE_ALLOCATION,
         ReviewCommandType.APPROVE_DOMAIN,
         ReviewCommandType.SET_INVOICE_RELATIONSHIP,
+        ReviewCommandType.PROMOTE_CANDIDATE,
+        ReviewCommandType.REJECT_CANDIDATE,
+        ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
+        ReviewCommandType.EDIT_CANDIDATE_FIELD,
+        ReviewCommandType.SPLIT_CANDIDATE,
+        ReviewCommandType.JOIN_ROW_FRAGMENTS,
+        ReviewCommandType.MARK_NOT_FOUND,
     }
     if command_type not in supported_commands:
         return PlainTextResponse("Unsupported review command.", status_code=400)
@@ -6853,19 +6953,65 @@ async def post(request, job_id: str, session=None):
     reason = _form_text(form, "reason") or ""
     if not target_id or not reason:
         return PlainTextResponse("Review target and reason are required.", status_code=400)
+    field_key = _form_text(form, "field_key")
+    after_value = _form_text(form, "after_value")
+    if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD:
+        after_value = _form_text(form, "override_value") or after_value
+    related_target_ids = tuple(
+        dict.fromkeys(
+            item.strip()
+            for item in (_form_text(form, "related_target_ids") or "").split(",")
+            if item.strip()
+        )
+    )
+    observation_ids = tuple(
+        dict.fromkeys(
+            item.strip()
+            for item in (_form_text(form, "observation_ids") or "").split(",")
+            if item.strip()
+        )
+    )
+    try:
+        invalidated_domains = tuple(
+            dict.fromkeys(
+                ReviewImpactDomain(item.strip())
+                for item in (_form_text(form, "invalidated_domains") or "").split(",")
+                if item.strip()
+            )
+        )
+    except ValueError:
+        return PlainTextResponse("Invalid downstream invalidation domain.", status_code=400)
+    goods_rows: tuple[ReviewedGoodsRow, ...] = ()
+    if command_type is ReviewCommandType.SPLIT_CANDIDATE:
+        descriptions = (
+            _form_text(form, "split_description_1") or "",
+            _form_text(form, "split_description_2") or "",
+        )
+        if not all(descriptions):
+            return PlainTextResponse("Both split-row descriptions are required.", status_code=400)
+        goods_rows = tuple(
+            ReviewedGoodsRow(
+                line_id=f"{target_id}:split:{expected_revision + 1}:{index}",
+                description=description,
+            )
+            for index, description in enumerate(descriptions, start=1)
+        )
+    elif command_type is ReviewCommandType.JOIN_ROW_FRAGMENTS:
+        joined_row_id = _form_text(form, "joined_row_id") or ""
+        description = _form_text(form, "description") or ""
+        if not joined_row_id or not description or not related_target_ids:
+            return PlainTextResponse(
+                "Joined row ID, description, and related fragment IDs are required.",
+                status_code=400,
+            )
+        goods_rows = (ReviewedGoodsRow(line_id=joined_row_id, description=description),)
     current_surface = build_packet_review_surface(
         job, artifact_loader=_ocr_layout_artifact_store.load
     )
-    approved_domains = {
-        item.target_id
-        for item in (job.packet_review_command_log.commands if job.packet_review_command_log else ())
-        if item.command_type.value == ReviewCommandType.APPROVE_DOMAIN.value
-    }
     if (
         command_type == ReviewCommandType.APPROVE_DOMAIN
         and target_id == "packet"
         and not current_surface.can_approve
-        and not ({"classification", "origin", "valuation", "duty"} <= approved_domains)
     ):
         return Response(
             content=to_xml(
@@ -6885,9 +7031,16 @@ async def post(request, job_id: str, session=None):
             command_type=command_type,
             target_id=target_id,
             reason=reason,
-            after_value=_form_text(form, "after_value"),
+            after_value=after_value,
             description=_form_text(form, "description"),
             idempotency_key=_form_text(form, "idempotency_key"),
+            field_key=field_key,
+            related_target_ids=related_target_ids,
+            goods_rows=goods_rows,
+            manual_entry=(_form_text(form, "manual_entry") or "").lower() == "true",
+            before_value=_form_text(form, "before_value"),
+            observation_ids=observation_ids,
+            invalidated_domains=invalidated_domains,
         )
         if appended:
             batch_processor.save_reviewed_job(job, expected_revision=expected_revision)

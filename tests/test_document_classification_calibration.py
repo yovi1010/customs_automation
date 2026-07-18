@@ -37,6 +37,23 @@ def test_threshold_rejects_under_sampled_or_low_precision_family() -> None:
             minimum_precision=0.95,
         )
 
+
+def test_supporting_document_family_threshold_requires_held_out_precision() -> None:
+    """Supporting-family auto-routing uses the same sampled precision gate."""
+
+    observations = [
+        CalibrationObservation(confidence=0.91, correct=True),
+        CalibrationObservation(confidence=0.89, correct=True),
+        CalibrationObservation(confidence=0.70, correct=False),
+    ]
+
+    assert validate_family_threshold(
+        observations,
+        threshold=0.85,
+        minimum_samples=2,
+        minimum_precision=1.0,
+    ) == 1.0
+
     with pytest.raises(ValueError, match="precision"):
         validate_family_threshold(
             [

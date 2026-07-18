@@ -235,7 +235,8 @@ async def test_set1_hardened_document_bundle_preserves_decisive_evidence() -> No
     assert "Germany" in evidence_text
     assert "25712.50" in evidence_text
     assert "EU-Turkiye customs union" in evidence_text
-    assert "0% duty" in evidence_text
+    assert "pending duty" in evidence_text
+    assert "0% duty" not in evidence_text
     assert "not proof of product origin" in evidence_text
 
     assert len(evidence.document_hs_codes) > 0

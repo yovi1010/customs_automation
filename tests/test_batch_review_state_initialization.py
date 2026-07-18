@@ -19,6 +19,7 @@ from customs_assistant.batch.document_intelligence import (
     InvoiceLineExtractionState,
     SchemaExtractionResult,
 )
+from customs_assistant.batch.document_intelligence.entity_graph import PacketEntityGraph
 from customs_assistant.batch.document_intelligence.review_commands import ReviewCommandType
 from customs_assistant.batch.document_intelligence.review_state import (
     initialize_packet_review_state,
@@ -55,6 +56,54 @@ def test_real_bundle_initializes_revision_zero_and_surface() -> None:
     assert log.revision == 0
     assert snapshot.reviewed_values
     assert snapshot.reviewed_rows
+    assert {(role.document_id, role.document_type) for role in snapshot.reviewed_document_roles} == {
+        (document_id, record.document_type.value)
+        for record in bundle.documents
+        for document_id in (record.document_id, record.segment_id)
+        if document_id
+    }
+    assert snapshot.reviewed_missing_information == tuple(sorted(set(bundle.missing_information)))
+
+
+def test_revision_zero_captures_entity_graph_migration_blockers() -> None:
+    amount = {
+        "raw_token": "100.00",
+        "canonical": "100.00",
+        "value": "100.00",
+        "currency": "EUR",
+        "scale": 2,
+        "locale": "en-US",
+    }
+    graph = PacketEntityGraph.model_validate(
+        {
+            "schema_version": "packet_entity_graph.v1",
+            "charge_allocations": [
+                {
+                    "charge_entity_id": "charge-1",
+                    "decision": "approved",
+                    "allocations": [
+                        {
+                            "allocation_id": "legacy:charge-1:invoice-1",
+                            "charge_entity_id": "charge-1",
+                            "target_entity_id": "invoice-1",
+                            "amount": amount,
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    ledger, _ = initialize_packet_review_state(
+        packet_id="packet-migrated",
+        owner_id="owner-1",
+        bundle=DocumentBundle(
+            bundle_id="packet-migrated",
+            entity_graph=graph,
+        ),
+    )
+
+    assert ledger.current_snapshot.unresolved_blocking_issue_ids == (graph.migration_issues[0].issue_id,)
 
 
 def test_review_snapshot_reports_only_actual_extraction_contract_versions() -> None:
@@ -67,9 +116,7 @@ def test_review_snapshot_reports_only_actual_extraction_contract_versions() -> N
         bundle=legacy_bundle,
     )
     legacy_versions = legacy_ledger.current_snapshot.schema_versions
-    assert legacy_versions["invoice_line_extraction_result"] == (
-        legacy_bundle.invoice_line_extraction.schema_version
-    )
+    assert legacy_versions["invoice_line_extraction_result"] == (legacy_bundle.invoice_line_extraction.schema_version)
     assert "schema_extraction_result" not in legacy_versions
 
     current_result = SchemaExtractionResult(
@@ -94,9 +141,7 @@ def test_review_snapshot_reports_only_actual_extraction_contract_versions() -> N
         owner_id="owner-1",
         bundle=current_bundle,
     )
-    assert current_ledger.current_snapshot.schema_versions[
-        "schema_extraction_result"
-    ] == current_result.schema_version
+    assert current_ledger.current_snapshot.schema_versions["schema_extraction_result"] == current_result.schema_version
 
 
 def test_real_reviewed_row_routes_to_normalized_line_dossier() -> None:
@@ -220,9 +265,7 @@ def test_corrected_header_value_is_projected_with_original_source() -> None:
     )
 
     invoice_fact = next(
-        fact
-        for fact in build_packet_review_surface(job).header_facts
-        if fact.field_key == "invoice.invoice_number"
+        fact for fact in build_packet_review_surface(job).header_facts if fact.field_key == "invoice.invoice_number"
     )
     assert invoice_fact.value == "INV-CORRECTED"
     assert invoice_fact.sources

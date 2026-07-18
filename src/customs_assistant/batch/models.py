@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from customs_assistant.batch.approved_snapshot_handoff import ApprovedExtractionSnapshotHandoff
 from customs_assistant.batch.decision_synthesis import BatchDecisionSynthesis
 from customs_assistant.batch.decision_trace import PacketDecisionTrace
 from customs_assistant.batch.declaration_classification import DeclarationClassificationWorkbench
@@ -1077,6 +1078,7 @@ class BatchJob(BaseModel):
     packet_snapshot_ledger: PacketSnapshotLedger | None = None
     packet_review_command_log: PacketReviewCommandLog | None = None
     derived_snapshot_artifacts: list[DerivedArtifact] = Field(default_factory=list)
+    approved_extraction_handoff: ApprovedExtractionSnapshotHandoff | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: TransportInvoiceExtraction | None = None

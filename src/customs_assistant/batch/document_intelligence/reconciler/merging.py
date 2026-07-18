@@ -7,14 +7,21 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from decimal import Decimal
 
 from customs_assistant.batch.document_intelligence.entity_graph import (
+    ChargeAllocationResult,
+    EntityConflict,
+    EntityConflictCandidate,
     EntityGraphLink,
     EntityLinkObservation,
+    GraphEntity,
+    GraphEntityType,
     LinkDecision,
+    allocate_charge,
 )
 
 from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
@@ -39,6 +46,8 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    InsuranceAmountSemanticLevel,
+    InsuranceInclusionDecision,
     PackageContainerRow,
     PrimaryInvoiceScope,
     PrimaryInvoiceScopeSegment,
@@ -85,9 +94,21 @@ from customs_assistant.core.models import (
     EvidenceFact,
     EvidenceProvenance,
 )
+from customs_assistant.core.money import normalize_iso_currency_code
+from customs_assistant.core.observations import ExactCustomsNumber
 from customs_assistant.observability import record_metric_tag
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _ReconciledChargeEvidence:
+    """Exact source-attributable valuation charge prepared for graph wiring."""
+
+    source_document_id: str
+    field_key: str
+    amount: ExactCustomsNumber
+    source_coordinates: tuple[str, ...]
 
 
 class ReconcilerMergingMixin:
@@ -126,23 +147,34 @@ class ReconcilerMergingMixin:
         if child_bundles is None:
             return self._select_primary_document_legacy(records, inputs)
 
-        inputs_by_filename = {document.filename: document for document in inputs}
-        bundles_by_filename = {record.filename: bundle for bundle in child_bundles for record in bundle.documents[:1]}
+        inputs_by_record: dict[int, DocumentInput] = {}
+        bundles_by_record: dict[int, DocumentBundle] = {}
+        for document, bundle in zip(inputs, child_bundles, strict=False):
+            for child_record in bundle.documents:
+                inputs_by_record[id(child_record)] = document
+                bundles_by_record[id(child_record)] = bundle
+
+        def source_input(record: DocumentRecord) -> DocumentInput | None:
+            return inputs_by_record.get(id(record))
+
+        def source_bundle(record: DocumentRecord) -> DocumentBundle | None:
+            return bundles_by_record.get(id(record))
+
         for record in records:
             self._set_primary_invoice_selection_trace(record, None, [], "")
-        explicit_primary_names = {document.filename for document in inputs if document.is_primary}
         explicit_primary_records = [
             record
             for record in records
-            if record.filename in explicit_primary_names
+            if (source_document := source_input(record)) is not None
+            and source_document.is_primary
             and record.document_type == DocumentType.COMMERCIAL_INVOICE
             and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
         ]
         if len(explicit_primary_records) == 1:
             score, reasons = self._primary_invoice_evidence_score(
                 explicit_primary_records[0],
-                inputs_by_filename.get(explicit_primary_records[0].filename),
-                bundles_by_filename.get(explicit_primary_records[0].filename),
+                source_input(explicit_primary_records[0]),
+                source_bundle(explicit_primary_records[0]),
             )
             self._set_primary_invoice_selection_trace(
                 explicit_primary_records[0],
@@ -163,8 +195,8 @@ class ReconcilerMergingMixin:
             for record in explicit_primary_records:
                 score, reasons = self._primary_invoice_evidence_score(
                     record,
-                    inputs_by_filename.get(record.filename),
-                    bundles_by_filename.get(record.filename),
+                    source_input(record),
+                    source_bundle(record),
                 )
                 self._set_primary_invoice_selection_trace(
                     record,
@@ -177,9 +209,13 @@ class ReconcilerMergingMixin:
                 commercial_invoice_count=len(explicit_primary_records),
             )
             return None
-        if explicit_primary_names:
+        if any(document.is_primary for document in inputs):
             explicit_record = next(
-                (record for record in records if record.filename in explicit_primary_names),
+                (
+                    record
+                    for record in records
+                    if (source_document := source_input(record)) is not None and source_document.is_primary
+                ),
                 None,
             )
             self._emit_primary_selection_event(
@@ -194,7 +230,7 @@ class ReconcilerMergingMixin:
         for record in records:
             exclusion_reason = self._primary_invoice_candidate_exclusion_reason(
                 record,
-                inputs_by_filename.get(record.filename),
+                source_input(record),
             )
             if exclusion_reason:
                 if record.document_type == DocumentType.COMMERCIAL_INVOICE:
@@ -207,8 +243,8 @@ class ReconcilerMergingMixin:
                 continue
             score, reasons = self._primary_invoice_evidence_score(
                 record,
-                inputs_by_filename.get(record.filename),
-                bundles_by_filename.get(record.filename),
+                source_input(record),
+                source_bundle(record),
             )
             scored_candidates.append((score, record, reasons))
 
@@ -281,7 +317,7 @@ class ReconcilerMergingMixin:
                 record,
                 score,
                 reasons,
-                "selected_strongest_evidence" if record.filename == top_record.filename else "rejected_weak_evidence",
+                "selected_strongest_evidence" if record is top_record else "rejected_weak_evidence",
             )
         self._emit_primary_selection_event(
             "primary_selected_evidence_score",
@@ -313,23 +349,24 @@ class ReconcilerMergingMixin:
             )
             return commercial[0]
         if len(commercial) > 1:
-            primary_names = {document.filename for document in inputs if document.is_primary}
-            for record in commercial:
-                if record.filename in primary_names:
-                    self._emit_primary_selection_event(
-                        "primary_selected_explicit_user_choice",
-                        commercial_invoice_count=len(commercial),
-                    )
-                    return record
+            explicit_records = self._legacy_explicit_primary_records(
+                commercial,
+                inputs,
+            )
+            if len(explicit_records) == 1:
+                self._emit_primary_selection_event(
+                    "primary_selected_explicit_user_choice",
+                    commercial_invoice_count=len(commercial),
+                )
+                return explicit_records[0]
             self._emit_primary_selection_event(
                 "primary_not_found_multiple_ci_requires_review",
                 commercial_invoice_count=len(commercial),
             )
             return None
-        primary_names = {document.filename for document in inputs if document.is_primary}
-        for record in records:
-            if record.filename not in primary_names:
-                continue
+        explicit_records = self._legacy_explicit_primary_records(records, inputs)
+        if len(explicit_records) == 1:
+            record = explicit_records[0]
             if (
                 record.document_type == DocumentType.COMMERCIAL_INVOICE
                 and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
@@ -347,11 +384,51 @@ class ReconcilerMergingMixin:
                 selected_document_type=record.document_type.value,
             )
             return None
+        if any(document.is_primary for document in inputs):
+            self._emit_primary_selection_event(
+                "primary_not_found_multiple_explicit_candidates_requires_review",
+                commercial_invoice_count=0,
+            )
+            return None
         self._emit_primary_selection_event(
             "primary_not_found_missing_ci",
             commercial_invoice_count=0,
         )
         return None
+
+    @staticmethod
+    def _legacy_explicit_primary_records(
+        records: Sequence[DocumentRecord],
+        inputs: Sequence[DocumentInput],
+    ) -> list[DocumentRecord]:
+        """Resolve a legacy primary hint by stable ID or unique display alias."""
+
+        selected: list[DocumentRecord] = []
+        filename_counts: dict[str, int] = {}
+        for record in records:
+            filename_counts[record.filename] = filename_counts.get(record.filename, 0) + 1
+        for document in inputs:
+            if not document.is_primary:
+                continue
+            stable_id = (
+                document.segment_id
+                or (
+                    f"upload:{document.source_file_id}:pages:" + "-".join(str(page) for page in document.page_range)
+                    if document.source_file_id is not None and document.page_range
+                    else ""
+                )
+                or (f"upload:{document.source_file_id}" if document.source_file_id is not None else "")
+                or (f"upload:{document.file_id}" if document.file_id is not None else "")
+            )
+            if stable_id:
+                matches = [record for record in records if stable_id in {record.document_id, record.segment_id}]
+            elif filename_counts.get(document.filename) == 1:
+                matches = [record for record in records if record.filename == document.filename]
+            else:
+                matches = []
+            if len(matches) == 1 and all(existing is not matches[0] for existing in selected):
+                selected.append(matches[0])
+        return selected
 
     def _primary_invoice_candidate_exclusion_reason(
         self,
@@ -529,6 +606,7 @@ class ReconcilerMergingMixin:
             return None
         parent_filename = primary_record.parent_filename or primary_record.filename
         source_file_id = primary_record.source_file_id
+        primary_id = primary_record.document_id or primary_record.segment_id
         included: list[PrimaryInvoiceScopeSegment] = []
         for record in records:
             if record.role == DocumentRole.IGNORE:
@@ -538,14 +616,19 @@ class ReconcilerMergingMixin:
                 DocumentType.CREDIT_NOTE,
             }:
                 continue
-            same_parent = (
-                record.filename == primary_record.filename
-                or (parent_filename and (record.parent_filename or record.filename) == parent_filename)
-                or (source_file_id is not None and record.source_file_id == source_file_id)
-            )
+            record_id = record.document_id or record.segment_id
+            same_record = record is primary_record or bool(primary_id and record_id == primary_id)
+            if source_file_id is not None:
+                same_parent = record.source_file_id == source_file_id
+            elif primary_id and record_id:
+                same_parent = same_record
+            else:
+                same_parent = same_record or bool(
+                    parent_filename and (record.parent_filename or record.filename) == parent_filename
+                )
             if not same_parent:
                 continue
-            if record.filename == primary_record.filename:
+            if same_record:
                 included_for = "primary_invoice"
             elif record.document_type == DocumentType.CREDIT_NOTE:
                 included_for = "valuation_adjustment"
@@ -553,6 +636,7 @@ class ReconcilerMergingMixin:
                 included_for = "invoice_continuation"
             included.append(
                 PrimaryInvoiceScopeSegment(
+                    document_id=record_id,
                     filename=record.filename,
                     parent_filename=record.parent_filename or parent_filename,
                     page_range=list(record.page_range),
@@ -636,8 +720,7 @@ class ReconcilerMergingMixin:
         source_rows = tuple(
             sorted(
                 (
-                    provenance.source_document,
-                    provenance.source_segment_id,
+                    provenance.source_document_id or provenance.source_segment_id or provenance.source_document,
                     provenance.table_id or "",
                     provenance.row_number or 0,
                     provenance.line_number or 0,
@@ -659,11 +742,7 @@ class ReconcilerMergingMixin:
         )
         # Without a physical row or immutable observation identity, preserving
         # both candidates is safer than silently merging two invoice rows.
-        fallback_identity = (
-            fallback_index
-            if not source_rows and not representation_ids
-            else None
-        )
+        fallback_identity = fallback_index if not source_rows and not representation_ids else None
         return (
             " ".join(candidate.description.casefold().split()),
             ReconcilerMergingMixin._candidate_exact_number(
@@ -693,6 +772,31 @@ class ReconcilerMergingMixin:
         return Decimal(str(legacy))
 
     @staticmethod
+    def _source_policy_maps(
+        records: Iterable[DocumentRecord],
+    ) -> tuple[dict[str, DocumentType], dict[str, DocumentRole]]:
+        """Return stable-ID policy maps with unique-filename legacy aliases."""
+
+        record_list = list(records)
+        filename_counts: dict[str, int] = {}
+        stable_id_counts: dict[str, int] = {}
+        for record in record_list:
+            if record.filename:
+                filename_counts[record.filename] = filename_counts.get(record.filename, 0) + 1
+            for stable_id in {record.document_id, record.segment_id} - {""}:
+                stable_id_counts[stable_id] = stable_id_counts.get(stable_id, 0) + 1
+        source_types: dict[str, DocumentType] = {}
+        source_roles: dict[str, DocumentRole] = {}
+        for record in record_list:
+            keys = {key for key in (record.document_id, record.segment_id) if key and stable_id_counts.get(key) == 1}
+            if record.filename and not keys and filename_counts.get(record.filename) == 1:
+                keys.add(record.filename)
+            for key in keys:
+                source_types[key] = record.document_type
+                source_roles[key] = record.role
+        return source_types, source_roles
+
+    @staticmethod
     def _goods_candidate_has_authoritative_source(
         candidate: GoodsLineCandidate,
         source_types_by_document: dict[str, DocumentType],
@@ -700,10 +804,15 @@ class ReconcilerMergingMixin:
     ) -> bool:
         """Return whether a candidate can contribute to declaration goods."""
 
-        source_documents = [
-            provenance.source_document for provenance in candidate.provenance if provenance.source_document
+        source_references = [
+            (
+                provenance.source_document_id or provenance.source_segment_id or provenance.source_document,
+                provenance.source_document,
+            )
+            for provenance in candidate.provenance
+            if provenance.source_document_id or provenance.source_segment_id or provenance.source_document
         ]
-        if not source_documents:
+        if not source_references:
             return source_authority_for_field(
                 "goods.description",
                 candidate.source_document_type,
@@ -712,11 +821,11 @@ class ReconcilerMergingMixin:
         return any(
             source_authority_for_field(
                 "goods.description",
-                source_types_by_document.get(source_document, candidate.source_document_type),
-                source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+                source_types_by_document.get(source_key, DocumentType.UNKNOWN),
+                source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
                 source_document=source_document,
             ).selectable
-            for source_document in source_documents
+            for source_key, source_document in source_references
         )
 
     def _merge_valuation_evidence(
@@ -727,10 +836,9 @@ class ReconcilerMergingMixin:
 
         evidence = ValuationEvidence()
         missing_seen: set[str] = set()
-        source_types_by_document = {
-            record.filename: record.document_type for bundle in bundles for record in bundle.documents
-        }
-        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
+        source_types_by_document, source_roles_by_document = self._source_policy_maps(
+            record for bundle in bundles for record in bundle.documents
+        )
         for bundle in bundles:
             if (
                 evidence.goods_value is None
@@ -781,6 +889,9 @@ class ReconcilerMergingMixin:
                     source_roles_by_document,
                 )
             )
+            evidence.insurance_documents.extend(
+                item.model_copy(deep=True) for item in bundle.valuation_evidence.insurance_documents
+            )
             for missing in bundle.valuation_evidence.missing_fields:
                 if missing not in missing_seen:
                     evidence.missing_fields.append(missing)
@@ -796,11 +907,17 @@ class ReconcilerMergingMixin:
     ) -> bool:
         """Return whether an evidence fact can be consumed authoritatively."""
 
-        source_document = fact.provenance[0].source_document if fact.provenance else ""
+        provenance = fact.provenance[0] if fact.provenance else None
+        source_key = (
+            provenance.source_document_id or provenance.source_segment_id or provenance.source_document
+            if provenance is not None
+            else ""
+        )
+        source_document = provenance.source_document if provenance is not None else ""
         authority = source_authority_for_field(
             field_key,
-            source_types_by_document.get(source_document, DocumentType.UNKNOWN),
-            source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+            source_types_by_document.get(source_key, DocumentType.UNKNOWN),
+            source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
             source_document=source_document,
         )
         return authority.selectable
@@ -816,11 +933,17 @@ class ReconcilerMergingMixin:
 
         authoritative: list[EvidenceFact] = []
         for fact in facts:
-            source_document = fact.provenance[0].source_document if fact.provenance else ""
+            provenance = fact.provenance[0] if fact.provenance else None
+            source_key = (
+                provenance.source_document_id or provenance.source_segment_id or provenance.source_document
+                if provenance is not None
+                else ""
+            )
+            source_document = provenance.source_document if provenance is not None else ""
             authority = source_authority_for_field(
                 field_key,
-                source_types_by_document.get(source_document, DocumentType.UNKNOWN),
-                source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+                source_types_by_document.get(source_key, DocumentType.UNKNOWN),
+                source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
                 source_document=source_document,
             )
             if not authority.selectable:
@@ -836,24 +959,28 @@ class ReconcilerMergingMixin:
 
         evidence = DocumentOriginEvidence()
         missing_seen: set[str] = set()
-        source_types_by_document = {
-            record.filename: record.document_type for bundle in bundles for record in bundle.documents
-        }
-        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
+        source_types_by_document, source_roles_by_document = self._source_policy_maps(
+            record for bundle in bundles for record in bundle.documents
+        )
         proof_keys: set[tuple[str, str, str]] = set()
         for bundle in bundles:
             origin = bundle.origin_evidence
             for proof in origin.proofs:
                 source_document = self._origin_proof_source_document(proof.document_reference)
+                source_key = source_document
+                if len(bundle.documents) == 1:
+                    source_record = bundle.documents[0]
+                    if not source_document or source_document == source_record.filename:
+                        source_key = source_record.document_id or source_record.segment_id or source_record.filename
                 source_document_type = source_types_by_document.get(
-                    source_document,
+                    source_key,
                     DocumentType.UNKNOWN,
                 )
                 uses = document_field_evidence_uses(
                     source_document_type,
                     "origin.proof_type",
                     value=proof.value,
-                    role=source_roles_by_document.get(source_document, DocumentRole.UNKNOWN),
+                    role=source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
                 )
                 if DocumentEvidenceUse.ORIGIN not in uses:
                     continue
@@ -934,10 +1061,9 @@ class ReconcilerMergingMixin:
         """Merge transport evidence from document-level bundles."""
 
         evidence = TransportEvidence()
-        source_types_by_document = {
-            record.filename: record.document_type for bundle in bundles for record in bundle.documents
-        }
-        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
+        source_types_by_document, source_roles_by_document = self._source_policy_maps(
+            record for bundle in bundles for record in bundle.documents
+        )
         for bundle in bundles:
             transport = bundle.transport_evidence
             if evidence.route_from is None and transport.route_from:
@@ -999,12 +1125,11 @@ class ReconcilerMergingMixin:
         """Merge declaration facts from document-level bundles."""
 
         merged = DeclarationFactBundle()
-        source_types_by_document = {
-            record.filename: record.document_type for bundle in bundles for record in bundle.documents
-        }
-        source_roles_by_document = {record.filename: record.role for bundle in bundles for record in bundle.documents}
+        records = [record for bundle in bundles for record in bundle.documents]
+        source_types_by_document, source_roles_by_document = self._source_policy_maps(records)
         primary_source_documents = self._primary_source_documents_from_scope(
             primary_invoice_scope,
+            records,
         )
         declarations = [bundle.declaration_facts for bundle in bundles]
         for target_name in (
@@ -1046,22 +1171,15 @@ class ReconcilerMergingMixin:
                 merged.alternatives.append(fact.model_copy(deep=True))
                 existing_alternative_keys.add(key)
             merged.conflicts.extend(conflict.model_copy(deep=True) for conflict in declaration.conflicts)
+            for rejection in declaration.logistics_rejections:
+                if rejection not in merged.logistics_rejections:
+                    merged.logistics_rejections.append(rejection.model_copy(deep=True))
 
             for record in declaration.invoice.amount_records:
-                source_document = (
-                    record.amount.anchors[0].source_document
-                    if record.amount.anchors
-                    else ""
-                )
-                if (
-                    primary_source_documents
-                    and source_document not in primary_source_documents
-                ):
+                source_document = self._anchor_source_key(record.amount.anchors[0] if record.amount.anchors else None)
+                if primary_source_documents and source_document not in primary_source_documents:
                     continue
-                if not any(
-                    existing.record_id == record.record_id
-                    for existing in merged.invoice.amount_records
-                ):
+                if not any(existing.record_id == record.record_id for existing in merged.invoice.amount_records):
                     merged.invoice.amount_records.append(record.model_copy(deep=True))
 
             for row in declaration.packages.rows:
@@ -1071,19 +1189,12 @@ class ReconcilerMergingMixin:
                     source_roles_by_document,
                 ):
                     continue
-                if not any(
-                    existing.row_id == row.row_id
-                    for existing in merged.packages.rows
-                ):
+                if not any(existing.row_id == row.row_id for existing in merged.packages.rows):
                     merged.packages.rows.append(row.model_copy(deep=True))
 
             for route_leg in declaration.transport.route_legs:
                 existing = next(
-                    (
-                        item
-                        for item in merged.transport.route_legs
-                        if item.leg_id == route_leg.leg_id
-                    ),
+                    (item for item in merged.transport.route_legs if item.leg_id == route_leg.leg_id),
                     None,
                 )
                 if existing is None:
@@ -1093,27 +1204,52 @@ class ReconcilerMergingMixin:
                         EvidenceConflict(
                             field_key="transport.route_legs",
                             values=[existing.leg_id, route_leg.leg_id],
-                            explanation=(
-                                "The same route-leg identifier has contradictory scope or location evidence."
-                            ),
+                            explanation=("The same route-leg identifier has contradictory scope or location evidence."),
                         )
                     )
 
+            for container_fact in declaration.transport.container_numbers:
+                normalized = str(container_fact.value).strip().upper()
+                if not any(
+                    str(existing.value).strip().upper() == normalized
+                    and self._anchor_source_key(existing.anchors[0] if existing.anchors else None)
+                    == self._anchor_source_key(
+                        container_fact.anchors[0] if container_fact.anchors else None
+                    )
+                    for existing in merged.transport.container_numbers
+                ):
+                    merged.transport.container_numbers.append(
+                        container_fact.model_copy(deep=True)
+                    )
+
         merged.transport.route_legs.sort(key=lambda item: (item.sequence, item.leg_id))
+        merged.transport.container_numbers.sort(
+            key=lambda fact: (
+                str(fact.value).strip().upper(),
+                self._anchor_source_key(fact.anchors[0] if fact.anchors else None),
+            )
+        )
+        distinct_container_values = {
+            str(fact.value).strip().upper()
+            for fact in merged.transport.container_numbers
+        }
+        if len(distinct_container_values) != 1:
+            merged.transport.container_number = None
+            merged.reference_numbers.container_number = None
 
         self._resolve_package_totals(merged)
-        if len(
-            {
-                str(row.container_number.value).strip().upper()
-                for row in merged.packages.rows
-                if row.container_number is not None
-                and row.semantic_level.value in {"line", "document_total"}
-            }
-        ) > 1:
+        if (
+            len(
+                {
+                    str(row.container_number.value).strip().upper()
+                    for row in merged.packages.rows
+                    if row.container_number is not None and row.semantic_level.value in {"line", "document_total"}
+                }
+            )
+            > 1
+        ):
             merged.conflicts = [
-                conflict
-                for conflict in merged.conflicts
-                if conflict.field_key != "transport.container_number"
+                conflict for conflict in merged.conflicts if conflict.field_key != "transport.container_number"
             ]
 
         self._attach_declaration_conflicts(merged, merged.conflicts)
@@ -1128,11 +1264,8 @@ class ReconcilerMergingMixin:
         """Return whether a package row comes from an eligible packet document."""
 
         facts = row.facts()
-        source_document = (
-            facts[0].anchors[0].source_document
-            if facts and facts[0].anchors
-            else ""
-        )
+        anchor = facts[0].anchors[0] if facts and facts[0].anchors else None
+        source_document = ReconcilerMergingMixin._anchor_source_key(anchor)
         if source_roles_by_document.get(source_document) == DocumentRole.IGNORE:
             return False
         return source_types_by_document.get(source_document) in {
@@ -1165,17 +1298,14 @@ class ReconcilerMergingMixin:
         for fact in line_authority_facts:
             if fact is None:
                 continue
+            anchor = fact.anchors[0] if fact.anchors else None
+            source_key = ReconcilerMergingMixin._anchor_source_key(anchor)
+            source_document = anchor.source_document if anchor is not None else ""
             authority = source_authority_for_field(
                 fact.key,
-                source_types_by_document.get(
-                    fact.anchors[0].source_document if fact.anchors else "",
-                    DocumentType.UNKNOWN,
-                ),
-                source_roles_by_document.get(
-                    fact.anchors[0].source_document if fact.anchors else "",
-                    DocumentRole.UNKNOWN,
-                ),
-                source_document=fact.anchors[0].source_document if fact.anchors else "",
+                source_types_by_document.get(source_key, DocumentType.UNKNOWN),
+                source_roles_by_document.get(source_key, DocumentRole.UNKNOWN),
+                source_document=source_document,
             )
             if authority.selectable:
                 return True
@@ -1184,23 +1314,93 @@ class ReconcilerMergingMixin:
     @staticmethod
     def _primary_source_documents_from_scope(
         primary_invoice_scope: PrimaryInvoiceScope | None,
+        records: Sequence[DocumentRecord],
     ) -> set[str]:
-        """Return commercial-invoice source documents from selected primary scope."""
+        """Return stable IDs plus unambiguous legacy aliases in primary scope."""
 
-        if primary_invoice_scope is None:
+        primary_records = [
+            record
+            for record in records
+            if record.document_type == DocumentType.COMMERCIAL_INVOICE
+            and record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+        ]
+        if len(primary_records) != 1:
             return set()
-        return {
-            segment.filename
-            for segment in primary_invoice_scope.included_segments
-            if segment.document_type == DocumentType.COMMERCIAL_INVOICE
-        }
+        scoped = ReconcilerMergingMixin._invoice_records_for_scope(
+            records,
+            primary_records[0],
+            primary_invoice_scope,
+        )
+        filename_counts: dict[str, int] = {}
+        for record in records:
+            if record.filename:
+                filename_counts[record.filename] = filename_counts.get(record.filename, 0) + 1
+        source_keys: set[str] = set()
+        for record in scoped:
+            source_keys.update(key for key in (record.document_id, record.segment_id) if key)
+            if (
+                record.filename
+                and not (record.document_id or record.segment_id)
+                and filename_counts.get(record.filename) == 1
+            ):
+                source_keys.add(record.filename)
+        return source_keys
+
+    @staticmethod
+    def _invoice_records_for_scope(
+        records: Sequence[DocumentRecord],
+        primary_record: DocumentRecord,
+        primary_invoice_scope: PrimaryInvoiceScope | None,
+    ) -> list[DocumentRecord]:
+        """Resolve reviewed invoice segments and fail closed on ambiguous names."""
+
+        primary_id = primary_record.document_id or primary_record.segment_id
+        scoped = [primary_record]
+        if primary_invoice_scope is None:
+            return scoped
+        for segment in primary_invoice_scope.included_segments:
+            if segment.document_type != DocumentType.COMMERCIAL_INVOICE:
+                continue
+            if segment.document_id:
+                candidates = [
+                    record
+                    for record in records
+                    if record is not primary_record
+                    and (record.document_id or record.segment_id) == segment.document_id
+                    and record.document_type == DocumentType.COMMERCIAL_INVOICE
+                ]
+            else:
+                candidates = [
+                    record
+                    for record in records
+                    if record is not primary_record
+                    and (record.document_id or record.segment_id) != primary_id
+                    and record.document_type == DocumentType.COMMERCIAL_INVOICE
+                    and record.filename == segment.filename
+                    and (not segment.parent_filename or record.parent_filename == segment.parent_filename)
+                    and (not segment.page_range or record.page_range == segment.page_range)
+                    and (
+                        primary_record.source_file_id is None or record.source_file_id == primary_record.source_file_id
+                    )
+                ]
+            if len(candidates) == 1 and candidates[0] not in scoped:
+                scoped.append(candidates[0])
+        return scoped
+
+    @staticmethod
+    def _anchor_source_key(anchor: DeclarationSourceAnchor | None) -> str:
+        """Return the stable authority key for an anchor, if available."""
+
+        if anchor is None:
+            return ""
+        return anchor.source_document_id or anchor.source_segment_id or anchor.source_document
 
     @staticmethod
     def _declaration_fact_dedup_key(fact: DeclarationFact) -> tuple[str, str, str]:
         """Return a set-backed deduplication key for declaration alternatives."""
 
         normalized = normalize_conflict_value(fact.key, fact.value)
-        source = fact.anchors[0].source_document if fact.anchors else ""
+        source = ReconcilerMergingMixin._anchor_source_key(fact.anchors[0] if fact.anchors else None)
         return fact.key, f"{normalized.kind}:{normalized.key}", source
 
     def _merge_fact_group_with_policy(
@@ -1233,6 +1433,15 @@ class ReconcilerMergingMixin:
             declaration_bundle.alternatives.extend(fact.model_copy(deep=True) for fact in result.rejected_alternatives)
             if result.conflict is not None:
                 declaration_bundle.conflicts.append(result.conflict)
+                if field_key.startswith(("package.", "transport.")) and result.selected_fact is not None:
+                    selected_key = self._declaration_fact_dedup_key(result.selected_fact)
+                    if not any(
+                        self._declaration_fact_dedup_key(existing) == selected_key
+                        for existing in declaration_bundle.alternatives
+                    ):
+                        declaration_bundle.alternatives.append(
+                            result.selected_fact.model_copy(deep=True)
+                        )
 
     def _merge_fact_group(self, target: object, source: object) -> None:
         """Copy first available facts from source group into target group."""
@@ -1294,11 +1503,35 @@ class ReconcilerMergingMixin:
         """Build a typed store for supporting facts and candidates."""
 
         store = SupportingDocumentEvidenceStore()
-        records_by_document = {record.filename: record for record in records if record.filename}
+        records_by_id = {
+            identifier: record
+            for record in records
+            for identifier in (record.document_id, record.segment_id)
+            if identifier
+        }
+        filename_counts: dict[str, int] = {}
+        for record in records:
+            if record.filename:
+                filename_counts[record.filename] = filename_counts.get(record.filename, 0) + 1
+        records_by_filename = {
+            record.filename: record
+            for record in records
+            if record.filename
+            and not (record.document_id or record.segment_id)
+            and filename_counts[record.filename] == 1
+        }
         links_by_source_id = {link.source_entity_id: link for link in entity_links}
 
         def link_for(record: DocumentRecord) -> EntityGraphLink | None:
             return links_by_source_id.get(record.document_id or record.segment_id)
+
+        def record_for(
+            source_document_id: str,
+            source_document: str,
+        ) -> DocumentRecord | None:
+            if source_document_id:
+                return records_by_id.get(source_document_id)
+            return records_by_filename.get(source_document)
 
         seen: set[tuple[str, str, str, str, str]] = set()
 
@@ -1306,7 +1539,7 @@ class ReconcilerMergingMixin:
             key = (
                 item.kind,
                 item.field_key,
-                item.source_document,
+                item.source_document_id or item.source_document,
                 repr(item.value),
                 item.excerpt,
             )
@@ -1327,8 +1560,8 @@ class ReconcilerMergingMixin:
 
         for bundle in child_bundles:
             for candidate in bundle.goods_candidates:
-                for source_document in self._candidate_source_documents(candidate):
-                    record = records_by_document.get(source_document)
+                for source_document_id, source_document in self._candidate_source_references(candidate):
+                    record = record_for(source_document_id, source_document)
                     if record is None or not self._is_supporting_evidence_record(record, primary_record):
                         continue
                     add_item(
@@ -1340,8 +1573,8 @@ class ReconcilerMergingMixin:
                     )
 
             for fact in (*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives):
-                for source_document in self._fact_source_documents(fact):
-                    record = records_by_document.get(source_document)
+                for source_document_id, source_document in self._fact_source_references(fact):
+                    record = record_for(source_document_id, source_document)
                     if record is None or not self._is_supporting_evidence_record(record, primary_record):
                         continue
                     add_item(
@@ -1353,7 +1586,7 @@ class ReconcilerMergingMixin:
                     )
 
             for item in bundle.supporting_evidence_store.all_items():
-                record = records_by_document.get(item.source_document)
+                record = record_for(item.source_document_id, item.source_document)
                 if record is None or not self._is_supporting_evidence_record(record, primary_record):
                     continue
                 add_item(
@@ -1373,8 +1606,14 @@ class ReconcilerMergingMixin:
     ) -> bool:
         """Return whether a record belongs in the supporting evidence store."""
 
-        if primary_record is not None and record.filename == primary_record.filename:
-            return False
+        if primary_record is not None:
+            record_id = record.document_id or record.segment_id
+            primary_id = primary_record.document_id or primary_record.segment_id
+            if record_id and primary_id:
+                if record_id == primary_id:
+                    return False
+            elif record is primary_record:
+                return False
         return record.role != DocumentRole.PRIMARY_GOODS_INVOICE
 
     def _supporting_record_evidence_item(
@@ -1418,6 +1657,7 @@ class ReconcilerMergingMixin:
             kind="document_record",
             field_key=field_key,
             source_document=record.filename,
+            source_document_id=record.document_id or record.segment_id,
             source_document_type=record.document_type,
             source_role=record.role,
             legal_function=legal_function,
@@ -1491,9 +1731,26 @@ class ReconcilerMergingMixin:
             role=record.role,
             allowed_uses=list(uses),
         )
-        provenance = [
-            anchor.to_provenance() for anchor in fact.anchors if anchor.source_document == record.filename
-        ] or [anchor.to_provenance() for anchor in fact.anchors]
+        record_id = record.document_id or record.segment_id
+        provenance = (
+            [
+                anchor.to_provenance()
+                for anchor in fact.anchors
+                if record_id
+                and record_id
+                in {
+                    anchor.source_document_id,
+                    anchor.source_segment_id,
+                }
+            ]
+            or [
+                anchor.to_provenance()
+                for anchor in fact.anchors
+                if not (anchor.source_document_id or anchor.source_segment_id)
+                and anchor.source_document == record.filename
+            ]
+            or [anchor.to_provenance() for anchor in fact.anchors]
+        )
         excerpt = self._fact_evidence_excerpt(fact, record.filename)
         return SupportingDocumentEvidenceItem(
             bucket=supporting_evidence_bucket_for_field(
@@ -1505,6 +1762,7 @@ class ReconcilerMergingMixin:
             kind="declaration_fact",
             field_key=fact.key,
             source_document=record.filename,
+            source_document_id=record_id,
             source_document_type=record.document_type,
             source_role=record.role,
             legal_function=legal_function,
@@ -1575,9 +1833,26 @@ class ReconcilerMergingMixin:
             role=record.role,
             allowed_uses=list(uses),
         )
-        candidate_provenance = [
-            provenance for provenance in candidate.provenance if provenance.source_document == record.filename
-        ] or list(candidate.provenance)
+        record_id = record.document_id or record.segment_id
+        candidate_provenance = (
+            [
+                provenance
+                for provenance in candidate.provenance
+                if record_id
+                and record_id
+                in {
+                    provenance.source_document_id,
+                    provenance.source_segment_id,
+                }
+            ]
+            or [
+                provenance
+                for provenance in candidate.provenance
+                if not (provenance.source_document_id or provenance.source_segment_id)
+                and provenance.source_document == record.filename
+            ]
+            or list(candidate.provenance)
+        )
         excerpt = next((provenance.excerpt for provenance in candidate_provenance if provenance.excerpt), "")
         return SupportingDocumentEvidenceItem(
             bucket=supporting_evidence_bucket_for_field(
@@ -1589,6 +1864,7 @@ class ReconcilerMergingMixin:
             kind="goods_candidate",
             field_key=field_key,
             source_document=record.filename,
+            source_document_id=record_id,
             source_document_type=record.document_type,
             source_role=record.role,
             legal_function=legal_function,
@@ -1690,6 +1966,18 @@ class ReconcilerMergingMixin:
                     legal_function=legal_function,
                 ),
                 "source_document_type": record.document_type,
+                "source_document": record.filename,
+                "source_document_id": record.document_id or record.segment_id,
+                "provenance": [
+                    provenance.model_copy(
+                        update={
+                            "source_document": record.filename,
+                            "source_document_id": (record.document_id or record.segment_id),
+                            "source_segment_id": (record.segment_id or provenance.source_segment_id),
+                        }
+                    )
+                    for provenance in item.provenance
+                ],
                 "source_role": record.role,
                 "legal_function": legal_function,
                 "value": value,
@@ -1783,23 +2071,35 @@ class ReconcilerMergingMixin:
         return f"May corroborate {uses_text}; it cannot silently create or replace a declaration goods line."
 
     @staticmethod
-    def _candidate_source_documents(candidate: GoodsLineCandidate) -> list[str]:
-        """Return source documents referenced by a goods candidate."""
+    def _candidate_source_references(
+        candidate: GoodsLineCandidate,
+    ) -> list[tuple[str, str]]:
+        """Return immutable ID/display-name pairs referenced by a candidate."""
 
-        sources: list[str] = []
+        sources: list[tuple[str, str]] = []
         for provenance in candidate.provenance:
-            if provenance.source_document and provenance.source_document not in sources:
-                sources.append(provenance.source_document)
+            reference = (
+                provenance.source_document_id or provenance.source_segment_id,
+                provenance.source_document,
+            )
+            if any(reference) and reference not in sources:
+                sources.append(reference)
         return sources
 
     @staticmethod
-    def _fact_source_documents(fact: DeclarationFact) -> list[str]:
-        """Return source documents referenced by a declaration fact."""
+    def _fact_source_references(
+        fact: DeclarationFact,
+    ) -> list[tuple[str, str]]:
+        """Return immutable ID/display-name pairs referenced by a fact."""
 
-        sources: list[str] = []
+        sources: list[tuple[str, str]] = []
         for anchor in fact.anchors:
-            if anchor.source_document and anchor.source_document not in sources:
-                sources.append(anchor.source_document)
+            reference = (
+                anchor.source_document_id or anchor.source_segment_id,
+                anchor.source_document,
+            )
+            if any(reference) and reference not in sources:
+                sources.append(reference)
         return sources
 
     @staticmethod
@@ -1827,10 +2127,21 @@ class ReconcilerMergingMixin:
         """Return provenance for a document-level item."""
 
         if record.provenance:
-            return [provenance.model_copy(update={"field_path": field_key}) for provenance in record.provenance[:3]]
+            return [
+                provenance.model_copy(
+                    update={
+                        "field_path": field_key,
+                        "source_document_id": (
+                            provenance.source_document_id or record.document_id or record.segment_id
+                        ),
+                    }
+                )
+                for provenance in record.provenance[:3]
+            ]
         return [
             EvidenceProvenance(
                 source_document=record.filename,
+                source_document_id=record.document_id or record.segment_id,
                 source_type="document_reconciliation",
                 field_path=field_key,
                 excerpt=excerpt,
@@ -1877,11 +2188,842 @@ class ReconcilerMergingMixin:
             return DocumentShipmentLinkage.UNLINKED_REVIEW_ONLY
         return DocumentShipmentLinkage(link.shipment_linkage)
 
+    def _build_transaction_graph_scaffold(
+        self,
+        records: Sequence[DocumentRecord],
+        primary_record: DocumentRecord | None,
+        declaration_facts: DeclarationFactBundle,
+        *,
+        primary_invoice_scope: PrimaryInvoiceScope | None,
+    ) -> tuple[list[GraphEntity], list[EntityGraphLink]]:
+        """Build immutable document, transaction, invoice, and line entities."""
+
+        entities = [
+            GraphEntity(
+                entity_id=record.document_id or record.segment_id,
+                entity_type=(
+                    GraphEntityType.TRANSPORT_DOCUMENT
+                    if record.document_type
+                    in {
+                        DocumentType.TRANSPORT_DOCUMENT,
+                        DocumentType.BILL_OF_LADING,
+                        DocumentType.CMR,
+                        DocumentType.AIR_WAYBILL,
+                    }
+                    else GraphEntityType.DOCUMENT
+                ),
+                source_document_id=record.document_id or record.segment_id,
+                observation_ids=tuple(
+                    sorted(
+                        {
+                            observation_id
+                            for provenance in record.provenance
+                            for observation_id in provenance.observation_ids
+                        }
+                    )
+                ),
+            )
+            for record in records
+            if record.document_id or record.segment_id
+        ]
+        if primary_record is None:
+            return entities, []
+
+        primary_id = primary_record.document_id or primary_record.segment_id
+        if not primary_id:
+            return entities, []
+        invoice_records = [
+            record
+            for record in self._invoice_records_for_scope(
+                records,
+                primary_record,
+                primary_invoice_scope,
+            )
+            if record.document_id or record.segment_id
+        ]
+        if not invoice_records:
+            return entities, []
+
+        invoice_ids_by_document = {
+            record.document_id or record.segment_id: self._typed_graph_entity_id(
+                "invoice",
+                record.document_id or record.segment_id,
+            )
+            for record in invoice_records
+        }
+        transaction_id = self._typed_graph_entity_id(
+            "transaction",
+            *sorted(invoice_ids_by_document.values()),
+        )
+        transaction_observation_ids = tuple(
+            sorted(
+                {
+                    observation_id
+                    for record in invoice_records
+                    for provenance in record.provenance
+                    for observation_id in provenance.observation_ids
+                }
+            )
+        )
+        entities.append(
+            GraphEntity(
+                entity_id=transaction_id,
+                entity_type=GraphEntityType.TRANSACTION,
+                observation_ids=transaction_observation_ids,
+            )
+        )
+        structural_links: list[EntityGraphLink] = []
+        for record in invoice_records:
+            document_id = record.document_id or record.segment_id
+            invoice_id = invoice_ids_by_document[document_id]
+            record_observation_ids = tuple(
+                sorted(
+                    {
+                        observation_id
+                        for provenance in record.provenance
+                        for observation_id in provenance.observation_ids
+                    }
+                )
+            )
+            entities.append(
+                GraphEntity(
+                    entity_id=invoice_id,
+                    entity_type=GraphEntityType.INVOICE,
+                    source_document_id=document_id,
+                    observation_ids=record_observation_ids,
+                )
+            )
+            uses = tuple(
+                item.value
+                for item in self._evidence_uses_for_document(record)
+                if item is not DocumentEvidenceUse.REVIEW_ONLY
+            )
+            structural_links.extend(
+                (
+                    self._approved_structural_graph_link(
+                        document_id,
+                        invoice_id,
+                        link_type="source_document_represents_invoice",
+                        scope="invoice",
+                        usable_for=uses,
+                    ),
+                    self._approved_structural_graph_link(
+                        invoice_id,
+                        transaction_id,
+                        link_type="invoice_belongs_to_transaction",
+                        scope=DocumentLinkScope.SHIPMENT.value,
+                        usable_for=uses,
+                    ),
+                )
+            )
+
+        invoice_document_ids = set(invoice_ids_by_document)
+        for line in declaration_facts.goods.lines:
+            source_document_id = self._goods_line_source_document_id(
+                line,
+                invoice_document_ids,
+            )
+            if source_document_id is None:
+                continue
+            line_entity_id = self._typed_graph_entity_id(
+                "line",
+                source_document_id,
+                line.line_id,
+            )
+            entities.append(
+                GraphEntity(
+                    entity_id=line_entity_id,
+                    entity_type=GraphEntityType.LINE,
+                    source_document_id=source_document_id,
+                    source_line_id=line.line_id,
+                )
+            )
+            invoice_entity_id = invoice_ids_by_document[source_document_id]
+            structural_links.append(
+                self._approved_structural_graph_link(
+                    line_entity_id,
+                    invoice_entity_id,
+                    link_type="invoice_contains_line",
+                    scope=DocumentLinkScope.ITEM.value,
+                    usable_for=(
+                        DocumentEvidenceUse.CLASSIFICATION.value,
+                        DocumentEvidenceUse.ORIGIN.value,
+                        DocumentEvidenceUse.VALUATION.value,
+                    ),
+                )
+            )
+        return entities, structural_links
+
+    def _build_charge_graph(
+        self,
+        records: Sequence[DocumentRecord],
+        child_bundles: Sequence[DocumentBundle],
+        graph_entities: Sequence[GraphEntity],
+        document_links: Sequence[EntityGraphLink],
+    ) -> tuple[
+        list[GraphEntity],
+        list[EntityGraphLink],
+        list[ChargeAllocationResult],
+    ]:
+        """Build charge entities and fail-closed transaction allocations."""
+
+        bundles_by_source_id: dict[str, DocumentBundle] = {}
+        for bundle in child_bundles:
+            for record in bundle.documents:
+                for source_id in (record.document_id, record.segment_id):
+                    if source_id:
+                        bundles_by_source_id[source_id] = bundle
+        links_by_source_id = {link.source_entity_id: link for link in document_links}
+        transaction_ids = sorted(
+            entity.entity_id for entity in graph_entities if entity.entity_type is GraphEntityType.TRANSACTION
+        )
+        charge_entities: list[GraphEntity] = []
+        charge_links: list[EntityGraphLink] = []
+        allocations: list[ChargeAllocationResult] = []
+        seen_charge_ids: set[str] = set()
+        for record in records:
+            source_document_id = record.document_id or record.segment_id
+            if not source_document_id:
+                continue
+            bundle = bundles_by_source_id.get(source_document_id)
+            for evidence in self._charge_evidence_for_record(record, bundle):
+                charge_id = self._typed_graph_entity_id(
+                    "charge",
+                    evidence.source_document_id,
+                    evidence.field_key,
+                    evidence.amount.canonical or evidence.amount.raw_token,
+                    evidence.amount.currency or "",
+                    *evidence.source_coordinates,
+                )
+                if charge_id in seen_charge_ids:
+                    continue
+                seen_charge_ids.add(charge_id)
+                charge_link = self._charge_source_graph_link(
+                    charge_id,
+                    evidence,
+                )
+                charge_entities.append(
+                    GraphEntity(
+                        entity_id=charge_id,
+                        entity_type=GraphEntityType.CHARGE,
+                        source_document_id=evidence.source_document_id,
+                        observation_ids=charge_link.observation_ids,
+                    )
+                )
+                charge_links.append(charge_link)
+                document_link = links_by_source_id.get(evidence.source_document_id)
+                inclusion_reviewed = (
+                    record.document_type is not DocumentType.INSURANCE_CERTIFICATE
+                    or self._insurance_inclusion_reviewed(bundle, evidence)
+                )
+                transaction_targets = (
+                    transaction_ids
+                    if document_link is not None
+                    and document_link.decision is LinkDecision.APPROVED
+                    and document_link.scope == DocumentLinkScope.SHIPMENT.value
+                    and DocumentEvidenceUse.VALUATION.value in document_link.usable_for
+                    and len(transaction_ids) == 1
+                    and inclusion_reviewed
+                    else []
+                )
+                allocations.append(
+                    allocate_charge(
+                        charge_id,
+                        evidence.amount,
+                        transaction_targets,
+                        field_key=evidence.field_key,
+                        observation_ids=charge_link.observation_ids,
+                    )
+                )
+        return charge_entities, charge_links, allocations
+
+    def _insurance_inclusion_reviewed(
+        self,
+        bundle: DocumentBundle | None,
+        evidence: _ReconciledChargeEvidence,
+    ) -> bool:
+        """Return whether a typed premium has an auditable inclusion decision."""
+
+        if bundle is None:
+            return False
+        for insurance_document in bundle.valuation_evidence.insurance_documents:
+            premium = insurance_document.premium_or_cost
+            if (
+                premium is None
+                or premium.semantic_level is not InsuranceAmountSemanticLevel.PREMIUM_OR_COST
+                or premium.inclusion_decision is InsuranceInclusionDecision.PENDING
+                or not premium.reviewer_command_id
+            ):
+                continue
+            amount = self._exact_charge_amount(premium.amount.value)
+            if (
+                amount is not None
+                and amount.value == evidence.amount.value
+                and amount.currency == evidence.amount.currency
+            ):
+                return True
+        return False
+
+    def _charge_evidence_for_record(
+        self,
+        record: DocumentRecord,
+        bundle: DocumentBundle | None,
+    ) -> tuple[_ReconciledChargeEvidence, ...]:
+        """Return exact service/insurance charges attributable by stable ID."""
+
+        if bundle is None or record.document_type not in {
+            DocumentType.SERVICE_INVOICE,
+            DocumentType.INSURANCE_CERTIFICATE,
+        }:
+            return ()
+        source_document_id = record.document_id or record.segment_id
+        if not source_document_id:
+            return ()
+        declaration_facts = [
+            *bundle.declaration_facts.all_facts(),
+            *bundle.declaration_facts.alternatives,
+        ]
+        if record.document_type is DocumentType.SERVICE_INVOICE:
+            preferred_fields = (
+                "valuation.service_charge",
+                "valuation.service_amount",
+                "valuation.service_gross_amount",
+                "valuation.service_net_amount",
+            )
+            fallback_field = "valuation.service_amount"
+        else:
+            preferred_fields = ("valuation.insurance_amount",)
+            fallback_field = "valuation.insurance_amount"
+
+        for field_key in preferred_fields:
+            evidence = self._charge_evidence_from_declaration_facts(
+                record,
+                declaration_facts,
+                source_document_id=source_document_id,
+                source_field_key=field_key,
+                charge_field_key=field_key,
+            )
+            if evidence:
+                return evidence
+
+        if record.document_type is DocumentType.INSURANCE_CERTIFICATE:
+            evidence = self._charge_evidence_from_evidence_facts(
+                record,
+                bundle.valuation_evidence.insurance_amounts,
+                source_document_id=source_document_id,
+                charge_field_key=fallback_field,
+            )
+            if evidence:
+                return evidence
+
+        return self._charge_evidence_from_declaration_facts(
+            record,
+            declaration_facts,
+            source_document_id=source_document_id,
+            source_field_key="invoice.total_amount",
+            charge_field_key=fallback_field,
+        )
+
+    def _charge_evidence_from_declaration_facts(
+        self,
+        record: DocumentRecord,
+        facts: Sequence[DeclarationFact],
+        *,
+        source_document_id: str,
+        source_field_key: str,
+        charge_field_key: str,
+    ) -> tuple[_ReconciledChargeEvidence, ...]:
+        """Parse exact source-attributable declaration charge facts."""
+
+        evidence: list[_ReconciledChargeEvidence] = []
+        seen: set[tuple[str, str | None, tuple[str, ...]]] = set()
+        for fact in facts:
+            if fact.key.casefold() != source_field_key:
+                continue
+            if not self._declaration_fact_is_from_record(fact, record):
+                continue
+            amount = self._exact_charge_amount(fact.value)
+            if amount is None:
+                continue
+            source_coordinates = tuple(sorted(self._anchor_coordinate(anchor) for anchor in fact.anchors))
+            key = (
+                amount.canonical or amount.raw_token,
+                amount.currency,
+                source_coordinates,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            evidence.append(
+                _ReconciledChargeEvidence(
+                    source_document_id=source_document_id,
+                    field_key=charge_field_key,
+                    amount=amount,
+                    source_coordinates=source_coordinates,
+                )
+            )
+        return tuple(evidence)
+
+    def _charge_evidence_from_evidence_facts(
+        self,
+        record: DocumentRecord,
+        facts: Sequence[EvidenceFact],
+        *,
+        source_document_id: str,
+        charge_field_key: str,
+    ) -> tuple[_ReconciledChargeEvidence, ...]:
+        """Parse exact source-attributable legacy valuation facts."""
+
+        evidence: list[_ReconciledChargeEvidence] = []
+        seen: set[tuple[str, str | None, tuple[str, ...]]] = set()
+        for fact in facts:
+            if not self._evidence_fact_is_from_record(fact, record):
+                continue
+            amount = self._exact_charge_amount(fact.value)
+            if amount is None:
+                continue
+            source_coordinates = tuple(
+                sorted(self._provenance_coordinate(provenance) for provenance in fact.provenance)
+            )
+            key = (
+                amount.canonical or amount.raw_token,
+                amount.currency,
+                source_coordinates,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            evidence.append(
+                _ReconciledChargeEvidence(
+                    source_document_id=source_document_id,
+                    field_key=charge_field_key,
+                    amount=amount,
+                    source_coordinates=source_coordinates,
+                )
+            )
+        return tuple(evidence)
+
+    @staticmethod
+    def _declaration_fact_is_from_record(
+        fact: DeclarationFact,
+        record: DocumentRecord,
+    ) -> bool:
+        """Require every supplied stable anchor ID to identify this record."""
+
+        allowed_ids = {source_id for source_id in (record.document_id, record.segment_id) if source_id}
+        supplied_ids = {
+            source_id
+            for anchor in fact.anchors
+            for source_id in (
+                anchor.source_document_id,
+                anchor.source_segment_id,
+            )
+            if source_id
+        }
+        return bool(supplied_ids) and supplied_ids <= allowed_ids
+
+    @staticmethod
+    def _evidence_fact_is_from_record(
+        fact: EvidenceFact,
+        record: DocumentRecord,
+    ) -> bool:
+        """Require every supplied stable provenance ID to identify this record."""
+
+        allowed_ids = {source_id for source_id in (record.document_id, record.segment_id) if source_id}
+        supplied_ids = {
+            source_id
+            for provenance in fact.provenance
+            for source_id in (
+                provenance.source_document_id,
+                provenance.source_segment_id,
+            )
+            if source_id
+        }
+        return bool(supplied_ids) and supplied_ids <= allowed_ids
+
+    @staticmethod
+    def _exact_charge_amount(value: object) -> ExactCustomsNumber | None:
+        """Parse one exact currency amount without binary-float conversion."""
+
+        if isinstance(value, ExactCustomsNumber):
+            amount = value
+        else:
+            currency_hint = ""
+            raw_value: object = value
+            if isinstance(value, dict):
+                raw_value = next(
+                    (
+                        value[key]
+                        for key in ("amount", "value", "canonical", "raw_token")
+                        if value.get(key) not in (None, "")
+                    ),
+                    "",
+                )
+                currency_hint = str(value.get("currency") or "")
+            raw_text = str(raw_value or "").strip()
+            currency_matches = re.findall(r"(?<![A-Z])[A-Z]{3}(?![A-Z])", raw_text.upper())
+            currency = normalize_iso_currency_code(currency_hint)
+            if currency is None:
+                currency = next(
+                    (
+                        normalized
+                        for token in reversed(currency_matches)
+                        if (normalized := normalize_iso_currency_code(token)) is not None
+                    ),
+                    None,
+                )
+            numeric_matches = re.findall(
+                r"[-+]?\d(?:[\d\s.,]*\d)?",
+                raw_text,
+            )
+            if not numeric_matches or currency is None:
+                return None
+            raw_number = numeric_matches[-1].strip()
+            compact_number = raw_number.replace("\u00a0", "").replace(" ", "").replace("'", "")
+            ambiguous_single_separator = bool(
+                re.fullmatch(r"[-+]?\d+[,.]\d{3}", compact_number)
+                and compact_number.count(",") + compact_number.count(".") == 1
+            )
+            if ambiguous_single_separator:
+                amount = ExactCustomsNumber(
+                    raw_token=raw_number,
+                    canonical=None,
+                    value=None,
+                    currency=currency,
+                    locale=None,
+                    ambiguous=True,
+                    requires_review=True,
+                )
+            else:
+                locale = "en-US"
+                if "," in raw_number and ("." not in raw_number or raw_number.rfind(",") > raw_number.rfind(".")):
+                    locale = "de-DE"
+                try:
+                    amount = ExactCustomsNumber.parse(
+                        raw_number,
+                        locale=locale,
+                        currency=currency,
+                    )
+                except (ArithmeticError, ValueError):
+                    return None
+        if (
+            amount.value is None
+            and amount.ambiguous
+            and amount.requires_review
+            and normalize_iso_currency_code(amount.currency) is not None
+        ):
+            return amount
+        if (
+            amount.value is None
+            or amount.ambiguous
+            or amount.requires_review
+            or amount.currency_mismatch
+            or normalize_iso_currency_code(amount.currency) is None
+        ):
+            return None
+        return amount
+
+    @staticmethod
+    def _anchor_coordinate(anchor: DeclarationSourceAnchor) -> str:
+        """Return a filename-free stable source coordinate."""
+
+        return "|".join(
+            (
+                anchor.source_document_id,
+                anchor.source_segment_id,
+                str(anchor.page_number or ""),
+                str(anchor.table_id or ""),
+                str(anchor.row_number or ""),
+                str(anchor.line_number or ""),
+            )
+        )
+
+    @staticmethod
+    def _provenance_coordinate(provenance: EvidenceProvenance) -> str:
+        """Return a filename-free stable source coordinate."""
+
+        return "|".join(
+            (
+                provenance.source_document_id,
+                provenance.source_segment_id,
+                str(provenance.page_number or ""),
+                str(provenance.table_id or ""),
+                str(provenance.row_number or ""),
+                str(provenance.line_number or ""),
+            )
+        )
+
+    @staticmethod
+    def _charge_source_graph_link(
+        charge_entity_id: str,
+        evidence: _ReconciledChargeEvidence,
+    ) -> EntityGraphLink:
+        """Bind one exact charge to its immutable source document."""
+
+        payload = json.dumps(
+            {
+                "amount": evidence.amount.canonical,
+                "currency": evidence.amount.currency,
+                "field_key": evidence.field_key,
+                "source_coordinates": evidence.source_coordinates,
+                "source_document_id": evidence.source_document_id,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        observation = EntityLinkObservation(
+            observation_id=f"charge-observation:{digest[:24]}",
+            source_entity_id=charge_entity_id,
+            target_entity_id=evidence.source_document_id,
+            rule_id="deterministic_charge_extraction.v1",
+            evidence_payload_json=payload,
+            evidence_sha256=digest,
+        )
+        return EntityGraphLink(
+            link_id=f"charge-source-link:{digest[:24]}",
+            source_entity_id=charge_entity_id,
+            target_entity_id=evidence.source_document_id,
+            link_type="document_reports_valuation_charge",
+            scope="document",
+            observation_ids=(observation.observation_id,),
+            observations=(observation,),
+            confidence=Decimal("0.9"),
+            decision=LinkDecision.APPROVED,
+            usable_for=(
+                DocumentEvidenceUse.VALUATION.value,
+                DocumentEvidenceUse.REVIEW_ONLY.value,
+            ),
+        )
+
+    @staticmethod
+    def _typed_graph_entity_id(prefix: str, *stable_parts: str) -> str:
+        """Return a filename-independent graph entity identifier."""
+
+        digest = hashlib.sha256("|".join(stable_parts).encode()).hexdigest()[:24]
+        return f"{prefix}:{digest}"
+
+    @staticmethod
+    def _goods_line_source_document_id(
+        line: DeclarationGoodsLine,
+        allowed_document_ids: set[str],
+    ) -> str | None:
+        """Return the immutable invoice source ID for one declaration row."""
+
+        candidates = {
+            anchor.source_document_id or anchor.source_segment_id
+            for fact in line.facts()
+            for anchor in fact.anchors
+            if (anchor.source_document_id or anchor.source_segment_id) in allowed_document_ids
+        }
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        return None
+
+    @staticmethod
+    def _approved_structural_graph_link(
+        source_entity_id: str,
+        target_entity_id: str,
+        *,
+        link_type: str,
+        scope: str,
+        usable_for: tuple[str, ...],
+    ) -> EntityGraphLink:
+        """Return one content-addressed deterministic structural relationship."""
+
+        payload = json.dumps(
+            {
+                "link_type": link_type,
+                "scope": scope,
+                "source_entity_id": source_entity_id,
+                "target_entity_id": target_entity_id,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        observation = EntityLinkObservation(
+            observation_id=f"link-observation:{digest[:24]}",
+            source_entity_id=source_entity_id,
+            target_entity_id=target_entity_id,
+            rule_id="deterministic_transaction_scaffold.v1",
+            evidence_payload_json=payload,
+            evidence_sha256=digest,
+        )
+        return EntityGraphLink(
+            link_id=f"structural-link:{digest[:24]}",
+            source_entity_id=source_entity_id,
+            target_entity_id=target_entity_id,
+            link_type=link_type,
+            scope=scope,
+            observation_ids=(observation.observation_id,),
+            observations=(observation,),
+            confidence=Decimal("1"),
+            decision=LinkDecision.APPROVED,
+            usable_for=usable_for,
+        )
+
+    def _build_entity_conflicts(
+        self,
+        conflicts: Sequence[EvidenceConflict],
+        declaration_facts: DeclarationFactBundle,
+        records: Sequence[DocumentRecord],
+        graph_entities: Sequence[GraphEntity],
+    ) -> tuple[EntityConflict, ...]:
+        """Project attributable unresolved conflicts into the immutable graph."""
+
+        known_entity_ids = {entity.entity_id for entity in graph_entities}
+        affected_logistics_entity_ids = tuple(
+            sorted(
+                entity.entity_id
+                for entity in graph_entities
+                if entity.entity_type
+                in {GraphEntityType.TRANSACTION, GraphEntityType.LINE}
+            )
+        )
+        records_by_filename: dict[str, list[DocumentRecord]] = {}
+        records_by_stable_id: dict[str, list[DocumentRecord]] = {}
+        for record in records:
+            records_by_filename.setdefault(record.filename, []).append(record)
+            for stable_id in {record.document_id, record.segment_id} - {""}:
+                records_by_stable_id.setdefault(stable_id, []).append(record)
+
+        def entity_id_for_provenance(
+            provenance: EvidenceProvenance,
+        ) -> str | None:
+            stable_ids = {
+                stable_id
+                for stable_id in (
+                    provenance.source_document_id,
+                    provenance.source_segment_id,
+                )
+                if stable_id
+            }
+            if stable_ids:
+                resolved_records: list[DocumentRecord] = []
+                for stable_id in stable_ids:
+                    matches = records_by_stable_id.get(stable_id, [])
+                    if len(matches) != 1:
+                        return None
+                    resolved_records.append(matches[0])
+                if any(record is not resolved_records[0] for record in resolved_records[1:]):
+                    return None
+                entity_id = resolved_records[0].document_id or resolved_records[0].segment_id
+                return entity_id if entity_id in known_entity_ids else None
+            matches = [
+                record
+                for record in records_by_filename.get(
+                    provenance.source_document,
+                    [],
+                )
+                if not (record.document_id or record.segment_id)
+            ]
+            if len(records_by_filename.get(provenance.source_document, [])) != 1:
+                return None
+            if len(matches) != 1:
+                return None
+            entity_id = matches[0].document_id or matches[0].segment_id
+            return entity_id if entity_id in known_entity_ids else None
+
+        comparable_facts = [
+            *declaration_facts.all_facts(),
+            *declaration_facts.alternatives,
+        ]
+        projected: dict[str, EntityConflict] = {}
+        for conflict in conflicts:
+            normalized_values = {normalize_conflict_value(conflict.field_key, value).key for value in conflict.values}
+            candidates_by_key: dict[
+                tuple[str, str],
+                EntityConflictCandidate,
+            ] = {}
+            for fact in comparable_facts:
+                if fact.key != conflict.field_key:
+                    continue
+                normalized_fact = normalize_conflict_value(
+                    conflict.field_key,
+                    fact.value,
+                )
+                if normalized_fact.key not in normalized_values:
+                    continue
+                for anchor in fact.anchors:
+                    provenance = anchor.to_provenance()
+                    entity_id = entity_id_for_provenance(provenance)
+                    if entity_id is None:
+                        continue
+                    display_value = str(fact.value)
+                    observation_payload = "|".join(
+                        (
+                            entity_id,
+                            conflict.field_key,
+                            normalized_fact.kind,
+                            normalized_fact.key,
+                            provenance.source_segment_id,
+                            str(provenance.page_number or ""),
+                            str(provenance.table_id or ""),
+                            str(provenance.row_number or ""),
+                        )
+                    )
+                    observation_id = (
+                        "conflict-observation:" + hashlib.sha256(observation_payload.encode()).hexdigest()[:24]
+                    )
+                    candidate_key = (entity_id, display_value)
+                    existing = candidates_by_key.get(candidate_key)
+                    observation_ids = {
+                        observation_id,
+                        *(existing.observation_ids if existing is not None else ()),
+                    }
+                    candidates_by_key[candidate_key] = EntityConflictCandidate(
+                        value=display_value,
+                        entity_id=entity_id,
+                        observation_ids=tuple(sorted(observation_ids)),
+                    )
+            candidates = tuple(
+                sorted(
+                    candidates_by_key.values(),
+                    key=lambda item: (item.entity_id, item.value),
+                )
+            )
+            if len(candidates) < 2 or len({item.value for item in candidates}) < 2:
+                continue
+            observation_ids = tuple(
+                sorted({observation_id for candidate in candidates for observation_id in candidate.observation_ids})
+            )
+            identity_payload = json.dumps(
+                {
+                    "candidates": [[candidate.entity_id, candidate.value] for candidate in candidates],
+                    "field_key": conflict.field_key,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            conflict_id = "entity-conflict:" + hashlib.sha256(identity_payload.encode()).hexdigest()[:24]
+            projected[conflict_id] = EntityConflict(
+                conflict_id=conflict_id,
+                field_key=conflict.field_key,
+                entity_ids=tuple(item.entity_id for item in candidates),
+                values=tuple(item.value for item in candidates),
+                observation_ids=observation_ids,
+                candidates=candidates,
+                affected_entity_ids=(
+                    affected_logistics_entity_ids
+                    if conflict.field_key.startswith(("package.", "transport."))
+                    else ()
+                ),
+                suggested_reviewer_action=(
+                    "Compare every cited source and explicitly select or correct "
+                    f"the authoritative {conflict.field_key} value."
+                ),
+            )
+        return tuple(projected[key] for key in sorted(projected))
+
     def _build_document_links(
         self,
         records: list[DocumentRecord],
         primary_record: DocumentRecord | None,
         child_bundles: list[DocumentBundle] | None = None,
+        *,
+        graph_entities: Sequence[GraphEntity] = (),
+        declaration_facts: DeclarationFactBundle | None = None,
     ) -> list[EntityGraphLink]:
         """Build evidence-scored links to the primary commercial invoice."""
 
@@ -1894,6 +3036,10 @@ class ReconcilerMergingMixin:
                 if stable_id:
                     bundles_by_id[stable_id] = bundle
         primary_bundle = bundles_by_id.get(primary_record.document_id or primary_record.segment_id)
+        graph_line_rows = self._graph_line_rows(
+            graph_entities,
+            declaration_facts,
+        )
         links: list[EntityGraphLink] = []
         for record in records:
             if not (record.document_id or record.segment_id):
@@ -1907,9 +3053,38 @@ class ReconcilerMergingMixin:
                     record,
                     primary_bundle=primary_bundle,
                     support_bundle=support_bundle,
+                    graph_line_rows=graph_line_rows,
                 )
             )
         return links
+
+    @staticmethod
+    def _graph_line_rows(
+        graph_entities: Sequence[GraphEntity],
+        declaration_facts: DeclarationFactBundle | None,
+    ) -> tuple[tuple[GraphEntity, DeclarationGoodsLine], ...]:
+        """Pair graph line entities with their source declaration rows."""
+
+        if declaration_facts is None:
+            return ()
+        lines_by_source: dict[tuple[str, str], DeclarationGoodsLine] = {}
+        for line in declaration_facts.goods.lines:
+            source_ids = {
+                anchor.source_document_id or anchor.source_segment_id
+                for fact in line.facts()
+                for anchor in fact.anchors
+                if anchor.source_document_id or anchor.source_segment_id
+            }
+            for source_id in source_ids:
+                lines_by_source[(source_id, line.line_id)] = line
+        return tuple(
+            (entity, lines_by_source[(entity.source_document_id, entity.source_line_id)])
+            for entity in graph_entities
+            if entity.entity_type is GraphEntityType.LINE
+            and entity.source_document_id is not None
+            and entity.source_line_id is not None
+            and (entity.source_document_id, entity.source_line_id) in lines_by_source
+        )
 
     def _assess_document_link(
         self,
@@ -1918,6 +3093,7 @@ class ReconcilerMergingMixin:
         *,
         primary_bundle: DocumentBundle | None,
         support_bundle: DocumentBundle | None,
+        graph_line_rows: Sequence[tuple[GraphEntity, DeclarationGoodsLine]] = (),
     ) -> EntityGraphLink:
         """Score whether one support document applies to the primary invoice."""
 
@@ -2013,41 +3189,142 @@ class ReconcilerMergingMixin:
         if credit_debit_relation:
             reasons.append("credit/debit document references the primary invoice")
 
-        has_strong_link = bool(shared_refs or shared_ids or same_parent_bundle)
+        exact_covered_line_ids = self._exact_covered_line_entity_ids(
+            support_record,
+            support_bundle,
+            graph_line_rows,
+            shared_item_ids=shared_ids,
+        )
+        if exact_covered_line_ids:
+            reasons.append("exact unique invoice-row coverage")
+            evidence.extend(
+                self._link_evidence(
+                    support_record,
+                    "document_link.covered_invoice_rows",
+                )
+            )
+        normalized_item_reference_tokens = {
+            token
+            for item_identifier in shared_ids
+            if (token := self._normalise_reference_token(item_identifier)) is not None
+        }
+        shipment_references = [
+            reference for reference in shared_refs if reference not in normalized_item_reference_tokens
+        ]
+        has_shipment_reference = bool(shipment_references)
+        has_item_reference = bool(shared_ids)
+        has_exact_reference = has_shipment_reference or has_item_reference
         has_medium_link = medium_score >= 2 and not product_mismatch
         has_current_origin_proof = self._has_current_origin_proof(
             support_record,
             support_bundle,
         )
-        if (has_strong_link or has_medium_link or has_current_origin_proof) and not product_mismatch:
+        shipment_document = support_record.document_type in {
+            DocumentType.PACKING_LIST,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        }
+        certificate_document = support_record.document_type in {
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        }
+        technical_document = support_record.document_type in {
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentType.CERTIFICATE_OF_QUALITY,
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.TECHNICAL_SHEET,
+            DocumentType.BILL_OF_MATERIALS,
+        }
+        valuation_charge_document = support_record.document_type in {
+            DocumentType.FREIGHT_INVOICE,
+            DocumentType.SERVICE_INVOICE,
+            DocumentType.INSURANCE_CERTIFICATE,
+        }
+        line_entity_ids = tuple(sorted(entity.entity_id for entity, _line in graph_line_rows))
+        if shipment_document and has_shipment_reference and not product_mismatch:
+            approved_coverage = line_entity_ids
+        elif shipment_document and has_item_reference and exact_covered_line_ids and not product_mismatch:
+            approved_coverage = exact_covered_line_ids
+        elif certificate_document and has_shipment_reference and not product_mismatch:
+            certificate_rows = (
+                support_bundle.declaration_facts.certificate_goods_rows if support_bundle is not None else []
+            )
+            approved_coverage = exact_covered_line_ids if certificate_rows else line_entity_ids
+        else:
+            approved_coverage = exact_covered_line_ids
+        row_scoped_approval = bool(approved_coverage) and (certificate_document or technical_document)
+        exact_document_approval = (
+            (shipment_document and (has_shipment_reference or (has_item_reference and bool(approved_coverage))))
+            or (
+                not certificate_document
+                and not technical_document
+                and (has_shipment_reference if valuation_charge_document else has_exact_reference)
+            )
+            or same_invoice_representation
+            or credit_debit_relation
+        )
+        approved = (row_scoped_approval or exact_document_approval) and not product_mismatch
+        has_ambiguous_signal = bool(
+            has_exact_reference
+            or exact_covered_line_ids
+            or same_parent_bundle
+            or has_medium_link
+            or medium_score >= 1
+            or has_current_origin_proof
+        )
+        if approved:
             applicability = DocumentLinkApplicability.LINKED
             if same_invoice_representation:
                 relation = "represents_same_invoice_transaction"
             elif credit_debit_relation:
                 relation = "adjusts_invoice_value"
-            elif has_current_origin_proof and not (has_strong_link or has_medium_link):
-                relation = "supports_primary_origin_document"
+            elif support_record.document_type == DocumentType.CERTIFICATE_OF_ORIGIN:
+                relation = "supports_non_preferential_origin_evidence"
+            elif support_record.document_type == DocumentType.ATR_MOVEMENT_CERTIFICATE:
+                relation = "supports_movement_evidence"
+            elif certificate_document:
+                relation = "supports_origin_evidence"
+            elif technical_document:
+                relation = "supports_covered_invoice_rows"
             else:
                 relation = "supports_primary_goods_document"
             confidence = min(
                 0.95,
                 max(
-                    0.75 if has_strong_link or has_current_origin_proof else 0.7,
-                    min(primary_record.confidence, support_record.confidence) + (0.1 if has_strong_link else 0.0),
+                    0.75,
+                    min(primary_record.confidence, support_record.confidence) + (0.1 if has_exact_reference else 0.0),
                 ),
             )
-            scope = DocumentLinkScope.ITEM if shared_ids else DocumentLinkScope.SHIPMENT
-            usable_for = self._evidence_uses_for_document(support_record)
+            scope = (
+                DocumentLinkScope.ITEM
+                if (
+                    (row_scoped_approval and not shipment_document)
+                    or (shipment_document and has_item_reference and not has_shipment_reference)
+                )
+                else DocumentLinkScope.SHIPMENT
+            )
+            usable_for = self._field_aware_link_evidence_uses(
+                support_record,
+                support_bundle,
+            )
             exclusion_reasons: list[str] = []
-        elif has_strong_link or medium_score >= 1:
+        elif has_ambiguous_signal:
             applicability = DocumentLinkApplicability.NEEDS_REVIEW
             relation = "possible_supporting_document"
-            confidence = 0.55 if has_strong_link else 0.45
-            scope = DocumentLinkScope.ITEM if shared_ids else DocumentLinkScope.UNKNOWN
+            confidence = 0.55 if has_exact_reference else 0.45
+            scope = DocumentLinkScope.ITEM if exact_covered_line_ids or shared_ids else DocumentLinkScope.UNKNOWN
             usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
             exclusion_reasons = [
                 "supporting document requires reviewer confirmation before it can affect customs decisions"
             ]
+            if has_current_origin_proof and not (has_exact_reference or exact_covered_line_ids):
+                exclusion_reasons.append("origin evidence alone does not prove transaction or row coverage")
+            if same_parent_bundle and not has_exact_reference:
+                exclusion_reasons.append("same upload is not authoritative transaction evidence")
             if product_mismatch:
                 exclusion_reasons.append("goods description differs from the primary commercial invoice")
         else:
@@ -2063,7 +3340,7 @@ class ReconcilerMergingMixin:
         shipment_linkage = self._shipment_linkage_for_document(
             support_record,
             applicability=applicability,
-            has_strong_link=has_strong_link,
+            has_strong_link=has_exact_reference,
             shared_goods=bool(shared_goods),
             shared_quantities=bool(shared_quantities),
         )
@@ -2076,6 +3353,7 @@ class ReconcilerMergingMixin:
                 "target_entity_id": target_id,
                 "relation": relation,
                 "scope": scope.value,
+                "covered_entity_ids": sorted(approved_coverage),
                 "reasons": sorted(reasons),
                 "provenance": sorted(
                     (
@@ -2142,10 +3420,154 @@ class ReconcilerMergingMixin:
             observations=observations,
             decision=decision,
             scope=scope.value,
+            covered_entity_ids=tuple(sorted(approved_coverage)),
             usable_for=tuple(item.value for item in usable_for),
             shipment_linkage=shipment_linkage.value,
             exclusion_reasons=tuple(exclusion_reasons),
         )
+
+    def _exact_covered_line_entity_ids(
+        self,
+        support_record: DocumentRecord,
+        support_bundle: DocumentBundle | None,
+        graph_line_rows: Sequence[tuple[GraphEntity, DeclarationGoodsLine]],
+        *,
+        shared_item_ids: Sequence[str],
+    ) -> tuple[str, ...]:
+        """Return uniquely and exactly covered primary-invoice row entities."""
+
+        if support_bundle is None or not graph_line_rows:
+            return ()
+        covered: set[str] = set()
+        for item_identifier in shared_item_ids:
+            matches = [
+                entity.entity_id
+                for entity, line in graph_line_rows
+                if self._normalized_identifier(item_identifier)
+                in self._normalized_identifier(self._graph_line_evidence_text(line))
+            ]
+            if len(matches) == 1:
+                covered.add(matches[0])
+
+        if support_record.document_type in {
+            DocumentType.CERTIFICATE_OF_ORIGIN,
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+            DocumentType.ATR_MOVEMENT_CERTIFICATE,
+        }:
+            for row in support_bundle.declaration_facts.certificate_goods_rows:
+                matches = [
+                    entity.entity_id
+                    for entity, line in graph_line_rows
+                    if self._certificate_row_exactly_matches_line(row, line)
+                ]
+                if len(matches) == 1:
+                    covered.add(matches[0])
+
+        if support_record.document_type in {
+            DocumentType.CERTIFICATE_OF_ANALYSIS,
+            DocumentType.CERTIFICATE_OF_QUALITY,
+            DocumentType.INSPECTION_CERTIFICATE,
+            DocumentType.TECHNICAL_SHEET,
+            DocumentType.BILL_OF_MATERIALS,
+        }:
+            for row in support_bundle.declaration_facts.technical_analysis_rows:
+                matches = [
+                    entity.entity_id
+                    for entity, line in graph_line_rows
+                    if self._technical_row_exactly_matches_line(row, line)
+                ]
+                if len(matches) == 1:
+                    covered.add(matches[0])
+            for candidate in support_bundle.goods_candidates:
+                matches = [
+                    entity.entity_id
+                    for entity, line in graph_line_rows
+                    if self._certificate_row_exactly_matches_line(candidate, line)
+                ]
+                if len(matches) == 1:
+                    covered.add(matches[0])
+        return tuple(sorted(covered))
+
+    @classmethod
+    def _certificate_row_exactly_matches_line(
+        cls,
+        row: object,
+        line: DeclarationGoodsLine,
+    ) -> bool:
+        """Return whether one structured certificate row uniquely fits a line."""
+
+        description = cls._normalized_goods_description(str(getattr(row, "description", "") or ""))
+        line_description = cls._normalized_goods_description(
+            str(line.description.value if line.description is not None else "")
+        )
+        if not description or description != line_description:
+            return False
+        row_quantity = getattr(row, "quantity", None)
+        if row_quantity is not None:
+            if line.quantity is None:
+                return False
+            if cls._normalized_decimal_value(row_quantity) != cls._normalized_decimal_value(line.quantity.value):
+                return False
+        row_unit = cls._normalized_unit_value(getattr(row, "unit", None))
+        if row_unit:
+            line_unit = cls._normalized_unit_value(line.unit.value if line.unit is not None else None)
+            if line_unit != row_unit:
+                return False
+        return True
+
+    @classmethod
+    def _technical_row_exactly_matches_line(
+        cls,
+        row: object,
+        line: DeclarationGoodsLine,
+    ) -> bool:
+        """Return whether technical evidence has exact product/lot row scope."""
+
+        description = cls._normalized_goods_description(str(getattr(row, "product_description", "") or ""))
+        line_description = cls._normalized_goods_description(
+            str(line.description.value if line.description is not None else "")
+        )
+        if description and description == line_description:
+            return True
+        lot = cls._normalized_identifier(str(getattr(row, "lot_batch_number", "") or ""))
+        return bool(lot and lot in cls._normalized_identifier(cls._graph_line_evidence_text(line)))
+
+    @staticmethod
+    def _graph_line_evidence_text(line: DeclarationGoodsLine) -> str:
+        """Return source-row text used only for exact identifier matching."""
+
+        values: list[str] = []
+        for fact in line.facts():
+            values.append(str(fact.value or ""))
+            values.extend(anchor.excerpt for anchor in fact.anchors if anchor.excerpt)
+        return " ".join(values)
+
+    @staticmethod
+    def _normalized_goods_description(value: str) -> str:
+        """Normalize a goods description without fuzzy or semantic matching."""
+
+        normalized = re.sub(r"[^0-9A-Za-zА-Яа-я]+", " ", value.casefold())
+        return re.sub(r"\s+", " ", normalized).strip()
+
+    @staticmethod
+    def _normalized_identifier(value: str) -> str:
+        """Normalize an exact item identifier for containment checks."""
+
+        return re.sub(r"[^0-9A-Z]", "", value.upper())
+
+    @staticmethod
+    def _normalized_decimal_value(value: object) -> str:
+        """Normalize an exact numeric comparison without binary-float math."""
+
+        normalized = normalize_conflict_value("goods.quantity", str(value))
+        return f"{normalized.kind}:{normalized.key}"
+
+    @staticmethod
+    def _normalized_unit_value(value: object | None) -> str:
+        """Normalize an exact unit label."""
+
+        return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
 
     def _has_current_origin_proof(
         self,
@@ -2164,8 +3586,21 @@ class ReconcilerMergingMixin:
             return False
         if bundle is None or bundle.origin_evidence.claimed_origin is None:
             return False
+        record_id = record.document_id or record.segment_id
         return any(
-            provenance.source_document == record.filename
+            (
+                bool(record_id)
+                and record_id
+                in {
+                    provenance.source_document_id,
+                    provenance.source_segment_id,
+                }
+            )
+            or (
+                not record_id
+                and not (provenance.source_document_id or provenance.source_segment_id)
+                and provenance.source_document == record.filename
+            )
             for provenance in bundle.origin_evidence.claimed_origin.provenance
         )
 
@@ -2220,6 +3655,21 @@ class ReconcilerMergingMixin:
             ] or policy_uses
         return document_evidence_uses(record.document_type, record.role)
 
+    def _field_aware_link_evidence_uses(
+        self,
+        record: DocumentRecord,
+        bundle: DocumentBundle | None,
+    ) -> list[DocumentEvidenceUse]:
+        """Add valuation authority only when the source carries a typed charge."""
+
+        uses = self._evidence_uses_for_document(record)
+        if not self._charge_evidence_for_record(record, bundle):
+            return uses
+        return [
+            DocumentEvidenceUse.VALUATION,
+            *(use for use in uses if use is not DocumentEvidenceUse.VALUATION),
+        ]
+
     def _link_evidence(
         self,
         record: DocumentRecord,
@@ -2228,10 +3678,21 @@ class ReconcilerMergingMixin:
         """Return compact provenance for document-link decisions."""
 
         if record.provenance:
-            return [provenance.model_copy(update={"field_path": field_path}) for provenance in record.provenance[:3]]
+            return [
+                provenance.model_copy(
+                    update={
+                        "field_path": field_path,
+                        "source_document_id": (
+                            provenance.source_document_id or record.document_id or record.segment_id
+                        ),
+                    }
+                )
+                for provenance in record.provenance[:3]
+            ]
         return [
             EvidenceProvenance(
                 source_document=record.filename,
+                source_document_id=record.document_id or record.segment_id,
                 source_type="document_reconciliation",
                 field_path=field_path,
                 excerpt=record.title or record.document_type.value,
@@ -2240,14 +3701,24 @@ class ReconcilerMergingMixin:
         ]
 
     def _bundle_reference_tokens(self, bundle: DocumentBundle | None) -> set[str]:
-        """Return normalized shared-reference candidates from one bundle."""
+        """Return normalized values from typed reference-number facts only."""
 
+        if bundle is None:
+            return set()
         tokens: set[str] = set()
-        for text in self._bundle_text_values(bundle):
-            for match in self._REFERENCE_TOKEN_RE.finditer(text.upper()):
-                token = self._normalise_reference_token(match.group(0))
-                if token:
-                    tokens.add(token)
+        facts = bundle.declaration_facts
+        typed_reference_facts = [
+            *facts.reference_numbers.facts(),
+            facts.invoice.invoice_number,
+            facts.shipment.shipment_reference,
+            facts.transport.container_number,
+        ]
+        for fact in typed_reference_facts:
+            if fact is None or fact.value in (None, ""):
+                continue
+            token = self._normalise_reference_token(str(fact.value))
+            if token:
+                tokens.add(token)
         return tokens
 
     def _invoice_identity(self, bundle: DocumentBundle | None) -> dict[str, str]:

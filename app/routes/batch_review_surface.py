@@ -2,24 +2,47 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from app.components.batch_review_surface import (
     PacketReviewSurface,
+    ReviewAllocationCandidate,
+    ReviewApprovalBlocker,
+    ReviewCandidateRow,
+    ReviewChargeAllocation,
     ReviewDocument,
     ReviewFact,
     ReviewInvoiceRelationship,
     ReviewRow,
     SourceLink,
 )
+from customs_assistant.batch.document_intelligence.approval_gate import (
+    MaterialApprovalBlocker,
+    build_material_approval_gate,
+)
 from customs_assistant.batch.document_intelligence.entity_graph import (
     InvoiceRelationshipDecision,
+    approve_candidate_allocation,
     review_invoice_relationship,
+)
+from customs_assistant.batch.document_intelligence.extraction_candidate_fusion import (
+    canonicalize_invoice_coverage_replay_candidates,
+    filter_recomputable_invoice_coverage_gaps,
+)
+from customs_assistant.batch.document_intelligence.extraction_coverage import (
+    canonicalize_invoice_coverage_evaluation_input,
+    evaluate_invoice_line_coverage,
 )
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
+    FieldValueOrigin,
+    FieldVerificationVerdict,
+    GoodsLineCandidate,
+    InvoiceCoverageEvaluationInput,
+    InvoiceLineExtractionResult,
     PriorCustomsOutputField,
 )
 from customs_assistant.batch.document_intelligence.prior_customs_outputs import (
@@ -28,25 +51,51 @@ from customs_assistant.batch.document_intelligence.prior_customs_outputs import 
 from customs_assistant.batch.document_intelligence.review_commands import (
     PacketReviewCommand,
     PacketReviewCommandLog,
+    ReviewCommandSourceReference,
     ReviewCommandType,
     ReviewedGoodsRow,
+    ReviewRevisionConflict,
 )
 from customs_assistant.batch.document_intelligence.snapshots import (
     ReviewedPacketSnapshot,
     invalidate_for_snapshot_change,
 )
+from customs_assistant.batch.document_intelligence.validation import DocumentValidationEngine
 from customs_assistant.batch.line_set_integrity import (
     LineSetChangeEvent,
     LineSetChangeType,
     LineSetStage,
     line_set_snapshot_from_reviewed_rows,
 )
+from customs_assistant.core.config import get_config
+from customs_assistant.core.money import normalize_iso_currency_code
+from customs_assistant.core.observations import ExactCustomsNumber
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from customs_assistant.batch.document_intelligence.review_questions import ReviewImpactDomain
     from customs_assistant.batch.models import BatchJob
     from customs_assistant.batch.ocr_quality import OcrBoundingBox, OcrLayoutArtifact
+
+
+_CANDIDATE_REVIEW_COMMANDS = frozenset(
+    {
+        ReviewCommandType.PROMOTE_CANDIDATE,
+        ReviewCommandType.REJECT_CANDIDATE,
+        ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
+        ReviewCommandType.EDIT_CANDIDATE_FIELD,
+        ReviewCommandType.SPLIT_CANDIDATE,
+        ReviewCommandType.JOIN_ROW_FRAGMENTS,
+        ReviewCommandType.MARK_NOT_FOUND,
+    }
+)
+
+
+def _review_fragment(value: str) -> str:
+    """Return a conservative HTML fragment identifier."""
+
+    return re.sub(r"[^a-zA-Z0-9_-]+", "-", value).strip("-") or "item"
 
 
 def build_packet_review_surface(
@@ -113,6 +162,17 @@ def build_packet_review_surface(
     for row in snapshot.reviewed_rows:
         extracted_rows[row.line_id] = _reviewed_row(row, extracted_rows.get(row.line_id))
     rows = tuple(extracted_rows[key] for key in sorted(extracted_rows))
+    candidate_rows = (
+        _review_candidate_rows(
+            bundle,
+            artifacts=artifacts,
+            document_ids=document_ids,
+            command_log=job.packet_review_command_log,
+        )
+        if get_config().schema_extraction_enabled
+        else ()
+    )
+    approval_gate = build_material_approval_gate(job)
     readiness = job.domain_readiness
     blocker_ids = (
         tuple(
@@ -157,23 +217,55 @@ def build_packet_review_surface(
         for item in reviewed_links
         if item.link_type in invoice_relationship_link_types
     )
-    conflicts = []
+    charge_allocations = tuple(
+        ReviewChargeAllocation(
+            charge_entity_id=result.charge_entity_id,
+            field_key=result.field_key,
+            source_amount=(
+                f"{result.source_amount.canonical or result.source_amount.raw_token} "
+                f"{result.source_amount.currency or '[currency missing]'}"
+                if result.source_amount is not None
+                else "[source amount missing]"
+            ),
+            candidates=tuple(
+                ReviewAllocationCandidate(
+                    target_entity_id=allocation.target_entity_id,
+                    amount=(
+                        f"{allocation.amount.canonical or allocation.amount.raw_token} "
+                        f"{allocation.amount.currency or '[currency missing]'}"
+                    ),
+                )
+                for allocation in result.candidate_allocations
+            ),
+            review_reason=result.review_reason,
+        )
+        for result in snapshot.reviewed_charge_allocations
+        if _enum_value(result.decision) == "needs_review" and result.candidate_allocations
+    )
+    conflicts: list[str] = []
     if bundle:
         conflicts.extend(
             f"{item.field_key}: {item.suggested_reviewer_action}" for item in bundle.entity_graph.conflicts
         )
     conflicts.extend(f"Link {item.link_id}: {_enum_value(item.decision)}" for item in reviewed_links)
+    conflicts.extend(
+        f"Allocation {result.charge_entity_id}: needs_review · "
+        + ", ".join(
+            f"{allocation.target_entity_id}="
+            f"{allocation.amount.canonical or allocation.amount.raw_token} "
+            f"{allocation.amount.currency or '[currency missing]'}"
+            for allocation in result.candidate_allocations
+        )
+        for result in snapshot.reviewed_charge_allocations
+        if _enum_value(result.decision) == "needs_review" and result.candidate_allocations
+    )
     log = job.packet_review_command_log
     audit = tuple(
         f"Revision {index}: {_enum_value(command.command_type)} · {command.target_id} · {command.reason}"
         for index, command in enumerate(log.commands if log else (), start=1)
     )
     stale = tuple(sorted({_enum_value(artifact.kind) for artifact in job.derived_snapshot_artifacts if artifact.stale}))
-    status = (
-        _enum_value(readiness.status)
-        if readiness
-        else ("blocked" if blocker_ids else "needs_review" if review_ids else "not_checked")
-    )
+    status = approval_gate.status.value
     customs_output_variances = tuple(
         build_customs_output_variances(
             bundle.prior_customs_outputs,
@@ -189,18 +281,275 @@ def build_packet_review_surface(
         snapshot_id=snapshot.snapshot_id,
         snapshot_sha256=snapshot.content_sha256,
         readiness=status,
+        approval_blockers=tuple(
+            ReviewApprovalBlocker(
+                issue_id=item.issue_id,
+                message=item.message,
+                suggested_action=item.suggested_action,
+                field_key=item.field_key,
+                affected_ids=item.affected_ids,
+                focus_href=_approval_blocker_focus_href(item, document_ids),
+                override_allowed=item.override_allowed,
+            )
+            for item in approval_gate.blockers
+        ),
         blocker_ids=blocker_ids,
         review_issue_ids=review_ids,
         domain_statuses=domain_statuses,
         documents=documents,
         header_facts=headers,
+        candidate_rows=candidate_rows,
         rows=rows,
         invoice_relationships=invoice_relationships,
+        charge_allocations=charge_allocations,
         customs_output_variances=customs_output_variances,
         conflict_labels=tuple(sorted(conflicts)),
         stale_domains=stale,
         audit_labels=audit,
     )
+
+
+def _approval_blocker_focus_href(
+    blocker: MaterialApprovalBlocker,
+    document_ids: dict[str, str],
+) -> str:
+    """Return the closest stable source/row target for one approval blocker."""
+
+    if blocker.document_id:
+        document_id = document_ids.get(blocker.document_id, blocker.document_id)
+        return f"#source-{_review_fragment(document_id)}-page-{blocker.page_number or 1}"
+    line_id = next(
+        (item for item in blocker.affected_ids if item and item not in {blocker.field_key, blocker.document_id}),
+        "",
+    )
+    if blocker.field_key == "goods.line_items" and line_id:
+        return f"#line-{_review_fragment(line_id)}"
+    return "#invoice-review-grid"
+
+
+def _review_candidate_rows(
+    bundle: DocumentBundle | None,
+    *,
+    artifacts: dict[str, OcrLayoutArtifact],
+    document_ids: dict[str, str],
+    command_log: PacketReviewCommandLog | None,
+) -> tuple[ReviewCandidateRow, ...]:
+    """Build machine-candidate rows without promoting them into reviewed state."""
+
+    if bundle is None:
+        return ()
+    extraction = bundle.invoice_line_extraction
+    visible_candidates = tuple(candidate for candidate in extraction.candidates if candidate.candidate_id) or tuple(
+        candidate for candidate in bundle.goods_candidates if candidate.candidate_id
+    )
+    inventory_by_candidate = {
+        candidate_id: item
+        for item in extraction.row_inventory
+        for candidate_id in (*item.candidate_ids, *item.conflicting_candidate_ids)
+    }
+    fusion_by_candidate = {
+        candidate_id: item
+        for item in extraction.fusion_inputs
+        for candidate_id in (
+            item.candidate.candidate_id,
+            *item.output_candidate_ids,
+        )
+        if candidate_id
+    }
+    alternatives_by_candidate: dict[str, list[str]] = {}
+    for alternative in extraction.candidate_alternatives:
+        alternatives_by_candidate.setdefault(alternative.selected_candidate_id, []).append(
+            _candidate_summary(alternative.candidate)
+        )
+    issues_by_candidate: dict[str, list[str]] = {}
+    for issue in extraction.coverage.issues:
+        labels = issue.affected_candidate_ids or tuple(candidate.candidate_id for candidate in visible_candidates)
+        for candidate_id in labels:
+            issues_by_candidate.setdefault(candidate_id, []).append(f"{issue.code}: {issue.suggested_action}")
+    commands = tuple(command_log.commands if command_log else ())
+    rows: list[ReviewCandidateRow] = []
+    for candidate in sorted(visible_candidates, key=lambda item: item.candidate_id):
+        inventory = inventory_by_candidate.get(candidate.candidate_id)
+        fusion = fusion_by_candidate.get(candidate.candidate_id)
+        sources = _candidate_source_links(
+            candidate,
+            artifacts=artifacts,
+            document_ids=document_ids,
+        )
+        rows.append(
+            ReviewCandidateRow(
+                candidate_id=candidate.candidate_id,
+                source_row_id=(
+                    inventory.source_row_id if inventory is not None else _candidate_source_row_label(candidate)
+                ),
+                source_sequence=inventory.source_sequence if inventory is not None else None,
+                source_kind=(fusion.source_kind if fusion is not None else _candidate_source_kind(candidate)),
+                strategy_name=(fusion.strategy_name if fusion is not None else candidate.strategy_name),
+                confidence=candidate.confidence,
+                disposition=(
+                    inventory.disposition
+                    if inventory is not None
+                    else fusion.disposition
+                    if fusion is not None
+                    else "candidate"
+                ),
+                values=_candidate_review_facts(candidate, sources),
+                alternatives=tuple(sorted(alternatives_by_candidate.get(candidate.candidate_id, ()))),
+                coverage_issues=tuple(sorted(issues_by_candidate.get(candidate.candidate_id, ()))),
+                review_state=_candidate_review_state(candidate.candidate_id, commands),
+            )
+        )
+    return tuple(rows)
+
+
+def _candidate_review_facts(
+    candidate: GoodsLineCandidate,
+    sources: tuple[SourceLink, ...],
+) -> tuple[ReviewFact, ...]:
+    """Return source-linked material fields for one machine candidate."""
+
+    has_exact_source = any(
+        source.page_number is not None
+        and any(
+            (
+                source.row_number is not None,
+                source.line_number is not None,
+                source.character_span is not None,
+                source.polygon is not None,
+            )
+        )
+        for source in sources
+    )
+    values = (
+        ("description", "Description", candidate.description, "printed"),
+        ("quantity", "Quantity", _exact_display(candidate.exact_quantity, candidate.quantity), "printed"),
+        ("unit", "Unit", candidate.unit or "", "printed"),
+        (
+            "unit_price",
+            "Unit price",
+            _exact_display(candidate.exact_unit_price, candidate.unit_price, candidate.currency),
+            _enum_value(candidate.unit_price_origin),
+        ),
+        (
+            "line_value",
+            "Line value",
+            _exact_display(candidate.exact_value, candidate.value, candidate.currency),
+            "printed",
+        ),
+        ("currency", "Currency", candidate.currency, "printed"),
+        ("origin_country", "Origin country", candidate.origin_country or "", "printed"),
+    )
+    return tuple(
+        ReviewFact(
+            field_key=field_key,
+            label=label,
+            value=value,
+            confidence=candidate.confidence,
+            sources=sources,
+            state=(
+                "ambiguous"
+                if candidate.requires_confirmation or (sources and not has_exact_source)
+                else "confirmed"
+                if has_exact_source
+                else "missing"
+            ),
+            value_origin=origin if origin in {"printed", "calculated", "reviewer"} else "printed",
+        )
+        for field_key, label, value, origin in values
+        if value
+    )
+
+
+def _candidate_source_links(
+    candidate: GoodsLineCandidate,
+    *,
+    artifacts: dict[str, OcrLayoutArtifact],
+    document_ids: dict[str, str],
+) -> tuple[SourceLink, ...]:
+    links: list[SourceLink] = []
+    for provenance in candidate.provenance:
+        document_id = provenance.source_document_id or document_ids.get(
+            provenance.source_document, provenance.source_document
+        )
+        artifact = artifacts.get(provenance.source_segment_id or provenance.source_document)
+        span = None
+        polygon = None
+        table_id = provenance.table_id
+        if artifact is not None:
+            needle = provenance.excerpt.strip()
+            start = artifact.normalized_text.casefold().find(needle.casefold()) if needle else -1
+            if start >= 0:
+                span = (start, start + len(needle))
+            page = next(
+                (item for item in artifact.pages if item.page_number == (provenance.page_number or 1)),
+                None,
+            )
+            if page is not None:
+                bbox, inferred_table = _matching_bbox(page, needle)
+                polygon = _normalized_polygon(bbox, page.width, page.height)
+                table_id = table_id or inferred_table
+        links.append(
+            SourceLink(
+                document_id=document_id,
+                page_number=provenance.page_number,
+                field_key=provenance.field_path or f"line_items[{candidate.candidate_id}]",
+                excerpt=provenance.excerpt,
+                character_span=span,
+                polygon=polygon,
+                table_id=table_id,
+                row_number=provenance.row_number,
+                line_number=provenance.line_number,
+                observation_ids=tuple(provenance.observation_ids or candidate.observation_ids),
+            )
+        )
+    return tuple(links)
+
+
+def _candidate_source_row_label(candidate: GoodsLineCandidate) -> str:
+    provenance = candidate.provenance[0] if candidate.provenance else None
+    if provenance is None:
+        return f"candidate:{candidate.candidate_id}:row:unknown"
+    document = provenance.source_document_id or provenance.source_document or "unknown"
+    return f"{document}:page:{provenance.page_number or 'unknown'}:row:{provenance.row_number or 'unknown'}"
+
+
+def _candidate_source_kind(candidate: GoodsLineCandidate) -> str:
+    if not candidate.provenance:
+        return "unknown"
+    return candidate.provenance[0].source_type or "unknown"
+
+
+def _candidate_summary(candidate: GoodsLineCandidate) -> str:
+    value = _exact_display(candidate.exact_value, candidate.value, candidate.currency)
+    return f"Alternative: {candidate.description}" + (f" · {value}" if value else "")
+
+
+def _candidate_review_state(
+    candidate_id: str,
+    commands: tuple[PacketReviewCommand, ...],
+) -> str:
+    state = "candidate"
+    for command in commands:
+        if candidate_id not in {command.target_id, *command.affected_ids}:
+            continue
+        if command.command_type is ReviewCommandType.REJECT_CANDIDATE:
+            state = "rejected"
+        elif command.command_type is ReviewCommandType.PROMOTE_CANDIDATE:
+            state = "promoted"
+        elif command.command_type in {
+            ReviewCommandType.EDIT_CANDIDATE_FIELD,
+            ReviewCommandType.SPLIT_CANDIDATE,
+            ReviewCommandType.JOIN_ROW_FRAGMENTS,
+        }:
+            state = "corrected"
+    return state
+
+
+def _exact_display(value: object, legacy: object, currency: str = "") -> str:
+    canonical = getattr(value, "canonical", None) or getattr(value, "raw_token", None)
+    rendered = str(canonical if canonical is not None else legacy if legacy is not None else "")
+    unit = getattr(value, "currency", None) or currency
+    return f"{rendered} {unit}".strip()
 
 
 def _current_source_customs_values(
@@ -248,6 +597,16 @@ def _current_system_customs_values(
             worksheet.declaration_currency if worksheet.total_customs_value_declaration_currency is not None else "EUR"
         )
         values[PriorCustomsOutputField.TAX_BASE] = f"{customs_value} {currency}"
+        duty_amount = (
+            worksheet.total_duty_amount_declaration_currency
+            if worksheet.total_duty_amount_declaration_currency is not None
+            else worksheet.total_duty_amount_eur
+        )
+        duty_currency = (
+            worksheet.declaration_currency if worksheet.total_duty_amount_declaration_currency is not None else "EUR"
+        )
+        if duty_amount is not None:
+            values[PriorCustomsOutputField.DUTY_AMOUNT] = f"{duty_amount} {duty_currency}"
     return values
 
 
@@ -262,6 +621,13 @@ def append_packet_review_command(
     after_value: str | None = None,
     description: str | None = None,
     idempotency_key: str | None = None,
+    field_key: str | None = None,
+    related_target_ids: tuple[str, ...] = (),
+    goods_rows: tuple[ReviewedGoodsRow, ...] = (),
+    manual_entry: bool = False,
+    before_value: str | None = None,
+    observation_ids: tuple[str, ...] = (),
+    invalidated_domains: tuple[ReviewImpactDomain, ...] = (),
 ) -> bool:
     """Append a command, returning false only for an accepted identical retry."""
 
@@ -271,9 +637,56 @@ def append_packet_review_command(
     previous = ledger.current_snapshot
     if previous.owner_id != job.owner_id or previous.packet_id != job.job_id:
         raise PermissionError("packet snapshot is not accessible")
+    if command_type in _CANDIDATE_REVIEW_COMMANDS and not get_config().schema_extraction_enabled:
+        raise ValueError("extraction candidate review is disabled")
     log = job.packet_review_command_log or PacketReviewCommandLog(
         base_artifact_sha256=next(iter(previous.base_artifact_hashes.values()), previous.content_sha256)
     )
+    candidate = _candidate_for_review(job.document_bundle, target_id)
+    source_references = _candidate_command_source_references(
+        job.document_bundle,
+        (target_id, *related_target_ids),
+    )
+    if command_type is ReviewCommandType.ADD_GOODS_ROW and candidate is None and not source_references:
+        manual_entry = True
+    if command_type is ReviewCommandType.ACCEPT_CANDIDATE_FIELD and after_value is None:
+        after_value = _candidate_field_value(candidate, field_key)
+    if command_type is ReviewCommandType.EDIT_CANDIDATE_FIELD and not after_value:
+        raise ValueError("candidate field correction requires a replacement value")
+    if command_type is ReviewCommandType.RESOLVE_ISSUE:
+        issue = next((item for item in previous.issues if item.issue_id == target_id), None)
+        if issue is None:
+            raise ValueError("unknown snapshot issue")
+        if issue.severity == "blocking":
+            raise ValueError("material blocking issues cannot be overridden")
+        if not field_key or not observation_ids or not invalidated_domains:
+            raise ValueError(
+                "review issue override requires affected field, evidence observations, and downstream invalidation"
+            )
+        before_value = before_value or "unresolved"
+        after_value = after_value or "acknowledged"
+    if (
+        command_type
+        in {
+            ReviewCommandType.SPLIT_CANDIDATE,
+            ReviewCommandType.JOIN_ROW_FRAGMENTS,
+        }
+        and goods_rows
+        and source_references
+    ):
+        cited_observation_ids = tuple(
+            dict.fromkeys(
+                observation_id for reference in source_references for observation_id in reference.observation_ids
+            )
+        )
+        goods_rows = tuple(
+            item.model_copy(
+                update={
+                    "observation_ids": item.observation_ids or cited_observation_ids,
+                }
+            )
+            for item in goods_rows
+        )
     if idempotency_key:
         existing = next((item for item in log.commands if item.idempotency_key == idempotency_key), None)
         if existing is not None:
@@ -283,6 +696,18 @@ def append_packet_review_command(
                 and existing.target_id == target_id
                 and existing.reason == reason
                 and existing.after_value == after_value
+                and existing.field_key == field_key
+                and existing.related_target_ids == related_target_ids
+                and existing.goods_rows == goods_rows
+                and existing.manual_entry is manual_entry
+                and existing.before_value == before_value
+                and (
+                    command_type is not ReviewCommandType.RESOLVE_ISSUE
+                    or (
+                        existing.observation_ids == observation_ids
+                        and existing.invalidated_domains == invalidated_domains
+                    )
+                )
                 and (
                     description is None
                     or (existing.goods_row is not None and existing.goods_row.description == description)
@@ -291,18 +716,64 @@ def append_packet_review_command(
             if same_payload:
                 return False
             raise ValueError("idempotency key was reused with a different payload")
+    if expected_revision != log.revision:
+        raise ReviewRevisionConflict(expected_revision, log.revision)
+    if command_type is ReviewCommandType.APPROVE_DOMAIN:
+        if target_id not in {"packet", "classification", "origin", "valuation", "duty"}:
+            raise ValueError("unknown packet review domain")
+        if target_id == "packet":
+            approval_gate = build_material_approval_gate(job)
+            if not approval_gate.can_approve:
+                first = approval_gate.blockers[0] if approval_gate.blockers else None
+                detail = f" First blocker: {first.issue_id}." if first is not None else ""
+                raise ValueError(f"packet approval is blocked for revision {expected_revision}.{detail}")
     row = None
+    candidate_allocation = None
+    if command_type == ReviewCommandType.APPROVE_ALLOCATION:
+        candidate_allocation = next(
+            (item for item in previous.reviewed_charge_allocations if item.charge_entity_id == target_id),
+            None,
+        )
+        if candidate_allocation is None:
+            raise ValueError("unknown charge allocation")
     if command_type in {
         ReviewCommandType.ADD_GOODS_ROW,
         ReviewCommandType.EDIT_GOODS_ROW,
         ReviewCommandType.REOPEN_GOODS_ROW,
+        ReviewCommandType.PROMOTE_CANDIDATE,
     }:
         prior = next((item for item in previous.reviewed_rows if item.line_id == target_id), None)
-        row = (prior or ReviewedGoodsRow(line_id=target_id, description=description or "")).model_copy(
-            update={"description": description if description is not None else (prior.description if prior else "")}
+        if command_type is ReviewCommandType.PROMOTE_CANDIDATE:
+            if candidate is None:
+                raise ValueError("unknown extraction candidate")
+            row = _reviewed_goods_row_from_candidate(candidate)
+        else:
+            row = (prior or ReviewedGoodsRow(line_id=target_id, description=description or "")).model_copy(
+                update={"description": description if description is not None else (prior.description if prior else "")}
+            )
+    candidate_commands = {
+        ReviewCommandType.PROMOTE_CANDIDATE,
+        ReviewCommandType.REJECT_CANDIDATE,
+        ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
+        ReviewCommandType.EDIT_CANDIDATE_FIELD,
+        ReviewCommandType.SPLIT_CANDIDATE,
+        ReviewCommandType.MARK_NOT_FOUND,
+    }
+    if command_type in candidate_commands and candidate is None:
+        raise ValueError("unknown extraction candidate")
+    affected_ids = tuple(
+        dict.fromkeys(
+            (
+                target_id,
+                *related_target_ids,
+                *(item.line_id for item in goods_rows),
+                *((field_key,) if command_type is ReviewCommandType.RESOLVE_ISSUE and field_key else ()),
+            )
         )
+    )
     command_id = f"review:{uuid4().hex}"
     command = PacketReviewCommand(
+        schema_version="packet_review_command.v2",
         command_id=command_id,
         idempotency_key=idempotency_key or command_id,
         command_type=command_type,
@@ -311,16 +782,33 @@ def append_packet_review_command(
         expected_revision=expected_revision,
         reason=reason,
         target_id=target_id,
+        field_key=field_key,
+        affected_ids=affected_ids,
+        related_target_ids=related_target_ids,
+        before_value=before_value,
         after_value=after_value,
         goods_row=row,
-        observation_ids=row.observation_ids if row else (),
+        goods_rows=goods_rows,
+        observation_ids=observation_ids
+        or (
+            row.observation_ids
+            if row
+            else candidate_allocation.observation_ids
+            if candidate_allocation is not None
+            else tuple(
+                dict.fromkeys(
+                    observation_id for reference in source_references for observation_id in reference.observation_ids
+                )
+            )
+        ),
+        source_references=source_references,
+        manual_entry=manual_entry,
+        invalidated_domains=invalidated_domains,
     )
     updated_log = log.append(command)
     if updated_log is log:
         return False
     if command_type == ReviewCommandType.APPROVE_DOMAIN:
-        if target_id not in {"packet", "classification", "origin", "valuation", "duty"}:
-            raise ValueError("unknown packet review domain")
         job.packet_review_command_log = updated_log
         if target_id == "packet":
             approved_snapshot = _unchanged_review_successor(
@@ -354,6 +842,19 @@ def append_packet_review_command(
     values = dict(previous.reviewed_values)
     rows = {item.line_id: item for item in previous.reviewed_rows}
     reviewed_links = previous.reviewed_links
+    reviewed_charge_allocations = previous.reviewed_charge_allocations
+    if command_type == ReviewCommandType.APPROVE_ALLOCATION and candidate_allocation is not None:
+        reviewed_charge_allocations = tuple(
+            approve_candidate_allocation(
+                item,
+                entities=previous.reviewed_entities,
+                links=previous.reviewed_links,
+                reviewer_command_id=command.command_id,
+            )
+            if item.charge_entity_id == target_id
+            else item
+            for item in reviewed_charge_allocations
+        )
     if command_type == ReviewCommandType.SET_INVOICE_RELATIONSHIP:
         relationship = InvoiceRelationshipDecision(str(after_value))
         if not any(link.link_id == target_id for link in reviewed_links):
@@ -370,19 +871,54 @@ def append_packet_review_command(
         )
     if command_type == ReviewCommandType.CORRECT_FACT and after_value is not None:
         values[target_id] = after_value
+    elif (
+        command_type
+        in {
+            ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
+            ReviewCommandType.EDIT_CANDIDATE_FIELD,
+        }
+        and after_value is not None
+    ):
+        values[f"line_items[{target_id}].{field_key}"] = after_value
     elif command_type in {
         ReviewCommandType.ADD_GOODS_ROW,
         ReviewCommandType.EDIT_GOODS_ROW,
         ReviewCommandType.REOPEN_GOODS_ROW,
+        ReviewCommandType.PROMOTE_CANDIDATE,
     }:
         if row is not None:
             rows[target_id] = row
-    elif command_type == ReviewCommandType.DELETE_GOODS_ROW:
+    elif command_type == ReviewCommandType.DELETE_GOODS_ROW or command_type == ReviewCommandType.REJECT_CANDIDATE:
         rows.pop(target_id, None)
+    elif command_type == ReviewCommandType.SPLIT_CANDIDATE:
+        rows.pop(target_id, None)
+        rows.update({item.line_id: item for item in goods_rows})
+    elif command_type == ReviewCommandType.JOIN_ROW_FRAGMENTS:
+        for line_id in (target_id, *related_target_ids):
+            rows.pop(line_id, None)
+        rows.update({item.line_id: item for item in goods_rows})
+    reviewed_missing_information = set(previous.reviewed_missing_information)
+    if command_type == ReviewCommandType.MARK_NOT_FOUND:
+        reviewed_missing_information.add(f"line_items[{target_id}].{field_key}")
     issues = previous.issues
     if command_type in {ReviewCommandType.RESOLVE_ISSUE, ReviewCommandType.DISMISS_ISSUE}:
         issues = tuple(
             item.model_copy(update={"resolved": True}) if item.issue_id == target_id else item for item in issues
+        )
+    if (
+        command_type == ReviewCommandType.APPROVE_ALLOCATION
+        and candidate_allocation is not None
+        and candidate_allocation.review_reason == "legacy_allocation_requires_revalidation"
+        and not any(
+            item.decision.value == "needs_review" and item.review_reason == "legacy_allocation_requires_revalidation"
+            for item in reviewed_charge_allocations
+        )
+    ):
+        issues = tuple(
+            item.model_copy(update={"resolved": True})
+            if item.issue_id.startswith("migration:legacy-charge-allocation:")
+            else item
+            for item in issues
         )
     reviewed_rows = tuple(sorted(rows.values(), key=lambda item: item.line_id))
     current = ReviewedPacketSnapshot.build(
@@ -394,8 +930,18 @@ def append_packet_review_command(
         command_log_position=updated_log.revision,
         reviewed_values=values,
         reviewed_rows=reviewed_rows,
-        line_set_snapshot=line_set_snapshot_from_reviewed_rows(reviewed_rows),
+        line_set_snapshot=(
+            previous.line_set_snapshot
+            if reviewed_rows == previous.reviewed_rows
+            else line_set_snapshot_from_reviewed_rows(reviewed_rows)
+        ),
+        reviewed_entities=previous.reviewed_entities,
         reviewed_links=reviewed_links,
+        reviewed_charge_allocations=reviewed_charge_allocations,
+        reviewed_conflicts=previous.reviewed_conflicts,
+        reviewed_conflict_field_keys=previous.reviewed_conflict_field_keys,
+        reviewed_document_roles=previous.reviewed_document_roles,
+        reviewed_missing_information=tuple(sorted(reviewed_missing_information)),
         issues=issues,
         schema_versions=previous.schema_versions,
         actor_id=actor_id,
@@ -410,8 +956,350 @@ def append_packet_review_command(
         existing.event_id != derivation_event.event_id for existing in job.line_set_change_events
     ):
         job.line_set_change_events.append(derivation_event)
+    _rerun_review_validation(job, command)
     _refresh_readiness_after_review_commands(job)
     return True
+
+
+def _candidate_for_review(
+    bundle: DocumentBundle | None,
+    candidate_id: str,
+) -> GoodsLineCandidate | None:
+    if bundle is None:
+        return None
+    candidates = tuple(bundle.invoice_line_extraction.candidates) + tuple(bundle.goods_candidates)
+    return next(
+        (candidate for candidate in candidates if candidate.candidate_id == candidate_id),
+        None,
+    )
+
+
+def _candidate_command_source_references(
+    bundle: DocumentBundle | None,
+    candidate_ids: tuple[str, ...],
+) -> tuple[ReviewCommandSourceReference, ...]:
+    """Return exact immutable source coordinates for candidate commands."""
+
+    references: list[ReviewCommandSourceReference] = []
+    seen: set[tuple[object, ...]] = set()
+    for candidate_id in candidate_ids:
+        candidate = _candidate_for_review(bundle, candidate_id)
+        if candidate is None:
+            continue
+        for provenance in candidate.provenance:
+            document_id = provenance.source_document_id or provenance.source_document
+            if (
+                not document_id
+                or provenance.page_number is None
+                or not any(
+                    (
+                        provenance.row_number is not None,
+                        provenance.line_number is not None,
+                    )
+                )
+            ):
+                continue
+            reference = ReviewCommandSourceReference(
+                document_id=document_id,
+                segment_id=provenance.source_segment_id,
+                page_number=provenance.page_number,
+                table_id=provenance.table_id,
+                row_number=provenance.row_number,
+                line_number=provenance.line_number,
+                observation_ids=tuple(provenance.observation_ids or candidate.observation_ids),
+            )
+            identity = (
+                reference.document_id,
+                reference.segment_id,
+                reference.page_number,
+                reference.table_id,
+                reference.row_number,
+                reference.line_number,
+            )
+            if identity not in seen:
+                seen.add(identity)
+                references.append(reference)
+    return tuple(references)
+
+
+def _candidate_field_value(
+    candidate: GoodsLineCandidate | None,
+    field_key: str | None,
+) -> str | None:
+    if candidate is None or not field_key:
+        return None
+    values = {
+        "description": candidate.description,
+        "quantity": _exact_display(candidate.exact_quantity, candidate.quantity),
+        "unit": candidate.unit or "",
+        "unit_price": _exact_display(candidate.exact_unit_price, candidate.unit_price, candidate.currency),
+        "line_value": _exact_display(candidate.exact_value, candidate.value, candidate.currency),
+        "currency": candidate.currency,
+        "origin_country": candidate.origin_country or "",
+    }
+    value = values.get(field_key)
+    return value if value else None
+
+
+def _reviewed_goods_row_from_candidate(candidate: GoodsLineCandidate) -> ReviewedGoodsRow:
+    """Build a reviewed row only after an explicit candidate promotion command."""
+
+    return ReviewedGoodsRow(
+        line_id=candidate.candidate_id,
+        description=candidate.description,
+        quantity=candidate.exact_quantity,
+        unit=candidate.unit,
+        unit_price=candidate.exact_unit_price,
+        line_value=candidate.exact_value,
+        currency=candidate.currency or None,
+        origin_country=candidate.origin_country,
+        observation_ids=tuple(candidate.observation_ids),
+    )
+
+
+def _rerun_review_validation(
+    job: BatchJob,
+    command: PacketReviewCommand,
+) -> None:
+    """Re-run invoice coverage and document validation after a review mutation."""
+
+    bundle = job.document_bundle
+    if bundle is None:
+        return
+    extraction = bundle.invoice_line_extraction
+    evaluation_input = extraction.coverage_evaluation_input
+    if evaluation_input is not None:
+        evaluation_input = _project_review_coverage_input(
+            evaluation_input,
+            extraction=extraction,
+            command=command,
+        )
+        evaluation = evaluate_invoice_line_coverage(evaluation_input)
+        canonical_input = canonicalize_invoice_coverage_evaluation_input(
+            evaluation_input,
+            evaluation,
+        )
+        payload = extraction.model_dump(mode="python", exclude={"content_sha256"})
+        payload.update(
+            {
+                "schema_version": "invoice_line_extraction_result.v2",
+                "migration_issue_codes": [],
+                "candidates": list(evaluation.candidates),
+                "row_inventory": list(evaluation.row_inventory),
+                "coverage": evaluation.coverage,
+                "coverage_evaluation_input": canonical_input,
+                "requested_keys": list(evaluation.requested_keys),
+                "not_found_keys": list(evaluation.not_found_keys),
+                "unresolved_keys": list(evaluation.unresolved_keys),
+                "status": evaluation.coverage.status,
+                "state": evaluation.coverage.line_state,
+                "coverage_invariants_passed": evaluation.coverage_invariants_passed,
+                "unresolved_gaps": list(evaluation.coverage.unresolved_gap_codes),
+            }
+        )
+        bundle.invoice_line_extraction = InvoiceLineExtractionResult.model_validate(payload)
+    job.document_validation_report = DocumentValidationEngine().validate(bundle)
+
+
+def _project_review_coverage_input(
+    evaluation_input: InvoiceCoverageEvaluationInput,
+    *,
+    extraction: InvoiceLineExtractionResult,
+    command: PacketReviewCommand,
+) -> InvoiceCoverageEvaluationInput:
+    """Project one typed reviewer command into the replayable EXTRACT-006 input."""
+
+    prior_coverage = extraction.coverage
+    candidates = canonicalize_invoice_coverage_replay_candidates(
+        evaluation_input.candidates,
+        prior_coverages=(prior_coverage,),
+    )
+    explicit_not_found = set(evaluation_input.explicit_not_found_keys)
+    required_fields = set(evaluation_input.required_line_fields)
+    material_fields = set(evaluation_input.material_line_fields)
+
+    if command.command_type in {
+        ReviewCommandType.ACCEPT_CANDIDATE_FIELD,
+        ReviewCommandType.EDIT_CANDIDATE_FIELD,
+    }:
+        candidates = [
+            _reviewed_candidate_field_value(candidate, command)
+            if candidate.candidate_id == command.target_id
+            else candidate
+            for candidate in candidates
+        ]
+    elif command.command_type is ReviewCommandType.MARK_NOT_FOUND:
+        candidates = [
+            _clear_reviewed_candidate_field(candidate, command.field_key)
+            if candidate.candidate_id == command.target_id
+            else candidate
+            for candidate in candidates
+        ]
+        field_key = command.field_key or ""
+        explicit_not_found.add(f"line_items[{command.target_id}].{field_key}")
+        material_fields.add(field_key)
+    elif command.command_type is ReviewCommandType.PROMOTE_CANDIDATE:
+        candidates = [
+            candidate.model_copy(
+                update={
+                    "requires_confirmation": False,
+                    "verification_status": FieldVerificationVerdict.CONFIRMED,
+                    "unit_price_origin": (
+                        FieldValueOrigin.REVIEWER
+                        if candidate.exact_unit_price is not None
+                        else candidate.unit_price_origin
+                    ),
+                    "strategy_name": "reviewer_correction",
+                    "strategy_reason": command.reason,
+                },
+                deep=True,
+            )
+            if candidate.candidate_id == command.target_id
+            else candidate
+            for candidate in candidates
+        ]
+    # Rejection, split, and join commands change only reviewed snapshot rows.
+    # Replaying the unchanged machine inventory keeps every candidate visible
+    # and avoids inventing replacement stable IDs for reviewer-authored rows.
+
+    return evaluation_input.model_copy(
+        update={
+            "candidates": tuple(candidates),
+            "row_inventory": evaluation_input.row_inventory,
+            "explicit_not_found_keys": tuple(sorted(explicit_not_found)),
+            "required_line_fields": tuple(sorted(required_fields)),
+            "material_line_fields": tuple(sorted(material_fields)),
+            "prior_gap_codes": tuple(
+                filter_recomputable_invoice_coverage_gaps(
+                    getattr(extraction, "unresolved_gaps", ()),
+                )
+            ),
+            "legacy_coverage": prior_coverage,
+            "legacy_coverage_invariants_passed": getattr(
+                extraction,
+                "coverage_invariants_passed",
+                False,
+            ),
+        },
+        deep=True,
+    )
+
+
+def _reviewed_candidate_field_value(
+    candidate: GoodsLineCandidate,
+    command: PacketReviewCommand,
+) -> GoodsLineCandidate:
+    """Return a source-linked candidate projection with one reviewed field."""
+
+    field_key = command.field_key or ""
+    raw_value = command.after_value or ""
+    update: dict[str, object] = {
+        "strategy_name": "reviewer_correction",
+        "strategy_reason": command.reason,
+    }
+    if field_key == "description":
+        if not raw_value.strip():
+            raise ValueError("reviewed description must not be empty")
+        update["description"] = raw_value.strip()
+    elif field_key == "quantity":
+        exact = _reviewed_exact_number(raw_value)
+        update.update(exact_quantity=exact, quantity=float(exact.value))
+    elif field_key == "unit":
+        if not raw_value.strip():
+            raise ValueError("reviewed unit must not be empty")
+        update["unit"] = raw_value.strip()
+    elif field_key == "unit_price":
+        exact = _reviewed_exact_number(raw_value, currency=candidate.currency or None)
+        update.update(
+            exact_unit_price=exact,
+            unit_price=float(exact.value),
+            unit_price_origin=FieldValueOrigin.REVIEWER,
+        )
+    elif field_key == "line_value":
+        exact = _reviewed_exact_number(raw_value, currency=candidate.currency or None)
+        update.update(exact_value=exact, value=float(exact.value))
+    elif field_key == "currency":
+        currency = normalize_iso_currency_code(raw_value)
+        if currency is None:
+            raise ValueError("reviewed currency must be a supported ISO 4217 code")
+        update.update(
+            currency=currency,
+            exact_unit_price=(
+                candidate.exact_unit_price.model_copy(update={"currency": currency})
+                if candidate.exact_unit_price is not None
+                else None
+            ),
+            exact_value=(
+                candidate.exact_value.model_copy(update={"currency": currency})
+                if candidate.exact_value is not None
+                else None
+            ),
+        )
+    elif field_key == "origin_country":
+        if not raw_value.strip():
+            raise ValueError("reviewed origin country must not be empty")
+        update["origin_country"] = raw_value.strip().upper()
+    else:
+        raise ValueError("unsupported candidate field correction")
+    return candidate.model_copy(update=update, deep=True)
+
+
+def _reviewed_exact_number(
+    raw_value: str,
+    *,
+    currency: str | None = None,
+) -> ExactCustomsNumber:
+    """Parse one reviewer-confirmed exact number without binary float input."""
+
+    token = raw_value.strip()
+    if currency and token.upper().endswith(f" {currency}"):
+        token = token[: -(len(currency) + 1)].strip()
+    exact = ExactCustomsNumber.parse(token, locale="en", currency=currency)
+    if exact.value is None:
+        raise ValueError("reviewed number is ambiguous")
+    return exact
+
+
+def _clear_reviewed_candidate_field(
+    candidate: GoodsLineCandidate,
+    field_key: str | None,
+) -> GoodsLineCandidate:
+    """Clear only the field explicitly reviewed as absent from the source row."""
+
+    updates: dict[str, object]
+    if field_key == "description":
+        updates = {"description": ""}
+    elif field_key == "quantity":
+        updates = {"quantity": None, "exact_quantity": None}
+    elif field_key == "unit":
+        updates = {"unit": None}
+    elif field_key == "unit_price":
+        updates = {"unit_price": None, "exact_unit_price": None}
+    elif field_key == "line_value":
+        updates = {"value": None, "exact_value": None}
+    elif field_key == "currency":
+        updates = {
+            "currency": "",
+            "exact_unit_price": (
+                candidate.exact_unit_price.model_copy(update={"currency": None})
+                if candidate.exact_unit_price is not None
+                else None
+            ),
+            "exact_value": (
+                candidate.exact_value.model_copy(update={"currency": None})
+                if candidate.exact_value is not None
+                else None
+            ),
+        }
+    elif field_key == "origin_country":
+        updates = {"origin_country": None}
+    else:
+        raise ValueError("unsupported candidate not-found field")
+    updates.update(
+        strategy_name="reviewer_correction",
+        strategy_reason="Reviewer marked the source field not found.",
+    )
+    return candidate.model_copy(update=updates, deep=True)
 
 
 def _line_set_derivation_event(
@@ -421,6 +1309,30 @@ def _line_set_derivation_event(
     """Translate attributable row add/drop commands into line-set audit events."""
 
     previous_ids = {row.line_id for row in previous.reviewed_rows}
+    if command.command_type is ReviewCommandType.SPLIT_CANDIDATE:
+        return LineSetChangeEvent(
+            event_id=f"line-set:{command.command_id}",
+            change_type=LineSetChangeType.SPLIT,
+            from_stage=LineSetStage.EXTRACTION,
+            to_stage=LineSetStage.REVIEW,
+            source_line_ids=(command.target_id,),
+            result_line_ids=tuple(row.line_id for row in command.goods_rows),
+            actor_id=command.actor_id,
+            reason=command.reason,
+            occurred_at=command.occurred_at,
+        )
+    if command.command_type is ReviewCommandType.JOIN_ROW_FRAGMENTS:
+        return LineSetChangeEvent(
+            event_id=f"line-set:{command.command_id}",
+            change_type=LineSetChangeType.MERGE,
+            from_stage=LineSetStage.EXTRACTION,
+            to_stage=LineSetStage.REVIEW,
+            source_line_ids=(command.target_id, *command.related_target_ids),
+            result_line_ids=tuple(row.line_id for row in command.goods_rows),
+            actor_id=command.actor_id,
+            reason=command.reason,
+            occurred_at=command.occurred_at,
+        )
     if command.command_type is ReviewCommandType.ADD_GOODS_ROW and command.target_id not in previous_ids:
         return LineSetChangeEvent(
             event_id=f"line-set:{command.command_id}",
@@ -478,7 +1390,13 @@ def _unchanged_review_successor(
         reviewed_values=dict(previous.reviewed_values),
         reviewed_rows=previous.reviewed_rows,
         line_set_snapshot=previous.line_set_snapshot,
+        reviewed_entities=previous.reviewed_entities,
         reviewed_links=previous.reviewed_links,
+        reviewed_charge_allocations=previous.reviewed_charge_allocations,
+        reviewed_conflicts=previous.reviewed_conflicts,
+        reviewed_conflict_field_keys=previous.reviewed_conflict_field_keys,
+        reviewed_document_roles=previous.reviewed_document_roles,
+        reviewed_missing_information=previous.reviewed_missing_information,
         issues=previous.issues,
         schema_versions=dict(previous.schema_versions),
         actor_id=actor_id,

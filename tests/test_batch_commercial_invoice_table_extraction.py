@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from customs_assistant.batch.declaration_lines import normalize_declaration_lines
 from customs_assistant.batch.document_intelligence import DocumentReconciler, DocumentType
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
@@ -608,6 +609,68 @@ def test_inv006_multi_invoice_fixture_suite_extracts_expected_values(
     assert "primary commercial invoice did not yield declaration goods lines" not in (
         " ".join(bundle.invoice_line_extraction.warnings).casefold()
     )
+
+
+def test_set8_rowspan_invoice_preserves_row_price_packaging_and_anchors() -> None:
+    """SET8 split rows keep distinct monetary and package evidence."""
+
+    fixture = next(
+        item
+        for item in MULTI_INVOICE_FIXTURES
+        if item.fixture_id == "set8_phosphoric_acid_rowspan_packaging"
+    )
+    bundle = DocumentReconciler().reconcile_text(
+        fixture.ocr_text,
+        filename=fixture.filename,
+        source_type=fixture.source_type,
+        document_type_override=DocumentType.COMMERCIAL_INVOICE,
+    )
+
+    assert len(bundle.goods_candidates) == 2
+    first, second = bundle.goods_candidates
+    assert first.candidate_id != second.candidate_id
+    assert [candidate.unit_price for candidate in (first, second)] == [810.0, 785.0]
+    assert [
+        (fact.key, str(fact.value))
+        for candidate in (first, second)
+        for fact in candidate.supporting_facts
+        if fact.key in {"goods.package_count", "goods.package_form"}
+    ] == [
+        ("goods.package_count", "380"),
+        ("goods.package_form", "drums"),
+        ("goods.package_count", "24"),
+        ("goods.package_form", "IBC"),
+    ]
+    assert all(
+        fact.anchors
+        and fact.anchors[0].source_document == fixture.filename
+        and fact.anchors[0].row_number is not None
+        and fact.anchors[0].excerpt
+        for candidate in (first, second)
+        for fact in candidate.supporting_facts
+        if fact.material
+    )
+    assert [
+        str(line.package_count.value) if line.package_count is not None else None
+        for line in bundle.declaration_facts.goods.lines
+    ] == ["380", "24"]
+
+    normalized = normalize_declaration_lines(
+        bundle.declaration_facts,
+        source_document_types={
+            document.filename: document.document_type
+            for document in bundle.documents
+        },
+        primary_goods_document=bundle.primary_goods_document,
+        document_links=bundle.document_links,
+    ).lines
+    assert [
+        (line.quantity, str(line.exact_unit_price.value), line.package_count, line.package_type)
+        for line in normalized
+    ] == [
+        (13.3, "810", "380", "drums"),
+        (39.6, "785", "24", "IBC"),
+    ]
 
 
 def test_schema_parser_salvages_line_items_from_drifted_payload_shape() -> None:

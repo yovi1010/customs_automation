@@ -459,6 +459,10 @@ async def test_conflicting_family_scores_abstain_on_margin() -> None:
     assert decision.abstained is True
     assert decision.candidate_margin is not None
     assert decision.needs_human_review is True
+    assert decision.missing_signals.count("family_candidate_margin_too_small") == 1
+    assert decision.triage_audit is not None
+    assert decision.triage_audit.deterministic.candidates
+    assert decision.triage_audit.llm is None
 
 
 @pytest.mark.asyncio

@@ -565,7 +565,19 @@ class InvoiceFactExtractorMixin:
             ),
             (
                 "transport_reference",
-                ("bill of lading", "bl no", "awb", "cmr", "transport reference"),
+                (
+                    "bill of lading number",
+                    "bill of lading no",
+                    "bill of lading",
+                    "b/l number",
+                    "b/l no",
+                    "bl no",
+                    "sea waybill no",
+                    "booking no",
+                    "awb",
+                    "cmr",
+                    "transport reference",
+                ),
                 "Transport reference",
             ),
         )

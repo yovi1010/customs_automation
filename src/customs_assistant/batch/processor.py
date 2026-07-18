@@ -5,6 +5,7 @@ Batch processing orchestration.
 import asyncio
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from customs_assistant.batch.aggregator import ResultAggregator
+from customs_assistant.batch.approved_snapshot_handoff import ApprovedSnapshotHandoffBlockedError
 from customs_assistant.batch.classification import BatchClassifier
 from customs_assistant.batch.decision_pipeline import BatchDecisionPipeline
 from customs_assistant.batch.decision_trace import build_packet_decision_trace
@@ -79,6 +81,7 @@ from customs_assistant.batch.retention import BatchRetentionService
 from customs_assistant.batch.taric_enrichment import DeclarationTaricRiskProvider
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.log_safety import log_safe_event
 from customs_assistant.core.regulatory_context import TaricRegulatoryContext
@@ -94,6 +97,28 @@ from customs_assistant.valuation.declaration_worksheet import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _pending_origin_country_from_bundle(document_bundle: object | None) -> str | None:
+    """Return reviewer-visible origin evidence for blocked pending rows."""
+
+    if document_bundle is None:
+        return None
+    facts = getattr(document_bundle, "declaration_facts", None)
+    country = getattr(facts, "countries", None)
+    fact = getattr(country, "origin_country", None)
+    raw_value = getattr(fact, "value", None)
+    if not raw_value:
+        return None
+    text = str(raw_value)
+    normalized = normalize_country_code(text)
+    if normalized is not None:
+        return normalized
+    parenthetical = re.search(r"\(([^)]+)\)", text)
+    if parenthetical is not None:
+        return normalize_country_code(parenthetical.group(1))
+    return None
+
 
 _NO_NORMALIZED_LINES_MESSAGE = (
     "Document bundle was present but no normalized declaration lines could be produced; "
@@ -1512,11 +1537,17 @@ class BatchProcessor:
                         origin_rule_provider=self.declaration_origin_rule_provider,
                         taric_risk_provider=self.declaration_taric_risk_provider,
                     )
-                except LineSetIntegrityBlockedError as exc:
+                except (LineSetIntegrityBlockedError, ApprovedSnapshotHandoffBlockedError) as exc:
                     with self._lock:
-                        job.line_set_integrity = exc.report
+                        if isinstance(exc, LineSetIntegrityBlockedError):
+                            job.line_set_integrity = exc.report
                         job.status = JobStatus.BLOCKED_BEFORE_DECISION
                         job.error = str(exc)
+                        for item in job.items:
+                            if item.origin_country is None:
+                                item.origin_country = _pending_origin_country_from_bundle(
+                                    invoice.document_bundle
+                                )
                         job.total_items = len(job.normalized_declaration_lines)
                         job.processed_items = 0
                         job.packet_decision_trace = build_packet_decision_trace(

@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import unicodedata
+from asyncio import to_thread
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,6 +48,11 @@ from customs_assistant.batch.document_intelligence.extraction_evidence import (
     ExtractionEvidenceRegion,
     build_extraction_evidence_pack,
     render_evidence_chunk_prompt,
+)
+from customs_assistant.batch.document_intelligence.extraction_shadow import (
+    ExtractionShadowStore,
+    content_sha256,
+    run_extraction_shadow,
 )
 from customs_assistant.batch.document_intelligence.material_field_verifier import (
     MaterialFieldVerifier,
@@ -106,6 +112,10 @@ from customs_assistant.batch.document_intelligence.targeted_extraction_repair im
 )
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.countries import normalize_country_code
+from customs_assistant.core.extraction_profiles import (
+    CANDIDATE_R3_EXTRACTION_PROFILE,
+    ExtractionDeploymentProfile,
+)
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
@@ -132,7 +142,10 @@ from customs_assistant.core.observations import (
     build_extraction_candidate_id,
     build_extraction_observation_id,
 )
-from customs_assistant.observability.document_ai import emit_extraction_run_completed
+from customs_assistant.observability.document_ai import (
+    emit_extraction_run_completed,
+    emit_extraction_shadow_completed,
+)
 from customs_assistant.observability.guardrails import (
     ModelTokenUsage,
     estimate_workflow_cost,
@@ -551,6 +564,7 @@ class _ExtractionTraceBuilder:
         input_character_count: int,
         input_page_count: int,
         truncated: bool,
+        extraction_profile_version: str,
     ) -> None:
         self.run_id = f"extract-{uuid4().hex}"
         self.prior_run_id = prior_run_id
@@ -562,6 +576,7 @@ class _ExtractionTraceBuilder:
         self.input_character_count = input_character_count
         self.input_page_count = input_page_count
         self.truncated = truncated
+        self.extraction_profile_version = extraction_profile_version
         self.provider: str | None = None
         self.model_id: str | None = None
         self.events: list[ExtractionStageEvent] = []
@@ -648,6 +663,7 @@ class _ExtractionTraceBuilder:
             model_id=self.model_id,
             prompt_version=DOCUMENT_OBJECT_EXTRACTION_PROMPT_VERSION,
             extractor_version=DOCUMENT_OBJECT_EXTRACTION_EXTRACTOR_VERSION,
+            extraction_profile_version=self.extraction_profile_version,
             input_artifact_ids=self.input_artifact_ids,
             input_character_count=self.input_character_count,
             input_page_count=self.input_page_count,
@@ -1080,6 +1096,7 @@ class DocumentObjectExtractionAgent:
         always_verify_high_impact_fields: bool | None = None,
         verification_confidence_threshold: float | None = None,
         material_field_verifier: MaterialFieldVerifier | None = None,
+        deployment_profile: ExtractionDeploymentProfile | None = None,
     ) -> None:
         """Initialize the extraction agent.
 
@@ -1103,6 +1120,7 @@ class DocumentObjectExtractionAgent:
         """
 
         config = get_config()
+        self.deployment_profile = deployment_profile or config.active_extraction_profile
         self.enabled = config.schema_extraction_enabled if enabled is None else enabled
         self.repair_enabled = config.schema_agent_repair_enabled if repair_enabled is None else repair_enabled
         configured_repair_max_attempts = (
@@ -1974,6 +1992,91 @@ class DocumentObjectExtractionAgent:
         language: str | None = None,
         layout_artifact: OcrLayoutArtifact | None = None,
     ) -> DocumentBundle:
+        """Run the authoritative profile and an optional isolated shadow."""
+
+        active_started = perf_counter()
+        active_bundle = await self._enrich_bundle_for_profile(
+            ocr_text=ocr_text,
+            base_bundle=base_bundle,
+            filename=filename,
+            source_type=source_type,
+            document_type_override=document_type_override,
+            language=language,
+            layout_artifact=layout_artifact,
+        )
+        active_latency_ms = max(0, int((perf_counter() - active_started) * 1_000))
+        config = get_config()
+        if (
+            not config.extraction_shadow_enabled
+            or self.deployment_profile.name == CANDIDATE_R3_EXTRACTION_PROFILE.name
+        ):
+            return active_bundle
+
+        async def run_candidate(candidate_base: DocumentBundle) -> DocumentBundle:
+            candidate_agent = DocumentObjectExtractionAgent(
+                llm_provider=self._llm_provider,
+                enabled=self.enabled,
+                repair_enabled=self.repair_enabled,
+                repair_max_attempts=self.repair_max_attempts,
+                verify_material_fields=self.verify_material_fields,
+                always_verify_high_impact_fields=self.always_verify_high_impact_fields,
+                verification_confidence_threshold=self.verification_confidence_threshold,
+                material_field_verifier=self._material_field_verifier,
+                deployment_profile=CANDIDATE_R3_EXTRACTION_PROFILE,
+            )
+            return await candidate_agent._enrich_bundle_for_profile(
+                ocr_text=ocr_text,
+                base_bundle=candidate_base,
+                filename=filename,
+                source_type=source_type,
+                document_type_override=document_type_override,
+                language=language,
+                layout_artifact=layout_artifact,
+            )
+
+        try:
+            shadow_store = await to_thread(
+                ExtractionShadowStore,
+                config.extraction_shadow_store_path,
+            )
+            report = await run_extraction_shadow(
+                active_state=active_bundle,
+                candidate_input_state=base_bundle,
+                content_sha256=content_sha256(ocr_text),
+                active_profile=self.deployment_profile,
+                candidate_profile=CANDIDATE_R3_EXTRACTION_PROFILE,
+                candidate_runner=run_candidate,
+                store=shadow_store,
+                sample_percent=config.extraction_shadow_sample_percent,
+                active_latency_ms=active_latency_ms,
+                maximum_latency_p95_ms=config.extraction_maximum_latency_p95_ms,
+                maximum_latency_increase_ratio=config.extraction_maximum_latency_increase_ratio,
+                maximum_cost_increase_ratio=config.extraction_maximum_cost_increase_ratio,
+            )
+        except Exception as exc:
+            logger.warning(
+                "document_object_agent.shadow_failed",
+                extra={
+                    "event": "document_object_agent.shadow_failed",
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return active_bundle
+        if report is not None:
+            emit_extraction_shadow_completed(report)
+        return active_bundle
+
+    async def _enrich_bundle_for_profile(
+        self,
+        *,
+        ocr_text: str,
+        base_bundle: DocumentBundle,
+        filename: str,
+        source_type: str = "llm_inferred",
+        document_type_override: DocumentType | None = None,
+        language: str | None = None,
+        layout_artifact: OcrLayoutArtifact | None = None,
+    ) -> DocumentBundle:
         """Return a bundle enriched with validated schema-normalized fields.
 
         Args:
@@ -2705,6 +2808,7 @@ class DocumentObjectExtractionAgent:
                 if layout_artifact is not None
                 else len(ocr_text) > self.max_chars
             ),
+            extraction_profile_version=self.deployment_profile.version,
         )
 
     @staticmethod
@@ -3843,6 +3947,8 @@ class DocumentObjectExtractionAgent:
         facts: list[EvidenceFact] = []
         facts.extend(bundle.valuation_evidence.freight_amounts)
         facts.extend(bundle.valuation_evidence.insurance_amounts)
+        for insurance in bundle.valuation_evidence.insurance_documents:
+            facts.extend(insurance.facts())
         for fact in (
             bundle.valuation_evidence.goods_value,
             bundle.valuation_evidence.incoterm,
@@ -6509,6 +6615,8 @@ OCR text:
                     bags_count=getattr(item, "bags_count", None),
                     net_weight=getattr(item, "net_weight", None),
                     gross_weight=getattr(item, "gross_weight", None),
+                    weight_unit=getattr(item, "weight_unit", None),
+                    invoice_reference=getattr(item, "invoice_reference", None),
                     article_dimensions_present=item.article_dimensions_present,
                     finished_article_indicators=item.finished_article_indicators,
                     primary_form_indicators=item.primary_form_indicators,
@@ -6929,8 +7037,39 @@ OCR text:
             if money_issue is not None:
                 issues.append(money_issue)
                 continue
+            logistics_issue = self._logistics_identifier_context_issue(value, spec)
+            if logistics_issue is not None:
+                issues.append(logistics_issue)
+                continue
             valid.append(value)
         return valid, issues, alternatives
+
+    @staticmethod
+    def _logistics_identifier_context_issue(
+        value: SchemaFieldValue,
+        spec: ReviewFieldSpec,
+    ) -> SchemaValidationIssue | None:
+        """Reject date and ordinal candidates from equipment identity fields."""
+
+        if spec.key not in {
+            "transport.container_number",
+            "transport.vessel_or_vehicle",
+        }:
+            return None
+        candidate = str(value.value or "").strip(" ,.;:#")
+        if re.fullmatch(r"\d{1,4}(?:[-/.]\d{1,2}){1,2}", candidate):
+            reason = "date_like_logistics_identifier"
+        elif re.fullmatch(r"\d+(?:st|nd|rd|th)", candidate, re.IGNORECASE):
+            reason = "ordinal_like_logistics_identifier"
+        else:
+            return None
+        return SchemaValidationIssue(
+            field_key=spec.key,
+            message=f"Logistics identifier rejected: {reason}.",
+            severity="review_required",
+            source_excerpt=value.source_excerpt,
+            rule_id=f"logistics_semantics:{reason}",
+        )
 
     def _currency_context_issue(
         self,
@@ -8034,6 +8173,13 @@ OCR text:
             case "invoice.invoice_number":
                 facts.invoice.invoice_number = fact
                 facts.reference_numbers.invoice_number = fact
+            case "reference.invoice_number":
+                # Supporting-document references prove linkage only. They must
+                # not replace the primary transaction invoice identity.
+                if facts.reference_numbers.invoice_number is None:
+                    facts.reference_numbers.invoice_number = fact
+                else:
+                    facts.alternatives.append(fact)
             case "invoice.invoice_date":
                 facts.invoice.invoice_date = fact
             case "party.seller":
@@ -8075,6 +8221,7 @@ OCR text:
                 facts.reference_numbers.transport_reference = fact
             case "transport.container_number":
                 facts.transport.container_number = fact
+                facts.transport.container_numbers = [fact.model_copy(deep=True)]
                 facts.reference_numbers.container_number = fact
             case "transport.route_from":
                 facts.transport.route_from = fact
@@ -8089,10 +8236,14 @@ OCR text:
                 facts.transport.vessel_or_vehicle = fact
             case "package.package_count":
                 facts.packages.package_count = fact
+            case "package.package_type":
+                facts.packages.package_type = fact
             case "package.gross_weight":
                 facts.packages.gross_weight = fact
             case "package.net_weight":
                 facts.packages.net_weight = fact
+            case "package.weight_unit":
+                facts.packages.weight_unit = fact
             case "origin.proof_type":
                 bundle.origin_evidence.proof_type = fact.to_evidence_fact()
             case _:
@@ -8189,7 +8340,7 @@ OCR text:
     ) -> None:
         """Persist one origin-certificate goods row with page/table provenance."""
 
-        quantity = Decimal(str(item.quantity)) if item.quantity is not None else None
+        quantity = self._exact_schema_number(item.exact_quantity, item.quantity)
         provenance = self._item_provenance(
             item,
             filename=filename,
@@ -8208,6 +8359,10 @@ OCR text:
             extraction,
             "certificate.issuing_authority",
         )
+        invoice_reference = item.invoice_reference or self._extraction_field_text(
+            extraction,
+            "reference.invoice_number",
+        )
         row = CertificateOriginGoodsRow(
             origin_country=origin_country,
             description=" ".join(item.description.split()).strip(),
@@ -8216,6 +8371,12 @@ OCR text:
             document_hs_code=item.document_hs_code,
             certificate_reference=self._safe_certificate_text(certificate_reference),
             issuing_authority=self._safe_certificate_text(issuing_authority),
+            invoice_reference=self._safe_certificate_text(invoice_reference),
+            package_count=item.package_count,
+            package_form=self._safe_certificate_text(item.package_form),
+            net_weight=item.net_weight,
+            gross_weight=item.gross_weight,
+            weight_unit=self._safe_certificate_text(item.weight_unit),
             source_provenance=provenance,
             confidence=min(item.confidence, 0.95),
         )
@@ -8915,10 +9076,14 @@ OCR text:
                 return facts.transport.vessel_or_vehicle is not None
             case "package.package_count":
                 return facts.packages.package_count is not None
+            case "package.package_type":
+                return facts.packages.package_type is not None
             case "package.gross_weight":
                 return facts.packages.gross_weight is not None
             case "package.net_weight":
                 return facts.packages.net_weight is not None
+            case "package.weight_unit":
+                return facts.packages.weight_unit is not None
             case "origin.proof_type":
                 return bundle.origin_evidence.proof_type is not None
             case _:

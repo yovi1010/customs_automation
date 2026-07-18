@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Sequence  # noqa: TC003
-from datetime import date  # noqa: TC003
+from datetime import date, datetime  # noqa: TC003
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -156,6 +156,45 @@ class PreferentialOpportunity(BaseModel):
     review_required: bool = True
 
 
+TaricReviewComponentState = Literal[
+    "checked",
+    "conditional",
+    "failed",
+    "needs_review",
+    "not_checked",
+]
+
+
+class TaricReviewComponentStatus(BaseModel):
+    """Auditable state for one independent TARIC or duty review component.
+
+    Args:
+        status: Conservative outcome for this component only.
+        source: Provider or content source used for the check.
+        source_version: Provider dataset or content version.
+        source_retrieved_at: Timestamp attached by the source/provider.
+        reason: Reviewer-facing reason for a non-clean state.
+    """
+
+    status: TaricReviewComponentState = "not_checked"
+    source: str = ""
+    source_version: str = ""
+    source_retrieved_at: datetime | None = None
+    reason: str = ""
+
+
+class TaricReviewComponentStatuses(BaseModel):
+    """Separate states for discovery, conditions, expression, NTM, and calculation."""
+
+    primary_measure_discovery: TaricReviewComponentStatus = Field(
+        default_factory=TaricReviewComponentStatus
+    )
+    measure_conditions: TaricReviewComponentStatus = Field(default_factory=TaricReviewComponentStatus)
+    duty_expression: TaricReviewComponentStatus = Field(default_factory=TaricReviewComponentStatus)
+    ntm: TaricReviewComponentStatus = Field(default_factory=TaricReviewComponentStatus)
+    calculation: TaricReviewComponentStatus = Field(default_factory=TaricReviewComponentStatus)
+
+
 class DeclarationTaricEnrichment(BaseModel):
     """TARIC measure enrichment result for one declaration line.
 
@@ -201,6 +240,9 @@ class DeclarationTaricEnrichment(BaseModel):
     failure_reason: str = ""
     alternative_candidate_codes: list[str] = Field(default_factory=list)
     lookup_outcome: TaricDutyLookupOutcome = TaricDutyLookupOutcome.NO_MEASURE
+    component_statuses: TaricReviewComponentStatuses = Field(
+        default_factory=TaricReviewComponentStatuses
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -292,6 +334,61 @@ class DeclarationTaricEnrichment(BaseModel):
                 )
             )
         self.blocking_action_count = sum(1 for action in self.review_actions if action.blocking)
+        return self
+
+    @model_validator(mode="after")
+    def derive_legacy_component_statuses(self) -> DeclarationTaricEnrichment:
+        """Backfill component states for legacy records without a breakdown."""
+
+        components = self.component_statuses
+        if any(
+            component.status != "not_checked"
+            or component.source
+            or component.source_version
+            or component.source_retrieved_at is not None
+            for component in (
+                components.primary_measure_discovery,
+                components.measure_conditions,
+                components.duty_expression,
+                components.ntm,
+                components.calculation,
+            )
+        ):
+            return self
+        if self.status == "lookup_failed":
+            self.component_statuses = TaricReviewComponentStatuses(
+                primary_measure_discovery=TaricReviewComponentStatus(
+                    status="failed",
+                    reason=self.failure_reason,
+                ),
+                measure_conditions=TaricReviewComponentStatus(
+                    status="failed",
+                    reason=self.failure_reason,
+                ),
+                duty_expression=TaricReviewComponentStatus(
+                    status="failed",
+                    reason=self.failure_reason,
+                ),
+                ntm=TaricReviewComponentStatus(
+                    status="failed",
+                    reason=self.failure_reason,
+                ),
+            )
+            return self
+        if self.discovery_status == "checked":
+            components.primary_measure_discovery.status = "checked"
+        if self.lookup_outcome is TaricDutyLookupOutcome.CONDITIONAL_MEASURE:
+            components.measure_conditions.status = "conditional"
+        elif self.applicability_status == "resolved":
+            components.measure_conditions.status = "checked"
+        elif self.applicability_status == "needs_review":
+            components.measure_conditions.status = "needs_review"
+        if self.status == "checked" and self.applicability_status == "resolved":
+            components.duty_expression.status = "checked"
+        if self.measure_risks:
+            components.ntm.status = "conditional"
+        elif self.discovery_status == "checked":
+            components.ntm.status = "checked"
         return self
 
     def telemetry_metadata(self) -> dict[str, str | bool | int]:
@@ -603,8 +700,92 @@ async def enrich_declaration_taric_line(
             and lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
             else lookup_outcome
         ),
+        component_statuses=_taric_component_statuses(
+            context,
+            result,
+            lookup_outcome=lookup_outcome,
+            missing_applicability_inputs=missing_applicability_inputs,
+            condition_evidence=condition_evidence,
+            measure_risks=risks,
+            failure_reason=failure_reason,
+        ),
     )
     return _emit_taric_enrichment_telemetry(enrichment)
+
+
+def _taric_component_statuses(
+    context: DeclarationTaricLineContext,
+    result: DutyResult,
+    *,
+    lookup_outcome: TaricDutyLookupOutcome,
+    missing_applicability_inputs: Sequence[TaricPrecondition],
+    condition_evidence: Sequence[TaricConditionEvidence],
+    measure_risks: Sequence[TaricMeasureRisk],
+    failure_reason: str,
+) -> TaricReviewComponentStatuses:
+    """Build independent, source-stamped TARIC component outcomes."""
+
+    metadata = {
+        "source": result.source,
+        "source_version": result.source_version,
+        "source_retrieved_at": result.source_retrieved_at,
+    }
+
+    def component(status: TaricReviewComponentState, reason: str = "") -> TaricReviewComponentStatus:
+        return TaricReviewComponentStatus(status=status, reason=reason, **metadata)
+
+    if lookup_outcome is TaricDutyLookupOutcome.UPSTREAM_FAILURE:
+        reason = failure_reason or _lookup_outcome_reason(lookup_outcome)
+        return TaricReviewComponentStatuses(
+            primary_measure_discovery=component("failed", reason),
+            measure_conditions=component("failed", reason),
+            duty_expression=component("failed", reason),
+            ntm=component("failed", reason),
+            calculation=component("not_checked", reason),
+        )
+
+    conditions_unresolved = (
+        bool(missing_applicability_inputs)
+        or lookup_outcome is TaricDutyLookupOutcome.CONDITIONAL_MEASURE
+        or any(item.status == "needs_review" for item in condition_evidence)
+    )
+    no_measure = lookup_outcome is TaricDutyLookupOutcome.NO_MEASURE
+    approval_reason = (
+        "Duty expression and calculation are not checked until the selected "
+        "classification candidate is approved."
+    )
+    condition_reason = failure_reason or (
+        "One or more TARIC measure conditions require reviewer evidence."
+        if conditions_unresolved
+        else ""
+    )
+    expression_checked = (
+        context.classification_approved
+        and not conditions_unresolved
+        and lookup_outcome is TaricDutyLookupOutcome.SUCCESSFUL_DETERMINATION
+    )
+    ntm_conditional = bool(measure_risks)
+    return TaricReviewComponentStatuses(
+        primary_measure_discovery=component("checked"),
+        measure_conditions=component(
+            "conditional" if conditions_unresolved else "needs_review" if no_measure else "checked",
+            condition_reason,
+        ),
+        duty_expression=component(
+            "checked" if expression_checked else "not_checked",
+            "" if expression_checked else approval_reason if not context.classification_approved else condition_reason,
+        ),
+        ntm=component(
+            "conditional" if ntm_conditional else "checked",
+            "TARIC non-tariff measures require reviewer resolution." if ntm_conditional else "",
+        ),
+        calculation=component(
+            "not_checked",
+            approval_reason
+            if not context.classification_approved
+            else condition_reason or "Duty calculation has not been applied to a customs value.",
+        ),
+    )
 
 
 def _taric_line_contexts(

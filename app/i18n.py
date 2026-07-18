@@ -15,14 +15,16 @@ for locale_file in _LOCALES_DIR.glob("*.json"):
     with open(locale_file, encoding="utf-8") as f:
         STRINGS[lang] = json.load(f)
 
-DEFAULT_LANG = 'bg'
+DEFAULT_LANG = "bg"
 
 # Per-request language storage
-_current_lang: ContextVar[str] = ContextVar('current_lang', default=DEFAULT_LANG)
+_current_lang: ContextVar[str] = ContextVar("current_lang", default=DEFAULT_LANG)
+
 
 def set_lang(lang: str):
     """Set the current language for this context."""
     _current_lang.set(lang)
+
 
 def get_lang() -> str:
     """Get the current language for this context, with a fallback to the session."""
@@ -32,9 +34,10 @@ def get_lang() -> str:
     # Fallback to checking the current request's session directly if available
     try:
         from fasthtml.common import get_request
+
         req = get_request()
-        if req and hasattr(req, 'session'):
-            session_lang = req.session.get('lang')
+        if req and hasattr(req, "session"):
+            session_lang = req.session.get("lang")
             if session_lang:
                 return session_lang
     except Exception:
@@ -42,7 +45,8 @@ def get_lang() -> str:
 
     return lang
 
-def t(key: str, lang: str = None) -> str:
+
+def t(key: str, lang: str | None = None) -> str:
     """
     Retrieve a translated string.
 
@@ -56,7 +60,7 @@ def t(key: str, lang: str = None) -> str:
     if lang is None:
         lang = get_lang()
 
-    parts = key.split('.')
+    parts = key.split(".")
     # Try getting the language dict, fallback to default language, then empty dict
     value = STRINGS.get(lang, STRINGS.get(DEFAULT_LANG, {}))
 
@@ -72,3 +76,36 @@ def t(key: str, lang: str = None) -> str:
 
     # Fallback: convert "chat.status_received" → "Status Received"
     return key.split(".")[-1].replace("_", " ").title()
+
+
+def t_strict(key: str, lang: str | None = None) -> str:
+    """Return a translation and fail closed when the locale key is missing.
+
+    Reviewer-facing validation and approval guidance must never fall back to a
+    humanized internal key.  Callers that render those trust-boundary messages
+    use this strict accessor so missing locale coverage is caught by tests.
+
+    Args:
+        key: Dot-separated locale key.
+        lang: Explicit language code, or the current request language.
+
+    Returns:
+        The translated string.
+
+    Raises:
+        KeyError: If the language or translation key is missing.
+    """
+
+    resolved_lang = lang or get_lang()
+    if resolved_lang not in STRINGS:
+        raise KeyError(f"Unknown locale: {resolved_lang}")
+
+    value: object = STRINGS[resolved_lang]
+    for part in key.split("."):
+        if not isinstance(value, dict) or part not in value:
+            raise KeyError(f"Missing translation key for {resolved_lang}: {key}")
+        value = value[part]
+
+    if not isinstance(value, str):
+        raise KeyError(f"Translation key is not text for {resolved_lang}: {key}")
+    return value

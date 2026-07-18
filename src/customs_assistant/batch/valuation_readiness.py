@@ -163,6 +163,9 @@ def _profile_evidence_refs(bundle: DocumentBundle) -> list[EvidenceProvenance]:
                 )
     for fact in bundle.declaration_facts.all_facts():
         refs.extend(_fact_refs(fact))
+    for insurance in bundle.valuation_evidence.insurance_documents:
+        for insurance_fact in insurance.facts():
+            refs.extend(insurance_fact.provenance)
     return _dedupe_provenance(refs)
 
 

@@ -10,7 +10,12 @@ from typing import Literal, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink  # noqa: TC001
+from customs_assistant.batch.document_intelligence.entity_graph import (  # noqa: TC001
+    ChargeAllocationResult,
+    EntityConflict,
+    EntityGraphLink,
+    GraphEntity,
+)
 from customs_assistant.batch.document_intelligence.review_commands import ReviewedGoodsRow  # noqa: TC001
 from customs_assistant.batch.line_set_integrity import LineSetSnapshot  # noqa: TC001
 
@@ -29,13 +34,13 @@ class _FrozenDict(dict[_Key, _Value]):
     def _immutable(self, *_args: object, **_kwargs: object) -> None:
         raise TypeError("reviewed snapshot mappings are immutable")
 
-    __setitem__ = _immutable
-    __delitem__ = _immutable
-    clear = _immutable
-    pop = _immutable
-    popitem = _immutable
-    setdefault = _immutable
-    update = _immutable
+    __setitem__ = _immutable  # type: ignore[assignment]
+    __delitem__ = _immutable  # type: ignore[assignment]
+    clear = _immutable  # type: ignore[assignment]
+    pop = _immutable  # type: ignore[assignment]
+    popitem = _immutable  # type: ignore[assignment]
+    setdefault = _immutable  # type: ignore[assignment]
+    update = _immutable  # type: ignore[assignment]
 
     def __copy__(self) -> _FrozenDict[_Key, _Value]:
         return self
@@ -56,10 +61,20 @@ class SnapshotIssue(_SnapshotModel):
     resolved: bool = False
 
 
+class ReviewedDocumentRole(_SnapshotModel):
+    """Document type bound to an immutable upload or segment identifier."""
+
+    document_id: str = Field(min_length=1)
+    document_type: str = Field(min_length=1)
+
+
 class ReviewedPacketSnapshot(_SnapshotModel):
     """Immutable, content-addressed projection of reviewed packet evidence."""
 
-    schema_version: str = "reviewed_packet_snapshot.v1"
+    schema_version: Literal[
+        "reviewed_packet_snapshot.v1",
+        "reviewed_packet_snapshot.v2",
+    ] = "reviewed_packet_snapshot.v1"
     snapshot_id: str
     packet_id: str
     owner_id: str
@@ -70,7 +85,13 @@ class ReviewedPacketSnapshot(_SnapshotModel):
     reviewed_values: dict[str, str] = Field(default_factory=dict)
     reviewed_rows: tuple[ReviewedGoodsRow, ...] = ()
     line_set_snapshot: LineSetSnapshot | None = None
+    reviewed_entities: tuple[GraphEntity, ...] = ()
     reviewed_links: tuple[EntityGraphLink, ...] = ()
+    reviewed_charge_allocations: tuple[ChargeAllocationResult, ...] = ()
+    reviewed_conflicts: tuple[EntityConflict, ...] = ()
+    reviewed_conflict_field_keys: tuple[str, ...] = ()
+    reviewed_document_roles: tuple[ReviewedDocumentRole, ...] = ()
+    reviewed_missing_information: tuple[str, ...] = ()
     issues: tuple[SnapshotIssue, ...] = ()
     schema_versions: dict[str, str] = Field(default_factory=dict)
     actor_id: str
@@ -78,6 +99,16 @@ class ReviewedPacketSnapshot(_SnapshotModel):
 
     @model_validator(mode="after")
     def validate_content_hash(self) -> Self:
+        if self.schema_version == "reviewed_packet_snapshot.v1" and self.reviewed_charge_allocations:
+            raise ValueError("reviewed_packet_snapshot.v1 cannot contain reviewed charge allocations")
+        if self.schema_version == "reviewed_packet_snapshot.v1" and (
+            self.reviewed_entities
+            or self.reviewed_conflicts
+            or self.reviewed_conflict_field_keys
+            or self.reviewed_document_roles
+            or self.reviewed_missing_information
+        ):
+            raise ValueError("reviewed_packet_snapshot.v1 cannot contain reviewed graph evidence")
         if self.content_sha256 != _snapshot_content_hash(self):
             raise ValueError("snapshot content hash does not match reviewed content")
         object.__setattr__(self, "base_artifact_hashes", _frozen_mapping(self.base_artifact_hashes))
@@ -100,7 +131,13 @@ class ReviewedPacketSnapshot(_SnapshotModel):
         created_at: datetime,
         reviewed_rows: tuple[ReviewedGoodsRow, ...] = (),
         line_set_snapshot: LineSetSnapshot | None = None,
+        reviewed_entities: tuple[GraphEntity, ...] = (),
         reviewed_links: tuple[EntityGraphLink, ...] = (),
+        reviewed_charge_allocations: tuple[ChargeAllocationResult, ...] = (),
+        reviewed_conflicts: tuple[EntityConflict, ...] = (),
+        reviewed_conflict_field_keys: tuple[str, ...] = (),
+        reviewed_document_roles: tuple[ReviewedDocumentRole, ...] = (),
+        reviewed_missing_information: tuple[str, ...] = (),
         issues: tuple[SnapshotIssue, ...] = (),
         schema_versions: dict[str, str] | None = None,
     ) -> Self:
@@ -108,7 +145,18 @@ class ReviewedPacketSnapshot(_SnapshotModel):
 
         versions = schema_versions or {}
         provisional = cls.model_construct(
-            schema_version="reviewed_packet_snapshot.v1",
+            schema_version=(
+                "reviewed_packet_snapshot.v2"
+                if (
+                    reviewed_entities
+                    or reviewed_charge_allocations
+                    or reviewed_conflicts
+                    or reviewed_conflict_field_keys
+                    or reviewed_document_roles
+                    or reviewed_missing_information
+                )
+                else "reviewed_packet_snapshot.v1"
+            ),
             snapshot_id=snapshot_id,
             packet_id=packet_id,
             owner_id=owner_id,
@@ -119,7 +167,26 @@ class ReviewedPacketSnapshot(_SnapshotModel):
             reviewed_values=dict(sorted(reviewed_values.items())),
             reviewed_rows=tuple(sorted(reviewed_rows, key=lambda row: row.line_id)),
             line_set_snapshot=line_set_snapshot,
+            reviewed_entities=tuple(sorted(reviewed_entities, key=lambda entity: entity.entity_id)),
             reviewed_links=tuple(sorted(reviewed_links, key=lambda link: link.link_id)),
+            reviewed_charge_allocations=tuple(
+                sorted(
+                    reviewed_charge_allocations,
+                    key=lambda allocation: (
+                        allocation.charge_entity_id,
+                        allocation.field_key,
+                    ),
+                )
+            ),
+            reviewed_conflicts=tuple(sorted(reviewed_conflicts, key=lambda conflict: conflict.conflict_id)),
+            reviewed_conflict_field_keys=tuple(sorted(set(reviewed_conflict_field_keys))),
+            reviewed_document_roles=tuple(
+                sorted(
+                    set(reviewed_document_roles),
+                    key=lambda role: (role.document_id, role.document_type),
+                )
+            ),
+            reviewed_missing_information=tuple(sorted(set(reviewed_missing_information))),
             issues=tuple(sorted(issues, key=lambda issue: issue.issue_id)),
             schema_versions=dict(sorted(versions.items())),
             actor_id=actor_id,
@@ -441,7 +508,52 @@ _DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
             DerivedArtifactKind.XML,
         }
     ),
-    "link.": frozenset(set(DerivedArtifactKind)),
+    "link.classification": frozenset(
+        {
+            DerivedArtifactKind.CLASSIFICATION,
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "link.origin": frozenset(
+        {
+            DerivedArtifactKind.ORIGIN,
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "link.valuation": frozenset(
+        {
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "link.transport": frozenset(
+        {
+            DerivedArtifactKind.DECLARATION_LINES,
+            DerivedArtifactKind.VALUATION,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "link.movement": frozenset(
+        {
+            DerivedArtifactKind.ORIGIN,
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
+    "link.review_only": frozenset({DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}),
+    "link.legacy": frozenset(set(DerivedArtifactKind)),
     "allocation.": frozenset(
         {
             DerivedArtifactKind.VALUATION,
@@ -450,7 +562,17 @@ _DEPENDENCIES: dict[str, frozenset[DerivedArtifactKind]] = {
             DerivedArtifactKind.XML,
         }
     ),
+    "entity.": frozenset(set(DerivedArtifactKind)),
+    "conflict.": frozenset(set(DerivedArtifactKind)),
     "issue.": frozenset({DerivedArtifactKind.READINESS, DerivedArtifactKind.XML}),
+    "regulatory.": frozenset(
+        {
+            DerivedArtifactKind.TARIC_NTM,
+            DerivedArtifactKind.DUTY,
+            DerivedArtifactKind.READINESS,
+            DerivedArtifactKind.XML,
+        }
+    ),
 }
 
 
@@ -540,7 +662,20 @@ def invalidate_for_snapshot_change(
         if before.origin_country != after.origin_country:
             changed.add("origin.evidence")
     if previous.reviewed_links != current.reviewed_links:
-        changed.add("link.graph")
+        changed.update(_changed_link_field_keys(previous.reviewed_links, current.reviewed_links))
+    if previous.reviewed_entities != current.reviewed_entities:
+        changed.add("entity.graph")
+    if previous.reviewed_charge_allocations != current.reviewed_charge_allocations:
+        changed.add("allocation.graph")
+    if (
+        previous.reviewed_conflicts != current.reviewed_conflicts
+        or previous.reviewed_conflict_field_keys != current.reviewed_conflict_field_keys
+    ):
+        changed.add("conflict.graph")
+    if previous.reviewed_document_roles != current.reviewed_document_roles:
+        changed.add("document.roles")
+    if previous.reviewed_missing_information != current.reviewed_missing_information:
+        changed.add("document.missing_information")
     if previous.line_set_snapshot != current.line_set_snapshot:
         changed.add("goods.identity")
     if previous.issues != current.issues:
@@ -568,7 +703,76 @@ def _snapshot_content_hash(snapshot: ReviewedPacketSnapshot) -> str:
     }
     if snapshot.line_set_snapshot is not None:
         payload["line_set_snapshot"] = snapshot.line_set_snapshot.model_dump(mode="json")
+    if snapshot.reviewed_entities:
+        payload["reviewed_entities"] = [
+            item.model_dump(mode="json")
+            for item in sorted(
+                snapshot.reviewed_entities,
+                key=lambda entity: entity.entity_id,
+            )
+        ]
+    if snapshot.reviewed_charge_allocations:
+        payload["reviewed_charge_allocations"] = [
+            item.model_dump(mode="json")
+            for item in sorted(
+                snapshot.reviewed_charge_allocations,
+                key=lambda allocation: (
+                    allocation.charge_entity_id,
+                    allocation.field_key,
+                ),
+            )
+        ]
+    if snapshot.reviewed_conflicts:
+        payload["reviewed_conflicts"] = [
+            item.model_dump(mode="json")
+            for item in sorted(
+                snapshot.reviewed_conflicts,
+                key=lambda conflict: conflict.conflict_id,
+            )
+        ]
+    if snapshot.reviewed_conflict_field_keys:
+        payload["reviewed_conflict_field_keys"] = sorted(set(snapshot.reviewed_conflict_field_keys))
+    if snapshot.reviewed_document_roles:
+        payload["reviewed_document_roles"] = [
+            item.model_dump(mode="json")
+            for item in sorted(
+                snapshot.reviewed_document_roles,
+                key=lambda role: (role.document_id, role.document_type),
+            )
+        ]
+    if snapshot.reviewed_missing_information:
+        payload["reviewed_missing_information"] = sorted(set(snapshot.reviewed_missing_information))
     return _sha256(payload)
+
+
+def _changed_link_field_keys(
+    previous: tuple[EntityGraphLink, ...],
+    current: tuple[EntityGraphLink, ...],
+) -> set[str]:
+    """Return domain-scoped invalidation keys for materially changed links."""
+
+    previous_by_id = {item.link_id: item for item in previous}
+    current_by_id = {item.link_id: item for item in current}
+    supported = {
+        "classification",
+        "origin",
+        "valuation",
+        "transport",
+        "movement",
+        "review_only",
+    }
+    changed: set[str] = set()
+    for link_id in set(previous_by_id) | set(current_by_id):
+        before = previous_by_id.get(link_id)
+        after = current_by_id.get(link_id)
+        if before == after:
+            continue
+        uses = {use for link in (before, after) if link is not None for use in link.usable_for}
+        if not uses or uses - supported:
+            changed.add("link.legacy")
+            continue
+        changed.update(f"link.{use}" for use in uses)
+    return changed
 
 
 def _sha256(payload: dict[str, object]) -> str:

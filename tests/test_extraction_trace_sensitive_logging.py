@@ -128,6 +128,7 @@ def test_extraction_observability_emits_only_low_cardinality_trace_metadata(
         "truncated": False,
         "prompt_version": "prompt-v1",
         "extractor_version": "extractor-v1",
+        "extraction_profile_version": "legacy.v1",
     }
     dumped = json.dumps(emitted, sort_keys=True, default=str)
     for marker in SENSITIVE_MARKERS:

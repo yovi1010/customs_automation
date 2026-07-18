@@ -5,20 +5,49 @@ from __future__ import annotations
 import json
 import re
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Self, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from customs_assistant.batch.document_intelligence.entity_graph import EntityGraphLink, LinkDecision
+from customs_assistant.batch.document_intelligence.entity_graph import (
+    AllocationDecision,
+    ChargeAllocation,
+    ChargeAllocationResult,
+    EntityConflict,
+    EntityGraphLink,
+    GraphEntity,
+    LinkDecision,
+)
+
+# Runtime import is required for Pydantic schema resolution.
+from customs_assistant.core.observations import ExactCustomsNumber  # noqa: TC001
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from customs_assistant.batch.document_intelligence.models import DocumentBundle
-    from customs_assistant.batch.document_intelligence.snapshots import ReviewedPacketSnapshot
-    from customs_assistant.core.observations import ExactCustomsNumber
+    from customs_assistant.batch.document_intelligence.snapshots import (
+        ReviewedDocumentRole,
+        ReviewedPacketSnapshot,
+    )
 
 
 class _DossierModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _DossierCommon(TypedDict):
+    snapshot_id: str
+    snapshot_sha256: str
+    packet_id: str
+    line_ids: tuple[str, ...]
+    group_ids: tuple[str, ...]
+    approved_links: tuple[EntityGraphLink, ...]
+    ambiguous_link_ids: tuple[str, ...]
+    entity_conflicts: tuple[EntityConflict, ...]
+    missing_facts: tuple[str, ...]
+    conflicting_facts: tuple[str, ...]
+    rule_data_versions: dict[str, str]
 
 
 class DossierFact(_DossierModel):
@@ -54,6 +83,59 @@ class ExactDossierAmount(_DossierModel):
     observation_ids: tuple[str, ...] = ()
 
 
+class ScopedChargeAllocationResult(_DossierModel):
+    """In-scope shares with the conserved parent allocation retained for audit."""
+
+    schema_version: Literal["scoped_charge_allocation.v1"] = "scoped_charge_allocation.v1"
+    charge_entity_id: str
+    decision: Literal["approved"] = "approved"
+    field_key: str
+    source_amount: ExactCustomsNumber
+    parent_allocation_total: Decimal
+    in_scope_allocation_total: Decimal
+    parent_allocation_ids: tuple[str, ...] = Field(min_length=1)
+    allocations: tuple[ChargeAllocation, ...] = Field(min_length=1)
+    excluded_allocation_ids: tuple[str, ...] = ()
+    observation_ids: tuple[str, ...] = ()
+    reviewer_command_id: str | None = None
+
+    @model_validator(mode="after")
+    def projection_is_auditable_and_exact(self) -> Self:
+        """Validate the scoped shares without pretending they equal the parent total."""
+
+        if self.source_amount.value is None:
+            raise ValueError("scoped allocation requires an exact parent source amount")
+        if self.parent_allocation_total != self.source_amount.value:
+            raise ValueError("parent allocation total does not conserve source amount")
+        if not self.observation_ids and not self.reviewer_command_id:
+            raise ValueError("scoped allocation requires source authority")
+        allocation_ids = tuple(item.allocation_id for item in self.allocations)
+        if len(allocation_ids) != len(set(allocation_ids)):
+            raise ValueError("scoped allocation IDs must be unique")
+        if any(item.charge_entity_id != self.charge_entity_id for item in self.allocations):
+            raise ValueError("scoped allocation source does not match parent charge")
+        values = tuple(item.amount.value for item in self.allocations)
+        if any(value is None for value in values):
+            raise ValueError("scoped allocation shares must be exact")
+        in_scope_total = sum(
+            (value for value in values if value is not None),
+            Decimal("0"),
+        )
+        if in_scope_total != self.in_scope_allocation_total:
+            raise ValueError("scoped allocation total does not match included shares")
+        if any(item.amount.currency != self.source_amount.currency for item in self.allocations):
+            raise ValueError("scoped allocation currency does not match source amount")
+        parent_ids = set(self.parent_allocation_ids)
+        excluded_ids = set(self.excluded_allocation_ids)
+        if len(parent_ids) != len(self.parent_allocation_ids):
+            raise ValueError("parent allocation IDs must be unique")
+        if excluded_ids & set(allocation_ids):
+            raise ValueError("included and excluded allocation IDs must be disjoint")
+        if parent_ids != {*allocation_ids, *excluded_ids}:
+            raise ValueError("scoped allocation does not account for every parent share")
+        return self
+
+
 class SnapshotDossierBase(_DossierModel):
     """Common immutable snapshot binding and audit metadata."""
 
@@ -64,6 +146,8 @@ class SnapshotDossierBase(_DossierModel):
     line_ids: tuple[str, ...] = ()
     group_ids: tuple[str, ...] = ()
     approved_links: tuple[EntityGraphLink, ...] = ()
+    ambiguous_link_ids: tuple[str, ...] = ()
+    entity_conflicts: tuple[EntityConflict, ...] = ()
     missing_facts: tuple[str, ...] = ()
     conflicting_facts: tuple[str, ...] = ()
     rule_data_versions: dict[str, str] = Field(default_factory=dict)
@@ -87,6 +171,8 @@ class ValuationDossier(SnapshotDossierBase):
     method_cascade: tuple[str, ...] = ("article_70", "article_74_2a", "article_74_2b", "article_74_2c", "article_74_3")
     facts: tuple[DossierFact, ...] = ()
     amounts: tuple[ExactDossierAmount, ...] = ()
+    charge_allocations: tuple[ScopedChargeAllocationResult, ...] = ()
+    ambiguous_allocation_ids: tuple[str, ...] = ()
 
 
 class SnapshotBoundDomainDossiers(_DossierModel):
@@ -169,56 +255,249 @@ def build_snapshot_bound_domain_dossiers(
 
     lines = tuple(sorted(set(line_ids)))
     groups = tuple(sorted(set(group_ids)))
-    links = tuple(
-        sorted(
-            (
-                link
-                for link in snapshot.reviewed_links
-                if link.decision is LinkDecision.APPROVED and _link_in_scope(link, lines)
-            ),
-            key=lambda item: item.link_id,
-        )
-    )
-    routed, row_lineage_issues = _routed_values(
-        snapshot,
+    reviewed_entities = snapshot.reviewed_entities
+    scope_entity_ids = _scope_entity_ids(
+        reviewed_entities,
         lines,
-        links,
         line_id_mapping=line_id_mapping,
         source_line_ids_in_scope=source_line_ids_in_scope,
     )
-    common = dict(
-        snapshot_id=snapshot.snapshot_id,
-        snapshot_sha256=snapshot.content_sha256,
-        packet_id=snapshot.packet_id,
-        line_ids=lines,
-        group_ids=groups,
-        approved_links=links,
-        missing_facts=tuple(sorted({*bundle.missing_information, *row_lineage_issues})),
-        conflicting_facts=tuple(sorted({item.field_key for item in bundle.conflicts})),
-        rule_data_versions=dict(sorted(snapshot.schema_versions.items())),
+    reviewed_line_entity_ids = {entity.entity_id for entity in reviewed_entities if entity.entity_type.value == "line"}
+    graph_line_entity_ids = reviewed_line_entity_ids | set(lines)
+    links_by_domain: dict[str, tuple[EntityGraphLink, ...]] = {}
+    ambiguous_links_by_domain: dict[str, tuple[str, ...]] = {}
+    for domain in ("classification", "origin", "valuation"):
+        domain_links = tuple(link for link in snapshot.reviewed_links if _link_is_usable_for_domain(link, domain))
+        approved = tuple(link for link in domain_links if link.decision is LinkDecision.APPROVED)
+        reachable = _reachable_entity_ids(
+            approved,
+            scope_entity_ids,
+            graph_line_entity_ids=graph_line_entity_ids,
+        )
+        links_by_domain[domain] = tuple(
+            sorted(
+                (
+                    link
+                    for link in approved
+                    if _link_in_scope(
+                        link,
+                        lines,
+                        scope_entity_ids,
+                        reachable,
+                        graph_line_entity_ids,
+                    )
+                ),
+                key=lambda item: item.link_id,
+            )
+        )
+        ambiguous_links_by_domain[domain] = tuple(
+            sorted(
+                {
+                    *(
+                        link.link_id
+                        for link in domain_links
+                        if link.decision is LinkDecision.CANDIDATE
+                        and _link_in_scope(
+                            link,
+                            lines,
+                            scope_entity_ids,
+                            reachable,
+                            graph_line_entity_ids,
+                        )
+                    ),
+                    *(
+                        link.link_id
+                        for link in snapshot.reviewed_links
+                        if not link.usable_for
+                        and _link_in_scope(
+                            link,
+                            lines,
+                            scope_entity_ids,
+                            reachable,
+                            graph_line_entity_ids,
+                        )
+                    ),
+                }
+            )
+        )
+    routed, row_lineage_issues = _routed_values(
+        snapshot,
+        lines,
+        line_id_mapping=line_id_mapping,
+        source_line_ids_in_scope=source_line_ids_in_scope,
     )
+    missing_by_domain = {
+        domain: tuple(
+            sorted(
+                {
+                    *(item for item in snapshot.reviewed_missing_information if domain in _domains_for_field_key(item)),
+                    *row_lineage_issues,
+                }
+            )
+        )
+        for domain in ("classification", "origin", "valuation")
+    }
+    unresolved_entity_conflicts = tuple(item for item in snapshot.reviewed_conflicts if not item.resolved)
+    unresolved_conflict_keys = tuple(
+        [
+            *snapshot.reviewed_conflict_field_keys,
+            *(item.field_key for item in unresolved_entity_conflicts),
+        ]
+    )
+    conflicts_by_domain = {
+        domain: tuple(sorted({item for item in unresolved_conflict_keys if domain in _domains_for_field_key(item)}))
+        for domain in ("classification", "origin", "valuation")
+    }
+    entity_conflicts_by_domain = {
+        domain: tuple(item for item in unresolved_entity_conflicts if domain in _domains_for_field_key(item.field_key))
+        for domain in ("classification", "origin", "valuation")
+    }
+
+    reviewed_allocations = snapshot.reviewed_charge_allocations
+    allocation_links = links_by_domain["valuation"]
+    allocation_reachable = _reachable_entity_ids(
+        allocation_links,
+        scope_entity_ids,
+        graph_line_entity_ids=graph_line_entity_ids,
+    )
+    allocation_scope_entity_ids = {
+        *scope_entity_ids,
+        *allocation_reachable,
+        *lines,
+    }
+    selected_allocation_target_ids = (
+        reviewed_line_entity_ids & scope_entity_ids if lines else allocation_scope_entity_ids
+    )
+    valuation_link_entity_ids = {
+        entity_id
+        for link in allocation_links
+        for entity_id in (
+            link.source_entity_id,
+            link.target_entity_id,
+            *link.covered_entity_ids,
+        )
+    }
+    authoritative_charge_ids = allocation_reachable if lines else valuation_link_entity_ids
+    approved_allocations = tuple(
+        sorted(
+            (
+                scoped
+                for item in reviewed_allocations
+                if item.decision is AllocationDecision.APPROVED and item.charge_entity_id in authoritative_charge_ids
+                if (
+                    scoped := _project_approved_allocation(
+                        item,
+                        lines=lines,
+                        selected_entity_ids=selected_allocation_target_ids,
+                    )
+                )
+            ),
+            key=lambda item: item.charge_entity_id,
+        )
+    )
+    potential_valuation_links = tuple(
+        link
+        for link in snapshot.reviewed_links
+        if link.decision is not LinkDecision.REJECTED and _link_is_potentially_usable_for_valuation(link)
+    )
+    potential_allocation_reachable = _reachable_entity_ids(
+        potential_valuation_links,
+        scope_entity_ids,
+        graph_line_entity_ids=graph_line_entity_ids,
+    )
+    entity_types_by_id = {entity.entity_id: entity.entity_type.value for entity in reviewed_entities}
+    non_line_scope_allocation_ids = {
+        item.charge_entity_id
+        for item in reviewed_allocations
+        if lines
+        and item.decision is AllocationDecision.APPROVED
+        and item.charge_entity_id in authoritative_charge_ids
+        and any(entity_types_by_id.get(allocation.target_entity_id) != "line" for allocation in item.allocations)
+    }
+    ambiguous_allocation_ids = tuple(
+        sorted(
+            item.charge_entity_id
+            for item in reviewed_allocations
+            if item.charge_entity_id in non_line_scope_allocation_ids
+            or (
+                (
+                    item.decision is AllocationDecision.NEEDS_REVIEW
+                    or item.charge_entity_id not in authoritative_charge_ids
+                )
+                and _ambiguous_allocation_in_scope(
+                    item,
+                    lines,
+                    potential_allocation_reachable,
+                    potential_valuation_links,
+                    graph_line_entity_ids,
+                )
+            )
+        )
+    )
+
+    def common(domain: str) -> _DossierCommon:
+        return {
+            "snapshot_id": snapshot.snapshot_id,
+            "snapshot_sha256": snapshot.content_sha256,
+            "packet_id": snapshot.packet_id,
+            "line_ids": lines,
+            "group_ids": groups,
+            "approved_links": links_by_domain[domain],
+            "ambiguous_link_ids": ambiguous_links_by_domain[domain],
+            "entity_conflicts": entity_conflicts_by_domain[domain],
+            "missing_facts": missing_by_domain[domain],
+            "conflicting_facts": conflicts_by_domain[domain],
+            "rule_data_versions": dict(sorted(snapshot.schema_versions.items())),
+        }
+
     return SnapshotBoundDomainDossiers(
         classification=ClassificationDossier(
-            **common,
+            **common("classification"),
             facts=tuple(routed["classification"]),
             candidate_codes=tuple(
                 sorted({fact.value for fact in routed["classification"] if "code" in fact.field_key})
             ),
             explicit_exclusions=("valuation amounts and reasoning", "origin preference conclusions"),
-            status=_status(routed["classification"], common["missing_facts"], common["conflicting_facts"]),
+            status=_status(
+                routed["classification"],
+                missing_by_domain["classification"],
+                conflicts_by_domain["classification"],
+                ambiguous_links_by_domain["classification"],
+            ),
         ),
         origin=OriginDossier(
-            **common,
-            evidence=tuple(_origin_fact(item) for item in routed["origin"]),
+            **common("origin"),
+            evidence=tuple(
+                _origin_fact(
+                    item,
+                    links_by_domain["origin"],
+                    reviewed_entities=reviewed_entities,
+                    reviewed_document_roles=snapshot.reviewed_document_roles,
+                    line_id_mapping=line_id_mapping,
+                )
+                for item in routed["origin"]
+            ),
             explicit_exclusions=("classification candidate selection", "valuation method and amounts"),
-            status=_status(routed["origin"], common["missing_facts"], common["conflicting_facts"]),
+            status=_status(
+                routed["origin"],
+                missing_by_domain["origin"],
+                conflicts_by_domain["origin"],
+                ambiguous_links_by_domain["origin"],
+            ),
         ),
         valuation=ValuationDossier(
-            **common,
+            **common("valuation"),
             facts=tuple(item for item in routed["valuation"] if _exact_amount(item) is None),
             amounts=tuple(amount for item in routed["valuation"] if (amount := _exact_amount(item)) is not None),
+            charge_allocations=approved_allocations,
+            ambiguous_allocation_ids=ambiguous_allocation_ids,
             explicit_exclusions=("classification reasoning", "origin preference conclusions"),
-            status=_status(routed["valuation"], common["missing_facts"], common["conflicting_facts"]),
+            status=_status(
+                [*routed["valuation"], *approved_allocations],
+                missing_by_domain["valuation"],
+                conflicts_by_domain["valuation"],
+                (*ambiguous_links_by_domain["valuation"], *ambiguous_allocation_ids),
+            ),
         ),
     )
 
@@ -247,16 +526,302 @@ def validate_cited_llm_operation(
         return CitedOperationValidationResult(accepted=False, fallback=ReviewFallback(reason=str(reason)[:120]))
 
 
-def _link_in_scope(link: EntityGraphLink, line_ids: tuple[str, ...]) -> bool:
-    return not line_ids or bool(
-        {link.source_entity_id, link.target_entity_id, *link.covered_entity_ids} & set(line_ids)
+def _link_in_scope(
+    link: EntityGraphLink,
+    line_ids: tuple[str, ...],
+    scope_entity_ids: set[str],
+    reachable_entity_ids: set[str],
+    graph_line_entity_ids: set[str],
+) -> bool:
+    if not line_ids:
+        return True
+    if not _link_matches_selected_rows(
+        link,
+        scope_entity_ids,
+        graph_line_entity_ids,
+    ):
+        return False
+    references = {link.source_entity_id, link.target_entity_id, *link.covered_entity_ids}
+    return bool(references & (scope_entity_ids | reachable_entity_ids | set(line_ids)))
+
+
+def _scope_entity_ids(
+    reviewed_entities: tuple[GraphEntity, ...],
+    line_ids: tuple[str, ...],
+    *,
+    line_id_mapping: dict[str, tuple[str, ...]] | None,
+    source_line_ids_in_scope: list[str] | tuple[str, ...] | None,
+) -> set[str]:
+    """Resolve selected rows to immutable graph IDs without filename matching."""
+
+    source_ids = set(source_line_ids_in_scope or ())
+    if line_id_mapping is not None:
+        selected = set(line_ids)
+        source_ids.update(source_id for source_id, targets in line_id_mapping.items() if selected & set(targets))
+    aliases = {*line_ids, *source_ids}
+    resolved = set(aliases)
+    for entity in reviewed_entities:
+        if entity.entity_id in aliases or (entity.source_line_id and entity.source_line_id in aliases):
+            resolved.add(entity.entity_id)
+    return resolved
+
+
+def _reachable_entity_ids(
+    links: tuple[EntityGraphLink, ...],
+    seed_entity_ids: set[str],
+    *,
+    graph_line_entity_ids: set[str],
+) -> set[str]:
+    """Expand through ancestors/support without crossing into sibling rows."""
+
+    reachable = set(seed_entity_ids)
+    if not reachable:
+        return reachable
+    changed = True
+    while changed:
+        changed = False
+        for link in links:
+            if not _link_matches_selected_rows(
+                link,
+                seed_entity_ids,
+                graph_line_entity_ids,
+            ):
+                continue
+            references = {
+                link.source_entity_id,
+                link.target_entity_id,
+                *(set(link.covered_entity_ids) & seed_entity_ids),
+            }
+            if references & reachable and not references <= reachable:
+                reachable.update(references)
+                changed = True
+    return reachable
+
+
+def _link_matches_selected_rows(
+    link: EntityGraphLink,
+    selected_entity_ids: set[str],
+    graph_line_entity_ids: set[str],
+) -> bool:
+    """Return whether exact item/coverage evidence applies to selected rows."""
+
+    covered = set(link.covered_entity_ids)
+    if covered:
+        return bool(covered & selected_entity_ids)
+    if link.scope in {"item", "line"}:
+        endpoint_lines = {
+            link.source_entity_id,
+            link.target_entity_id,
+        } & graph_line_entity_ids
+        return bool(endpoint_lines & selected_entity_ids)
+    return True
+
+
+def _link_is_usable_for_domain(link: EntityGraphLink, domain: str) -> bool:
+    """Keep legal-use routing explicit; untyped legacy links require review."""
+
+    uses = {str(item).lower() for item in link.usable_for}
+    if not uses:
+        return False
+    aliases = {
+        "classification": {"classification"},
+        "origin": {"origin", "movement"},
+        "valuation": {"valuation", "transport"},
+    }[domain]
+    return bool(uses & aliases)
+
+
+def _domains_for_field_key(field_key: str) -> frozenset[str]:
+    """Route known customs fields narrowly and unknown blockers fail-closed."""
+
+    key = field_key.strip().lower().replace("/", ".")
+    token_key = re.sub(r"[^a-z0-9]+", "_", key).strip("_")
+    all_domains = frozenset({"classification", "origin", "valuation"})
+    if not key:
+        return all_domains
+    if key.startswith(("classification.", "taric.", "commodity.", "hs_code")):
+        return frozenset({"classification"})
+    if key.startswith(("origin.", "country.origin", "goods.origin", "preference.", "rex.")):
+        return frozenset({"origin"})
+    if key.startswith(
+        (
+            "valuation.",
+            "currency.",
+            "incoterm.",
+            "insurance.",
+            "freight.",
+            "service.",
+            "charge.",
+            "transport.",
+        )
+    ):
+        return frozenset({"valuation"})
+    if key.startswith("invoice."):
+        valuation_tokens = (
+            "amount",
+            "price",
+            "value",
+            "total",
+            "currency",
+            "incoterm",
+            "freight",
+            "insurance",
+            "charge",
+            "credit",
+        )
+        return frozenset({"valuation"}) if any(token in key for token in valuation_tokens) else all_domains
+    if key.startswith("goods."):
+        if any(token in key for token in ("amount", "price", "value")):
+            return frozenset({"valuation"})
+        if any(token in key for token in ("quantity", "unit", "weight")):
+            return frozenset({"classification", "valuation"})
+        return frozenset({"classification"})
+    if key.startswith(("package.", "weight.")):
+        return frozenset({"classification", "valuation"})
+    if any(
+        token in token_key
+        for token in (
+            "origin_country",
+            "country_of_origin",
+            "proof_of_origin",
+            "origin_proof",
+            "direct_transport",
+            "non_manipulation",
+        )
+    ):
+        return frozenset({"origin"})
+    if any(
+        token in token_key
+        for token in (
+            "valuation",
+            "goods_value",
+            "invoice_value",
+            "invoice_total",
+            "invoice_date",
+            "transaction_currency",
+            "incoterm",
+            "freight",
+            "insurance",
+            "service_charge",
+            "tax_amount",
+        )
+    ):
+        return frozenset({"valuation"})
+    if any(
+        token in token_key
+        for token in (
+            "taric",
+            "commodity_code",
+            "hs_code",
+            "document_supplied_hs",
+            "classification",
+            "manufacturer",
+            "material",
+            "composition",
+        )
+    ):
+        return frozenset({"classification"})
+    if any(token in token_key for token in ("quantity", "weight", "package")):
+        return frozenset({"classification", "valuation"})
+    return all_domains
+
+
+def _project_approved_allocation(
+    result: ChargeAllocationResult,
+    *,
+    lines: tuple[str, ...],
+    selected_entity_ids: set[str],
+) -> ScopedChargeAllocationResult | None:
+    """Project approved shares without breaking the conserved parent audit."""
+
+    if result.source_amount is None or result.source_amount.value is None:
+        return None
+    parent_allocations = tuple(sorted(result.allocations, key=lambda item: item.allocation_id))
+    included = (
+        parent_allocations
+        if not lines
+        else tuple(item for item in parent_allocations if item.target_entity_id in selected_entity_ids)
+    )
+    if not included:
+        return None
+    parent_values = tuple(item.amount.value for item in parent_allocations)
+    included_values = tuple(item.amount.value for item in included)
+    if any(value is None for value in (*parent_values, *included_values)):
+        return None
+    included_ids = {item.allocation_id for item in included}
+    return ScopedChargeAllocationResult(
+        charge_entity_id=result.charge_entity_id,
+        field_key=result.field_key,
+        source_amount=result.source_amount,
+        parent_allocation_total=sum(
+            (value for value in parent_values if value is not None),
+            Decimal("0"),
+        ),
+        in_scope_allocation_total=sum(
+            (value for value in included_values if value is not None),
+            Decimal("0"),
+        ),
+        parent_allocation_ids=tuple(item.allocation_id for item in parent_allocations),
+        allocations=included,
+        excluded_allocation_ids=tuple(
+            item.allocation_id for item in parent_allocations if item.allocation_id not in included_ids
+        ),
+        observation_ids=result.observation_ids,
+        reviewer_command_id=result.reviewer_command_id,
     )
 
 
+def _link_is_potentially_usable_for_valuation(link: EntityGraphLink) -> bool:
+    """Include unresolved generic coverage only for potential valuation routing."""
+
+    uses = {str(item).lower() for item in link.usable_for}
+    return not uses or bool(uses & {"valuation", "transport", "review_only"})
+
+
+def _ambiguous_allocation_in_scope(
+    result: ChargeAllocationResult,
+    line_ids: tuple[str, ...],
+    potentially_reachable_entity_ids: set[str],
+    potential_links: tuple[EntityGraphLink, ...],
+    graph_line_entity_ids: set[str],
+) -> bool:
+    """Fail closed when an unresolved charge can apply to the selected rows."""
+
+    if not line_ids or result.charge_entity_id in potentially_reachable_entity_ids:
+        return True
+    selected = set(line_ids)
+    charge_links = tuple(
+        link for link in potential_links if result.charge_entity_id in {link.source_entity_id, link.target_entity_id}
+    )
+    if not charge_links:
+        return True
+    explicitly_out_of_scope = True
+    for link in charge_links:
+        covered = set(link.covered_entity_ids)
+        if covered:
+            if covered & selected:
+                return True
+            continue
+        if link.scope in {"item", "line"}:
+            endpoint_lines = {
+                link.source_entity_id,
+                link.target_entity_id,
+            } & graph_line_entity_ids
+            if endpoint_lines & selected:
+                return True
+            if endpoint_lines:
+                continue
+        explicitly_out_of_scope = False
+    return not explicitly_out_of_scope
+
+
 def _status(
-    facts: list[DossierFact], missing: tuple[str, ...], conflicts: tuple[str, ...]
+    facts: Sequence[object],
+    missing: tuple[str, ...],
+    conflicts: tuple[str, ...],
+    ambiguous_ids: tuple[str, ...] = (),
 ) -> Literal["ready", "needs_review", "not_checked"]:
-    if missing or conflicts:
+    if missing or conflicts or ambiguous_ids:
         return "needs_review"
     return "ready" if facts else "not_checked"
 
@@ -264,12 +829,10 @@ def _status(
 def _routed_values(
     snapshot: ReviewedPacketSnapshot,
     line_ids: tuple[str, ...],
-    links: tuple[EntityGraphLink, ...],
     *,
     line_id_mapping: dict[str, tuple[str, ...]] | None,
     source_line_ids_in_scope: list[str] | tuple[str, ...] | None,
 ) -> tuple[dict[str, list[DossierFact]], tuple[str, ...]]:
-    observations = tuple(sorted({obs for link in links for obs in link.observation_ids}))
     result: dict[str, list[DossierFact]] = {"classification": [], "origin": [], "valuation": []}
     for key, value in sorted(snapshot.reviewed_values.items()):
         parts = key.split(".", 2)
@@ -279,13 +842,9 @@ def _routed_values(
         if line_ids and scope not in line_ids and scope not in {"shipment", "packet"}:
             continue
         scope_lines = () if scope in {"shipment", "packet"} else (scope,)
-        result[domain].append(
-            DossierFact(field_key=field_key, value=value, line_ids=scope_lines, observation_ids=observations)
-        )
+        result[domain].append(DossierFact(field_key=field_key, value=value, line_ids=scope_lines))
     lineage_issues: list[str] = []
-    scoped_source_ids = (
-        None if source_line_ids_in_scope is None else set(source_line_ids_in_scope)
-    )
+    scoped_source_ids = None if source_line_ids_in_scope is None else set(source_line_ids_in_scope)
     for row in sorted(snapshot.reviewed_rows, key=lambda item: item.line_id):
         if scoped_source_ids is not None and row.line_id not in scoped_source_ids:
             continue
@@ -393,13 +952,77 @@ def _append_row_amount(
     _append_row_fact(result, "valuation", field_key, value, line_id, observation_ids)
 
 
-def _origin_fact(fact: DossierFact) -> OriginDossierEvidence:
+def _origin_fact(
+    fact: DossierFact,
+    links: tuple[EntityGraphLink, ...],
+    *,
+    reviewed_entities: tuple[GraphEntity, ...],
+    reviewed_document_roles: tuple[ReviewedDocumentRole, ...],
+    line_id_mapping: dict[str, tuple[str, ...]] | None,
+) -> OriginDossierEvidence:
     kind = (
         fact.field_key
         if fact.field_key in OriginDossierEvidence.model_fields["evidence_kind"].annotation.__args__
         else "other"
     )
+    document_types = _document_types_for_fact(
+        fact,
+        links,
+        reviewed_entities=reviewed_entities,
+        reviewed_document_roles=reviewed_document_roles,
+        line_id_mapping=line_id_mapping,
+    )
+    preferential_types = {"proof_of_origin", "supplier_declaration"}
+    if "atr_movement_certificate" in document_types and not (document_types & preferential_types):
+        kind = "movement_evidence"
+    elif (
+        "certificate_of_origin" in document_types
+        and not (document_types & preferential_types)
+        and kind
+        in {
+            "preferential_statement",
+            "origin_declaration",
+            "other",
+        }
+    ):
+        kind = "non_preferential"
     return OriginDossierEvidence(**fact.model_dump(), evidence_kind=kind)
+
+
+def _document_types_for_fact(
+    fact: DossierFact,
+    links: tuple[EntityGraphLink, ...],
+    *,
+    reviewed_entities: tuple[GraphEntity, ...],
+    reviewed_document_roles: tuple[ReviewedDocumentRole, ...],
+    line_id_mapping: dict[str, tuple[str, ...]] | None,
+) -> set[str]:
+    """Resolve evidence roles only through immutable graph/document IDs."""
+
+    aliases = set(fact.line_ids)
+    if line_id_mapping is not None:
+        aliases.update(source_id for source_id, targets in line_id_mapping.items() if aliases & set(targets))
+    aliases.update(
+        entity.entity_id
+        for entity in reviewed_entities
+        if entity.entity_id in aliases or (entity.source_line_id and entity.source_line_id in aliases)
+    )
+    applicable_links = (
+        links
+        if not fact.line_ids
+        else tuple(
+            link for link in links if {link.source_entity_id, link.target_entity_id, *link.covered_entity_ids} & aliases
+        )
+    )
+    entity_ids = {
+        entity_id for link in applicable_links for entity_id in (link.source_entity_id, link.target_entity_id)
+    }
+    document_ids = {
+        entity.source_document_id
+        for entity in reviewed_entities
+        if entity.entity_id in entity_ids and entity.source_document_id
+    }
+    return {role.document_type for role in reviewed_document_roles if role.document_id in document_ids}
 
 
 def _exact_amount(fact: DossierFact) -> ExactDossierAmount | None:

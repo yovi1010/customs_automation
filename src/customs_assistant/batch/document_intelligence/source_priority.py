@@ -275,6 +275,8 @@ _INSURANCE_AUTHORITY_FIELDS = {
     "valuation.insurance_amount",
     "insurance.premium",
     "insurance.insured_amount",
+    "insurance.premium_or_cost",
+    "insurance.insured_value",
 }
 _PRIMARY_ROLE = DocumentRole.PRIMARY_GOODS_INVOICE
 
@@ -490,6 +492,8 @@ def source_priority_for_field(field_key: str) -> tuple[DocumentType, ...]:
         "valuation.insurance_amount",
         "insurance.premium",
         "insurance.insured_amount",
+        "insurance.premium_or_cost",
+        "insurance.insured_value",
     }:
         return _INSURANCE_AMOUNT_SOURCES
     if field_key.startswith("transport.") or field_key in {

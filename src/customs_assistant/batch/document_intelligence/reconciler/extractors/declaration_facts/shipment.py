@@ -29,6 +29,7 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    LogisticsFactRejection,
     PackageContainerRow,
     TransportEvidence,
     ValuationEvidence,
@@ -1051,6 +1052,13 @@ class ShipmentFactExtractorMixin:
         if weight_value is None:
             weight_value = self._gross_weight_value_from_logistics_line(line)
         if weight_value is None:
+            self._record_unsupported_weight_candidate(
+                bundle,
+                line,
+                filename=filename,
+                source_type=source_type,
+                line_number=line_number,
+            )
             return
         key, amount, unit = weight_value
         if getattr(bundle.packages, key) is not None:
@@ -1238,6 +1246,20 @@ class ShipmentFactExtractorMixin:
                 if gross_match
                 else None
             )
+            weight_units = {
+                self._canonical_weight_unit(match.group("unit"))
+                for match in (net_match, gross_match)
+                if match is not None
+            }
+            weight_unit = (
+                fact(
+                    "weight_unit",
+                    next(iter(weight_units)),
+                    "Row weight unit",
+                )
+                if len(weight_units) == 1
+                else None
+            )
             complete = all(
                 value is not None
                 for value in (
@@ -1245,6 +1267,7 @@ class ShipmentFactExtractorMixin:
                     package_type,
                     net_weight,
                     gross_weight,
+                    weight_unit,
                 )
             )
             bundle.packages.rows.append(
@@ -1278,6 +1301,7 @@ class ShipmentFactExtractorMixin:
                     package_type=package_type,
                     net_weight=net_weight,
                     gross_weight=gross_weight,
+                    weight_unit=weight_unit,
                     shipping_marks=(
                         fact(
                             "shipping_marks",
@@ -1327,6 +1351,7 @@ class ShipmentFactExtractorMixin:
         bundle.packages.package_type = None
         bundle.packages.net_weight = None
         bundle.packages.gross_weight = None
+        bundle.packages.weight_unit = None
 
         details = [
             row
@@ -1364,6 +1389,29 @@ class ShipmentFactExtractorMixin:
         )
         if package_type is not None:
             bundle.packages.package_type = package_type
+
+        resolved_weight_facts: list[DeclarationFact] = []
+        for fact in (
+            bundle.packages.net_weight,
+            bundle.packages.gross_weight,
+        ):
+            if fact is not None:
+                resolved_weight_facts.append(fact)
+        resolved_weight_units = {
+            unit
+            for fact in resolved_weight_facts
+            if (unit := self._weight_unit_from_value(fact.value)) is not None
+        }
+        if resolved_weight_facts and len(resolved_weight_units) == 1:
+            bundle.packages.weight_unit = resolved_weight_facts[0].model_copy(
+                update={
+                    "key": "package.weight_unit",
+                    "label": "Weight unit",
+                    "value": next(iter(resolved_weight_units)),
+                    "notes": "Resolved from the reconciled shipment weights.",
+                },
+                deep=True,
+            )
 
         distinct_containers = {
             str(row.container_number.value).strip().upper()
@@ -1589,6 +1637,60 @@ class ShipmentFactExtractorMixin:
 
         return f"{amount} {unit.upper()}"
 
+    @staticmethod
+    def _canonical_weight_unit(unit: str) -> str:
+        """Return the stable unit token used by logistics facts."""
+
+        return "KG" if unit.casefold() in {"kg", "kgs", "kilogram", "kilograms"} else "T"
+
+    @staticmethod
+    def _weight_unit_from_value(value: object) -> str | None:
+        """Return the supported unit printed on a weight fact."""
+
+        match = re.search(r"\b(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b", str(value), re.IGNORECASE)
+        if match is None:
+            return None
+        return ShipmentFactExtractorMixin._canonical_weight_unit(match.group("unit"))
+
+    def _record_unsupported_weight_candidate(
+        self,
+        bundle: DeclarationFactBundle,
+        line: str,
+        *,
+        filename: str,
+        source_type: str,
+        line_number: int,
+    ) -> None:
+        """Retain a labelled weight rejected because its unit is unsupported."""
+
+        match = re.search(
+            rf"\b(?P<label>gross\s+weight|net\s+weight)\b\s*[:#-]?\s*"
+            rf"(?P<amount>{self._AMOUNT_PATTERN})\s*(?P<unit>[A-Za-z][A-Za-z0-9^³]*)\b",
+            line,
+            re.IGNORECASE,
+        )
+        if match is None or match.group("unit").casefold() in {
+            "kg",
+            "kgs",
+            "kilogram",
+            "kilograms",
+            "t",
+            "tonne",
+            "tonnes",
+        }:
+            return
+        field_name = "gross_weight" if "gross" in match.group("label").casefold() else "net_weight"
+        self._append_logistics_rejection(
+            bundle,
+            field_key=f"package.{field_name}",
+            candidate_value=f"{match.group('amount')} {match.group('unit')}",
+            reason_code="unsupported_weight_unit",
+            filename=filename,
+            source_type=source_type,
+            line=line,
+            line_number=line_number,
+        )
+
     def _extract_transport_declaration_facts(
         self,
         bundle: DeclarationFactBundle,
@@ -1601,7 +1703,10 @@ class ShipmentFactExtractorMixin:
     ) -> None:
         """Extract transport facts from one line."""
 
-        route_from = self._route_line_value(
+        route_from = self._extract_label_value(
+            line,
+            ("port of loading", "place of receipt", "load port", "pol"),
+        ) or self._route_line_value(
             line,
             tuple(self._route_aliases_for_direction(language_codes, "from")),
         )
@@ -1618,7 +1723,10 @@ class ShipmentFactExtractorMixin:
                 confidence=reconciler_confidence("shipment_package_fact"),
                 material=True,
             )
-        route_to = self._route_line_value(
+        route_to = self._extract_label_value(
+            line,
+            ("port of discharge", "place of delivery", "discharge port", "pod"),
+        ) or self._route_line_value(
             line,
             tuple(self._route_aliases_for_direction(language_codes, "to")),
         )
@@ -1649,9 +1757,29 @@ class ShipmentFactExtractorMixin:
                 confidence=reconciler_confidence("shipment_container"),
                 material=False,
             )
+        raw_container = re.search(
+            r"\b(?:container|cont\.?)\b\s*(?:number|no\.?|n|#)?\s*[:#-]?\s*"
+            r"(?P<value>\S+)",
+            line,
+            re.IGNORECASE,
+        )
         container = self._CONTAINER_RE.search(line)
-        if container and bundle.transport.container_number is None:
-            bundle.transport.container_number = self._make_declaration_fact(
+        if raw_container is not None:
+            rejection_reason = self._logistics_identifier_rejection_reason(raw_container.group("value"))
+            if rejection_reason is not None:
+                self._append_logistics_rejection(
+                    bundle,
+                    field_key="transport.container_number",
+                    candidate_value=raw_container.group("value"),
+                    reason_code=rejection_reason,
+                    filename=filename,
+                    source_type=source_type,
+                    line=line,
+                    line_number=line_number,
+                )
+                container = None
+        if container:
+            container_fact = self._make_declaration_fact(
                 key="transport.container_number",
                 category=DeclarationFactCategory.TRANSPORT,
                 value=container.group("value"),
@@ -1664,6 +1792,47 @@ class ShipmentFactExtractorMixin:
                 material=True,
                 requires_confirmation=True,
             )
+            normalized_container = str(container_fact.value).upper()
+            if not any(
+                str(existing.value).upper() == normalized_container for existing in bundle.transport.container_numbers
+            ):
+                bundle.transport.container_numbers.append(container_fact.model_copy(deep=True))
+            if len(bundle.transport.container_numbers) == 1:
+                bundle.transport.container_number = container_fact
+            else:
+                bundle.transport.container_number = None
+                bundle.reference_numbers.container_number = None
+        vessel = self._extract_label_value(
+            line,
+            ("vessel / voyage", "vessel/voyage", "vessel name", "ocean vessel", "vessel"),
+        )
+        if vessel and bundle.transport.vessel_or_vehicle is None:
+            rejection_reason = self._logistics_identifier_rejection_reason(vessel)
+            if rejection_reason is not None:
+                self._append_logistics_rejection(
+                    bundle,
+                    field_key="transport.vessel_or_vehicle",
+                    candidate_value=vessel,
+                    reason_code=rejection_reason,
+                    filename=filename,
+                    source_type=source_type,
+                    line=line,
+                    line_number=line_number,
+                )
+            else:
+                bundle.transport.vessel_or_vehicle = self._make_declaration_fact(
+                    key="transport.vessel_or_vehicle",
+                    category=DeclarationFactCategory.TRANSPORT,
+                    value=vessel,
+                    label="Vessel / vehicle",
+                    filename=filename,
+                    source_type=source_type,
+                    line=line,
+                    line_number=line_number,
+                    confidence=reconciler_confidence("shipment_container"),
+                    material=True,
+                    requires_confirmation=True,
+                )
         mode = self._TRANSPORT_MODE_RE.search(line)
         if mode and bundle.transport.mode is None:
             bundle.transport.mode = self._make_declaration_fact(
@@ -1692,6 +1861,60 @@ class ShipmentFactExtractorMixin:
                 material=True,
                 requires_confirmation=True,
             )
+
+    @staticmethod
+    def _logistics_identifier_rejection_reason(value: str) -> str | None:
+        """Return a stable reason for a date or ordinal logistics identifier."""
+
+        candidate = value.strip(" ,.;:#")
+        if re.fullmatch(r"\d{1,4}(?:[-/.]\d{1,2}){1,2}", candidate):
+            return "date_like_logistics_identifier"
+        if re.fullmatch(r"\d+(?:st|nd|rd|th)", candidate, re.IGNORECASE):
+            return "ordinal_like_logistics_identifier"
+        return None
+
+    def _append_logistics_rejection(
+        self,
+        bundle: DeclarationFactBundle,
+        *,
+        field_key: str,
+        candidate_value: str,
+        reason_code: str,
+        filename: str,
+        source_type: str,
+        line: str,
+        line_number: int,
+    ) -> None:
+        """Append one source-anchored logistics rejection without duplicates."""
+
+        rejection = LogisticsFactRejection(
+            field_key=field_key,
+            candidate_value=candidate_value,
+            reason_code=reason_code,
+            anchor=DeclarationSourceAnchor(
+                source_document=filename,
+                source_type=source_type,
+                field_path=field_key,
+                excerpt=line[:240],
+                row_number=line_number,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_package_fact"),
+            ),
+        )
+        identity = (field_key, candidate_value, reason_code, filename, line_number)
+        if any(
+            (
+                existing.field_key,
+                existing.candidate_value,
+                existing.reason_code,
+                existing.anchor.source_document,
+                existing.anchor.line_number,
+            )
+            == identity
+            for existing in bundle.logistics_rejections
+        ):
+            return
+        bundle.logistics_rejections.append(rejection)
 
     def _add_evidence_backed_declaration_facts(
         self,
@@ -1886,6 +2109,14 @@ class ShipmentFactExtractorMixin:
                 material=True,
                 confidence=reconciler_confidence("shipment_goods_currency"),
             )
+            package_count = next(
+                (
+                    fact.model_copy(deep=True)
+                    for fact in candidate.supporting_facts
+                    if fact.key in {"goods.package_count", "package.package_count"}
+                ),
+                None,
+            )
             lines.append(
                 DeclarationGoodsLine(
                     line_id=line_id,
@@ -1896,9 +2127,11 @@ class ShipmentFactExtractorMixin:
                     currency=currency,
                     origin_country=origin_country,
                     hs_code=hs_fact,
+                    package_count=package_count,
                     supporting_facts=[
                         fact.model_copy(deep=True)
                         for fact in candidate.supporting_facts
+                        if fact.key not in {"goods.package_count", "package.package_count"}
                     ],
                     source_document_type=candidate.source_document_type,
                     confidence=candidate.confidence,

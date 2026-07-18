@@ -263,6 +263,9 @@ def build_document_page_segments(
                 layout_artifacts=_segment_layout_artifacts(page_range, layout_artifacts or []),
                 evidence_authority=evidence_authority,
                 hard_negative_reason=hard_negative_reason,
+                candidates=list(group.candidates),
+                candidate_margin=group.candidate_margin,
+                abstained=group.abstained,
             )
         )
 

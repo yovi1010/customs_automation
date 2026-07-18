@@ -175,6 +175,7 @@ def test_certificate_of_origin_can_supply_origin_country() -> None:
 
     assert request.partner_country == "DE"
     assert request.proof_of_origin_available is False
+    assert request.proof_of_origin_type is None
 
 
 def test_combined_atr_and_certificate_keep_distinct_legal_functions() -> None:

@@ -248,12 +248,14 @@ def test_segmented_panel_renders_disputed_and_not_checked_states_without_false_c
     assert html.count("data-authoritative-bundle-hash=") == 1
     assert 'data-authoritative-bundle-id="authoritative-live-batch-002-v1"' in html
     assert "REVIEWED BUYER AD" in page_1
-    assert "The deterministic buyer is the seller." in page_1
+    assert "A material extracted field could not be verified against its source." in page_1
+    assert "The deterministic buyer is the seller." not in page_1
     assert "Buyer: CORRECT BUYER AD" in page_1
     assert "Confirm the buyer printed on page 1." in page_1
     assert 'data-verification-blocking="true"' in page_1
     assert "REVIEWED BUYER AD" not in page_2
-    assert "Provider response could not be validated." in page_2
+    assert "A material extracted field could not be verified against its source." in page_2
+    assert "Provider response could not be validated." not in page_2
     assert "No exceptions detected." not in page_1
     assert "No exceptions detected." not in page_2
 

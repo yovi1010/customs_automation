@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from contextlib import suppress
 from datetime import date
 from decimal import Decimal
@@ -88,6 +89,25 @@ _VALUATION_ADJUSTMENT_ALIASES: dict[str, str] = {
     "import_duties_taxes": "eu_duties_taxes",
     "duties_taxes": "eu_duties_taxes",
 }
+
+
+def _insurance_text_is_insured_value_without_premium(value: str) -> bool:
+    """Return whether legacy text describes coverage value, not insurance cost."""
+
+    lowered = value.casefold()
+    insured_value = bool(
+        re.search(
+            r"\b(?:insured\s+(?:value|amount|sum)|sum\s+insured|amount\s+insured)\b",
+            lowered,
+        )
+    )
+    premium = bool(
+        re.search(
+            r"\b(?:insurance\s+(?:premium|cost)|premium|cost\s+of\s+insurance)\b",
+            lowered,
+        )
+    )
+    return insured_value and not premium
 
 
 def _taric_measures_url(taric_code: str | None, language: str | None = None) -> str | None:
@@ -1279,6 +1299,12 @@ JSON ONLY. No markdown."""
                     return self._block_valuation_for_missing_money(item, blocker, lang)
 
             if sup.insurance_cost:
+                if _insurance_text_is_insured_value_without_premium(sup.insurance_cost):
+                    return self._block_valuation_for_missing_money(
+                        item,
+                        "insurance_premium_or_cost",
+                        lang,
+                    )
                 val_insurance, blocker = await self._parse_supporting_money(
                     sup.insurance_cost,
                     "insurance_cost",

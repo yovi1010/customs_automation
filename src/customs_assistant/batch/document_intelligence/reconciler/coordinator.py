@@ -61,7 +61,7 @@ from customs_assistant.batch.document_intelligence.prior_customs_outputs import 
 from customs_assistant.batch.document_intelligence.segment_authority import (
     segment_evidence_authority,
 )
-from customs_assistant.batch.document_intelligence.entity_graph import GraphEntity, PacketEntityGraph
+from customs_assistant.batch.document_intelligence.entity_graph import PacketEntityGraph
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.batch.document_intelligence.reconciler.classification import (
     ReconcilerClassificationMixin,
@@ -637,6 +637,12 @@ class DocumentReconciler(
             language_codes=language_codes,
             document_type=document_record.document_type,
         )
+        insurance_evidence = self._extract_insurance_evidence(
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            document_type=document_record.document_type,
+        )
         if self._is_instruction_only_certificate_page(document_record, normalized_text):
             invoice_line_extraction = InvoiceLineExtractionResult(
                 warnings=["invoice_line_extraction_skipped_instruction_page"]
@@ -667,7 +673,15 @@ class DocumentReconciler(
             language_codes=language_codes,
         )
 
-        valuation_evidence = ValuationEvidence(freight_amounts=freight_facts)
+        valuation_evidence = ValuationEvidence(
+            freight_amounts=freight_facts,
+            insurance_amounts=(
+                [insurance_evidence.premium_or_cost.amount]
+                if insurance_evidence is not None and insurance_evidence.premium_or_cost is not None
+                else []
+            ),
+            insurance_documents=[insurance_evidence] if insurance_evidence is not None else [],
+        )
         declaration_facts = self._extract_declaration_facts(
             normalized_text,
             filename=filename,
@@ -694,6 +708,51 @@ class DocumentReconciler(
             )
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
+
+        if insurance_evidence is not None and insurance_evidence.insured_value is not None:
+            if insurance_evidence.premium_or_cost is None:
+                missing_information.append("insurance.premium_or_cost")
+                confirmations.append(
+                    ConfirmationRequest(
+                        confirmation_id=self._insurance_confirmation_id(
+                            "premium_or_cost_missing",
+                            filename,
+                        ),
+                        field_key="insurance.premium_or_cost",
+                        proposed_value="",
+                        question=(
+                            "Provide the insurance premium or cost, or explicitly confirm that no separate "
+                            "insurance amount should enter customs valuation."
+                        ),
+                        reason=(
+                            "The source states an insured value, which is a coverage limit and not the "
+                            "insurance premium or includable valuation adjustment."
+                        ),
+                        evidence=[insurance_evidence.insured_value.amount],
+                        required=True,
+                    )
+                )
+        if insurance_evidence is not None and insurance_evidence.premium_or_cost is not None:
+            confirmations.append(
+                ConfirmationRequest(
+                    confirmation_id=self._insurance_confirmation_id(
+                        "premium_inclusion",
+                        filename,
+                    ),
+                    field_key="insurance.inclusion_decision",
+                    proposed_value=insurance_evidence.premium_or_cost.amount.value,
+                    question=(
+                        "Confirm whether this source-backed insurance premium or cost should be included, "
+                        "excluded, or treated as already included in the transaction price."
+                    ),
+                    reason=(
+                        "Insurance amounts require reviewed transaction scope and price-inclusion treatment "
+                        "before valuation arithmetic."
+                    ),
+                    evidence=[insurance_evidence.premium_or_cost.amount],
+                    required=True,
+                )
+            )
 
         if excluded_tax is not None:
             retained_tax, exclusion_reason = excluded_tax
@@ -784,6 +843,13 @@ class DocumentReconciler(
             DocumentType.TRANSIT_DECLARATION,
             DocumentType.TRANSIT_ITEM_LIST,
         }
+
+    @staticmethod
+    def _insurance_confirmation_id(kind: str, filename: str) -> str:
+        """Return a stable, source-specific insurance review request ID."""
+
+        digest = hashlib.sha256(f"{kind}\x1f{filename}".encode()).hexdigest()[:12]
+        return f"confirm_insurance_{kind}_{digest}"
 
     def reconcile_layout_artifact(
         self,
@@ -919,8 +985,7 @@ class DocumentReconciler(
         prior_layout_key_counts = Counter(
             invoice_line_candidate_replay_key(item.candidate)
             for item in bundle.invoice_line_extraction.fusion_inputs
-            if item.source_kind == "layout"
-            and item.strategy_name == "layout_schema_line_items"
+            if item.source_kind == "layout" and item.strategy_name == "layout_schema_line_items"
         )
         novel_layout_candidates: list[GoodsLineCandidate] = []
         novel_layout_aliases: list[str] = []
@@ -960,22 +1025,14 @@ class DocumentReconciler(
             segment_id=extraction.segment_id or bundle.invoice_line_extraction.segment_id,
         )
         candidate_layer_candidates = [
-            candidate.model_copy(deep=True)
-            for candidate in candidate_layer_fusion.candidates
+            candidate.model_copy(deep=True) for candidate in candidate_layer_fusion.candidates
         ]
         operational_fusion = fuse_invoice_line_candidates(
-            [
-                batch
-                for batch in strategy_batches
-                if batch.source_kind in {"deterministic", "layout", "reviewer"}
-            ],
+            [batch for batch in strategy_batches if batch.source_kind in {"deterministic", "layout", "reviewer"}],
             document_id=authoritative_document_id,
             segment_id=extraction.segment_id or bundle.invoice_line_extraction.segment_id,
         )
-        operational_candidates = [
-            candidate.model_copy(deep=True)
-            for candidate in operational_fusion.candidates
-        ]
+        operational_candidates = [candidate.model_copy(deep=True) for candidate in operational_fusion.candidates]
         if existing_count and layout_count != existing_count:
             self._add_layout_line_merge_conflict(
                 bundle,
@@ -988,9 +1045,7 @@ class DocumentReconciler(
             )
 
         bundle.goods_candidates = operational_candidates
-        bundle.merged_goods_candidates = self._merge_goods_candidates(
-            operational_candidates
-        )
+        bundle.merged_goods_candidates = self._merge_goods_candidates(operational_candidates)
         self._refresh_layout_invoice_line_extraction(
             bundle,
             merged_candidates=candidate_layer_candidates,
@@ -1062,11 +1117,7 @@ class DocumentReconciler(
             return False
         layout = layout_candidate.provenance[0]
         existing = existing_candidate.provenance[0]
-        if (
-            layout.source_document
-            and existing.source_document
-            and layout.source_document != existing.source_document
-        ):
+        if layout.source_document and existing.source_document and layout.source_document != existing.source_document:
             return False
         if (
             layout.source_document_id
@@ -1086,11 +1137,7 @@ class DocumentReconciler(
             and layout.page_number != existing.page_number
         ):
             return False
-        if (
-            layout.page_id
-            and existing.page_id
-            and layout.page_id != existing.page_id
-        ):
+        if layout.page_id and existing.page_id and layout.page_id != existing.page_id:
             return False
         if (
             layout.row_number is not None
@@ -1105,17 +1152,10 @@ class DocumentReconciler(
             "flattened-invoice-lines",
             "split-form-invoice-lines",
         )
-        table_ids_differ = bool(
-            layout.table_id
-            and existing.table_id
-            and layout.table_id != existing.table_id
-        )
+        table_ids_differ = bool(layout.table_id and existing.table_id and layout.table_id != existing.table_id)
         parser_representation_pair = bool(
             table_ids_differ
-            and (
-                layout.table_id.startswith(parser_prefixes)
-                or existing.table_id.startswith(parser_prefixes)
-            )
+            and (layout.table_id.startswith(parser_prefixes) or existing.table_id.startswith(parser_prefixes))
         )
         if table_ids_differ and not parser_representation_pair:
             return False
@@ -1124,23 +1164,15 @@ class DocumentReconciler(
             and existing.row_number is not None
             and layout.row_number == existing.row_number
         )
-        layout_has_page_scope = bool(
-            layout.page_number is not None or layout.page_id
-        )
-        existing_has_page_scope = bool(
-            existing.page_number is not None or existing.page_id
-        )
+        layout_has_page_scope = bool(layout.page_number is not None or layout.page_id)
+        existing_has_page_scope = bool(existing.page_number is not None or existing.page_id)
         comparable_page_scope = (
             (
                 layout.page_number is not None
                 and existing.page_number is not None
                 and layout.page_number == existing.page_number
             )
-            or (
-                bool(layout.page_id)
-                and bool(existing.page_id)
-                and layout.page_id == existing.page_id
-            )
+            or (bool(layout.page_id) and bool(existing.page_id) and layout.page_id == existing.page_id)
             or (not layout_has_page_scope and not existing_has_page_scope)
         )
         if (
@@ -1152,19 +1184,10 @@ class DocumentReconciler(
             return False
         layout_cells = set(layout.cell_ids)
         existing_cells = set(existing.cell_ids)
-        comparable_cell_scope = (
-            layout.table_id == existing.table_id
-            and (
-                bool(layout.table_id)
-                or (not layout.table_id and not existing.table_id)
-            )
+        comparable_cell_scope = layout.table_id == existing.table_id and (
+            bool(layout.table_id) or (not layout.table_id and not existing.table_id)
         )
-        if (
-            layout_cells
-            and existing_cells
-            and layout_cells.isdisjoint(existing_cells)
-            and comparable_cell_scope
-        ):
+        if layout_cells and existing_cells and layout_cells.isdisjoint(existing_cells) and comparable_cell_scope:
             return False
         if positioned_row_match:
             return True
@@ -1246,11 +1269,7 @@ class DocumentReconciler(
         prevents a later replay from accidentally adopting the packet ID.
         """
 
-        failed_attempts = [
-            attempt
-            for attempt in extraction.strategy_attempts
-            if attempt.status == "error"
-        ]
+        failed_attempts = [attempt for attempt in extraction.strategy_attempts if attempt.status == "error"]
         if not extraction.fusion_inputs and not extraction.candidates and not failed_attempts:
             return None
 
@@ -1259,9 +1278,7 @@ class DocumentReconciler(
             fallback_candidates=extraction.candidates,
         )
         selected_by_id = {
-            candidate.candidate_id: candidate
-            for candidate in extraction.candidates
-            if candidate.candidate_id
+            candidate.candidate_id: candidate for candidate in extraction.candidates if candidate.candidate_id
         }
         available_batches = [batch for batch in batches if batch.candidates]
         paired_inputs = (
@@ -1276,18 +1293,12 @@ class DocumentReconciler(
         for item, batch in paired_inputs:
             candidate = batch.candidates[0]
             if any(
-                provenance.row_number is not None
-                or provenance.line_number is not None
-                or bool(provenance.cell_ids)
+                provenance.row_number is not None or provenance.line_number is not None or bool(provenance.cell_ids)
                 for provenance in candidate.provenance
             ):
                 continue
             selected = next(
-                (
-                    selected_by_id[output_id]
-                    for output_id in item.output_candidate_ids
-                    if output_id in selected_by_id
-                ),
+                (selected_by_id[output_id] for output_id in item.output_candidate_ids if output_id in selected_by_id),
                 None,
             )
             if selected is not None and selected.provenance:
@@ -1297,15 +1308,10 @@ class DocumentReconciler(
                 else:
                     raw = candidate.provenance[0]
                     raw.source_document_id = (
-                        raw.source_document_id
-                        or anchor.source_document_id
-                        or extraction.document_id
+                        raw.source_document_id or anchor.source_document_id or extraction.document_id
                     )
                     raw.source_segment_id = (
-                        raw.source_segment_id
-                        or anchor.source_segment_id
-                        or extraction.segment_id
-                        or ""
+                        raw.source_segment_id or anchor.source_segment_id or extraction.segment_id or ""
                     )
                     raw.page_id = raw.page_id or anchor.page_id
                     raw.page_number = raw.page_number or anchor.page_number
@@ -1313,11 +1319,7 @@ class DocumentReconciler(
                     raw.row_number = raw.row_number or anchor.row_number
                     raw.line_number = raw.line_number or anchor.line_number
                     raw.cell_ids = raw.cell_ids or list(anchor.cell_ids)
-                    raw.source_region = (
-                        raw.source_region
-                        or anchor.source_region
-                        or "fusion-inferred-row-sequence"
-                    )
+                    raw.source_region = raw.source_region or anchor.source_region or "fusion-inferred-row-sequence"
         if not extraction.fusion_inputs:
             for batch in batches:
                 if batch.status == "available":
@@ -1361,33 +1363,20 @@ class DocumentReconciler(
         strategy_attempts = [
             attempt for attempt in extraction.strategy_attempts if attempt.strategy_name != strategy_name
         ]
-        layout_inputs = [
-            item
-            for item in fusion.fusion_inputs
-            if item.strategy_name == strategy_name
-        ]
+        layout_inputs = [item for item in fusion.fusion_inputs if item.strategy_name == strategy_name]
         layout_count = len(layout_inputs)
-        layout_rejected_count = sum(
-            item.disposition == "duplicate" for item in layout_inputs
-        )
+        layout_rejected_count = sum(item.disposition == "duplicate" for item in layout_inputs)
         strategy_attempts.append(
             InvoiceLineStrategyAttempt(
                 strategy_name=strategy_name,
-                status=(
-                    "accepted"
-                    if layout_count > layout_rejected_count
-                    else "rejected"
-                ),
+                status=("accepted" if layout_count > layout_rejected_count else "rejected"),
                 candidate_count=layout_count,
                 accepted_count=layout_count - layout_rejected_count,
                 rejected_count=layout_rejected_count,
                 reason="Accepted line-item rows from layout schema extraction.",
             )
         )
-        merge_diagnostics = [
-            diagnostic.model_copy(deep=True)
-            for diagnostic in fusion.merge_diagnostics
-        ]
+        merge_diagnostics = [diagnostic.model_copy(deep=True) for diagnostic in fusion.merge_diagnostics]
         candidate_source_text = "\n".join(
             provenance.excerpt
             for candidate in candidate_copies
@@ -1426,9 +1415,7 @@ class DocumentReconciler(
             ),
             extraction.segment_id,
         )
-        coverage_neutral_required = any(
-            item.source_kind == "schema_agent" for item in fusion.fusion_inputs
-        )
+        coverage_neutral_required = any(item.source_kind == "schema_agent" for item in fusion.fusion_inputs)
         prior_gaps = filter_recomputable_invoice_coverage_gaps(
             [
                 *extraction.unresolved_gaps,
@@ -1471,12 +1458,8 @@ class DocumentReconciler(
             row_inventory_override=extraction.row_inventory,
             declared_total=replay_inputs.evaluation_declared_total,
             declared_subtotal=replay_inputs.evaluation_declared_subtotal,
-            transaction_currency=(
-                replay_inputs.evaluation_transaction_currency
-            ),
-            explicit_currency_conversion=(
-                replay_inputs.explicit_currency_conversion
-            ),
+            transaction_currency=(replay_inputs.evaluation_transaction_currency),
+            explicit_currency_conversion=(replay_inputs.explicit_currency_conversion),
             allow_negative_rows=replay_inputs.allow_negative_rows,
             coverage_inputs=replay_inputs,
             prior_coverage=extraction.coverage,
@@ -1780,15 +1763,80 @@ class DocumentReconciler(
         return self.reconcile_documents(documents, packet_id=packet_id, tenant_id=tenant_id)
 
     @staticmethod
+    def _document_input_ids(documents: Sequence[DocumentInput]) -> list[str]:
+        """Return deterministic packet-local identities for document inputs.
+
+        Intake-provided upload and segment identifiers remain authoritative. When
+        no such identifier exists, content identity is retained for a unique
+        document and gains an occurrence suffix only when identical content was
+        uploaded more than once in the same packet.
+        """
+
+        base_ids: list[str] = []
+        content_fallbacks: list[bool] = []
+        for document in documents:
+            authoritative_id = (
+                document.segment_id
+                or (
+                    f"upload:{document.source_file_id}:pages:{'-'.join(str(page) for page in document.page_range)}"
+                    if document.source_file_id is not None and document.page_range
+                    else ""
+                )
+                or (f"upload:{document.source_file_id}" if document.source_file_id is not None else "")
+                or (f"upload:{document.file_id}" if document.file_id is not None else "")
+            )
+            if authoritative_id:
+                base_ids.append(authoritative_id)
+                content_fallbacks.append(False)
+                continue
+            content_digest = hashlib.sha256(normalize_ocr_text(document.text).normalized_text.encode()).hexdigest()[:24]
+            base_ids.append(f"content:{content_digest}")
+            content_fallbacks.append(True)
+
+        fallback_counts = Counter(
+            document_id
+            for document_id, is_content_fallback in zip(base_ids, content_fallbacks, strict=True)
+            if is_content_fallback
+        )
+        fallback_occurrences: Counter[str] = Counter()
+        resolved_ids: list[str] = []
+        for document_id, is_content_fallback in zip(base_ids, content_fallbacks, strict=True):
+            if not is_content_fallback or fallback_counts[document_id] == 1:
+                resolved_ids.append(document_id)
+                continue
+            fallback_occurrences[document_id] += 1
+            resolved_ids.append(f"{document_id}:instance:{fallback_occurrences[document_id]}")
+        return resolved_ids
+
+    @classmethod
     def _attach_layout_lineage(
+        cls,
         records: list[DocumentRecord],
         documents: list[DocumentInput],
     ) -> None:
         """Carry artifact/page/table identities onto reconciled records."""
 
-        by_filename = {document.filename: document for document in documents}
+        by_stable_id: dict[str, list[DocumentInput]] = {}
+        by_filename: dict[str, list[DocumentInput]] = {}
+        document_ids = cls._document_input_ids(documents)
+        for document, document_id in zip(documents, document_ids, strict=True):
+            by_stable_id.setdefault(document_id, []).append(document)
+            by_filename.setdefault(document.filename, []).append(document)
         for record in records:
-            document = by_filename.get(record.filename)
+            stable_ids = tuple(sorted({identity for identity in (record.document_id, record.segment_id) if identity}))
+            if stable_ids:
+                stable_matches = [by_stable_id.get(identity, []) for identity in stable_ids]
+                if any(len(matches) != 1 for matches in stable_matches):
+                    continue
+                matching_documents = {id(matches[0]): matches[0] for matches in stable_matches}
+                if len(matching_documents) != 1:
+                    continue
+                document = next(iter(matching_documents.values()))
+            else:
+                legacy_matches = by_filename.get(record.filename, [])
+                if len(legacy_matches) != 1:
+                    continue
+                document = legacy_matches[0]
             if document is None:
                 continue
             record.source_artifact_ids = list(
@@ -1837,10 +1885,10 @@ class DocumentReconciler(
             return DocumentBundle(bundle_id=self._bundle_id([]))
 
         document_records = [record for bundle in child_bundles for record in bundle.documents]
-        self._attach_layout_lineage(document_records, documents)
+        self._attach_layout_lineage(document_records, processable_documents)
         primary_record = self._select_primary_document(
             document_records,
-            documents,
+            processable_documents,
             child_bundles,
         )
         if primary_record is not None and primary_record.role != DocumentRole.PRIMARY_GOODS_INVOICE:
@@ -1852,19 +1900,25 @@ class DocumentReconciler(
         self._demote_auto_primary_documents_after_explicit_selection(
             document_records,
             primary_record,
-            documents,
+            processable_documents,
         )
         primary_invoice_scope = self._build_primary_invoice_scope(
             document_records,
             primary_record,
         )
+        primary_record_id = (
+            primary_record.document_id or primary_record.segment_id if primary_record is not None else ""
+        )
         supporting_documents = [
             record.filename
             for record in document_records
-            if primary_record is None or record.filename != primary_record.filename
+            if primary_record is None
+            or not (
+                record is primary_record
+                or (primary_record_id and primary_record_id == (record.document_id or record.segment_id))
+            )
         ]
-        source_types_by_document = {record.filename: record.document_type for record in document_records}
-        source_roles_by_document = {record.filename: record.role for record in document_records}
+        source_types_by_document, source_roles_by_document = self._source_policy_maps(document_records)
         all_goods = [
             candidate
             for bundle in child_bundles
@@ -1911,25 +1965,33 @@ class DocumentReconciler(
         for conflict in declaration_facts.conflicts:
             if conflict not in conflicts:
                 conflicts.append(conflict)
+        bundle_id = packet_id or self._bundle_id([document.filename for document in documents])
+        graph_entities, structural_entity_links = self._build_transaction_graph_scaffold(
+            document_records,
+            primary_record,
+            declaration_facts,
+            primary_invoice_scope=primary_invoice_scope,
+        )
         entity_links = self._build_document_links(
             document_records,
             primary_record,
             child_bundles,
+            graph_entities=graph_entities,
+            declaration_facts=declaration_facts,
         )
-        bundle_id = packet_id or self._bundle_id([document.filename for document in documents])
+        charge_entities, charge_links, charge_allocations = self._build_charge_graph(
+            document_records,
+            child_bundles,
+            graph_entities,
+            entity_links,
+        )
+        graph_entities.extend(charge_entities)
         entity_graph = PacketEntityGraph(
             packet_id=bundle_id,
             tenant_id=tenant_id,
-            entities=tuple(
-                GraphEntity(
-                    entity_id=record.document_id or record.segment_id,
-                    entity_type="document",
-                    source_document_id=record.document_id or record.segment_id,
-                )
-                for record in document_records
-                if record.document_id or record.segment_id
-            ),
-            links=tuple(entity_links),
+            entities=tuple(graph_entities),
+            links=tuple([*entity_links, *structural_entity_links, *charge_links]),
+            charge_allocations=tuple(charge_allocations),
         )
         for conflict in self._detect_classification_code_conflicts(
             declaration_facts,
@@ -1941,6 +2003,15 @@ class DocumentReconciler(
             if conflict not in declaration_facts.conflicts:
                 declaration_facts.conflicts.append(conflict.model_copy(deep=True))
         self._attach_declaration_conflicts(declaration_facts, declaration_facts.conflicts)
+        entity_graph = PacketEntityGraph(
+            **entity_graph.model_dump(exclude={"conflicts"}),
+            conflicts=self._build_entity_conflicts(
+                conflicts,
+                declaration_facts,
+                document_records,
+                graph_entities,
+            ),
+        )
         invoice_line_extraction = self._merge_invoice_line_extraction_results(
             child_bundles,
             candidates=all_goods,
@@ -2070,16 +2141,11 @@ class DocumentReconciler(
                 gaps.append(conflict_code)
 
         currency, currency_origin, currency_conflict = cls._merge_currency_coverage_values(
-            [
-                (item.transaction_currency, item.transaction_currency_origin)
-                for item in relevant
-            ]
+            [(item.transaction_currency, item.transaction_currency_origin) for item in relevant]
         )
         if currency_conflict:
             gaps.append("invoice_coverage_transaction_currency_conflict")
-        conversion_values = {
-            item.explicit_currency_conversion for item in relevant
-        }
+        conversion_values = {item.explicit_currency_conversion for item in relevant}
         negative_values = {item.allow_negative_rows for item in relevant}
         if len(conversion_values) > 1:
             gaps.append("invoice_coverage_conversion_policy_conflict")
@@ -2116,16 +2182,8 @@ class DocumentReconciler(
             transaction_currency_origin=currency_origin,
             totals_policy=totals_policy,
             amount_sources=amount_sources,
-            explicit_currency_conversion=(
-                next(iter(conversion_values))
-                if len(conversion_values) == 1
-                else False
-            ),
-            allow_negative_rows=(
-                next(iter(negative_values))
-                if len(negative_values) == 1
-                else False
-            ),
+            explicit_currency_conversion=(next(iter(conversion_values)) if len(conversion_values) == 1 else False),
+            allow_negative_rows=(next(iter(negative_values)) if len(negative_values) == 1 else False),
         )
         if merged.total_reconciliation_gap_code is not None:
             gaps.append(merged.total_reconciliation_gap_code)
@@ -2191,17 +2249,10 @@ class DocumentReconciler(
         identities_by_payload = {}
         for inputs_item in inputs:
             input_value = getattr(inputs_item, field_name)
-            if (
-                input_value is None
-                or input_value.model_dump_json() != selected_payload
-            ):
+            if input_value is None or input_value.model_dump_json() != selected_payload:
                 continue
             source = next(
-                (
-                    item
-                    for item in inputs_item.amount_sources
-                    if item.amount_field == field_name
-                ),
+                (item for item in inputs_item.amount_sources if item.amount_field == field_name),
                 None,
             )
             if source is None:
@@ -2210,17 +2261,11 @@ class DocumentReconciler(
                 identities_by_payload[identity.model_dump_json()] = identity
         if not identities_by_payload:
             return None
-        identities = tuple(
-            identities_by_payload[key]
-            for key in sorted(identities_by_payload)
-        )
+        identities = tuple(identities_by_payload[key] for key in sorted(identities_by_payload))
         return InvoiceCoverageAmountSource(
             amount_field=field_name,
             source_identities=identities,
-            observation_ids=tuple(
-                build_extraction_observation_id(identity)
-                for identity in identities
-            ),
+            observation_ids=tuple(build_extraction_observation_id(identity) for identity in identities),
         )
 
     @classmethod
@@ -2262,37 +2307,76 @@ class DocumentReconciler(
     ) -> InvoiceLineExtractionResult:
         """Return diagnostics scoped to the reviewed primary-invoice segments."""
 
-        included_segments = (
-            primary_invoice_scope.included_segments
-            if primary_invoice_scope is not None
-            else []
-        )
-        included_documents = {segment.filename for segment in included_segments}
-        scope_order = {
-            segment.filename: index
-            for index, segment in enumerate(included_segments)
+        included_segments = primary_invoice_scope.included_segments if primary_invoice_scope is not None else []
+        all_records = [document for bundle in child_bundles for document in bundle.documents]
+        records_by_filename: dict[str, list[DocumentRecord]] = {}
+        for record in all_records:
+            records_by_filename.setdefault(record.filename, []).append(record)
+
+        source_identity_scope_order: dict[str, int] = {}
+        legacy_filename_scope_order: dict[str, int] = {}
+        for index, segment in enumerate(included_segments):
+            if segment.document_id:
+                source_identity_scope_order[segment.document_id] = min(
+                    index,
+                    source_identity_scope_order.get(segment.document_id, index),
+                )
+                continue
+            legacy_matches = records_by_filename.get(segment.filename, [])
+            if len(legacy_matches) != 1:
+                continue
+            legacy_record = legacy_matches[0]
+            legacy_record_ids = {
+                identity for identity in (legacy_record.document_id, legacy_record.segment_id) if identity
+            }
+            if legacy_record_ids:
+                for identity in legacy_record_ids:
+                    source_identity_scope_order[identity] = min(
+                        index,
+                        source_identity_scope_order.get(identity, index),
+                    )
+            else:
+                legacy_filename_scope_order[segment.filename] = index
+
+        def record_scope_order(record: DocumentRecord) -> int | None:
+            stable_orders = {
+                source_identity_scope_order[identity]
+                for identity in (record.document_id, record.segment_id)
+                if identity in source_identity_scope_order
+            }
+            if stable_orders:
+                return min(stable_orders) if len(stable_orders) == 1 else None
+            if record.document_id or record.segment_id:
+                return None
+            return legacy_filename_scope_order.get(record.filename)
+
+        scoped_records = [record for record in all_records if record_scope_order(record) is not None]
+        filename_counts = {
+            filename: len(matching_records) for filename, matching_records in records_by_filename.items()
         }
-        routed_bundles = [
-            bundle
-            for bundle in child_bundles
-            if any(document.filename in included_documents for document in bundle.documents)
-        ]
+        for record in scoped_records:
+            order = record_scope_order(record)
+            if order is None:
+                continue
+            for identity in (record.document_id, record.segment_id):
+                if identity:
+                    source_identity_scope_order[identity] = min(
+                        order,
+                        source_identity_scope_order.get(identity, order),
+                    )
+            if filename_counts.get(record.filename) == 1 and not (record.document_id or record.segment_id):
+                legacy_filename_scope_order[record.filename] = order
+
+        def bundle_scope_order(bundle: DocumentBundle) -> int | None:
+            orders = {order for document in bundle.documents if (order := record_scope_order(document)) is not None}
+            return min(orders) if orders else None
+
+        routed_bundles = [bundle for bundle in child_bundles if bundle_scope_order(bundle) is not None]
         routed_bundles.sort(
             key=lambda bundle: (
+                bundle_scope_order(bundle) or 0,
                 min(
-                    (
-                        scope_order[document.filename]
-                        for document in bundle.documents
-                        if document.filename in scope_order
-                    ),
-                    default=10_000,
-                ),
-                min(
-                    (
-                        page
-                        for document in bundle.documents
-                        for page in document.page_range
-                    ),
+                    (page for document in bundle.documents for page in document.page_range),
                     default=10_000,
                 ),
                 min(
@@ -2310,49 +2394,112 @@ class DocumentReconciler(
             )
             for bundle in routed_bundles
         ]
-        source_identity_scope_order: dict[str, int] = {}
         for bundle in routed_bundles:
-            bundle_scope_order = min(
-                (
-                    scope_order[document.filename]
-                    for document in bundle.documents
-                    if document.filename in scope_order
-                ),
-                default=10_000,
-            )
             for document in bundle.documents:
+                document_scope_order = record_scope_order(document)
+                if document_scope_order is None:
+                    continue
                 for identity in (document.document_id, document.segment_id):
                     if identity:
                         source_identity_scope_order[identity] = min(
-                            bundle_scope_order,
+                            document_scope_order,
                             source_identity_scope_order.get(identity, 10_000),
                         )
+
+        record_stable_ids = {
+            identity for record in all_records for identity in (record.document_id, record.segment_id) if identity
+        }
+        provenance_ids_by_filename: dict[str, set[str]] = {}
+        provenance_filenames_by_id: dict[str, set[str]] = {}
+        provenance_candidates = [
+            *candidates,
+            *(
+                candidate
+                for bundle in child_bundles
+                for candidate in (
+                    *bundle.goods_candidates,
+                    *bundle.merged_goods_candidates,
+                    *bundle.invoice_line_extraction.candidates,
+                    *(item.candidate for item in bundle.invoice_line_extraction.fusion_inputs),
+                    *(item.candidate for item in bundle.invoice_line_extraction.candidate_alternatives),
+                )
+            ),
+        ]
+        for candidate in provenance_candidates:
+            for provenance in candidate.provenance:
+                if not provenance.source_document:
+                    continue
+                stable_ids = {
+                    identity
+                    for identity in (
+                        provenance.source_document_id,
+                        provenance.source_segment_id,
+                    )
+                    if identity
+                }
+                if not stable_ids:
+                    continue
+                provenance_ids_by_filename.setdefault(provenance.source_document, set()).update(stable_ids)
+                for identity in stable_ids:
+                    provenance_filenames_by_id.setdefault(identity, set()).add(provenance.source_document)
+
+        for filename, scope_order in legacy_filename_scope_order.items():
+            provenance_ids = provenance_ids_by_filename.get(filename, set())
+            if len(provenance_ids) != 1:
+                continue
+            provenance_id = next(iter(provenance_ids))
+            if provenance_id in record_stable_ids:
+                continue
+            if len(provenance_filenames_by_id.get(provenance_id, set())) != 1:
+                continue
+            source_identity_scope_order[provenance_id] = scope_order
+
+        def provenance_scope_order(provenance: EvidenceProvenance) -> int | None:
+            stable_ids = tuple(
+                sorted(
+                    {
+                        identity
+                        for identity in (
+                            provenance.source_document_id,
+                            provenance.source_segment_id,
+                        )
+                        if identity
+                    }
+                )
+            )
+            if stable_ids:
+                orders = [source_identity_scope_order.get(identity) for identity in stable_ids]
+                if any(order is None for order in orders):
+                    return None
+                resolved_orders = {order for order in orders if order is not None}
+                return next(iter(resolved_orders)) if len(resolved_orders) == 1 else None
+            return legacy_filename_scope_order.get(provenance.source_document)
 
         def candidate_is_in_scope(candidate: GoodsLineCandidate) -> bool:
             """Return whether any provenance identity belongs to this scope."""
 
-            return any(
-                provenance.source_document in included_documents
-                or provenance.source_document_id in source_identity_scope_order
-                or provenance.source_segment_id in source_identity_scope_order
-                for provenance in candidate.provenance
-            )
+            return any(provenance_scope_order(provenance) is not None for provenance in candidate.provenance)
 
         def candidate_scope_key(
             candidate: GoodsLineCandidate,
         ) -> tuple[object, ...]:
-            provenance = candidate.provenance[0] if candidate.provenance else None
+            scoped_provenance = [
+                (order, provenance)
+                for provenance in candidate.provenance
+                if (order := provenance_scope_order(provenance)) is not None
+            ]
+            scoped_provenance.sort(
+                key=lambda item: (
+                    item[0],
+                    item[1].page_number or 0,
+                    item[1].table_id or "",
+                    item[1].row_number or 0,
+                    item[1].line_number or 0,
+                )
+            )
+            scope_index, provenance = scoped_provenance[0] if scoped_provenance else (10_000, None)
             return (
-                scope_order.get(
-                    provenance.source_document if provenance is not None else "",
-                    source_identity_scope_order.get(
-                        provenance.source_document_id if provenance is not None else "",
-                        source_identity_scope_order.get(
-                            provenance.source_segment_id if provenance is not None else "",
-                            10_000,
-                        ),
-                    ),
-                ),
+                scope_index,
                 provenance.page_number or 0 if provenance is not None else 0,
                 provenance.table_id or "" if provenance is not None else "",
                 provenance.row_number or 0 if provenance is not None else 0,
@@ -2360,11 +2507,7 @@ class DocumentReconciler(
                 candidate.candidate_id,
             )
 
-        scoped_candidates = [
-            candidate
-            for candidate in candidates
-            if candidate_is_in_scope(candidate)
-        ]
+        scoped_candidates = [candidate for candidate in candidates if candidate_is_in_scope(candidate)]
         scoped_candidates.sort(key=candidate_scope_key)
         candidate_layer_candidates = [
             candidate
@@ -2372,33 +2515,25 @@ class DocumentReconciler(
             for candidate in (
                 normalized_fusion.candidates
                 if normalized_fusion is not None
-                else (
-                    bundle.invoice_line_extraction.candidates
-                    or bundle.goods_candidates
-                )
+                else (bundle.invoice_line_extraction.candidates or bundle.goods_candidates)
             )
+            if candidate_is_in_scope(candidate)
         ]
         candidate_layer_candidates.sort(key=candidate_scope_key)
         if not candidate_layer_candidates:
             candidate_layer_candidates = scoped_candidates
+        selected_candidate_ids = {
+            candidate.candidate_id for candidate in candidate_layer_candidates if candidate.candidate_id
+        }
         child_states = [bundle.invoice_line_extraction.state for bundle in routed_bundles]
-        unresolved_gaps = [
-            gap
-            for bundle in routed_bundles
-            for gap in bundle.invoice_line_extraction.unresolved_gaps
-        ]
+        unresolved_gaps = [gap for bundle in routed_bundles for gap in bundle.invoice_line_extraction.unresolved_gaps]
         for bundle, normalized_fusion in normalized_child_fusions:
             if normalized_fusion is None:
                 continue
             unresolved_gaps.extend(normalized_fusion.unresolved_gap_codes)
-            if (
-                bundle.invoice_line_extraction.candidates
-                and not bundle.invoice_line_extraction.fusion_inputs
-            ):
+            if bundle.invoice_line_extraction.candidates and not bundle.invoice_line_extraction.fusion_inputs:
                 unresolved_gaps.append("fusion_lineage_synthesized")
-        unresolved_gaps = filter_recomputable_invoice_coverage_gaps(
-            unresolved_gaps
-        )
+        unresolved_gaps = filter_recomputable_invoice_coverage_gaps(unresolved_gaps)
         state = (
             InvoiceLineExtractionState.BLOCKED
             if not candidate_layer_candidates or not routed_bundles
@@ -2417,10 +2552,7 @@ class DocumentReconciler(
         )
         candidate_copies = canonicalize_invoice_coverage_replay_candidates(
             candidate_layer_candidates,
-            prior_coverages=tuple(
-                bundle.invoice_line_extraction.coverage
-                for bundle in routed_bundles
-            ),
+            prior_coverages=tuple(bundle.invoice_line_extraction.coverage for bundle in routed_bundles),
         )
         for candidate in candidate_copies:
             for provenance in candidate.provenance:
@@ -2463,37 +2595,80 @@ class DocumentReconciler(
                 ]
             )
         )
-        fusion_inputs_by_id = {
-            item.input_candidate_id: item.model_copy(deep=True)
-            for bundle, normalized_fusion in normalized_child_fusions
-            for item in (
+        fusion_inputs_by_id = {}
+        for bundle, normalized_fusion in normalized_child_fusions:
+            fusion_inputs = (
                 normalized_fusion.fusion_inputs
                 if normalized_fusion is not None
                 else bundle.invoice_line_extraction.fusion_inputs
             )
-        }
-        alternatives_by_id = {
-            item.alternative_id: item.model_copy(deep=True)
-            for bundle, normalized_fusion in normalized_child_fusions
-            for item in (
+            for item in fusion_inputs:
+                if not candidate_is_in_scope(item.candidate):
+                    continue
+                output_candidate_ids = tuple(
+                    candidate_id for candidate_id in item.output_candidate_ids if candidate_id in selected_candidate_ids
+                )
+                if not output_candidate_ids:
+                    continue
+                fusion_inputs_by_id[item.input_candidate_id] = item.model_copy(
+                    deep=True,
+                    update={"output_candidate_ids": output_candidate_ids},
+                )
+
+        selected_fusion_input_ids = set(fusion_inputs_by_id)
+        alternatives_by_id = {}
+        for bundle, normalized_fusion in normalized_child_fusions:
+            alternatives = (
                 normalized_fusion.candidate_alternatives
                 if normalized_fusion is not None
                 else bundle.invoice_line_extraction.candidate_alternatives
             )
-        }
-        merge_diagnostics_by_payload = {
-            json.dumps(
-                diagnostic.model_dump(mode="json"),
-                sort_keys=True,
-                separators=(",", ":"),
-            ): diagnostic.model_copy(deep=True)
-            for bundle, normalized_fusion in normalized_child_fusions
-            for diagnostic in (
+            for item in alternatives:
+                if item.selected_candidate_id not in selected_candidate_ids:
+                    continue
+                if item.input_candidate_id not in selected_fusion_input_ids:
+                    continue
+                if not candidate_is_in_scope(item.candidate):
+                    continue
+                alternatives_by_id[item.alternative_id] = item.model_copy(deep=True)
+
+        merge_diagnostics_by_payload = {}
+        for bundle, normalized_fusion in normalized_child_fusions:
+            diagnostics = (
                 normalized_fusion.merge_diagnostics
                 if normalized_fusion is not None
                 else bundle.invoice_line_extraction.merge_diagnostics
             )
-        }
+            for diagnostic in diagnostics:
+                input_candidate_ids = tuple(
+                    candidate_id
+                    for candidate_id in diagnostic.input_candidate_ids
+                    if candidate_id in selected_fusion_input_ids
+                )
+                output_candidate_ids = tuple(
+                    candidate_id
+                    for candidate_id in diagnostic.output_candidate_ids
+                    if candidate_id in selected_candidate_ids
+                )
+                if (
+                    (diagnostic.input_candidate_ids or diagnostic.output_candidate_ids)
+                    and not input_candidate_ids
+                    and not output_candidate_ids
+                ):
+                    continue
+                scoped_diagnostic = diagnostic.model_copy(
+                    deep=True,
+                    update={
+                        "input_candidate_ids": input_candidate_ids,
+                        "output_candidate_ids": output_candidate_ids,
+                    },
+                )
+                payload = json.dumps(
+                    scoped_diagnostic.model_dump(mode="json"),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                merge_diagnostics_by_payload[payload] = scoped_diagnostic
         fusion_policy_versions = sorted(
             {
                 (
@@ -2502,10 +2677,7 @@ class DocumentReconciler(
                     else bundle.invoice_line_extraction.fusion_policy_version
                 )
                 for bundle, normalized_fusion in normalized_child_fusions
-                if (
-                    normalized_fusion is not None
-                    or bundle.invoice_line_extraction.fusion_policy_version
-                )
+                if (normalized_fusion is not None or bundle.invoice_line_extraction.fusion_policy_version)
             }
         )
         if len(fusion_policy_versions) > 1:
@@ -2519,11 +2691,35 @@ class DocumentReconciler(
             if fusion_inputs_by_id
             else ""
         )
+        scoped_row_inventory = []
+        if selected_candidate_ids:
+            for bundle in routed_bundles:
+                for item in bundle.invoice_line_extraction.row_inventory:
+                    candidate_ids = tuple(
+                        candidate_id for candidate_id in item.candidate_ids if candidate_id in selected_candidate_ids
+                    )
+                    conflicting_candidate_ids = tuple(
+                        candidate_id
+                        for candidate_id in item.conflicting_candidate_ids
+                        if candidate_id in selected_candidate_ids
+                    )
+                    if item.disposition in {"accepted", "duplicate"} and not candidate_ids:
+                        continue
+                    if (item.candidate_ids or item.conflicting_candidate_ids) and not (
+                        candidate_ids or conflicting_candidate_ids
+                    ):
+                        continue
+                    scoped_row_inventory.append(
+                        item.model_copy(
+                            deep=True,
+                            update={
+                                "candidate_ids": candidate_ids,
+                                "conflicting_candidate_ids": conflicting_candidate_ids,
+                            },
+                        )
+                    )
         replay_inputs, replay_gap_codes = self._merge_invoice_coverage_inputs(
-            [
-                bundle.invoice_line_extraction.coverage_inputs
-                for bundle in routed_bundles
-            ]
+            [bundle.invoice_line_extraction.coverage_inputs for bundle in routed_bundles]
         )
         unresolved_gaps.extend(replay_gap_codes)
         merged_extraction = self._build_current_invoice_line_extraction_result(
@@ -2542,36 +2738,19 @@ class DocumentReconciler(
                 for bundle in routed_bundles
                 for attempt in bundle.invoice_line_extraction.strategy_attempts
             ],
-            merge_diagnostics=[
-                merge_diagnostics_by_payload[key]
-                for key in sorted(merge_diagnostics_by_payload)
-            ],
+            merge_diagnostics=[merge_diagnostics_by_payload[key] for key in sorted(merge_diagnostics_by_payload)],
             fusion_policy_version=fusion_policy_version,
-            fusion_inputs=[
-                fusion_inputs_by_id[key]
-                for key in sorted(fusion_inputs_by_id)
-            ],
-            candidate_alternatives=[
-                alternatives_by_id[key]
-                for key in sorted(alternatives_by_id)
-            ],
+            fusion_inputs=[fusion_inputs_by_id[key] for key in sorted(fusion_inputs_by_id)],
+            candidate_alternatives=[alternatives_by_id[key] for key in sorted(alternatives_by_id)],
             state=state,
             coverage_invariants_passed=(state == InvoiceLineExtractionState.COMPLETE),
             unresolved_gaps=unresolved_gaps,
             input_artifact_ids=input_artifact_ids,
-            row_inventory_override=[
-                item.model_copy(deep=True)
-                for bundle in routed_bundles
-                for item in bundle.invoice_line_extraction.row_inventory
-            ],
+            row_inventory_override=scoped_row_inventory,
             declared_total=replay_inputs.evaluation_declared_total,
             declared_subtotal=replay_inputs.evaluation_declared_subtotal,
-            transaction_currency=(
-                replay_inputs.evaluation_transaction_currency
-            ),
-            explicit_currency_conversion=(
-                replay_inputs.explicit_currency_conversion
-            ),
+            transaction_currency=(replay_inputs.evaluation_transaction_currency),
+            explicit_currency_conversion=(replay_inputs.explicit_currency_conversion),
             allow_negative_rows=replay_inputs.allow_negative_rows,
             coverage_inputs=replay_inputs,
         )
@@ -2594,8 +2773,11 @@ class DocumentReconciler(
             return
 
         demoted_count = 0
+        primary_record_id = primary_record.document_id or primary_record.segment_id
         for record in records:
-            if record.filename == primary_record.filename:
+            if record is primary_record or (
+                primary_record_id and primary_record_id == (record.document_id or record.segment_id)
+            ):
                 continue
             if (
                 record.document_type == DocumentType.COMMERCIAL_INVOICE
@@ -2635,10 +2817,14 @@ class DocumentReconciler(
 
         if not documents:
             return []
+        document_ids = self._document_input_ids(documents)
         config = get_config()
         should_parallelize = self.parallel_enabled and len(documents) >= config.reconciler_parallel_min_documents
         if not should_parallelize:
-            return [self._reconcile_child_document(document) for document in documents]
+            return [
+                self._reconcile_child_document_with_metadata(document, document_id)
+                for document, document_id in zip(documents, document_ids, strict=True)
+            ]
 
         max_workers = min(config.reconciler_max_workers, len(documents))
         logger.info(
@@ -2650,10 +2836,21 @@ class DocumentReconciler(
             },
         )
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            return list(executor.map(self._reconcile_child_document, documents))
+            return list(executor.map(self._reconcile_child_document_with_metadata, documents, document_ids))
+
+    def _reconcile_child_document_with_metadata(
+        self,
+        document: DocumentInput,
+        document_id: str,
+    ) -> DocumentBundle:
+        """Apply packet identity around the replaceable child extraction hook."""
+
+        bundle = self._reconcile_child_document(document)
+        self._apply_document_input_metadata(bundle, document, document_id=document_id)
+        return bundle
 
     def _reconcile_child_document(self, document: DocumentInput) -> DocumentBundle:
-        """Reconcile one child document without mutating shared state.
+        """Extract one child document without mutating shared state.
 
         Args:
             document: Document input with OCR text and source metadata.
@@ -2672,19 +2869,21 @@ class DocumentReconciler(
             attach_missing_source_warnings=False,
             document_type_override=document.confirmed_document_type,
         )
-        self._apply_document_input_metadata(bundle, document)
         return bundle
 
     def _apply_document_input_metadata(
         self,
         bundle: DocumentBundle,
         document: DocumentInput,
+        *,
+        document_id: str | None = None,
     ) -> None:
         """Apply reviewer and page-segment metadata to one child bundle.
 
         Args:
             bundle: Reconciled child bundle.
             document: Source document input with optional segment metadata.
+            document_id: Packet-local identity when intake has no external ID.
 
         Returns:
             None.
@@ -2741,11 +2940,18 @@ class DocumentReconciler(
             )
             or (f"upload:{document.source_file_id}" if document.source_file_id is not None else "")
             or (f"upload:{document.file_id}" if document.file_id is not None else "")
+            or document_id
+            or record.document_id
+            or (
+                "content:" + hashlib.sha256(normalize_ocr_text(document.text).normalized_text.encode()).hexdigest()[:24]
+            )
         )
         if record.document_id:
             for fact in (*bundle.declaration_facts.all_facts(), *bundle.declaration_facts.alternatives):
                 for anchor in fact.anchors:
                     anchor.source_document_id = record.document_id
+            for rejection in bundle.declaration_facts.logistics_rejections:
+                rejection.anchor.source_document_id = record.document_id
             provenance_groups = [record.provenance]
             provenance_groups.extend(
                 candidate.provenance
@@ -2767,6 +2973,16 @@ class DocumentReconciler(
                 for provenance in provenance_group:
                     if provenance.source_document in {"", record.filename}:
                         provenance.source_document_id = record.document_id
+            for item in bundle.supporting_evidence_store.all_items():
+                if item.source_document not in {"", record.filename}:
+                    continue
+                item.source_document = record.filename
+                item.source_document_id = record.document_id
+                for provenance in item.provenance:
+                    provenance.source_document = record.filename
+                    provenance.source_document_id = record.document_id
+                    if document.segment_id:
+                        provenance.source_segment_id = document.segment_id
         record.page_range = list(document.page_range)
         record.page_source_summary = document.page_source_summary
         record.quality_warnings = list(document.quality_warnings)
@@ -2826,11 +3042,7 @@ class DocumentReconciler(
             dict.fromkeys(
                 [
                     *record.source_artifact_ids,
-                    *(
-                        artifact.artifact_id
-                        for artifact in document.layout_artifacts
-                        if artifact.artifact_id
-                    ),
+                    *(artifact.artifact_id for artifact in document.layout_artifacts if artifact.artifact_id),
                     *bundle.invoice_line_extraction.input_artifact_ids,
                     *(
                         artifact_id
@@ -2871,20 +3083,14 @@ class DocumentReconciler(
         )
         if rebuilt_fusions is not None:
             rebuilt_fusion, rebuilt_operational_fusion = rebuilt_fusions
-            candidate_copies = [
-                candidate.model_copy(deep=True)
-                for candidate in rebuilt_fusion.candidates
-            ]
+            candidate_copies = [candidate.model_copy(deep=True) for candidate in rebuilt_fusion.candidates]
             fusion_policy_version = rebuilt_fusion.fusion_policy_version
             fusion_inputs = rebuilt_fusion.fusion_inputs
             candidate_alternatives = rebuilt_fusion.candidate_alternatives
             merge_diagnostics = rebuilt_fusion.merge_diagnostics
             rebuilt_fusion_gaps = list(rebuilt_fusion.unresolved_gap_codes)
         else:
-            candidate_copies = [
-                candidate.model_copy(deep=True)
-                for candidate in extraction.candidates
-            ]
+            candidate_copies = [candidate.model_copy(deep=True) for candidate in extraction.candidates]
             for candidate in candidate_copies:
                 self._apply_authoritative_extraction_provenance(
                     candidate.provenance,
@@ -2892,17 +3098,9 @@ class DocumentReconciler(
                     record=record,
                 )
             fusion_policy_version = extraction.fusion_policy_version
-            fusion_inputs = [
-                item.model_copy(deep=True) for item in extraction.fusion_inputs
-            ]
-            candidate_alternatives = [
-                item.model_copy(deep=True)
-                for item in extraction.candidate_alternatives
-            ]
-            merge_diagnostics = [
-                diagnostic.model_copy(deep=True)
-                for diagnostic in extraction.merge_diagnostics
-            ]
+            fusion_inputs = [item.model_copy(deep=True) for item in extraction.fusion_inputs]
+            candidate_alternatives = [item.model_copy(deep=True) for item in extraction.candidate_alternatives]
+            merge_diagnostics = [diagnostic.model_copy(deep=True) for diagnostic in extraction.merge_diagnostics]
             rebuilt_operational_fusion = None
             rebuilt_fusion_gaps = []
         candidate_copies = canonicalize_invoice_coverage_replay_candidates(
@@ -2914,11 +3112,7 @@ class DocumentReconciler(
                 *extraction.unresolved_gaps,
                 *extraction.coverage.unresolved_gap_codes,
                 *rebuilt_fusion_gaps,
-                *(
-                    ["source_page_coordinate_out_of_range"]
-                    if page_coordinate_out_of_range
-                    else []
-                ),
+                *(["source_page_coordinate_out_of_range"] if page_coordinate_out_of_range else []),
             ]
         )
         replay_inputs = extraction.coverage_inputs
@@ -2940,10 +3134,7 @@ class DocumentReconciler(
             candidates=candidate_copies,
             tables=[table.model_copy(deep=True) for table in extraction.tables],
             warnings=list(extraction.warnings),
-            strategy_attempts=[
-                attempt.model_copy(deep=True)
-                for attempt in extraction.strategy_attempts
-            ],
+            strategy_attempts=[attempt.model_copy(deep=True) for attempt in extraction.strategy_attempts],
             merge_diagnostics=merge_diagnostics,
             fusion_policy_version=fusion_policy_version,
             fusion_inputs=fusion_inputs,
@@ -2957,20 +3148,14 @@ class DocumentReconciler(
             row_inventory_override=extraction.row_inventory,
             declared_total=replay_inputs.evaluation_declared_total,
             declared_subtotal=replay_inputs.evaluation_declared_subtotal,
-            transaction_currency=(
-                replay_inputs.evaluation_transaction_currency
-            ),
-            explicit_currency_conversion=(
-                replay_inputs.explicit_currency_conversion
-            ),
+            transaction_currency=(replay_inputs.evaluation_transaction_currency),
+            explicit_currency_conversion=(replay_inputs.explicit_currency_conversion),
             allow_negative_rows=replay_inputs.allow_negative_rows,
             coverage_inputs=replay_inputs,
             prior_coverage=extraction.coverage,
         )
         operational_source = (
-            rebuilt_operational_fusion.candidates
-            if rebuilt_operational_fusion is not None
-            else bundle.goods_candidates
+            rebuilt_operational_fusion.candidates if rebuilt_operational_fusion is not None else bundle.goods_candidates
         )
         synchronized_candidates: list[GoodsLineCandidate] = []
         for source_sequence, candidate in enumerate(operational_source, 1):
@@ -2984,24 +3169,21 @@ class DocumentReconciler(
             synchronized.observation_ids = []
             for provenance in synchronized.provenance:
                 provenance.observation_ids = []
-            if stamp_goods_candidate_source_identity(
-                synchronized,
-                document_id=record.document_id,
-                segment_id=document.segment_id or None,
-                source_sequence=source_sequence,
-                force_recompute=True,
-            ) is not None:
+            if (
+                stamp_goods_candidate_source_identity(
+                    synchronized,
+                    document_id=record.document_id,
+                    segment_id=document.segment_id or None,
+                    source_sequence=source_sequence,
+                    force_recompute=True,
+                )
+                is not None
+            ):
                 synchronized_candidates.append(synchronized)
         bundle.schema_extraction_results = rebuilt_schema_results
         bundle.invoice_line_extraction = rebuilt_invoice_extraction
-        bundle.goods_candidates = [
-            candidate.model_copy(deep=True)
-            for candidate in synchronized_candidates
-        ]
-        bundle.merged_goods_candidates = [
-            candidate.model_copy(deep=True)
-            for candidate in synchronized_candidates
-        ]
+        bundle.goods_candidates = [candidate.model_copy(deep=True) for candidate in synchronized_candidates]
+        bundle.merged_goods_candidates = [candidate.model_copy(deep=True) for candidate in synchronized_candidates]
 
     def _rebuild_invoice_candidate_fusion_after_input_metadata(
         self,
@@ -3009,10 +3191,13 @@ class DocumentReconciler(
         *,
         document: DocumentInput,
         record: DocumentRecord,
-    ) -> tuple[
-        InvoiceLineCandidateFusionResult,
-        InvoiceLineCandidateFusionResult,
-    ] | None:
+    ) -> (
+        tuple[
+            InvoiceLineCandidateFusionResult,
+            InvoiceLineCandidateFusionResult,
+        ]
+        | None
+    ):
         """Re-fuse raw proposals after authoritative source coordinates change."""
 
         if not extraction.fusion_inputs:
@@ -3056,11 +3241,7 @@ class DocumentReconciler(
             segment_id=document.segment_id or None,
         )
         operational_fusion = fuse_invoice_line_candidates(
-            [
-                batch
-                for batch in batches
-                if batch.source_kind in {"deterministic", "layout", "reviewer"}
-            ],
+            [batch for batch in batches if batch.source_kind in {"deterministic", "layout", "reviewer"}],
             document_id=record.document_id,
             segment_id=document.segment_id or None,
         )
@@ -3119,9 +3300,7 @@ class DocumentReconciler(
                     segment_id=document.segment_id or None,
                     input_artifact_ids=list(input_artifact_ids),
                     source_table_count=result_copy.coverage.source_table_count,
-                    source_row_signal_count=(
-                        result_copy.coverage.source_row_signal_count
-                    ),
+                    source_row_signal_count=(result_copy.coverage.source_row_signal_count),
                 )
             )
         return rebuilt
@@ -3140,11 +3319,7 @@ class DocumentReconciler(
             provenance.source_segment_id = document.segment_id
             if document.page_range:
                 if provenance.page_number not in document.page_range:
-                    local_page = (
-                        provenance.page_number
-                        if provenance.page_number is not None
-                        else 1
-                    )
+                    local_page = provenance.page_number if provenance.page_number is not None else 1
                     if 1 <= local_page <= len(document.page_range):
                         provenance.page_number = document.page_range[local_page - 1]
             if not provenance.source_region:
@@ -3198,6 +3373,20 @@ class DocumentReconciler(
             notes=("Document triage disagrees on legal use; retained for reviewer confirmation before origin use."),
         )
         if record.document_type != DocumentType.COMMERCIAL_INVOICE:
+            existing_candidate_ids = {
+                str(item.value)
+                for item in bundle.supporting_evidence_store.all_items()
+                if item.kind == "goods_candidate"
+            }
+            for candidate in bundle.goods_candidates:
+                item = self._supporting_candidate_evidence_item(
+                    candidate,
+                    record,
+                    None,
+                )
+                if str(item.value) not in existing_candidate_ids:
+                    bundle.supporting_evidence_store.add_item(item)
+                    existing_candidate_ids.add(str(item.value))
             bundle.goods_candidates = []
             bundle.merged_goods_candidates = []
             bundle.declaration_facts.goods.lines = []
@@ -3377,6 +3566,18 @@ class DocumentReconciler(
                         row_number=anchor.row_number,
                         line_number=anchor.line_number,
                     )
+        for rejection in bundle.declaration_facts.logistics_rejections:
+            anchor = rejection.anchor
+            if anchor.page_number is None:
+                anchor.page_number = page_number
+            anchor.source_segment_id = segment_id
+            if not anchor.source_region:
+                anchor.source_region = self._source_region(
+                    page_number=anchor.page_number,
+                    table_id=anchor.table_id,
+                    row_number=anchor.row_number,
+                    line_number=anchor.line_number,
+                )
         for row in [
             *bundle.declaration_facts.certificate_goods_rows,
             *bundle.declaration_facts.technical_analysis_rows,
@@ -3445,6 +3646,8 @@ class DocumentReconciler(
                 facts.append(fact)
         facts.extend(bundle.valuation_evidence.freight_amounts)
         facts.extend(bundle.valuation_evidence.insurance_amounts)
+        for insurance in bundle.valuation_evidence.insurance_documents:
+            facts.extend(insurance.facts())
         facts.extend(bundle.origin_evidence.origin_needs_review)
         facts.extend(bundle.origin_evidence.invalid_country_codes)
         facts.extend(bundle.origin_evidence.bom_facts)

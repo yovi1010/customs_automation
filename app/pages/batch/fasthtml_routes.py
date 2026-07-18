@@ -13,7 +13,7 @@ from pydantic import BaseModel
 import app.state as app_state
 from app.components.runtime_readiness import RuntimeReadinessBanner
 from app.db.batch_files import BatchFileRepository
-from app.i18n import get_lang, t
+from app.i18n import get_lang, t, t_strict
 from app.pages.shared.citations import (
     coerce_source_citation,
     render_source_citation_card,
@@ -23,6 +23,11 @@ from app.pages.shared.design_system import (
     render_evidence_card,
     render_flush_accordion,
     render_risk_badge,
+)
+from app.review_issue_localization import (
+    localize_review_issue,
+    review_issue_document_label,
+    review_issue_field_label,
 )
 from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
@@ -50,11 +55,16 @@ from customs_assistant.batch.document_intelligence import (
     ReviewFieldSpec,
     get_review_schema,
 )
-from customs_assistant.batch.document_intelligence.segments import (
-    build_document_page_segments,
-)
 from customs_assistant.batch.document_intelligence.review_queue import (
     ReviewQueueItem as PacketReviewQueueItem,
+)
+from customs_assistant.batch.document_intelligence.review_summary import (
+    packet_review_issue_identity,
+    review_issue_error_class,
+    stable_packet_review_issue_code,
+)
+from customs_assistant.batch.document_intelligence.segments import (
+    build_document_page_segments,
 )
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
@@ -66,16 +76,16 @@ from customs_assistant.batch.models import (
     determine_regulatory_review_fields,
 )
 from customs_assistant.batch.ocr_quality import OcrPageResult
-from customs_assistant.batch.sse_events import (
-    OcrExecutionStatus,
-    OcrFileExecutionState,
-)
 from customs_assistant.batch.review_queue import (
     BatchReviewQueueRow,
     ReviewQueueApprovalStatus,
     ReviewQueueIssue,
     build_review_queue_rows,
     review_queue_issue_label,
+)
+from customs_assistant.batch.sse_events import (
+    OcrExecutionStatus,
+    OcrFileExecutionState,
 )
 from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
@@ -8246,6 +8256,9 @@ def OcrTextPanel(
             var quantity = row.querySelector('[data-goods-candidate-input="quantity"]');
             var unit = row.querySelector('[data-goods-candidate-input="unit"]');
             var origin = row.querySelector('[data-goods-candidate-input="origin"]');
+            var unitPrice = row.querySelector('[data-goods-candidate-input="unit-price"]');
+            var packageCount = row.querySelector('[data-goods-candidate-input="package-count"]');
+            var packageType = row.querySelector('[data-goods-candidate-input="package-type"]');
             var decision = row.querySelector('[data-goods-candidate-decision]');
             if (badge) badge.textContent = String(next);
             if (description) description.name = key;
@@ -8253,6 +8266,9 @@ def OcrTextPanel(
             if (quantity) quantity.name = key + '_quantity';
             if (unit) unit.name = key + '_unit';
             if (origin) origin.name = key + '_origin_country';
+            if (unitPrice) unitPrice.name = key + '_unit_price';
+            if (packageCount) packageCount.name = key + '_package_count';
+            if (packageType) packageType.name = key + '_package_type';
             if (decision) decision.name = key + '_decision';
         }});
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
@@ -8998,6 +9014,9 @@ def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
     labels: list[str] = []
     primary_ineligible_types = {
         DocumentType.SERVICE_INVOICE,
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentType.DISPATCH_INSTRUCTION,
+        DocumentType.HEALTH_CERTIFICATE,
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
         DocumentType.TRANSIT_DECLARATION,
@@ -9005,24 +9024,35 @@ def _segment_eligibility_labels(segment: DocumentPageSegment) -> list[str]:
         DocumentType.PAYMENT_ORDER,
     }
     if segment.document_type in primary_ineligible_types:
-        labels.append("Not eligible as primary goods invoice")
+        labels.append(t_strict("batch.segment_eligibility_primary_ineligible"))
     if segment.document_type in {
         DocumentType.TRANSIT_DECLARATION,
         DocumentType.TRANSIT_ITEM_LIST,
     }:
-        labels.append("Supports transport and customs-prior classification evidence")
+        labels.append(t_strict("batch.segment_eligibility_transport_customs_support"))
+    if segment.document_type in {
+        DocumentType.NOTICE_OF_ARRIVAL,
+        DocumentType.DISPATCH_INSTRUCTION,
+    }:
+        labels.append(t_strict("batch.segment_eligibility_transport_support"))
+    if segment.document_type == DocumentType.HEALTH_CERTIFICATE:
+        labels.append(t_strict("batch.segment_eligibility_regulatory_support"))
     if segment.document_type in {
         DocumentType.SERVICE_INVOICE,
         DocumentType.CUSTOMS_DECLARATION,
         DocumentType.TEMPORARY_STORAGE_DECLARATION,
         DocumentType.PAYMENT_ORDER,
     } or segment.role == DocumentRole.IGNORE:
-        labels.append("Review-only for valuation")
+        labels.append(t_strict("batch.segment_eligibility_valuation_review_only"))
     if (
         segment.document_type == DocumentType.COMMERCIAL_INVOICE
         and segment.role != DocumentRole.PRIMARY_GOODS_INVOICE
     ):
-        labels.append("Requires reviewer confirmation before transaction value use")
+        labels.append(
+            t_strict("batch.segment_eligibility_transaction_value_confirmation")
+        )
+    if segment.needs_human_review:
+        labels.append(t_strict("batch.segment_eligibility_reviewer_confirmation"))
     return labels
 
 
@@ -9182,6 +9212,30 @@ def DetectedDocumentsPanel(
             ),
             cls="vibe-segment-classification",
         )
+        abstention_row = (
+            Div(
+                Strong("Automatic type selection withheld"),
+                Span(
+                    "Choose the document type and role from the source-backed alternatives.",
+                    cls="d-block",
+                ),
+                Ul(
+                    *[
+                        Li(
+                            f"{_document_type_label(candidate.document_type)} / "
+                            f"{_document_role_label(candidate.role)} "
+                            f"({candidate.confidence:.0%})"
+                        )
+                        for candidate in segment.candidates[:3]
+                    ],
+                    cls="mb-0",
+                ),
+                cls="alert alert-warning py-2 vibe-segment-abstention",
+                data_triage_abstained="true",
+            )
+            if segment.abstained
+            else None
+        )
         quality_warning_row = _segment_quality_warning_row(segment.quality_warnings)
         eligibility_labels = _segment_eligibility_labels(segment)
         eligibility_row = (
@@ -9260,6 +9314,7 @@ def DetectedDocumentsPanel(
                 header,
                 Div(
                     classification_controls,
+                    abstention_row,
                     quality_warning_row,
                     eligibility_row,
                     footer,
@@ -10229,6 +10284,9 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
     unit = _line_item_cell_value(candidate.unit)
     origin_country = _line_item_cell_value(candidate.origin_country)
     value_label = _line_item_cell_value(_candidate_value_text(candidate))
+    unit_price = _unit_price_from_candidate(candidate)
+    package_count = _candidate_supporting_fact_value(candidate, "goods.package_count")
+    package_type = _candidate_supporting_fact_value(candidate, "goods.package_form")
     review_metadata = _candidate_review_metadata(index, candidate)
     return Div(
         Div(
@@ -10310,6 +10368,24 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                 name=f"{candidate_key}_decision",
                 value="use",
                 data_goods_candidate_decision="true",
+            ),
+            Input(
+                type="hidden",
+                name=f"{candidate_key}_unit_price",
+                value=unit_price,
+                data_goods_candidate_input="unit-price",
+            ),
+            Input(
+                type="hidden",
+                name=f"{candidate_key}_package_count",
+                value=package_count,
+                data_goods_candidate_input="package-count",
+            ),
+            Input(
+                type="hidden",
+                name=f"{candidate_key}_package_type",
+                value=package_type,
+                data_goods_candidate_input="package-type",
             ),
             review_metadata,
             cls="vibe-doc-line-grid-row",
@@ -10495,12 +10571,27 @@ def _unit_price_from_candidate(candidate: GoodsLineCandidate) -> str:
     excerpts = [provenance.excerpt for provenance in candidate.provenance if provenance.excerpt]
     for excerpt in excerpts:
         match = re.search(
-            r"\b[A-Z]{3}\s+\d[\d,]*(?:\.\d+)?\s*/\s*[A-Z]{1,5}\b",
+            r"\b[A-Z]{3}\s*\d[\d,]*(?:\.\d+)?\s*/\s*[A-Z]{1,5}\b",
             excerpt,
         )
         if match:
             return re.sub(r"\s*/\s*", "/", match.group(0))
-    return ""
+    if candidate.unit_price is None:
+        return ""
+    price = format(Decimal(str(candidate.unit_price)), "f")
+    currency = _line_item_cell_value(candidate.currency)
+    unit = _line_item_cell_value(candidate.unit)
+    return f"{currency} {price}/{unit}".strip(" /")
+
+
+def _candidate_supporting_fact_value(
+    candidate: GoodsLineCandidate,
+    key: str,
+) -> str:
+    """Return a row-scoped supporting fact for reviewer confirmation."""
+
+    fact = next((item for item in candidate.supporting_facts if item.key == key), None)
+    return _line_item_cell_value(fact.value if fact is not None else None)
 
 
 def _reference_from_text(text: str, pattern: str) -> str:
@@ -11613,7 +11704,12 @@ def _field_verification_review_row(result: FieldVerificationResult) -> object:
             ),
             cls="d-flex align-items-center justify-content-between gap-2",
         ),
-        Div(result.reason, cls="vibe-doc-evidence-excerpt") if result.reason else None,
+        Div(
+            localize_review_issue("field_verification").consequence,
+            cls="vibe-doc-evidence-excerpt",
+        )
+        if blocking
+        else None,
         Div(
             t("batch.verification_proposed_value").format(value=proposed_value),
             cls="vibe-doc-evidence-main",
@@ -12134,58 +12230,51 @@ def _validation_severity_label(issue: DocumentValidationIssue) -> str:
 
 
 def _validation_message_text(issue: DocumentValidationIssue) -> str:
-    """Return localized, sanitized validation issue copy."""
+    """Return localized consequence selected only from the stable issue code."""
 
-    message = issue.message.strip()
-    translations = {
-        "Multiple primary commercial invoice segments are selected.": t(
-            "batch.validation_multiple_primary_invoices"
-        ),
-        "No confirmed seller-to-buyer goods commercial invoice is selected.": t(
-            "batch.validation_missing_primary_invoice"
-        ),
-        "Only a seller-to-buyer goods commercial invoice can be used as the primary document.": t(
-            "batch.validation_invalid_primary_invoice"
-        ),
-        "Multiple commercial invoices were detected.": t(
-            "batch.validation_multiple_commercial_invoices"
-        ),
-    }
-    return _validation_clean_text(translations.get(message, message))
+    return localize_review_issue(issue.issue_id).consequence
 
 
 def _validation_action_text(issue: DocumentValidationIssue) -> str:
-    """Return localized, sanitized validation suggested action copy."""
+    """Return localized action selected only from the stable issue code."""
 
-    action = issue.suggested_action.strip()
-    translations = {
-        "Keep one primary invoice and set the others to supporting or ignore.": t(
-            "batch.validation_action_keep_one_primary"
-        ),
-        "Mark exactly one goods commercial invoice segment as primary.": t(
-            "batch.validation_action_mark_one_primary"
-        ),
-        "Change the segment role or document type before processing.": t(
-            "batch.validation_action_change_role"
-        ),
-        "Review conflicting source documents and confirm the correct value.": t(
-            "batch.validation_action_confirm_value"
-        ),
-    }
-    return _validation_clean_text(translations.get(action, action))
+    return localize_review_issue(issue.issue_id).action
 
 
 def _validation_meta_parts(issue: DocumentValidationIssue) -> list[str]:
-    """Return sanitized validation metadata without backend field paths."""
+    """Return localized document, field/row, and source-page context."""
 
-    parts: list[str] = []
-    document = _validation_clean_text(issue.document)
-    if document:
-        parts.append(document)
+    parts = [
+        f"{t_strict('batch.review_issue_document_label')}: "
+        f"{review_issue_document_label(_validation_clean_text(issue.document))}",
+        f"{t_strict('batch.review_issue_field_label')}: "
+        f"{review_issue_field_label(issue.field_key)}",
+    ]
     page_label = _page_range_text(issue.page_range)
     if page_label:
-        parts.append(f"{t('batch.validation_pages')} {page_label}")
+        parts.append(
+            f"{t_strict('batch.review_issue_pages_label')}: {page_label}"
+        )
     return parts
+
+
+def _review_issue_audit_details(issue_id: str, error_class: str = "") -> object:
+    """Render safe technical issue identity away from primary guidance."""
+
+    issue_code = stable_packet_review_issue_code(issue_id)
+    return Details(
+        Summary(t_strict("batch.review_issue_audit_details")),
+        Div(
+            f"{t_strict('batch.review_issue_code_label')}: {issue_code}",
+            cls="vibe-validation-meta",
+        ),
+        Div(
+            f"{t_strict('batch.review_issue_error_class_label')}: "
+            f"{error_class or review_issue_error_class(issue_id)}",
+            cls="vibe-validation-meta",
+        ),
+        cls="vibe-validation-audit",
+    )
 
 
 def ValidationSummaryPanel(
@@ -12230,7 +12319,11 @@ def ValidationSummaryPanel(
                     cls=f"vibe-validation-severity {severity_class}",
                 ),
                 Div(
-                    Div(_validation_message_text(issue), cls="vibe-validation-message"),
+                    Div(
+                        f"{t_strict('batch.review_issue_consequence_label')}: "
+                        f"{_validation_message_text(issue)}",
+                        cls="vibe-validation-message",
+                    ),
                     Div(
                         " | ".join(part for part in meta_parts if part),
                         cls="vibe-validation-meta",
@@ -12244,11 +12337,13 @@ def ValidationSummaryPanel(
                     if evidence_summary
                     else None,
                     Div(
-                        f"{t('batch.validation_suggested_action')}: {suggested_action}",
+                        f"{t_strict('batch.review_issue_action_label')}: "
+                        f"{suggested_action}",
                         cls="vibe-validation-action",
                     )
                     if suggested_action
                     else None,
+                    _review_issue_audit_details(issue.issue_id),
                     cls="vibe-validation-copy",
                 ),
                 cls="vibe-validation-issue",
@@ -12562,10 +12657,10 @@ def _packet_review_issue_cards(summary: PacketReviewSummary) -> list[PacketRevie
     if not cards:
         for section in summary.issue_sections:
             cards.extend(section.issues)
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, tuple[int, ...]]] = set()
     deduped: list[PacketReviewIssueCard] = []
     for card in cards:
-        key = (card.issue_id, card.field_key, _status_token(card.section))
+        key = packet_review_issue_identity(card)
         if key in seen:
             continue
         seen.add(key)
@@ -12642,19 +12737,33 @@ def _packet_review_issue_card(issue: PacketReviewIssueCard) -> object:
     """Render one packet review issue without exposing raw document text."""
 
     page_label = _page_range_text(issue.page_range)
+    guidance = localize_review_issue(issue.issue_id)
     meta_parts = [
-        f"Document: {issue.document}" if issue.document else "",
-        f"Pages: {page_label}" if page_label else "",
-        f"Field: {issue.field_key}" if issue.field_key else "",
+        f"{t_strict('batch.review_issue_document_label')}: "
+        f"{review_issue_document_label(issue.document)}",
+        f"{t_strict('batch.review_issue_field_label')}: "
+        f"{review_issue_field_label(issue.field_key)}",
+        f"{t_strict('batch.review_issue_pages_label')}: {page_label}"
+        if page_label
+        else "",
     ]
-    suggested_action = issue.suggested_action.strip()
     return Div(
         Span(
-            issue.severity.value.replace("_", " "),
+            _validation_severity_label(
+                DocumentValidationIssue(
+                    issue_id=issue.issue_id,
+                    severity=issue.severity,
+                    message="",
+                )
+            ),
             cls=f"vibe-validation-severity {_packet_review_severity_class(issue)}",
         ),
         Div(
-            Div(issue.message, cls="vibe-validation-message"),
+            Div(
+                f"{t_strict('batch.review_issue_consequence_label')}: "
+                f"{guidance.consequence}",
+                cls="vibe-validation-message",
+            ),
             Div(
                 " | ".join(part for part in meta_parts if part),
                 cls="vibe-validation-meta",
@@ -12662,11 +12771,13 @@ def _packet_review_issue_card(issue: PacketReviewIssueCard) -> object:
             if any(meta_parts)
             else None,
             Div(
-                f"Suggested action: {suggested_action}",
+                f"{t_strict('batch.review_issue_action_label')}: {guidance.action}",
                 cls="vibe-validation-meta",
-            )
-            if suggested_action
-            else None,
+            ),
+            _review_issue_audit_details(
+                issue.issue_id,
+                review_issue_error_class(issue.issue_id),
+            ),
             cls="vibe-validation-copy",
         ),
         cls="vibe-validation-issue",
@@ -13017,6 +13128,8 @@ def _packet_review_field_label(field_key: str) -> str:
     )
     if normalized in labels:
         return labels[normalized]
+    if get_lang() == "bg":
+        return t_strict("batch.review_issue_field_fallback")
     display_key = normalized.rsplit(".", 1)[-1]
     return _humanize_snake_case_display(display_key) or normalized
 
@@ -14134,6 +14247,27 @@ def OcrVerificationPanel(
                 ),
                 Div(
                     Div(
+                        I(cls="bi bi-file-earmark-pdf pdf-preview-status-icon", aria_hidden="true"),
+                        Span(
+                            t("batch.pdf_preview_loading"),
+                            id=f"pdf-preview-message-{fid}",
+                            cls="pdf-preview-status-message",
+                        ),
+                        Button(
+                            t("batch.pdf_preview_retry"),
+                            type="button",
+                            cls="btn btn-sm btn-outline-primary pdf-preview-retry",
+                            data_file_id=str(fid),
+                            data_action="retry-pdf",
+                            hidden="hidden",
+                        ),
+                        id=f"pdf-preview-status-{fid}",
+                        cls="pdf-preview-status",
+                        role="status",
+                        aria_live="polite",
+                        data_pdf_preview_state="loading",
+                    ),
+                    Div(
                         Canvas(id=f"pdf-canvas-{fid}"),
                         id=f"pdf-canvas-inner-{fid}",
                         cls="pdf-canvas-inner",
@@ -14144,16 +14278,25 @@ def OcrVerificationPanel(
                 ),
                 Script(f"""
 // Global viewer registry — survives HTMX swaps, one entry per file_id
+if (!window.ensureBatchPdfViewer) {{
 window.__pdfViewers = window.__pdfViewers || {{}};
 
 (function() {{
     var fid = {fid};
-    var pdfUrl = '{pdf_url}';
+    var pane = document.getElementById('verify-pdf-pane-' + fid);
+    var pdfUrl = pane ? pane.getAttribute('data-pdf-url') : '';
+    var previewMessages = {{
+        loading: {json.dumps(t("batch.pdf_preview_loading"), ensure_ascii=False)},
+        notFound: {json.dumps(t("batch.pdf_preview_not_found"), ensure_ascii=False)},
+        unauthorized: {json.dumps(t("batch.pdf_preview_unauthorized"), ensure_ascii=False)},
+        corrupt: {json.dumps(t("batch.pdf_preview_corrupt"), ensure_ascii=False)},
+        runtime: {json.dumps(t("batch.pdf_preview_runtime_error"), ensure_ascii=False)},
+        render: {json.dumps(t("batch.pdf_preview_render_error"), ensure_ascii=False)}
+    }};
     var currentPage = 1;
     var pdfDoc = null;
     var loadPromise = null;
     var rendering = false;
-    var initStarted = false;
     var dpr = window.devicePixelRatio || 1;
     // fitScale: scale that fits page width in the viewer at 100% zoom
     var fitScale = 1.0;
@@ -14161,6 +14304,28 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     var zoomFactor = 1.0;
 
     function getScale() {{ return fitScale * zoomFactor; }}
+
+    function setPreviewState(state, message) {{
+        var status = document.getElementById('pdf-preview-status-' + fid);
+        var messageEl = document.getElementById('pdf-preview-message-' + fid);
+        var retry = status && status.querySelector('[data-action="retry-pdf"]');
+        var canvasInner = document.getElementById('pdf-canvas-inner-' + fid);
+        if (!status) return;
+        status.setAttribute('data-pdf-preview-state', state);
+        status.hidden = state === 'ready';
+        if (messageEl && message) messageEl.textContent = message;
+        if (retry) retry.hidden = state !== 'error';
+        if (canvasInner) canvasInner.hidden = state !== 'ready';
+    }}
+
+    function previewErrorMessage(err) {{
+        var status = err && Number(err.status);
+        var name = String((err && err.name) || '');
+        if (status === 404) return previewMessages.notFound;
+        if (status === 401 || status === 403) return previewMessages.unauthorized;
+        if (name === 'InvalidPDFException' || name === 'FormatError') return previewMessages.corrupt;
+        return previewMessages.render;
+    }}
 
     function viewerSize() {{
         var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
@@ -14217,7 +14382,7 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             // CSS size = visual size (without dpr factor)
             canvas.style.width  = Math.round(viewport.width  / dpr) + 'px';
             canvas.style.height = Math.round(viewport.height / dpr) + 'px';
-            page.render({{ canvasContext: ctx, viewport: viewport }}).promise.then(function() {{
+            return page.render({{ canvasContext: ctx, viewport: viewport }}).promise.then(function() {{
                 rendering = false;
                 var inputEl = document.getElementById('pdf-page-input-' + fid);
                 if (inputEl) {{
@@ -14228,19 +14393,34 @@ window.__pdfViewers = window.__pdfViewers || {{}};
                     window.syncBatchDetectedSegmentForPage(fid, num);
                 }}
                 updateZoomLabel();
-            }}).catch(function() {{ rendering = false; }});
-        }}).catch(function() {{ rendering = false; }});
+                setPreviewState('ready');
+            }});
+        }}).catch(function(err) {{
+            rendering = false;
+            setPreviewState('error', previewErrorMessage(err));
+        }});
     }}
 
     function ensurePdfLoaded() {{
         if (pdfDoc) return Promise.resolve(pdfDoc);
         if (loadPromise) return loadPromise;
-        if (typeof pdfjsLib === 'undefined') {{
-            return new Promise(function(resolve) {{
-                setTimeout(function() {{ resolve(ensurePdfLoaded()); }}, 100);
-            }});
+        setPreviewState('loading', previewMessages.loading);
+        if (
+            !pane ||
+            String(pane.getAttribute('data-pdf-file-id') || '') !== String(fid) ||
+            pane.getAttribute('data-pdf-url') !== pdfUrl
+        ) {{
+            var identityError = new Error(previewMessages.runtime);
+            identityError.name = 'PdfIdentityError';
+            setPreviewState('error', previewMessages.runtime);
+            return Promise.reject(identityError);
         }}
-        initStarted = true;
+        if (typeof pdfjsLib === 'undefined') {{
+            var runtimeError = new Error(previewMessages.runtime);
+            runtimeError.name = 'PdfJsRuntimeError';
+            setPreviewState('error', previewMessages.runtime);
+            return Promise.reject(runtimeError);
+        }}
         pdfjsLib.GlobalWorkerOptions.workerSrc =
             'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
         loadPromise = pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {{
@@ -14252,27 +14432,40 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             return pdf;
         }}).catch(function(err) {{
             loadPromise = null;
-            initStarted = false;
-            console.error('PDF.js error:', err);
+            setPreviewState('error', previewErrorMessage(err));
             throw err;
         }});
         return loadPromise;
     }}
 
-    function preloadViewer() {{
-        return ensurePdfLoaded().catch(function() {{}});
+    function initViewer() {{
+        return ensurePdfLoaded().then(function() {{
+            return resizeToContainer(false).then(function() {{ renderPage(currentPage); }});
+        }}).catch(function(err) {{
+            setPreviewState('error', previewErrorMessage(err));
+            return null;
+        }});
     }}
 
-    function initViewer() {{
-        ensurePdfLoaded().then(function() {{
-            resizeToContainer(false).then(function() {{ renderPage(currentPage); }});
-        }}).catch(function() {{}});
+    function retryViewer() {{
+        if (pdfDoc && typeof pdfDoc.destroy === 'function') pdfDoc.destroy();
+        pdfDoc = null;
+        loadPromise = null;
+        rendering = false;
+        setPreviewState('loading', previewMessages.loading);
+        return initViewer();
+    }}
+
+    function activateViewer() {{
+        window.__pendingPdfActivations = window.__pendingPdfActivations || {{}};
+        delete window.__pendingPdfActivations[String(fid)];
+        requestAnimationFrame(function() {{ initViewer(); }});
     }}
 
     // Register this viewer instance
     window.__pdfViewers[fid] = {{
         init:     function() {{ initViewer(); }},
-        preload:  function() {{ return preloadViewer(); }},
+        retry:    function() {{ return retryViewer(); }},
         resizeToContainer: function(renderAfter) {{ resizeToContainer(Boolean(renderAfter)); }},
         zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.10).toFixed(2), 5.0); updateZoomLabel(); resizeToContainer(true); }},
         zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.10).toFixed(2), 0.10); updateZoomLabel(); resizeToContainer(true); }},
@@ -14287,17 +14480,22 @@ window.__pdfViewers = window.__pdfViewers || {{}};
         }}
     }};
 
-    // Pane activation is coordinated by switchVerifyTab after inactive panes are
-    // hidden, so PDF.js never measures against a compressed thumbnail layout.
-    window.__pdfLazyInits = window.__pdfLazyInits || {{}};
-    window.__pdfLazyInits[{fid}] = function() {{ initViewer(); }};
+    document.addEventListener('batch:pdf-activate', function(event) {{
+        var activeFileId = event && event.detail ? event.detail.fileId : '';
+        if (String(activeFileId) === String(fid)) activateViewer();
+    }});
+    if (window.__pendingPdfActivations && window.__pendingPdfActivations[String(fid)]) {{
+        activateViewer();
+    }} else if (pane && pane.classList.contains('is-active') && pane.getAttribute('aria-hidden') === 'false') {{
+        activateViewer();
+    }}
 }})();
 
 // Single persistent delegation handler — registered once globally.
 if (!window.__pdfClickHandlerRegistered) {{
     window.__pdfClickHandlerRegistered = true;
     document.addEventListener('click', function(e) {{
-        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"]');
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"],[data-action="jump-page"],[data-action="retry-pdf"]');
         if (!btn) return;
         var fid = parseInt(btn.getAttribute('data-file-id'));
         var viewer = window.__pdfViewers && window.__pdfViewers[fid];
@@ -14308,6 +14506,7 @@ if (!window.__pdfClickHandlerRegistered) {{
         else if (action === 'prev-page') viewer.prevPage();
         else if (action === 'next-page') viewer.nextPage();
         else if (action === 'jump-page') viewer.jumpToPage(btn.getAttribute('data-page'));
+        else if (action === 'retry-pdf') viewer.retry();
     }}, false);
 }}
 
@@ -14334,33 +14533,6 @@ if (!window.__pdfPageInputHandlerRegistered) {{
         var viewer = window.__pdfViewers && window.__pdfViewers[fid];
         if (viewer) viewer.jumpToPage(input.value);
     }}, false);
-}}
-
-if (!window.__pdfPrefetchRegistered) {{
-    window.__pdfPrefetchRegistered = true;
-    window.__prefetchBatchPdfViewers = function(activeFileId) {{
-        var viewers = window.__pdfViewers || {{}};
-        var ids = Object.keys(viewers).filter(function(id) {{ return String(id) !== String(activeFileId); }});
-        var schedule = window.requestIdleCallback || function(cb) {{ return setTimeout(cb, 120); }};
-        if (window.__pdfPrefetchRunning) return;
-        window.__pdfPrefetchRunning = true;
-        function preloadNext(index) {{
-            if (index >= Math.min(ids.length, 3)) {{
-                window.__pdfPrefetchRunning = false;
-                return;
-            }}
-            schedule(function() {{
-                var viewer = viewers[ids[index]];
-                var result = viewer && typeof viewer.preload === 'function'
-                    ? viewer.preload()
-                    : Promise.resolve();
-                Promise.resolve(result).finally(function() {{
-                    setTimeout(function() {{ preloadNext(index + 1); }}, 250);
-                }});
-            }}, {{ timeout: 800 + index * 250 }});
-        }}
-        preloadNext(0);
-    }};
 }}
 
 if (!window.__pdfResizeHandlerRegistered) {{
@@ -14414,12 +14586,21 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         document.addEventListener('mouseleave', function() {{ isDragging = false; }}, false);
     }})();
 }}
+}}
 """),
                 cls=f"pdf-viewer-wrapper {pane_cls}",
                 id=f"verify-pdf-pane-{fid}",
                 hidden=None if is_active_pane else "hidden",
                 aria_hidden="false" if is_active_pane else "true",
                 data_pdf_pane="true",
+                data_pdf_file_id=str(fid),
+                data_pdf_url=pdf_url,
+                data_pdf_message_loading=t("batch.pdf_preview_loading"),
+                data_pdf_message_not_found=t("batch.pdf_preview_not_found"),
+                data_pdf_message_unauthorized=t("batch.pdf_preview_unauthorized"),
+                data_pdf_message_corrupt=t("batch.pdf_preview_corrupt"),
+                data_pdf_message_runtime=t("batch.pdf_preview_runtime_error"),
+                data_pdf_message_render=t("batch.pdf_preview_render_error"),
             )
         else:
             pane = Div(

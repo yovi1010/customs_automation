@@ -6,7 +6,7 @@
         "missing_information": [
           "package.package_count",
           "reviewer_decision_required",
-          "taric_applicability"
+          "taric_duty"
         ],
         "status": "requires_input"
       }
@@ -41,12 +41,14 @@
       "completeness.decl-line-001.classification.approval",
       "completeness.decl-line-001.origin.action.origin:agreement_selection",
       "completeness.decl-line-001.origin.evidence",
+      "completeness.shipment.shipment.valuation",
       "filing.origin.decl-line-001.0",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
       "packet_consistency:origin_proof_limitation:atr_without_origin_proof",
       "filing.taric_ntm.decl-line-001.0",
       "taric_enrichment:missing:effective_date:decl-line-001",
-      "filing.valuation.decl-line-001.0"
+      "filing.valuation.decl-line-001.0",
+      "filing.valuation.decl-line-001.1"
     ],
     "status": "blocked"
   },
@@ -137,7 +139,7 @@
   "duty_treatment": [
     {
       "duty_amount": null,
-      "duty_due_final": "0.00",
+      "duty_due_final": null,
       "duty_due_provisional": null,
       "duty_rate": null,
       "duty_rate_mfn": "0",
@@ -150,10 +152,10 @@
       "preference_needs_review": true,
       "preferential_origin_country": null,
       "preferential_origin_statement": null,
-      "review_required": false,
+      "review_required": true,
       "route": "customs_union",
-      "status": "selected",
-      "treatment_basis": "EU_TR_CUSTOMS_UNION_ATR",
+      "status": "requires_review",
+      "treatment_basis": "UNRESOLVED_DUTY_RATE",
       "why_not_preferential": "Preferential origin was not used; A.TR movement/free-circulation treatment was evaluated separately from product origin."
     }
   ],
@@ -272,6 +274,43 @@
       "base_duty_rate": null,
       "blocking_action_count": 0,
       "candidate_duty_rate": null,
+      "component_statuses": {
+        "calculation": {
+          "reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
+          "source": "",
+          "source_retrieved_at": null,
+          "source_version": "",
+          "status": "not_checked"
+        },
+        "duty_expression": {
+          "reason": "",
+          "source": "",
+          "source_retrieved_at": null,
+          "source_version": "",
+          "status": "not_checked"
+        },
+        "measure_conditions": {
+          "reason": "",
+          "source": "",
+          "source_retrieved_at": null,
+          "source_version": "",
+          "status": "not_checked"
+        },
+        "ntm": {
+          "reason": "",
+          "source": "",
+          "source_retrieved_at": null,
+          "source_version": "",
+          "status": "not_checked"
+        },
+        "primary_measure_discovery": {
+          "reason": "",
+          "source": "",
+          "source_retrieved_at": null,
+          "source_version": "",
+          "status": "not_checked"
+        }
+      },
       "discovery_status": "not_checked",
       "effective_duty_rate": null,
       "failure_reason": "TARIC/NTM enrichment was not checked because mandatory regulatory context is missing: effective date.",
@@ -282,7 +321,7 @@
     }
   ],
   "valuation_worksheet": {
-    "can_approve": true,
+    "can_approve": false,
     "currency": "EUR",
     "declaration_currency": "BGN",
     "declaration_exchange_rate": "1.95583",
@@ -331,6 +370,11 @@
         "action_id": "docbundle-c4d32de1eb54:charge:invoice-value",
         "blocking": false,
         "field_path": "invoice.goods_value"
+      },
+      {
+        "action_id": "docbundle-c4d32de1eb54:charge:freight-to-border",
+        "blocking": true,
+        "field_path": "valuation.freight_amount"
       },
       {
         "action_id": "decl-line-001:cascade_review_required",

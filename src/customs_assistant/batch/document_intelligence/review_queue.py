@@ -9,14 +9,15 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from customs_assistant.batch.document_intelligence.review_corrections import (
+    MAX_CORRECTION_SOURCE_EXCERPT_CHARS,
     HumanCorrectionEvent,
     HumanCorrectionType,
-    MAX_CORRECTION_SOURCE_EXCERPT_CHARS,
 )
 from customs_assistant.batch.document_intelligence.review_summary import (
     PACKET_REVIEW_ISSUE_SECTION_ORDER,
     PacketReviewIssueSection,
     route_packet_review_issue,
+    stable_packet_review_issue_code,
 )
 from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationIssue,
@@ -588,13 +589,68 @@ def _dedupe_review_queue_items(
     indexed_items: list[tuple[int, ReviewQueueItem]],
 ) -> list[tuple[int, ReviewQueueItem]]:
     deduped: list[tuple[int, ReviewQueueItem]] = []
-    seen: set[str] = set()
+    identity_indexes: dict[
+        tuple[
+            str,
+            str,
+            tuple[str, ...],
+            tuple[str, ...],
+            tuple[tuple[str, tuple[int, ...], str, str], ...],
+        ],
+        int,
+    ] = {}
     for source_index, item in indexed_items:
-        if item.issue_id in seen:
+        identity = _review_queue_item_identity(item)
+        existing_index = identity_indexes.get(identity)
+        if existing_index is not None:
+            existing_source_index, existing = deduped[existing_index]
+            evidence_snippets = list(
+                dict.fromkeys([*existing.evidence_snippets, *item.evidence_snippets])
+            )
+            deduped[existing_index] = (
+                existing_source_index,
+                existing.model_copy(update={"evidence_snippets": evidence_snippets}),
+            )
             continue
-        seen.add(item.issue_id)
+        identity_indexes[identity] = len(deduped)
         deduped.append((source_index, item))
     return deduped
+
+
+def _review_queue_item_identity(
+    item: ReviewQueueItem,
+) -> tuple[
+    str,
+    str,
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[tuple[str, tuple[int, ...], str, str], ...],
+]:
+    """Return deterministic issue, document, field/row, and source identity."""
+
+    references = tuple(
+        sorted(
+            (
+                reference.document.strip().casefold(),
+                tuple(reference.page_range),
+                reference.field_key.strip().casefold(),
+                reference.line_id.strip().casefold(),
+            )
+            for reference in item.source_references
+        )
+    )
+    return (
+        stable_packet_review_issue_code(item.issue_id),
+        item.issue_id.partition(":")[2].strip().casefold(),
+        tuple(
+            sorted(
+                document.strip().casefold()
+                for document in item.affected_documents
+            )
+        ),
+        tuple(sorted(field.strip().casefold() for field in item.field_keys)),
+        references,
+    )
 
 
 def _review_queue_item_sort_key(

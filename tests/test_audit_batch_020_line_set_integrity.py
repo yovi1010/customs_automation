@@ -476,6 +476,15 @@ async def test_pipeline_preserves_five_rows_and_publishes_four_stage_audit() -> 
         bundle=bundle,
         created_at=datetime(2026, 7, 14, tzinfo=UTC),
     )
+    current = ledger.current_snapshot
+    ledger = ledger.approve(
+        snapshot_id=current.snapshot_id,
+        expected_sha256=current.content_sha256,
+        actor_id="reviewer",
+        owner_id="reviewer",
+        reason="Reviewed SET7 rows are complete.",
+        approved_at=datetime(2026, 7, 14, tzinfo=UTC),
+    )
     job = BatchJob(
         job_id=bundle.bundle_id,
         owner_id="reviewer",
@@ -513,8 +522,18 @@ def test_repeated_normalization_keeps_order_ids_and_hash() -> None:
     assert first_snapshot == second_snapshot
 
 
-def test_packet_approval_preserves_typed_review_line_set() -> None:
+def test_packet_approval_preserves_typed_review_line_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """Approval-only revisions retain the immutable reviewed line-set audit."""
+
+    from types import SimpleNamespace
+
+    import app.routes.batch_review_surface as review_route
+
+    monkeypatch.setattr(
+        review_route,
+        "build_material_approval_gate",
+        lambda _job: SimpleNamespace(can_approve=True, blockers=()),
+    )
 
     bundle = _set7_bundle()
     ledger, log = initialize_packet_review_state(

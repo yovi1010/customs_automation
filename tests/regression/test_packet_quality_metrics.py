@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from customs_assistant.testing.packet_corpus import BinaryCounts, wilson_interval
+from customs_assistant.testing.packet_corpus import (
+    BinaryCounts,
+    CorpusPrediction,
+    evaluate_corpus,
+    load_corpus_manifest,
+    wilson_interval,
+)
 
 
 def test_binary_counts_use_exact_hand_calculated_precision_and_recall() -> None:
@@ -52,3 +58,19 @@ def test_wilson_interval_and_zero_denominator_are_explicit() -> None:
 def test_wilson_interval_is_clamped_at_probability_boundaries() -> None:
     assert wilson_interval(0, 74)[0] == 0.0
     assert wilson_interval(74, 74)[1] == 1.0
+
+
+def test_source_anchor_validity_has_an_exact_expected_observation_denominator() -> None:
+    manifest = load_corpus_manifest("tests/fixtures/packet_corpus/manifest.json")
+    packet = manifest.packets[0]
+    prediction = CorpusPrediction.from_expected(packet)
+    prediction.source_refs.pop(next(iter(prediction.source_refs)))
+
+    report = evaluate_corpus(
+        manifest.model_copy(update={"packets": [packet]}, deep=True),
+        [prediction],
+    )
+
+    metric = report.metrics["source_anchor_validity"]
+    assert metric.denominator == len(packet.expected_facts) + len(packet.expected_rows) + len(packet.expected_issues)
+    assert metric.numerator == metric.denominator - 1

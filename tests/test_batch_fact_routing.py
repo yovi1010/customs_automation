@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from customs_assistant.batch.classification import BatchClassifier
-from customs_assistant.batch.document_intelligence import DocumentReconciler
+from customs_assistant.batch.document_intelligence import DocumentReconciler, DocumentType
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
@@ -211,6 +211,28 @@ def test_document_intelligence_named_place_maps_to_supporting_context() -> None:
     assert bundle.valuation_evidence.named_place is not None
     assert context.incoterm_mentioned == "CIF"
     assert context.incoterm_named_place == "Burgas"
+
+
+def test_logistics_fields_remain_in_transport_and_package_groups() -> None:
+    """Supporting logistics evidence must not become a declaration goods row."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        (
+            "BILL OF LADING\nB/L NO: BL/ROUTING/004\n"
+            "VESSEL: MV EXAMPLE\nCONTAINER NO: ABCD1234567\n"
+            "SHIPMENT TOTAL | 404 PACKAGES | GROSS WEIGHT: 54,838 KG"
+        ),
+        filename="transport.pdf",
+        source_type="synthetic_ocr",
+        document_type_override=DocumentType.BILL_OF_LADING,
+    )
+
+    facts = bundle.declaration_facts
+    assert facts.reference_numbers.transport_reference is not None
+    assert facts.transport.vessel_or_vehicle is not None
+    assert facts.transport.container_numbers
+    assert facts.packages.package_count is not None
+    assert facts.goods.lines == []
 
 
 @pytest.mark.asyncio

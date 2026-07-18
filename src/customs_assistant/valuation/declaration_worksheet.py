@@ -133,6 +133,8 @@ class DeclarationValuationChargeDecision(BaseModel):
         association_status: Whether the source is linked, ambiguous, or
             explicitly excluded from that transaction.
         association_reason: Source-backed reason for the association status.
+        amount_semantic_level: Economic meaning of the source amount.
+        inclusion_decision: Explicit treatment applied to this amount.
     """
 
     charge_id: str = Field(min_length=1)
@@ -169,6 +171,14 @@ class DeclarationValuationChargeDecision(BaseModel):
     transaction_id: str = ""
     association_status: ValuationChargeAssociationStatus = "review_required"
     association_reason: str = "Transaction association has not been checked."
+    amount_semantic_level: Literal[
+        "transaction_value",
+        "premium_or_cost",
+        "insured_value",
+        "service_charge",
+        "other",
+    ] = "other"
+    inclusion_decision: Literal["pending", "include", "exclude", "already_included"] = "pending"
 
     @model_validator(mode="after")
     def populate_dual_base_compatibility(self) -> DeclarationValuationChargeDecision:
@@ -407,6 +417,7 @@ class DeclarationValuationShipmentInput(BaseModel):
         "confirmed_zero",
         "premium_observed",
         "included_in_price",
+        "excluded",
         "missing",
         "needs_review",
     ] = "missing"

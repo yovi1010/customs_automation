@@ -2038,6 +2038,9 @@ def _taric_enrichment_state(job: BatchJob) -> list[JsonDict]:
                 "effective_duty_rate": enrichment.effective_duty_rate,
                 "blocking_action_count": enrichment.blocking_action_count,
                 "failure_reason": enrichment.failure_reason,
+                "component_statuses": enrichment.component_statuses.model_dump(
+                    mode="json"
+                ),
                 "alternative_candidate_codes": [
                     _digits(code) for code in enrichment.alternative_candidate_codes
                 ],

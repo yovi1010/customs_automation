@@ -181,7 +181,9 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
 ) -> None:
     """The production routes should export only after every durable review gate."""
     from datetime import UTC, datetime
+    from types import SimpleNamespace
 
+    import app.routes.batch_review_surface as review_route
     from customs_assistant.batch.document_intelligence.models import DocumentBundle
     from customs_assistant.batch.document_intelligence.review_commands import (
         PacketReviewCommandLog,
@@ -318,6 +320,15 @@ def test_bg415a_route_happy_path_create_approve_acknowledge_download(
         main_module,
         "_bg415a_metadata_profile_payload_for_job",
         build_metadata_once,
+    )
+    monkeypatch.setattr(
+        review_route,
+        "build_material_approval_gate",
+        lambda _job: SimpleNamespace(
+            status=SimpleNamespace(value="ready"),
+            blockers=(),
+            can_approve=True,
+        ),
     )
 
     # Every authoritative review action below goes through the same public

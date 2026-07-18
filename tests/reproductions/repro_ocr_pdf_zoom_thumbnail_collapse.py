@@ -48,9 +48,9 @@ def main() -> None:
     assert 'hidden="hidden" aria-hidden="true" data-pdf-pane="true" id="verify-pdf-pane-102"' in html
     assert "requestAnimationFrame(function() {{ initViewer(); }});" not in route_source
     assert "resizeToContainer" in route_source
-    assert "preload:  function() {{ return preloadViewer(); }}," in route_source
-    assert "window.__prefetchBatchPdfViewers" in route_source
-    assert "viewer.resizeToContainer" in main_source
+    assert "retry:    function() {{ return retryViewer(); }}," in route_source
+    assert "document.addEventListener('batch:pdf-activate'" in route_source
+    assert "new CustomEvent('batch:pdf-activate'" in main_source
 
 
 if __name__ == "__main__":

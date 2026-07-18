@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -90,6 +91,7 @@ _ORIGIN_FIELD_KEYS = {
 _TRANSPORT_FIELD_KEYS = {
     "reference.transport_reference",
 }
+_ISSUE_CODE_RE = re.compile(r"[^a-z0-9_]+")
 
 
 class PacketReviewIssueCard(BaseModel):
@@ -116,6 +118,41 @@ class PacketReviewIssueCard(BaseModel):
     evidence_snippets: list[str] = Field(default_factory=list)
     suggested_action: str = ""
     section: PacketReviewIssueSection
+
+
+def stable_packet_review_issue_code(issue_id: str) -> str:
+    """Return the normalized issue family used by localization and deduplication."""
+
+    raw_code = issue_id.partition(":")[0].strip().casefold().replace("-", "_")
+    normalized = _ISSUE_CODE_RE.sub("_", raw_code).strip("_")
+    return normalized or "validation_issue"
+
+
+def packet_review_issue_identity(
+    card: PacketReviewIssueCard,
+) -> tuple[str, str, str, str, tuple[int, ...]]:
+    """Return a source-aware identity that retains distinct review evidence."""
+
+    return (
+        stable_packet_review_issue_code(card.issue_id),
+        card.issue_id.partition(":")[2].strip().casefold(),
+        card.document.strip().casefold(),
+        card.field_key.strip().casefold(),
+        tuple(card.page_range),
+    )
+
+
+def review_issue_error_class(issue_id: str) -> str:
+    """Return a safe error class without preserving exception text."""
+
+    normalized = issue_id.strip().casefold()
+    if "schema" in normalized:
+        return "SchemaValidationError"
+    if "pydantic" in normalized:
+        return "PydanticValidationError"
+    if normalized.startswith("field_verification:"):
+        return "FieldVerificationIssue"
+    return "DocumentValidationIssue"
 
 
 class PacketReviewIssueSectionSummary(BaseModel):
@@ -252,7 +289,23 @@ def _build_packet_review_issue_cards(
 ) -> list[PacketReviewIssueCard]:
     """Return issue cards sorted by section, severity, then source order."""
 
-    indexed_cards = [(index, _packet_review_issue_card_from_validation(issue)) for index, issue in enumerate(issues)]
+    indexed_cards: list[tuple[int, PacketReviewIssueCard]] = []
+    identity_indexes: dict[tuple[str, str, str, str, tuple[int, ...]], int] = {}
+    for index, issue in enumerate(issues):
+        card = _packet_review_issue_card_from_validation(issue)
+        identity = packet_review_issue_identity(card)
+        existing_index = identity_indexes.get(identity)
+        if existing_index is None:
+            identity_indexes[identity] = len(indexed_cards)
+            indexed_cards.append((index, card))
+            continue
+
+        source_index, existing = indexed_cards[existing_index]
+        merged_snippets = list(dict.fromkeys([*existing.evidence_snippets, *card.evidence_snippets]))
+        indexed_cards[existing_index] = (
+            source_index,
+            existing.model_copy(update={"evidence_snippets": merged_snippets}),
+        )
     return [
         card
         for _, card in sorted(
@@ -361,9 +414,17 @@ def build_packet_review_summary(
         status=packet_review_status_from_validation(report),
         validation_status=report.status,
         can_process=report.can_process,
-        issue_count=len(report.issues),
-        blocking_issue_count=report.blocking_issue_count,
-        review_issue_count=report.review_issue_count,
+        issue_count=len(issue_cards),
+        blocking_issue_count=(
+            sum(card.severity == DocumentValidationSeverity.BLOCKING for card in issue_cards)
+            if report.issues
+            else report.blocking_issue_count
+        ),
+        review_issue_count=(
+            sum(card.severity == DocumentValidationSeverity.REVIEW_REQUIRED for card in issue_cards)
+            if report.issues
+            else report.review_issue_count
+        ),
         requires_primary_invoice_confirmation=(report.requires_primary_invoice_confirmation),
         document_checklist=report.document_checklist.model_copy(deep=True),
         issues=issue_cards,

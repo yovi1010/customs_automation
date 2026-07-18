@@ -482,6 +482,12 @@ _CERTIFICATE_ORIGIN_GOODS_COLUMNS = [
     _column("description", "Goods description", required=True, material=True),
     _column("quantity", "Quantity", ReviewFieldType.QUANTITY, material=True),
     _column("unit", "Unit", material=True),
+    _column("invoice_reference", "Invoice reference", ReviewFieldType.IDENTIFIER, material=True),
+    _column("package_count", "Packages", ReviewFieldType.QUANTITY, material=True),
+    _column("package_form", "Package form", material=True),
+    _column("net_weight", "Net weight", ReviewFieldType.QUANTITY, material=True),
+    _column("gross_weight", "Gross weight", ReviewFieldType.QUANTITY, material=True),
+    _column("weight_unit", "Weight unit", material=True),
     _column("origin_country", "Origin country", ReviewFieldType.COUNTRY, required=True, material=True),
     _column("document_hs_code", "Printed HS/CN", ReviewFieldType.IDENTIFIER, material=True),
     _column("certificate_reference", "Certificate reference", ReviewFieldType.IDENTIFIER, material=True),
@@ -573,6 +579,91 @@ _TRANSPORT_FIELDS = [
 ]
 
 
+_INSURANCE_FIELDS = [
+    _field(
+        "insurance.insured_value",
+        "Insured value (coverage limit)",
+        ReviewFieldType.MONEY,
+        material=True,
+        section=ReviewUiSection.TOTALS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insured_value",
+    ),
+    _field(
+        "insurance.premium_or_cost",
+        "Insurance premium / cost",
+        ReviewFieldType.MONEY,
+        material=True,
+        section=ReviewUiSection.TOTALS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_premium_or_cost",
+    ),
+    _field(
+        "currency.insurance_currency",
+        "Insurance currency",
+        ReviewFieldType.CURRENCY,
+        material=True,
+        section=ReviewUiSection.TOTALS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_currency",
+    ),
+    _field(
+        "insurance.coverage_start",
+        "Coverage start",
+        ReviewFieldType.DATE,
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_coverage_start",
+    ),
+    _field(
+        "insurance.invoice_reference",
+        "Invoice reference",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_invoice_reference",
+    ),
+    _field(
+        "insurance.shipment_reference",
+        "Shipment reference",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.SUMMARY,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_shipment_reference",
+    ),
+    _field(
+        "insurance.insured_party",
+        "Insured party",
+        section=ReviewUiSection.PARTIES,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insured_party",
+    ),
+    _field(
+        "insurance.goods_description",
+        "Insured goods",
+        section=ReviewUiSection.GOODS,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insured_goods",
+    ),
+    _field(
+        "insurance.route_from",
+        "Coverage route from",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_route_from",
+    ),
+    _field(
+        "insurance.route_to",
+        "Coverage route to",
+        section=ReviewUiSection.TRANSPORT,
+        source_priority=[DocumentType.INSURANCE_CERTIFICATE],
+        form_field="field_insurance_route_to",
+    ),
+]
+
+
 _PACKING_FIELDS = [
     _field(
         "reference.invoice_number",
@@ -636,6 +727,14 @@ _PACKING_FIELDS = [
         section=ReviewUiSection.PACKING,
         source_priority=[DocumentType.PACKING_LIST],
         form_field="field_net_weight",
+    ),
+    _field(
+        "package.weight_unit",
+        "Weight unit",
+        material=True,
+        section=ReviewUiSection.PACKING,
+        source_priority=[DocumentType.PACKING_LIST, DocumentType.BILL_OF_LADING, DocumentType.CMR],
+        form_field="field_weight_unit",
     ),
     _field(
         "package.package_form",
@@ -829,6 +928,15 @@ _ORIGIN_FIELDS = [
 
 _CERTIFICATE_ORIGIN_HEADER_FIELDS = [
     _field(
+        "reference.invoice_number",
+        "Invoice reference",
+        ReviewFieldType.IDENTIFIER,
+        material=True,
+        section=ReviewUiSection.ORIGIN,
+        source_priority=[DocumentType.CERTIFICATE_OF_ORIGIN],
+        form_field="field_origin_invoice_reference",
+    ),
+    _field(
         "certificate.reference",
         "Certificate reference",
         ReviewFieldType.IDENTIFIER,
@@ -995,6 +1103,18 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         title="Transport document",
         fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
     ),
+    DocumentType.NOTICE_OF_ARRIVAL: DocumentReviewSchema(
+        document_type=DocumentType.NOTICE_OF_ARRIVAL,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Notice of arrival",
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+    ),
+    DocumentType.DISPATCH_INSTRUCTION: DocumentReviewSchema(
+        document_type=DocumentType.DISPATCH_INSTRUCTION,
+        role=DocumentRole.SUPPORTING_TRANSPORT,
+        title="Dispatch instruction",
+        fields=[*_TRANSPORT_FIELDS, *_TRANSPORT_GOODS_FIELDS, *_PACKING_FIELDS],
+    ),
     DocumentType.BILL_OF_LADING: DocumentReviewSchema(
         document_type=DocumentType.BILL_OF_LADING,
         role=DocumentRole.SUPPORTING_TRANSPORT,
@@ -1017,7 +1137,7 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         document_type=DocumentType.INSURANCE_CERTIFICATE,
         role=DocumentRole.SUPPORTING_VALUATION,
         title="Insurance certificate",
-        fields=_TRANSPORT_FIELDS,
+        fields=_INSURANCE_FIELDS,
     ),
     DocumentType.PACKING_LIST: DocumentReviewSchema(
         document_type=DocumentType.PACKING_LIST,
@@ -1114,6 +1234,12 @@ _SCHEMAS: dict[DocumentType, DocumentReviewSchema] = {
         title="Inspection certificate",
         fields=_INSPECTION_TECHNICAL_FIELDS,
         line_item_columns=_TECHNICAL_ANALYSIS_LINE_COLUMNS,
+    ),
+    DocumentType.HEALTH_CERTIFICATE: DocumentReviewSchema(
+        document_type=DocumentType.HEALTH_CERTIFICATE,
+        role=DocumentRole.SUPPORTING_GOODS_DETAIL,
+        title="Health certificate",
+        fields=_INSPECTION_TECHNICAL_FIELDS,
     ),
     DocumentType.PAYMENT_ORDER: DocumentReviewSchema(
         document_type=DocumentType.PAYMENT_ORDER,
