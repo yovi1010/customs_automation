@@ -1087,15 +1087,34 @@ def _refresh_runtime_readiness() -> ProductionReadinessReport | None:
     try:
         report = build_production_readiness_sync(environment=_DEPLOYMENT_ENVIRONMENT)
     except Exception as exc:
+        failed_at = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+        error_class = _safe_runtime_readiness_error_class(exc)
         with _runtime_readiness_lock:
-            _runtime_readiness_report = None
+            previous = _runtime_readiness_report
+            _runtime_readiness_report = (
+                previous.stale_after_failure(
+                    failed_at=failed_at,
+                    error_class=error_class,
+                )
+                if previous is not None
+                else None
+            )
+            stale_report = _runtime_readiness_report
         health_registry.record(
             "platform.readiness",
             HealthStatus.FAILING,
-            message="Runtime readiness report is unavailable.",
+            message=(
+                "Runtime readiness refresh failed; the last successful report is stale."
+                if stale_report is not None
+                else "Runtime readiness report is unavailable."
+            ),
+            metadata={
+                "error_class": error_class,
+                "stale_report_available": stale_report is not None,
+            },
         )
         log_safe_event(logger, logging.WARNING, "app.runtime_readiness_refresh_failed", error=exc)
-        return None
+        return stale_report
     with _runtime_readiness_lock:
         previous = _runtime_readiness_report
         publish_production_readiness(report, previous=previous)
@@ -1108,6 +1127,15 @@ def _refresh_runtime_readiness() -> ProductionReadinessReport | None:
         len(report.degraded_components),
     )
     return report
+
+
+def _safe_runtime_readiness_error_class(exc: BaseException) -> str:
+    """Return a bounded exception class label without its sensitive message."""
+
+    error_class = type(exc).__name__
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", error_class):
+        return error_class
+    return "UnexpectedError"
 
 
 def _current_runtime_readiness() -> ProductionReadinessReport | None:
@@ -3570,7 +3598,12 @@ def get_runtime_readiness():
     report = _current_runtime_readiness()
     if report is None:
         return JSONResponse(
-            {"status": "unavailable", "production_ready": False},
+            {
+                "status": "unavailable",
+                "freshness": "unavailable",
+                "last_checked_at": None,
+                "production_ready": False,
+            },
             status_code=503,
             headers={"Cache-Control": "no-store"},
         )

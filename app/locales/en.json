@@ -17,8 +17,14 @@
         "degraded": {
             "title": "Production capabilities need attention",
             "impact": "Related extraction, classification, origin, regulatory, or export results may be incomplete.",
-            "components_label": "Unavailable or degraded capabilities",
+            "components_label": "Runtime capabilities",
             "action": "Review the affected outputs and restore the listed capabilities before production use."
+        },
+        "stale": {
+            "title": "Capability readiness is stale",
+            "impact": "The latest refresh failed; component states below are from the last successful check.",
+            "action": "Treat affected automated results as degraded until readiness refresh succeeds.",
+            "last_checked_label": "Last successful check:"
         },
         "unavailable": {
             "title": "Capability readiness is unavailable",
@@ -29,6 +35,12 @@
             "title": "Production capabilities available",
             "impact": "Required runtime capability checks passed.",
             "action": "Continue with normal reviewer validation."
+        },
+        "component_status": {
+            "available": "Available",
+            "unavailable": "Unavailable",
+            "degraded_impact": "Automated results that depend on this capability may be incomplete.",
+            "degraded_action": "Review affected outputs and restore this capability."
         },
         "component": {
             "product_master": "Product master",

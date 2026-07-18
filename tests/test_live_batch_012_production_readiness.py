@@ -23,6 +23,7 @@ from customs_assistant.core.config import (
 from customs_assistant.core.startup_diagnostics import (
     PRODUCTION_READINESS_COMPONENTS,
     ProductionReadinessMode,
+    RuntimeReadinessFreshness,
     StartupComponent,
     StartupComponentStatus,
     StartupDiagnosticItem,
@@ -34,6 +35,7 @@ from customs_assistant.core.startup_diagnostics import (
     _inspect_schema_release,
     _inspect_taric_content,
     build_production_readiness,
+    build_production_readiness_sync,
 )
 from customs_assistant.observability.models import HealthStatus
 
@@ -63,6 +65,28 @@ def test_development_mode_preserves_explicit_or_fallback_secret(
     assert validate_session_secret("development", "local-override") == "local-override"
     with pytest.raises(ValueError, match="CUSTOMS_ENV"):
         resolve_deployment_environment("prd-typo")
+
+
+@pytest.mark.asyncio
+async def test_sync_production_readiness_builder_works_inside_running_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sync compatibility wrapper resolves safely from async callers."""
+
+    expected = _diagnostics_with_statuses({})
+
+    async def available_diagnostics(**_kwargs: object) -> StartupDiagnosticsReport:
+        return expected
+
+    monkeypatch.setattr(
+        "customs_assistant.core.startup_diagnostics.build_startup_diagnostics",
+        available_diagnostics,
+    )
+
+    report = build_production_readiness_sync(environment="prod")
+
+    assert report.freshness is RuntimeReadinessFreshness.CURRENT
+    assert report.last_checked_at == expected.generated_at
 
 
 @pytest.mark.asyncio

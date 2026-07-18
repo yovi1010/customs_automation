@@ -15,7 +15,11 @@ from customs_assistant.core.config import DeploymentEnvironment
 from customs_assistant.core.startup_diagnostics import (
     ProductionReadinessMode,
     ProductionReadinessReport,
+    PublicStartupDiagnosticItem,
+    RuntimeReadinessFreshness,
     StartupComponent,
+    StartupComponentStatus,
+    StartupDiagnosticSeverity,
 )
 
 
@@ -168,3 +172,47 @@ def test_unavailable_report_fails_visible_without_internal_details(
     assert 'role="alert"' in html
     assert expected_title in html
     assert "traceback" not in html.casefold()
+
+
+def test_stale_banner_lists_each_component_and_last_successful_check() -> None:
+    """Stale results name component state, reviewer impact, action, and age."""
+
+    set_lang("en")
+    checked_at = datetime(2026, 7, 17, 12, 30, tzinfo=UTC)
+    report = ProductionReadinessReport(
+        generated_at=checked_at,
+        last_checked_at=checked_at,
+        environment=DeploymentEnvironment.PRODUCTION,
+        mode=ProductionReadinessMode.DEGRADED_REVIEW,
+        production_ready=False,
+        freshness=RuntimeReadinessFreshness.STALE,
+        refresh_failed_at=datetime(2026, 7, 17, 13, tzinfo=UTC),
+        refresh_error_class="RuntimeError",
+        components=(
+            PublicStartupDiagnosticItem(
+                component=StartupComponent.OCR,
+                status=StartupComponentStatus.AVAILABLE,
+                severity=StartupDiagnosticSeverity.OPTIONAL,
+                required=True,
+            ),
+            PublicStartupDiagnosticItem(
+                component=StartupComponent.ORIGIN_INDEX,
+                status=StartupComponentStatus.ERROR,
+                severity=StartupDiagnosticSeverity.BLOCKING,
+                required=True,
+            ),
+        ),
+        degraded_components=(StartupComponent.ORIGIN_INDEX,),
+    )
+
+    html = to_xml(RuntimeReadinessBanner(report))
+
+    assert 'data-readiness-mode="stale"' in html
+    assert "Last successful check: 2026-07-17 12:30 UTC" in html
+    assert "Document OCR service" in html
+    assert "Available" in html
+    assert "Origin rules index" in html
+    assert "Unavailable" in html
+    assert "Review impact:" in html
+    assert "Reviewer action:" in html
+    assert "private" not in html.casefold()
