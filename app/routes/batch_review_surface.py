@@ -597,6 +597,16 @@ def _current_system_customs_values(
             worksheet.declaration_currency if worksheet.total_customs_value_declaration_currency is not None else "EUR"
         )
         values[PriorCustomsOutputField.TAX_BASE] = f"{customs_value} {currency}"
+        duty_amount = (
+            worksheet.total_duty_amount_declaration_currency
+            if worksheet.total_duty_amount_declaration_currency is not None
+            else worksheet.total_duty_amount_eur
+        )
+        duty_currency = (
+            worksheet.declaration_currency if worksheet.total_duty_amount_declaration_currency is not None else "EUR"
+        )
+        if duty_amount is not None:
+            values[PriorCustomsOutputField.DUTY_AMOUNT] = f"{duty_amount} {duty_currency}"
     return values
 
 

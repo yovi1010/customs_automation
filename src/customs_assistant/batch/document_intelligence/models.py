@@ -335,6 +335,7 @@ class PriorCustomsOutputField(StrEnum):
     COMMODITY_CODE = "commodity_code"
     DECLARATION_DATE = "declaration_date"
     DUTY_RATE = "duty_rate"
+    DUTY_AMOUNT = "duty_amount"
     TAX_RATE = "tax_rate"
     TAX_BASE = "tax_base"
     TAX_AMOUNT = "tax_amount"
@@ -370,6 +371,7 @@ class PriorCustomsOutputValue(BaseModel):
             PriorCustomsOutputField.TAX_RATE,
         }
         money_fields = {
+            PriorCustomsOutputField.DUTY_AMOUNT,
             PriorCustomsOutputField.TAX_BASE,
             PriorCustomsOutputField.TAX_AMOUNT,
         }

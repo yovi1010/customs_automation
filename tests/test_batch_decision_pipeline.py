@@ -58,9 +58,15 @@ from customs_assistant.batch.document_intelligence.validation import (
     DocumentValidationReport,
     DocumentValidationStatus,
 )
-from customs_assistant.batch.models import BatchJob, JobStatus, UploadedInvoice
+from customs_assistant.batch.models import BatchJob, JobStatus, ProcessedLineItem, UploadedInvoice
 from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.batch.taric_enrichment import (
+    DeclarationTaricEnrichment,
+    TaricReviewComponentStatus,
+    TaricReviewComponentStatuses,
+)
 from customs_assistant.core.models import ConfidenceLevel, ValuationResult
+from customs_assistant.core.regulatory_context import TaricRegulatoryContext
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationShipmentInput
 
 from .batch_set1_helpers import (
@@ -166,6 +172,89 @@ def test_provider_report_marks_each_skipped_decision_stage_independently() -> No
     for stage in ("valuation", "origin", "taric"):
         assert report[stage].provider == "not_checked"
         assert report[stage].model == "not_checked"
+
+
+def test_provisional_taric_never_leaves_a_valuation_duty_as_authoritative() -> None:
+    """Pending classification keeps duty calculation explicitly not checked."""
+
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="set8-line-1",
+        description="Phosphoric acid",
+        customs_value=70021.32,
+        duty_rate=5.5,
+        duty_amount=3851.17,
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="set8-line-1",
+        taric_code="2809200010",
+        origin_country="CN",
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=date(2020, 10, 2),
+            origin_country="CN",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+        mfn_duty_rate=5.5,
+        status="provisional_not_approved",
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
+
+    assert item.duty_rate is None
+    assert item.duty_amount is None
+    assert item.duty_treatment_review_required is True
+    assert "classification.approval" in item.missing_information
+    assert enrichment.component_statuses.calculation.status == "not_checked"
+
+
+def test_approved_taric_calculation_keeps_source_version_and_timestamp() -> None:
+    """A final duty amount inherits the exact checked TARIC source metadata."""
+
+    checked_at = datetime(2020, 10, 2, 12, tzinfo=UTC)
+    item = ProcessedLineItem(
+        line_number=1,
+        line_id="set8-line-approved",
+        description="Phosphoric acid",
+        customs_value=70021.32,
+    )
+    source_status = TaricReviewComponentStatus(
+        status="checked",
+        source="synthetic_taric_fixture",
+        source_version="set8-2020-10-02",
+        source_retrieved_at=checked_at,
+    )
+    enrichment = DeclarationTaricEnrichment(
+        line_id="set8-line-approved",
+        taric_code="2809200010",
+        origin_country="CN",
+        regulatory_context=TaricRegulatoryContext(
+            effective_date=date(2020, 10, 2),
+            origin_country="CN",
+            destination_country="BG",
+            customs_procedure="4000",
+            preference="none",
+        ),
+        mfn_duty_rate=5.5,
+        status="checked",
+        component_statuses=TaricReviewComponentStatuses(
+            primary_measure_discovery=source_status,
+            measure_conditions=source_status,
+            duty_expression=source_status,
+            ntm=source_status,
+        ),
+    )
+
+    BatchDecisionPipeline()._apply_taric_enrichments_to_items([item], [enrichment])
+
+    assert item.duty_rate == 5.5
+    assert item.duty_amount == pytest.approx(3851.1726)
+    calculation = enrichment.component_statuses.calculation
+    assert calculation.status == "checked"
+    assert calculation.source == "synthetic_taric_fixture"
+    assert calculation.source_version == "set8-2020-10-02"
+    assert calculation.source_retrieved_at == checked_at
 
 
 def test_provider_report_references_persisted_extraction_runs_and_versions() -> None:

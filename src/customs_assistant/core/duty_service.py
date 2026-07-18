@@ -9,7 +9,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -242,6 +242,9 @@ class DutyResult:
     lookup_outcome: TaricDutyLookupOutcome | None = None
     lookup_error_code: str | None = None
     fallbacks: list[TaricLookupFallback] = field(default_factory=list)
+    source: str = ""
+    source_version: str = ""
+    source_retrieved_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -708,6 +711,9 @@ class TaricDutyService:
                 )
             ),
             fallbacks=fallbacks,
+            source="eu_taric_soap",
+            source_version=get_config().taric_version,
+            source_retrieved_at=datetime.now(UTC),
         )
 
     async def get_regulatory_warnings(

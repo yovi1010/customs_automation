@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -36,8 +36,8 @@ from customs_assistant.batch.taric_enrichment import (
 )
 from customs_assistant.core.duty_service import (
     DutyResult,
-    TaricDutyMeasure,
     TaricDutyLookupOutcome,
+    TaricDutyMeasure,
     TaricDutyService,
 )
 from customs_assistant.core.models import (
@@ -203,6 +203,9 @@ class Set8ConditionalTaricProvider:
                     severity="review_required",
                 )
             ],
+            source="synthetic_taric_fixture",
+            source_version="set8-2020-10-02",
+            source_retrieved_at=datetime(2020, 10, 2, 12, tzinfo=UTC),
         )
 
 
@@ -463,6 +466,14 @@ async def test_set8_coa_supports_suspension_threshold_but_requires_reviewer() ->
     assert enrichment.conditional_duty_rates == [0.0]
     assert enrichment.effective_duty_rate is None
     assert enrichment.mfn_duty_rate is None
+    assert enrichment.component_statuses.primary_measure_discovery.status == "checked"
+    assert enrichment.component_statuses.measure_conditions.status == "conditional"
+    assert enrichment.component_statuses.duty_expression.status == "not_checked"
+    assert enrichment.component_statuses.ntm.status == "conditional"
+    assert enrichment.component_statuses.calculation.status == "not_checked"
+    assert enrichment.component_statuses.primary_measure_discovery.source == "synthetic_taric_fixture"
+    assert enrichment.component_statuses.primary_measure_discovery.source_version == "set8-2020-10-02"
+    assert enrichment.component_statuses.primary_measure_discovery.source_retrieved_at is not None
     assert len(enrichment.condition_evidence) == 1
     evidence = enrichment.condition_evidence[0]
     assert evidence.status == "needs_review"
@@ -783,6 +794,9 @@ async def test_provider_failure_becomes_needs_review_not_success() -> None:
     assert enrichments[0].review_actions[0].category == "taric_enrichment_failure"
     assert enrichments[0].review_actions[0].blocking is True
     assert enrichments[0].status == "lookup_failed"
+    assert enrichments[0].component_statuses.primary_measure_discovery.status == "failed"
+    assert enrichments[0].component_statuses.duty_expression.status == "failed"
+    assert enrichments[0].component_statuses.calculation.status == "not_checked"
     assert enrichments[0].failure_reason
     assert "not checked" in enrichments[0].regulatory_summary
     assert statuses[0].status is DeclarationGroupTaricDownstreamStatus.BLOCKED

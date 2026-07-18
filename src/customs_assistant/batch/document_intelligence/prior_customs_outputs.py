@@ -35,6 +35,7 @@ _FIELD_LABELS: dict[PriorCustomsOutputField, str] = {
     PriorCustomsOutputField.COMMODITY_CODE: "Commodity code",
     PriorCustomsOutputField.DECLARATION_DATE: "Declaration date",
     PriorCustomsOutputField.DUTY_RATE: "Duty rate",
+    PriorCustomsOutputField.DUTY_AMOUNT: "Duty amount",
     PriorCustomsOutputField.TAX_RATE: "Tax rate",
     PriorCustomsOutputField.TAX_BASE: "Tax base",
     PriorCustomsOutputField.TAX_AMOUNT: "Tax amount",
@@ -312,6 +313,10 @@ def _values_from_line(
         )
 
     for field_key, label_pattern in (
+        (
+            PriorCustomsOutputField.DUTY_AMOUNT,
+            r"(?:customs\s+)?dut(?:y|ies)(?:\s+(?:amount|paid|due))?",
+        ),
         (PriorCustomsOutputField.TAX_BASE, r"(?:tax|vat)\s+(?:base|basis|taxable\s+amount)"),
         (PriorCustomsOutputField.TAX_AMOUNT, r"(?:vat|tax)\s+amount"),
     ):

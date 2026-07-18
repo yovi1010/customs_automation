@@ -186,6 +186,7 @@ def test_risks_additional_codes_opportunities_and_summary_are_preserved() -> Non
     assert status.regulatory_summaries == [
         "MFN duty 6.5%; ADD/CVD exposure needs review."
     ]
+    assert status.line_enrichments[0].component_statuses.ntm.status == "conditional"
 
 
 def test_group_status_ordering_is_deterministic() -> None:

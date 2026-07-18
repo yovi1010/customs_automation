@@ -86,6 +86,7 @@ from customs_assistant.batch.domain_dossiers import (
     build_snapshot_bound_domain_dossiers,
 )
 from customs_assistant.batch.duty_treatment import (
+    UNRESOLVED_DUTY_RATE,
     DutyTreatmentResolverInput,
     resolve_duty_treatment,
 )
@@ -108,6 +109,8 @@ from customs_assistant.batch.models import (
 from customs_assistant.batch.taric_enrichment import (
     DeclarationTaricEnrichment,
     DeclarationTaricRiskProvider,
+    TaricReviewComponentState,
+    TaricReviewComponentStatus,
     enrich_approved_declaration_taric_lines,
 )
 from customs_assistant.batch.trade_dates import parse_trade_document_date
@@ -840,13 +843,46 @@ class BatchDecisionPipeline:
                 reason for action in enrichment.review_actions for reason in (action.label, action.reason) if reason
             ]
             item.regulatory_warnings = _dedupe_strings([*item.regulatory_warnings, *action_reasons])
+            if enrichment.status != "checked":
+                reason = (
+                    "Approve the selected classification candidate before relying on duty."
+                    if enrichment.status == "provisional_not_approved"
+                    else enrichment.failure_reason or "TARIC duty determination is not checked."
+                )
+                _mark_item_duty_not_checked(item, reason=reason)
+                _append_missing(
+                    item,
+                    "classification.approval"
+                    if enrichment.status == "provisional_not_approved"
+                    else "taric_duty",
+                )
+                enrichment.component_statuses.calculation = _calculation_component_status(
+                    enrichment,
+                    status="not_checked",
+                    reason=reason,
+                )
+                continue
             if enrichment.applicability_status != "resolved":
-                item.duty_rate = None
-                item.duty_amount = None
+                reason = enrichment.failure_reason or "TARIC measure applicability is unresolved."
+                _mark_item_duty_not_checked(item, reason=reason)
                 _append_missing(item, "taric_applicability")
+                enrichment.component_statuses.calculation = _calculation_component_status(
+                    enrichment,
+                    status="not_checked",
+                    reason=reason,
+                )
                 continue
             if item.duty_rate is not None or enrichment.mfn_duty_rate is None:
                 _apply_mfn_fallback_to_duty_treatment(item, enrichment)
+                enrichment.component_statuses.calculation = _calculation_component_status(
+                    enrichment,
+                    status="checked" if item.duty_amount is not None else "not_checked",
+                    reason=(
+                        ""
+                        if item.duty_amount is not None
+                        else "A final customs value and duty amount are not available."
+                    ),
+                )
                 continue
             duty_rate = Decimal(str(enrichment.mfn_duty_rate))
             _apply_mfn_fallback_to_duty_treatment(item, enrichment)
@@ -856,6 +892,15 @@ class BatchDecisionPipeline:
                 f"MFN duty rate from TARIC enrichment: {enrichment.mfn_duty_rate}%.",
             )
             if item.duty_amount is not None or item.customs_value is None:
+                enrichment.component_statuses.calculation = _calculation_component_status(
+                    enrichment,
+                    status="checked" if item.duty_amount is not None else "not_checked",
+                    reason=(
+                        ""
+                        if item.duty_amount is not None
+                        else "A final customs value is not available for duty calculation."
+                    ),
+                )
                 continue
             try:
                 customs_value = Decimal(str(item.customs_value))
@@ -864,6 +909,10 @@ class BatchDecisionPipeline:
             if customs_value <= 0:
                 continue
             item.duty_amount = float((customs_value * duty_rate) / Decimal("100"))
+            enrichment.component_statuses.calculation = _calculation_component_status(
+                enrichment,
+                status="checked",
+            )
 
     def _processed_items_from_declaration(
         self,
@@ -1112,6 +1161,54 @@ def _apply_mfn_fallback_to_duty_treatment(
         if customs_value is not None:
             updates["duty_due_provisional"] = (customs_value * duty_rate_mfn / Decimal("100")).quantize(Decimal("0.01"))
     item.duty_treatment_result = treatment.model_copy(update=updates, deep=True)
+
+
+def _calculation_component_status(
+    enrichment: DeclarationTaricEnrichment,
+    *,
+    status: TaricReviewComponentState,
+    reason: str = "",
+) -> TaricReviewComponentStatus:
+    """Return a calculation state carrying the TARIC source audit metadata."""
+
+    source = enrichment.component_statuses.duty_expression
+    return TaricReviewComponentStatus(
+        status=status,
+        source=source.source,
+        source_version=source.source_version,
+        source_retrieved_at=source.source_retrieved_at,
+        reason=reason,
+    )
+
+
+def _mark_item_duty_not_checked(item: ProcessedLineItem, *, reason: str) -> None:
+    """Clear non-final duty outputs while retaining reviewable comparison context."""
+
+    item.duty_rate = None
+    item.duty_amount = None
+    item.duty_treatment_basis = UNRESOLVED_DUTY_RATE
+    item.duty_treatment_review_required = True
+    item.duty_measure_source = None
+    treatment = item.duty_treatment_result
+    if treatment is None:
+        return
+    item.duty_treatment_result = treatment.model_copy(
+        update={
+            "status": "requires_review",
+            "duty_rate": None,
+            "duty_amount": None,
+            "duty_due_provisional": None,
+            "duty_due_final": None,
+            "treatment_basis": UNRESOLVED_DUTY_RATE,
+            "measure_source": "",
+            "review_required": True,
+            "required_actions": _dedupe_strings(
+                [*treatment.required_actions, "classification_approval"]
+            ),
+            "notes": _dedupe_strings([*treatment.notes, reason]),
+        },
+        deep=True,
+    )
 
 
 def _apply_duty_treatment_resolution(
